@@ -1,0 +1,13 @@
+# SCAFFOLDED template; NOT install-ready. Do not run stack.sh from this file.
+# Exact DevStack/Heat revisions must be locked and tested first (S01-05/06).
+[[local|localrc]]
+# Replace placeholders in ignored local.conf; never commit populated values.
+HOST_IP=REPLACE_WITH_LOCAL_LINUX_GUEST_IP
+ADMIN_PASSWORD=REPLACE_WITH_GENERATED_LOCAL_SECRET
+DATABASE_PASSWORD=$ADMIN_PASSWORD
+RABBIT_PASSWORD=$ADMIN_PASSWORD
+SERVICE_PASSWORD=$ADMIN_PASSWORD
+# Standard DevStack baseline supplies Keystone/Nova/Neutron/Glance.
+# Swift must explicitly be enabled; Heat requires a matching pinned plugin.
+enable_service s-proxy s-object s-container s-account
+# enable_plugin heat https://opendev.org/openstack/heat REPLACE_WITH_TESTED_COMMIT

@@ -1,0 +1,36 @@
+# Local configuration and sensitive/generated artifacts
+.env
+.env.*
+!.env.example
+local.conf
+*.auto.tfvars
+*.tfvars
+*.tfstate*
+.terraform/
+terraform.rc
+openrc*
+clouds.yaml
+secure.yaml
+*.pem
+*.key
+*.p12
+*.log
+.local/
+.venv/
+__pycache__/
+*.pyc
+node_modules/
+dist/
+coverage/
+.DS_Store
+*:Zone.Identifier
+# Biometric material and models must never enter source control
+*.jpg
+*.jpeg
+*.png
+*.webp
+*.npy
+*.npz
+*.onnx
+*.safetensors
+*.pt

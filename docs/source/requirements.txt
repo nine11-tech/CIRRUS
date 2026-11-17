@@ -1,0 +1,39 @@
+Mini-projet cloud de gestion d’absence par reconnaissance faciale (PostgreSQL + stockage objet OpenStack DevStack)
+
+Développez et déployez sur un cloud OpenStack DevStack une application de gestion d’absence par reconnaissance faciale pour le cours « Architecture des services cloud », en mobilisant explicitement les concepts du Cloud Computing.
+Objectif : Automatiser la prise de présence à partir d’une photo des étudiants présents, identifier les visages via un modèle de reconnaissance faciale extrait de (https://huggingface.co/) , croiser les résultats avec la liste officielle de l’administration et produire une liste de présence marquée « P » (présent) ou « A » (absent).
+Fonctionnement métier attendu :
+L’enseignant prend une photo des étudiants présents au cours.
+La photo est envoyée à l’application via une interface web ou mobile.
+La photo est stockée dans le stockage objet OpenStack Swift de DevStack (service équivalent à un Blob Storage), et non dans la base de données.
+Le service de reconnaissance faciale identifie les visages à partir d’un modèle entraîné.
+Le système interroge une base PostgreSQL contenant les étudiants inscrits au module, leurs photos de référence (métadonnées et identifiants d’objets Swift), les listes officielles et les présences.
+Il génère la liste des étudiants reconnus présents.
+Il compare cette liste à la liste officielle fournie par l’administration.
+Il produit la liste finale avec « P » pour les présents et « A » pour les absents.
+Concepts Cloud Computing à intégrer obligatoirement :
+Architecture microservices : séparer les services authentification, gestion des étudiants, reconnaissance faciale, gestion des présences et notification.
+OpenStack DevStack comme socle cloud : utiliser Keystone pour l’IAM, Nova pour les VM, Neutron pour le réseau, Glance pour les images, Swift pour le stockage objet, Heat pour l’orchestration.
+Conteneurisation et orchestration : Docker + Kubernetes (ou équivalent disponible dans DevStack) pour le déploiement, la scalabilité horizontale et la haute disponibilité.
+IaaS / PaaS / SaaS : justifier le choix des modèles de service pour chaque composant.
+Stockage objet OpenStack Swift : stocker les photos dans des conteneurs Swift avec ACL, chiffrement et politiques de rétention ; ne conserver dans PostgreSQL que les métadonnées et références vers les objets.
+Base de données PostgreSQL : utiliser PostgreSQL pour les données structurées (étudiants, inscriptions, listes officielles, présences, audit). Remplacer toute base NoSQL par PostgreSQL.
+Messagerie événementielle avec Kafka : découpler la prise de photo, le stockage Swift, le traitement de reconnaissance et la génération de présence ; utiliser Kafka pour absorber les pics de charge et éviter la surcharge.
+Élasticité et autoscaling : adapter automatiquement les ressources du service de reconnaissance faciale selon la charge.
+Haute disponibilité et tolérance aux pannes : réplication, load balancing, redondance des services critiques.
+Sécurité cloud : IAM Keystone, gestion des secrets, chiffrement des données au repos et en transit, conformité RGPD pour les données biométriques.
+Observabilité : logs centralisés, métriques, traces, alertes.
+CI/CD : pipeline automatisé de build, test et déploiement sur DevStack.
+Optimisation des coûts et des ressources : dimensionnement, politiques de rétention des images dans Swift, choix des services.
+Livrables :
+Application fonctionnelle déployée sur OpenStack DevStack.
+Schéma d’architecture cloud intégrant PostgreSQL et OpenStack Swift.
+Documentation technique justifiant les concepts cloud utilisés.
+Guide d’utilisation et démonstration du flux complet : photo → stockage Swift → reconnaissance → Kafka → PostgreSQL → liste de présence → comparaison avec liste officielle → export « P/A ».
+
+Le mini-projet est à réaliser en groupes de 5 étudiants. La soutenance comportera :
+une présentation PowerPoint ;
+une démonstration vidéo de 10 minutes ;
+une démonstration en présentiel sous forme de tests des fonctionnalités.
+La liste des groupes, avec les noms des membres, devra être communiquée au responsable de la formation.
+L’usage des IA est permis, il faut juste ajouter dans votre rapport de mini projet les prompt utilisé  pour le déploiement et pour la création des blob de stockage d’image en utilisant Terraform

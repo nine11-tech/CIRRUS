@@ -1,0 +1,12 @@
+# Privacy design and unresolved decisions
+Only synthetic data may be used initially. No student photos, embeddings, real rosters or production datasets in fixtures.
+Before any real biometric processing, obtain institutional authorization, explicit informed consent/valid legal basis,
+and resolve jurisdiction, applicable RGPD obligations, controller, access/erasure rights and need for impact assessment.
+Course participation alone does not establish permission. Provide a non-biometric attendance alternative.
+Teacher access must be scoped to their modules; admin and worker privileges separate. Audit access and final decisions
+without recording photos, embeddings or secrets in logs. Review unknown/low-confidence/duplicate results manually.
+No unreviewed absence becomes final. Minimize collected data and limit processing to authorized attendance use.
+Retention durations and deletion SLAs remain pending institutional approval; until resolved, real-data ingestion is blocked.
+Deletion must cover Swift originals/references/embeddings, PostgreSQL metadata and backups under a documented policy.
+Plan TLS, private Swift ACLs, verified encryption at rest, scoped secrets, state protection and negative access tests.
+These controls are requirements, not implemented guarantees. Synthetic-only foundation contains no biometric pipeline.
