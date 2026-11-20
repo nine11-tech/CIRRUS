@@ -1,0 +1,15 @@
+{
+  "source": "simulated-undersized",
+  "os": "Linux",
+  "architecture": "x86_64",
+  "systemd_runtime": true,
+  "vcpu_count": 4,
+  "memory_total_mib": 16000,
+  "memory_available_mib": 1000,
+  "guest_disk_free_gib": 250,
+  "physical_backing_free_gib": 60,
+  "virtualization_flags": [],
+  "kvm_present": false,
+  "kvm_accessible_to_probe_user": false,
+  "tools": {"git": true, "bash": true, "make": true}
+}

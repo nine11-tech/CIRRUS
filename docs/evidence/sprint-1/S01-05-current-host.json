@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "issue": "S01-05",
+  "status": "READY",
+  "budget_status": "provisional pending S01-18 team approval",
+  "observed": {
+    "os": "Linux",
+    "architecture": "x86_64",
+    "kernel": "7.0.0-38-generic",
+    "vcpu_count": 8,
+    "memory_total_mib": 32045.39,
+    "memory_available_mib": 22200.23,
+    "guest_disk_free_gib": 438.46,
+    "physical_backing_free_gib": 114.0,
+    "effective_free_gib": 114.0,
+    "virtualization_flags": ["svm"],
+    "kvm_present": true,
+    "systemd_runtime": true
+  },
+  "checks": {
+    "linux": "PASS",
+    "systemd": "PASS",
+    "vcpu_budget": "PASS",
+    "ram_budget": "PASS",
+    "ram_headroom": "PASS",
+    "disk_budget": "PASS",
+    "nested_virtualization": "PASS"
+  },
+  "warnings": [
+    "Physical backing storage has only 14 GiB margin above the provisional 100 GiB minimum",
+    "Direct probe-user KVM access is absent; separate Nova/libvirt checks confirmed active guests",
+    "Docker and kubectl are not installed; they are non-blocking for Sprint 1"
+  ],
+  "scope": "Sanitized live host evidence; no hostname, address, account or credential recorded",
+  "devstack_compatibility": "HOST READY ONLY; SWIFT AND HEAT ARE NOT YET INSTALLED"
+}
