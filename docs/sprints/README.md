@@ -28,3 +28,5 @@ Replace `PROJECT_NUMBER` with the number returned by `gh project list`. The publ
 
 Publication also checks that all five mapped GitHub accounts are assignable before changing any issue.
 If an account is unavailable, resolve its repository access and rerun; canonical ownership is preserved.
+
+[S01-01 scope and individual work packages (draft)](S01-01-scope-and-work-packages.md).
