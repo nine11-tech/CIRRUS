@@ -2,13 +2,13 @@
   {
     "id": "S01-01",
     "sprint": 1,
-    "title": "Team kickoff, scope and decision log",
+    "title": "Scope and individual work packages",
     "owner": "R1",
     "support": [],
-    "desc": "Translate the ENSA brief into a shared MVP/in-scope/non-goals list; identify decisions that require teacher confirmation.",
+    "desc": "Record the five work packages and a sample local acceptance report.",
     "accept": [
-      "Five role slots and meeting cadence are recorded",
-      "A decision log tracks unknowns, risks and owners"
+      "Five work packages, owners and meeting cadence are recorded",
+      "A decision log tracks open questions, risks and owners"
     ],
     "points": 2,
     "priority": "P0",
@@ -27,10 +27,10 @@
       "R1",
       "R4"
     ],
-    "desc": "Define classroom sessions, enrollment, official roster snapshot, presence matching and when A/P become final.",
+    "desc": "Compare reviewed export with the expected P/A rows for a synthetic roster.",
     "accept": [
-      "Given/when/then tests cover known, unknown, duplicate and missing faces",
-      "Unreviewed results cannot automatically finalize an absence"
+      "Compare reviewed export with the expected P/A rows for a synthetic roster",
+      "Given/when/then cases cover known, unknown, duplicate and missing faces; an unreviewed result can never finalize an absence"
     ],
     "points": 3,
     "priority": "P0",
@@ -51,16 +51,14 @@
       "R2",
       "R3"
     ],
-    "desc": "Design demo-only consented/synthetic data, access limits, retention, subject rights and accountabilities; distinguish class assignment from production authorization.",
+    "desc": "Exercise unauthorized upload and deletion scenarios against a test adapter.",
     "accept": [
-      "Privacy register identifies each sensitive data type and purpose",
-      "No real student images may be ingested without validated permission"
+      "Exercise unauthorized upload and deletion scenarios against a test adapter",
+      "Privacy register lists each sensitive data type, purpose and retention; no real student photo is used without recorded consent"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S01-01"
-    ],
+    "deps": [],
     "tags": [
       "Privacy",
       "Security"
@@ -72,16 +70,14 @@
     "title": "Model discovery and feasibility experiment",
     "owner": "R4",
     "support": [],
-    "desc": "Shortlist Hugging Face face detection/embedding models; evaluate license, input format, multi-face quality, supported-environment compatibility, version locking and reproducibility.",
+    "desc": "Measure CPU time and peak memory on a fixed synthetic photo.",
     "accept": [
-      "Model candidates and licenses documented",
-      "Small consented/synthetic test shows detection and similarity behavior"
+      "Measure CPU time and peak memory on a fixed synthetic photo",
+      "Candidate models, licenses and the pinned revision/checksum are documented"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S01-03"
-    ],
+    "deps": [],
     "tags": [
       "AI",
       "Risk"
@@ -90,21 +86,19 @@
   {
     "id": "S01-05",
     "sprint": 1,
-    "title": "Local DevStack feasibility & five-person readiness gate",
+    "title": "Target host readiness probe",
     "owner": "R2",
     "support": [
       "R5"
     ],
-    "desc": "Validate the same local DevStack baseline independently for all five participants; capture supported prerequisites, available OpenStack services, quotas, and a repeatable readiness report. No shared or remotely hosted DevStack.",
+    "desc": "Produce a host preflight report from simulated capable and undersized host profiles.",
     "accept": [
-      "Versioned preflight script reports supported prerequisites, virtualization readiness and blockers without storing secrets",
-      "All five members record a local readiness result; deviations have explicit fixes or blockers before Sprint 2"
+      "Produce a host preflight report from simulated capable and undersized host profiles",
+      "The report flags missing nested virtualization, RAM or disk below the S01-18 budget as blocking"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S01-01"
-    ],
+    "deps": [],
     "tags": [
       "DevStack",
       "Reproducibility"
@@ -119,16 +113,14 @@
       "R2",
       "R4"
     ],
-    "desc": "Define one supported build/deployment contract for every team member: pinned DevStack revision, IaC/provider locks, container images/digests, runtimes and dependencies, Hugging Face model revision/checksum, seed fixtures and documented override boundaries.",
+    "desc": "Rebuild a sample container using locked inputs and record its digest.",
     "accept": [
-      "Tracked version manifest + lockfiles specify exact tool, image, dependency and model revisions (no floating latest tags)",
-      "A documented parity check reports the same release identity across different supported environments; generated credentials stay untracked"
+      "Rebuild a sample container using locked inputs and record its digest",
+      "Version manifest pins tools, images (by digest), dependencies and the Hugging Face model revision — no floating \"latest\" tags"
     ],
     "points": 2,
     "priority": "P0",
-    "deps": [
-      "S01-05"
-    ],
+    "deps": [],
     "tags": [
       "Reproducibility",
       "Versions"
@@ -142,16 +134,14 @@
     "support": [
       "R5"
     ],
-    "desc": "Initialize the portable CIRRUS monorepo, issue-linked branches, reproducible tooling conventions and review gates; do not commit generated state or credentials.",
+    "desc": "Exercise the branch and test workflow on a sample change.",
     "accept": [
-      "Repository has branch/PR policy, ownership areas, conventional instructions and .env.example",
-      "Clean clone contains no generated credentials, Terraform state, actual biometric data or platform-specific paths"
+      "Exercise the branch and test workflow on a sample change",
+      "A clean clone contains no credentials, Terraform state or biometric data"
     ],
     "points": 2,
     "priority": "P1",
-    "deps": [
-      "S01-01"
-    ],
+    "deps": [],
     "tags": [
       "Git",
       "Collaboration"
@@ -166,10 +156,10 @@
       "R5",
       "R4"
     ],
-    "desc": "Specify auth, students, recognition, attendance, notification interfaces and versioned events before deep development.",
+    "desc": "Validate example HTTP responses and Kafka messages (photo.stored, recognition.completed, attendance.generated, notification.requested, *.dlq) against versioned schemas.",
     "accept": [
-      "OpenAPI stubs plus event payload examples committed",
-      "Correlation IDs, errors, retries and event ownership described"
+      "Validate example HTTP responses and Kafka messages against versioned schemas",
+      "Topics are fixed: photo.stored, recognition.completed, attendance.generated, notification.requested, plus a .dlq per consumer; correlation IDs on every message"
     ],
     "points": 3,
     "priority": "P0",
@@ -189,10 +179,10 @@
     "support": [
       "R4"
     ],
-    "desc": "Model students, modules, enrollments, roster snapshots, sessions, object references, recognition reviews, attendance and audit.",
+    "desc": "Apply migrations to a fresh local PostgreSQL instance and check roster constraints.",
     "accept": [
-      "ERD and initial migration produce schema",
-      "Photo bytes are absent from PostgreSQL"
+      "Apply migrations to a fresh local PostgreSQL instance and check roster constraints",
+      "The schema has no column for photo bytes — only Swift object references"
     ],
     "points": 3,
     "priority": "P0",
@@ -212,17 +202,14 @@
     "support": [
       "R3"
     ],
-    "desc": "Specify the real Keystone-authenticated Swift storage contract and disposable test adapter, including Terraform resources, private ACLs, metadata-only PostgreSQL references and safe deletion.",
+    "desc": "Check upload, fetch and denied access through a local Swift test adapter.",
     "accept": [
-      "Versioned interface covers object ID, private read, retention, deletion and failure modes",
-      "Terraform Swift container specification is committed and does not depend on hard-coded cloud URLs or credentials"
+      "Check upload, fetch and denied access through a local Swift test adapter",
+      "Interface covers object ID, private read, retention, deletion and failure modes; the Terraform spec has no hard-coded URLs or credentials"
     ],
     "points": 2,
     "priority": "P0",
-    "deps": [
-      "S01-03",
-      "S01-05"
-    ],
+    "deps": [],
     "tags": [
       "Swift",
       "Terraform"
@@ -237,16 +224,14 @@
       "R2",
       "R4"
     ],
-    "desc": "Create automated checks for formatting, tests, credential leakage, lockfiles and reproducible builds; select CI variants corresponding to the team’s supported execution environments.",
+    "desc": "Run pipeline checks on one passing and one deliberately invalid fixture.",
     "accept": [
-      "CI rejects failing tests, lint, secret scan or missing lockfiles",
-      "CI build/smoke coverage and exclusions are documented; release artifacts are identified by immutable digest"
+      "Run pipeline checks on one passing and one deliberately invalid fixture",
+      "CI rejects failing tests, lint, secret-scan findings or missing lockfiles"
     ],
     "points": 3,
     "priority": "P1",
-    "deps": [
-      "S01-07"
-    ],
+    "deps": [],
     "tags": [
       "CI",
       "Reproducibility"
@@ -261,16 +246,14 @@
       "R3",
       "R4"
     ],
-    "desc": "Design login, roster import, photo upload, job progress, manual review, and export screens in low-fidelity wireframes.",
+    "desc": "Replay the teacher journey with mock API responses.",
     "accept": [
-      "Teacher and admin journey diagram approved",
-      "Accessibility and error paths shown"
+      "Replay the teacher journey with mock API responses",
+      "Teacher and admin journeys, error paths and accessibility are shown in wireframes"
     ],
     "points": 2,
     "priority": "P1",
-    "deps": [
-      "S01-02"
-    ],
+    "deps": [],
     "tags": [
       "Frontend",
       "UX"
@@ -279,22 +262,19 @@
   {
     "id": "S01-13",
     "sprint": 1,
-    "title": "Automated local DevStack bootstrap specification",
+    "title": "Single-host DevStack bootstrap specification",
     "owner": "R2",
     "support": [
       "R5"
     ],
-    "desc": "Version the DevStack configuration template, safe variable inputs, installation/bootstrap, service enablement, health checks, rebuild and teardown procedure; require all mandated OpenStack services including Swift and Heat.",
+    "desc": "Test generated DevStack configuration for all six services and missing settings.",
     "accept": [
-      "Reviewed bootstrap specification uses a pinned DevStack revision and commits a secret-free local.conf template",
-      "Expected checks cover Keystone, Nova, Neutron, Glance, Swift and Heat; no centralized or remote target is required"
+      "Test generated DevStack configuration for all six services and missing settings",
+      "local.conf template is secret-free and enables Keystone, Nova, Neutron, Glance, Swift and Heat on a pinned DevStack revision"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S01-05",
-      "S01-08"
-    ],
+    "deps": [],
     "tags": [
       "DevStack",
       "Automation"
@@ -310,42 +290,128 @@
       "R3",
       "R4"
     ],
-    "desc": "Create the early UI/service scaffold plus PostgreSQL, Kafka and synthetic fixtures with a portable Compose entry point; reserve real cloud acceptance for local DevStack stages rather than claiming a test adapter proves Swift.",
+    "desc": "Start a single role profile and verify deterministic smoke output.",
     "accept": [
-      "One documented command starts the scaffold and returns consistent health statuses",
-      "At least two different supported environments execute identical synthetic smoke assertions from a clean checkout"
+      "Start a single role profile and verify deterministic smoke output",
+      "One documented command starts each role profile within the 8 GB development budget"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S01-06",
-      "S01-07",
-      "S01-08"
-    ],
+    "deps": [],
     "tags": [
       "Compose",
       "Fixtures"
     ]
   },
   {
+    "id": "S01-15",
+    "sprint": 1,
+    "title": "Group registration and real deadline calendar",
+    "owner": "R1",
+    "support": [],
+    "desc": "Prepare the group registration form and course calendar using available dates. Check required fields against a sample completed form and track actual submission at handoff.",
+    "accept": [
+      "Group list with member names sent to the course lead and acknowledged",
+      "Sprint start/end dates and the soutenance date are recorded in the decision log"
+    ],
+    "points": 1,
+    "priority": "P0",
+    "deps": [],
+    "tags": [
+      "Planning",
+      "Admin"
+    ]
+  },
+  {
+    "id": "S01-16",
+    "sprint": 1,
+    "title": "Cloud architecture decisions & IaaS/PaaS/SaaS mapping",
+    "owner": "R2",
+    "support": [
+      "R3",
+      "R5"
+    ],
+    "desc": "Map the assignment requirements to IaaS, PaaS and SaaS. Explain which services and guests share the final physical host.",
+    "accept": [
+      "Every component has a justified IaaS/PaaS/SaaS classification",
+      "Decision records cover K8s distribution, PostgreSQL/Kafka placement, model-weight storage and per-guest RAM on the powerful PC"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [
+      "S01-05",
+      "S01-08"
+    ],
+    "tags": [
+      "Architecture",
+      "Cloud"
+    ]
+  },
+  {
+    "id": "S01-17",
+    "sprint": 1,
+    "title": "Architecture diagram v1 aligned with the backlog",
+    "owner": "R1",
+    "support": [
+      "R2",
+      "R5"
+    ],
+    "desc": "Draw the planned upload-to-export path and verify every service, storage boundary and event against the brief.",
+    "accept": [
+      "Diagram shows the five services, gateway, all Kafka topics + DLQ, the review step, Swift and Keystone outside the cluster and K8s nodes as Nova VMs",
+      "Editable source is versioned and exports to high-resolution SVG/PNG"
+    ],
+    "points": 2,
+    "priority": "P0",
+    "deps": [
+      "S01-08",
+      "S01-16"
+    ],
+    "tags": [
+      "Architecture",
+      "Deliverable"
+    ]
+  },
+  {
+    "id": "S01-18",
+    "sprint": 1,
+    "title": "Powerful PC: specs, owner, RAM budget and booking",
+    "owner": "R1",
+    "support": [
+      "R2",
+      "R5"
+    ],
+    "desc": "Record the powerful PC’s CPU, RAM, disk and nested-virtualization support; name who controls it; set a RAM budget per Nova guest; book integration slots at the end of Sprints 2, 3 and 4; define the demo backup (VM snapshot + recording).",
+    "accept": [
+      "Specs, owner and integration lead are named; nested virtualization confirmed",
+      "Per-guest RAM budget fits the host with ≥15% headroom; booking calendar covers S02, S03 and S04 checkpoints"
+    ],
+    "points": 1,
+    "priority": "P0",
+    "deps": [
+      "S01-15"
+    ],
+    "tags": [
+      "Planning",
+      "Powerful PC"
+    ]
+  },
+  {
     "id": "S02-01",
     "sprint": 2,
-    "title": "Automated local DevStack setup — five independent installs",
+    "title": "Single-host DevStack bootstrap automation",
     "owner": "R2",
     "support": [
       "R5"
     ],
-    "desc": "Implement the approved pinned DevStack bootstrap so each member runs their own isolated local cloud, with generated configuration, scoped credentials, health checks and uninstall/rebuild instructions.",
+    "desc": "Validate controller bootstrap configuration and error reporting using a command stub.",
     "accept": [
-      "Five of five teammates independently complete bootstrap from documented starting state and submit sanitized check results",
-      "Each local DevStack verifies Keystone, Glance, Nova, Neutron, Heat and a tenant VM without shared endpoints"
+      "Validate controller bootstrap configuration and error reporting using a command stub",
+      "Bootstrap script is idempotent and reports a clear error for each missing setting"
     ],
-    "points": 5,
+    "points": 3,
     "priority": "P0",
-    "deps": [
-      "S01-05",
-      "S01-13"
-    ],
+    "deps": [],
     "tags": [
       "DevStack",
       "Reproducibility"
@@ -354,22 +420,19 @@
   {
     "id": "S02-02",
     "sprint": 2,
-    "title": "Reproducible Swift provisioning via Terraform on every local cloud",
+    "title": "Private Swift containers through Terraform",
     "owner": "R2",
     "support": [
       "R5"
     ],
-    "desc": "Enable real Swift through versioned DevStack settings; use pinned Terraform/provider dependencies to provision private image containers separately on each member’s local DevStack. Never commit Terraform state or cloud credentials.",
+    "desc": "Validate Terraform configuration and mock-plan private Swift containers and ACLs.",
     "accept": [
-      "The same committed Terraform module succeeds against all five local clouds and a repeated apply produces no unintended changes",
-      "Swift create/upload/HEAD/GET/delete works with scoped auth; anonymous reads are denied and destroy/cleanup is documented"
+      "Validate Terraform configuration and mock-plan private Swift containers and ACLs",
+      "terraform validate and plan pass with pinned provider versions; containers are private by default"
     ],
-    "points": 5,
+    "points": 3,
     "priority": "P0",
-    "deps": [
-      "S02-01",
-      "S01-10"
-    ],
+    "deps": [],
     "tags": [
       "Swift",
       "Terraform",
@@ -384,16 +447,14 @@
     "support": [
       "R5"
     ],
-    "desc": "Create reusable Heat templates and parameter defaults for the required images, networks and compute resources; isolate any per-install values via ignored local inputs.",
+    "desc": "Check Heat template parameters and expected Nova network and VM outputs against fixtures.",
     "accept": [
-      "The same Heat templates deploy and tear down from each member’s local DevStack",
-      "Stack output, instance boot and second-run idempotency evidence are captured with sanitized logs"
+      "Check Heat template parameters and expected Nova network and VM outputs against fixtures",
+      "Templates take every per-host value as a parameter; no hard-coded IPs"
     ],
     "points": 3,
     "priority": "P1",
-    "deps": [
-      "S02-01"
-    ],
+    "deps": [],
     "tags": [
       "Heat",
       "IaC"
@@ -407,16 +468,15 @@
     "support": [
       "R2"
     ],
-    "desc": "Implement separate application authentication, teacher/admin/student permissions and protected APIs; do not expose Keystone admin tokens to the browser.",
+    "desc": "Test allowed and denied API requests with a fake Keystone token validator.",
     "accept": [
-      "Role-restricted endpoints return correct 401/403 behavior",
-      "Secrets are injected from environment/secret store"
+      "Test allowed and denied API requests with a fake Keystone token validator",
+      "Role-restricted endpoints return correct 401/403; Keystone admin tokens never reach the browser"
     ],
     "points": 3,
     "priority": "P0",
     "deps": [
-      "S01-08",
-      "S01-09"
+      "S01-08"
     ],
     "tags": [
       "Auth",
@@ -429,15 +489,14 @@
     "title": "Students service, modules and official roster import",
     "owner": "R3",
     "support": [],
-    "desc": "Implement CRUD for student records/modules/enrollment and import of authorized official class lists with validation.",
+    "desc": "Import synthetic rosters into PostgreSQL and reject duplicate or malformed records.",
     "accept": [
-      "Duplicate IDs and malformed rows are rejected",
+      "Import synthetic rosters into PostgreSQL and reject duplicate or malformed records",
       "A roster snapshot and its provenance can be queried"
     ],
     "points": 3,
     "priority": "P0",
     "deps": [
-      "S01-08",
       "S01-09"
     ],
     "tags": [
@@ -451,16 +510,14 @@
     "title": "Migrations, fixtures and audit trail",
     "owner": "R3",
     "support": [],
-    "desc": "Ship deterministic synthetic seed data and migration/rollback scripts with audit records for sensitive edits.",
+    "desc": "Apply migrations twice through the migration runner and verify seeded audit records.",
     "accept": [
-      "Clean PostgreSQL boot can migrate + seed",
-      "Who/what/when audit rows exist for high-risk changes"
+      "Apply migrations twice through the migration runner and verify seeded audit records",
+      "Who/what/when audit rows exist for every sensitive edit; rollback script works"
     ],
     "points": 2,
     "priority": "P1",
-    "deps": [
-      "S02-05"
-    ],
+    "deps": [],
     "tags": [
       "Data",
       "Testing"
@@ -474,18 +531,14 @@
     "support": [
       "R3"
     ],
-    "desc": "Build accessible React views for session selection, roster inspection/import status, and role-specific navigation.",
+    "desc": "Render login, roster and module screens against example API responses.",
     "accept": [
-      "UI talks to real auth/students API",
-      "Loading/empty/error states are usable"
+      "Render login, roster and module screens against example API responses",
+      "Loading, empty and error states are usable"
     ],
     "points": 3,
     "priority": "P1",
-    "deps": [
-      "S01-12",
-      "S02-04",
-      "S02-05"
-    ],
+    "deps": [],
     "tags": [
       "Frontend",
       "UX"
@@ -499,15 +552,14 @@
     "support": [
       "R3"
     ],
-    "desc": "Implement secure uploads to each member’s real local Swift endpoint through explicit configuration; keep a disposable adapter only for fast unit tests.",
+    "desc": "Exercise the Swift client with recorded HTTP responses for success and failure.",
     "accept": [
-      "Cloud integration test stores image bytes in local Swift and keeps only object references in PostgreSQL",
-      "Invalid format, oversize and unauthorized reads are denied; tests identify real Swift versus test adapter"
+      "Exercise the Swift client with recorded HTTP responses for success and failure",
+      "Invalid format, oversize and unauthorized reads are rejected; only the object reference is written to PostgreSQL"
     ],
     "points": 3,
     "priority": "P0",
     "deps": [
-      "S02-02",
       "S01-10"
     ],
     "tags": [
@@ -521,17 +573,14 @@
     "title": "Face detection and embedding baseline",
     "owner": "R4",
     "support": [],
-    "desc": "Integrate evaluated Hugging Face-based recognition components for multiple faces; record model version and threshold assumptions.",
+    "desc": "Detect multiple faces and handle a no-face synthetic fixture on CPU.",
     "accept": [
-      "Multi-face inference returns predictions or explicit unknowns on a fixed authorized fixture",
-      "Model version, commit/revision, files/checksum, similarity thresholds and reproducible installation are recorded"
+      "Detect multiple faces and handle a no-face synthetic fixture on CPU",
+      "Model revision, checksum and similarity threshold are recorded with the result"
     ],
     "points": 5,
     "priority": "P0",
-    "deps": [
-      "S01-04",
-      "S01-14"
-    ],
+    "deps": [],
     "tags": [
       "AI",
       "Inference"
@@ -545,18 +594,14 @@
     "support": [
       "R3"
     ],
-    "desc": "Create reference photo enrollment using documented authorized examples, Swift references and protected embedding storage.",
+    "desc": "Enroll and remove a synthetic reference and verify its metadata lifecycle.",
     "accept": [
-      "No enrollment without tracked authorization",
-      "Delete flow removes references and dependent sensitive artifacts as designed"
+      "Enroll and remove a synthetic reference and verify its metadata lifecycle",
+      "No enrollment without a recorded consent; deletion removes the reference photo and its embedding"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S01-03",
-      "S02-08",
-      "S02-09"
-    ],
+    "deps": [],
     "tags": [
       "AI",
       "Privacy"
@@ -568,16 +613,15 @@
     "title": "Kafka broker, topics and schema tests",
     "owner": "R5",
     "support": [],
-    "desc": "Pin the Apache Kafka image and run the same documented Compose stack in every supported environment; verify versioned photo.stored and recognition.completed messages.",
+    "desc": "Send valid and invalid example events through a local Kafka broker.",
     "accept": [
-      "Producer/consumer test uses a real Kafka broker in two differing supported environments",
-      "Event schema versions, correlation IDs, stable ordering assumptions and retry semantics are tested"
+      "Send valid and invalid example events through a local Kafka broker",
+      "Schema versions and correlation IDs are checked for all four topics; invalid events are rejected"
     ],
     "points": 3,
     "priority": "P0",
     "deps": [
-      "S01-08",
-      "S01-14"
+      "S01-08"
     ],
     "tags": [
       "Kafka",
@@ -592,17 +636,16 @@
     "support": [
       "R5"
     ],
-    "desc": "Consume photo.stored, fetch Swift image by object key, run model and publish recognition.completed; report failures without losing correlation IDs.",
+    "desc": "Replay a stored-photo event with a local image adapter and validate the emitted result.",
     "accept": [
-      "Same fixture and frozen model produce the agreed predictions and confidence states independently",
-      "Uncertain/unknown cases, retries, stable event IDs and failures are handled without silently dropping jobs"
+      "Replay a stored-photo event with a local image adapter and validate the emitted result",
+      "Failures publish to recognition.dlq with the correlation ID; no job is silently dropped"
     ],
     "points": 5,
     "priority": "P0",
     "deps": [
-      "S02-09",
-      "S02-10",
-      "S02-11"
+      "S01-08",
+      "S02-09"
     ],
     "tags": [
       "AI",
@@ -617,16 +660,14 @@
     "support": [
       "R1"
     ],
-    "desc": "Implement a separate notification service that consumes session/job events and provides an in-app teacher notification (no external mail assumed).",
+    "desc": "Consume a terminal event twice and assert one notification.",
     "accept": [
-      "Notification recorded for terminal job state",
-      "Duplicate event does not duplicate notification"
+      "Consume a terminal event twice and assert one notification",
+      "A duplicate event never creates a duplicate notification"
     ],
     "points": 2,
     "priority": "P1",
-    "deps": [
-      "S02-11"
-    ],
+    "deps": [],
     "tags": [
       "Microservices",
       "Events"
@@ -641,17 +682,15 @@
       "R2",
       "R4"
     ],
-    "desc": "Validate the local Swift → Kafka → recognition path end to end using exactly the same synthetic fixture and checks on distinct local DevStack installations.",
+    "desc": "Replay a synthetic upload through a broker and stub storage and recognition clients.",
     "accept": [
-      "Integration test uses real local Swift, Kafka and the version-pinned AI worker",
-      "Upload failures never produce photo.stored; two independently executed runs yield the agreed deterministic assertions"
+      "Replay a synthetic upload through a broker and stub storage and recognition clients",
+      "An upload failure never produces photo.stored"
     ],
     "points": 3,
     "priority": "P0",
     "deps": [
-      "S02-08",
-      "S02-11",
-      "S02-12"
+      "S02-11"
     ],
     "tags": [
       "Integration",
@@ -661,26 +700,127 @@
   {
     "id": "S02-15",
     "sprint": 2,
-    "title": "One documented onboarding flow & clean-start reproducibility test",
+    "title": "Independent onboarding rehearsal",
     "owner": "R1",
     "support": [
       "R2",
       "R5"
     ],
-    "desc": "Publish setup, bootstrap, provision, migrate, seed, smoke and cleanup steps from a fresh checkout. Make every environment-specific value an explicit local variable—not an edited tracked file.",
+    "desc": "Run a clean onboarding rehearsal for the UI profile and document expected results.",
     "accept": [
-      "All five members reproduce the same Sprint 2 integration path without undocumented manual fixes",
-      "One-command validation emits sanitized pass/fail evidence identifying commit, config revision, image digests and fixture version"
+      "Run a clean onboarding rehearsal for the UI profile and document expected results",
+      "A teammate other than the owner follows the onboarding steps without help"
     ],
     "points": 2,
     "priority": "P1",
-    "deps": [
-      "S02-07",
-      "S02-14"
-    ],
+    "deps": [],
     "tags": [
       "Onboarding",
       "Reproducibility"
+    ]
+  },
+  {
+    "id": "S02-16",
+    "sprint": 2,
+    "title": "Neutron network & Glance image provisioning",
+    "owner": "R2",
+    "support": [
+      "R5"
+    ],
+    "desc": "Validate the Neutron subnet, security groups and Glance image checksum using fixture inputs. Exercise an invalid network range.",
+    "accept": [
+      "Validate the Neutron subnet, security groups and Glance image checksum using fixture inputs. Exercise an invalid network range",
+      "Security groups open only ingress and SSH; node image is referenced by checksum"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [],
+    "tags": [
+      "Neutron",
+      "Glance",
+      "IaC"
+    ]
+  },
+  {
+    "id": "S02-17",
+    "sprint": 2,
+    "title": "Real DevStack bootstrap on the powerful PC",
+    "owner": "R2",
+    "support": [
+      "R5"
+    ],
+    "desc": "Run the S02-01 bootstrap for real on the powerful PC with the S01-13 configuration.",
+    "accept": [
+      "Keystone, Nova, Neutron, Glance, Swift and Heat pass health checks; a tenant VM boots",
+      "Rebuild from a clean host is documented and timed"
+    ],
+    "points": 5,
+    "priority": "P0",
+    "deps": [
+      "S01-13",
+      "S01-18",
+      "S02-01"
+    ],
+    "tags": [
+      "Integration",
+      "Powerful PC",
+      "DevStack"
+    ]
+  },
+  {
+    "id": "S02-18",
+    "sprint": 2,
+    "title": "Real terraform apply: Swift containers, network, Glance image",
+    "owner": "R2",
+    "support": [
+      "R5"
+    ],
+    "desc": "Apply the S02-02 and S02-16 Terraform for real on the powerful PC; log the AI prompts used for the report appendix (S04-14).",
+    "accept": [
+      "Private Swift containers exist; anonymous GET is denied; a second apply shows no changes",
+      "Network, security groups and the Glance image exist; prompts used are archived"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [
+      "S02-02",
+      "S02-16",
+      "S02-17"
+    ],
+    "tags": [
+      "Integration",
+      "Powerful PC",
+      "Terraform",
+      "Swift"
+    ]
+  },
+  {
+    "id": "S02-19",
+    "sprint": 2,
+    "title": "Integration checkpoint 1: upload → real Swift → Kafka → worker",
+    "owner": "R4",
+    "support": [
+      "R2",
+      "R5"
+    ],
+    "desc": "On the powerful PC, run the upload API, Kafka and the recognition worker against real Swift (services may still run in Compose).",
+    "accept": [
+      "Photo bytes land in real Swift only; PostgreSQL holds the object reference",
+      "photo.stored and recognition.completed are emitted and the worker reads the image from real Swift"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [
+      "S02-08",
+      "S02-12",
+      "S02-14",
+      "S02-18"
+    ],
+    "tags": [
+      "Integration",
+      "Powerful PC",
+      "Swift",
+      "Kafka"
     ]
   },
   {
@@ -691,17 +831,16 @@
     "support": [
       "R4"
     ],
-    "desc": "Create attendance from official roster snapshot, recognized IDs and session context; prepare P/A only after review policy is satisfied.",
+    "desc": "Reconcile a recorded recognition result against a synthetic official roster.",
     "accept": [
-      "Export includes every roster student exactly once",
-      "Unrecognized/ambiguous cases remain review-required before finalization"
+      "Reconcile a recorded recognition result against a synthetic official roster",
+      "Export contains every roster student exactly once; ambiguous cases stay review-required; attendance.generated is emitted once per finalized session"
     ],
     "points": 5,
     "priority": "P0",
     "deps": [
-      "S02-05",
-      "S02-12",
-      "S01-02"
+      "S01-02",
+      "S01-08"
     ],
     "tags": [
       "Domain",
@@ -717,17 +856,14 @@
       "R3",
       "R1"
     ],
-    "desc": "Define and implement review reasons, confidence thresholds and authorized override evidence for unknown/duplicate faces.",
+    "desc": "Exercise unknown and duplicate cases and verify human overrides are recorded.",
     "accept": [
-      "Teacher can correct a match and the audit captures reason",
-      "No silent final absence is generated from uncertain evidence"
+      "Exercise unknown and duplicate cases and verify human overrides are recorded",
+      "No final absence is produced from uncertain evidence; the audit records who overrode what and why"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S03-01",
-      "S02-09"
-    ],
+    "deps": [],
     "tags": [
       "AI",
       "Safety"
@@ -739,17 +875,14 @@
     "title": "Teacher UI: classroom photo and job state",
     "owner": "R1",
     "support": [],
-    "desc": "Implement session creation, upload preview, async progress and friendly errors from API/event job state.",
+    "desc": "Show job progress, success and failure against a mock upload API.",
     "accept": [
-      "Teacher can submit valid photo and monitor status",
-      "Network failures show retry rather than lost uploads"
+      "Show job progress, success and failure against a mock upload API",
+      "Network failures show a retry, never a lost upload"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S02-07",
-      "S02-14"
-    ],
+    "deps": [],
     "tags": [
       "Frontend",
       "UX"
@@ -763,17 +896,15 @@
     "support": [
       "R3"
     ],
-    "desc": "Build editable review UI; display confidence/flags and download finalized CSV with P/A by official roster order.",
+    "desc": "Compare reviewed CSV output to the golden roster and reject premature export.",
     "accept": [
-      "CSV format validated on reference fixture",
-      "Only finalized session permits final P/A export"
+      "Compare reviewed CSV output to the golden roster and reject premature export",
+      "Only a finalized session can export P/A; CSV keeps official roster order"
     ],
     "points": 3,
     "priority": "P0",
     "deps": [
-      "S03-01",
-      "S03-02",
-      "S03-03"
+      "S01-02"
     ],
     "tags": [
       "Frontend",
@@ -789,17 +920,14 @@
       "R3",
       "R4"
     ],
-    "desc": "Handle repeated events, temporary Swift/API outages and poison messages across all async services.",
+    "desc": "Replay duplicate and invalid messages through local retry and dead-letter handlers.",
     "accept": [
-      "Replay does not duplicate sessions or audit writes",
-      "Unprocessable event goes to DLQ with investigation trace"
+      "Replay duplicate and invalid messages through local retry and dead-letter handlers",
+      "Replaying an event never duplicates sessions or audit rows; poison messages land in the DLQ with a trace"
     ],
     "points": 5,
     "priority": "P0",
-    "deps": [
-      "S02-11",
-      "S02-14"
-    ],
+    "deps": [],
     "tags": [
       "Kafka",
       "Reliability"
@@ -813,17 +941,14 @@
     "support": [
       "R5"
     ],
-    "desc": "Separate Keystone project credentials from application roles, limit Swift ACLs, store secrets outside git and enforce service access.",
+    "desc": "Test role policies against allowed and denied operations using recorded API responses.",
     "accept": [
-      "Anonymous Swift GET denied and service access verified",
-      "Secret scan and exposed-port review pass"
+      "Test role policies against allowed and denied operations using recorded API responses",
+      "Services reach Swift only with scoped Keystone application credentials; anonymous Swift GET is denied"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S02-02",
-      "S02-04"
-    ],
+    "deps": [],
     "tags": [
       "IAM",
       "Security"
@@ -838,17 +963,14 @@
       "R4",
       "R2"
     ],
-    "desc": "Implement configurable image retention, deletion on request, metadata cleanup and audit traces; identify limitations of backups/versioning.",
+    "desc": "Expire fixture objects with a test clock and verify deletion and audit metadata.",
     "accept": [
-      "Expiry/deletion test is reproducible",
-      "Retention configuration and restore caveats documented"
+      "Expire fixture objects with a test clock and verify deletion and audit metadata",
+      "Retention uses Swift object expiry (X-Delete-After / X-Delete-At); metadata in PostgreSQL is cleaned up with the object"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S02-06",
-      "S02-10"
-    ],
+    "deps": [],
     "tags": [
       "Privacy",
       "PostgreSQL"
@@ -862,16 +984,14 @@
     "support": [
       "R1"
     ],
-    "desc": "Evaluate false match/miss rates on legally usable fixture data, lighting/angle/occlusion and reasonable CPU performance.",
+    "desc": "Report false matches, misses, CPU latency and dataset size on fixed fixtures.",
     "accept": [
-      "Report includes test size, conditions and limitations",
-      "Threshold chosen with measured tradeoff, not guessed accuracy"
+      "Report false matches, misses, CPU latency and dataset size on fixed fixtures",
+      "Threshold is chosen from measured false-match/miss trade-off, not guessed"
     ],
     "points": 5,
     "priority": "P0",
-    "deps": [
-      "S02-12"
-    ],
+    "deps": [],
     "tags": [
       "AI",
       "Validation"
@@ -883,17 +1003,14 @@
     "title": "Adversarial and duplicate-photo edge cases",
     "owner": "R4",
     "support": [],
-    "desc": "Check duplicate faces, look-alike risks, image spoofing warning, bad formats, no faces and missing reference images.",
+    "desc": "Run malformed, no-face and duplicate-face fixtures and check review flags.",
     "accept": [
-      "Regression suite covers >1 face, 0 face and unknown",
-      "High-risk cases require human verification"
+      "Run malformed, no-face and duplicate-face fixtures and check review flags",
+      "High-risk cases (0 faces, >1 match, look-alikes) always require human review"
     ],
     "points": 3,
     "priority": "P1",
-    "deps": [
-      "S03-02",
-      "S03-08"
-    ],
+    "deps": [],
     "tags": [
       "AI",
       "Testing"
@@ -907,10 +1024,10 @@
     "support": [
       "R5"
     ],
-    "desc": "Test the real roster reconciliation and finalization with controlled Kafka events and exported register assertions.",
+    "desc": "Run the backend with PostgreSQL and replay events through reviewed export.",
     "accept": [
-      "All roster names present exactly once in output",
-      "Invalid user/duplicate event cases fail safely"
+      "Run the backend with PostgreSQL and replay events through reviewed export",
+      "Every roster name appears once in the output; invalid user and duplicate event cases fail safely"
     ],
     "points": 3,
     "priority": "P0",
@@ -931,17 +1048,14 @@
     "support": [
       "R2"
     ],
-    "desc": "Build reproducible Helm/manifests for all services, health probes, resource requests, policies and secret references; pin chart dependencies and all runtime images by digest.",
+    "desc": "Render manifests with fixture values and check resource limits and secret references.",
     "accept": [
-      "helm lint, dependency integrity checks, template and dry-run tests pass using committed lockfiles",
-      "No tracked manifest or example includes live secrets; probes and per-install value overrides are documented"
+      "Render manifests with fixture values and check resource limits and secret references",
+      "helm lint and template pass; all images pinned by digest; no secret values in tracked files"
     ],
     "points": 5,
     "priority": "P0",
-    "deps": [
-      "S02-14",
-      "S02-03"
-    ],
+    "deps": [],
     "tags": [
       "Kubernetes",
       "Reproducibility"
@@ -950,22 +1064,19 @@
   {
     "id": "S03-12",
     "sprint": 3,
-    "title": "Repeatable Kubernetes deployment on each local DevStack",
+    "title": "Kubernetes bootstrap for the final host",
     "owner": "R2",
     "support": [
       "R5"
     ],
-    "desc": "Automate the selected pinned Kubernetes distribution on Nova VMs provisioned in each teammate’s local DevStack, then deploy the same CIRRUS release using identical Helm values except documented local endpoints.",
+    "desc": "Validate Kubernetes bootstrap and health probes using simulated Nova outputs.",
     "accept": [
-      "All five independent local DevStack clouds reach a healthy deployment from the same commit and image digests",
-      "A repeat deploy and teardown pass scripted probes without hard-coded IPs or a central cluster"
+      "Validate Kubernetes bootstrap and health probes using simulated Nova outputs",
+      "Script is idempotent and does not hard-code IPs; per-guest RAM matches the S01-18 budget"
     ],
-    "points": 5,
+    "points": 3,
     "priority": "P0",
-    "deps": [
-      "S02-03",
-      "S03-11"
-    ],
+    "deps": [],
     "tags": [
       "Kubernetes",
       "DevStack",
@@ -975,20 +1086,17 @@
   {
     "id": "S03-13",
     "sprint": 3,
-    "title": "Recognition HPA and workload metrics",
+    "title": "Recognition autoscaling on Kafka lag + burst absorption",
     "owner": "R5",
     "support": [],
-    "desc": "Demonstrate recognition HPA using reproducible load input and recorded CPU/queue metrics in the local DevStack deployment, acknowledging configured quota limits.",
+    "desc": "Replay a burst of Kafka lag samples against the KEDA scaler. Verify recognition scales up above the configured threshold, respects the cap and scales down after the queue drains.",
     "accept": [
-      "Controlled local workload demonstrates a replica adjustment where quota permits",
-      "If scaling is bounded by local quotas, record exact limits rather than claiming unavailable capacity"
+      "Replay a burst of Kafka lag samples. Verify recognition scales up above the configured threshold, respects the cap and scales down after the queue drains",
+      "Uses KEDA (or HPA on external Kafka-lag metric) with explicit min/max replicas"
     ],
     "points": 3,
-    "priority": "P1",
-    "deps": [
-      "S03-11",
-      "S03-12"
-    ],
+    "priority": "P0",
+    "deps": [],
     "tags": [
       "Autoscaling",
       "Observability"
@@ -998,20 +1106,18 @@
     "id": "S03-14",
     "sprint": 3,
     "title": "Central logs, metrics, tracing and alerts",
-    "owner": "R5",
+    "owner": "R3",
     "support": [
-      "R2"
+      "R5"
     ],
-    "desc": "Add consistent request/job IDs, centralized logs, metrics, traces and alarms with repeatable test triggers in each local deployment.",
+    "desc": "Feed fixture logs and metrics into alert and correlation checks.",
     "accept": [
-      "Each run can trace a photo to a specific attendance decision through correlated IDs",
-      "An injected failure produces an observable signal and documented recovery action"
+      "Feed fixture logs and metrics into alert and correlation checks",
+      "A photo can be traced to its attendance decision through one correlation ID; an injected error raises an alert"
     ],
     "points": 5,
     "priority": "P0",
-    "deps": [
-      "S03-11"
-    ],
+    "deps": [],
     "tags": [
       "Monitoring",
       "Reliability"
@@ -1023,20 +1129,237 @@
     "title": "Notification on terminal attendance state",
     "owner": "R5",
     "support": [],
-    "desc": "Close the notification loop for job complete, review pending and final attendance, with explicit in-app message semantics.",
+    "desc": "Replay terminal job events and check notification content and deduplication.",
     "accept": [
-      "Teacher sees relevant completion and review notices",
-      "Notifications contain no raw biometric payload"
+      "Replay terminal job events and check notification content and deduplication",
+      "Notifications never contain raw biometric data"
     ],
     "points": 2,
     "priority": "P1",
-    "deps": [
-      "S02-13",
-      "S03-01"
-    ],
+    "deps": [],
     "tags": [
       "Notification",
       "Privacy"
+    ]
+  },
+  {
+    "id": "S03-16",
+    "sprint": 3,
+    "title": "Encryption at rest: Swift and PostgreSQL",
+    "owner": "R2",
+    "support": [
+      "R3"
+    ],
+    "desc": "Test database volume encryption and Swift encryption configuration separately with disposable data and keys. Include a missing-key failure case.",
+    "accept": [
+      "Test database volume encryption and Swift encryption configuration separately with disposable data and keys. Include a missing-key failure case",
+      "Swift uses the encryption middleware (keymaster + encryption in the proxy pipeline); key handling is documented"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [],
+    "tags": [
+      "Encryption",
+      "Security"
+    ]
+  },
+  {
+    "id": "S03-17",
+    "sprint": 3,
+    "title": "TLS in transit for every endpoint",
+    "owner": "R5",
+    "support": [
+      "R2"
+    ],
+    "desc": "Use a local test CA and sample endpoints to verify TLS validation and rejection of an untrusted certificate.",
+    "accept": [
+      "Use a local test CA and sample endpoints to verify TLS validation and rejection of an untrusted certificate",
+      "Plain-HTTP and non-TLS connections are refused in the test"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [],
+    "tags": [
+      "TLS",
+      "Security"
+    ]
+  },
+  {
+    "id": "S03-18",
+    "sprint": 3,
+    "title": "API gateway / Ingress & load balancing",
+    "owner": "R5",
+    "support": [
+      "R1"
+    ],
+    "desc": "Route traffic to two lightweight sample backends through the gateway. Verify routing, load distribution and behavior after stopping one backend.",
+    "accept": [
+      "Route traffic to two lightweight sample backends through the gateway. Verify routing, load distribution and behavior after stopping one backend",
+      "Exposure path is chosen: Octavia load balancer, or floating IP + ingress controller as a documented fallback"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [],
+    "tags": [
+      "Gateway",
+      "HA"
+    ]
+  },
+  {
+    "id": "S03-19",
+    "sprint": 3,
+    "title": "HA data tier: PostgreSQL & Kafka replication",
+    "owner": "R3",
+    "support": [
+      "R5"
+    ],
+    "desc": "Rehearse PostgreSQL standby recovery and Kafka replica recovery separately with tiny local datasets. Record data recovered and the limits of a single physical host.",
+    "accept": [
+      "Rehearse PostgreSQL standby recovery and Kafka replica recovery separately with tiny local datasets. Record data recovered and the limits of a single physical host",
+      "Replication settings (PostgreSQL standby, Kafka replication factor ≥2, PodDisruptionBudgets) are in versioned Helm values"
+    ],
+    "points": 5,
+    "priority": "P0",
+    "deps": [],
+    "tags": [
+      "HA",
+      "PostgreSQL",
+      "Kafka"
+    ]
+  },
+  {
+    "id": "S03-20",
+    "sprint": 3,
+    "title": "Real Heat stack + Kubernetes on Nova guests",
+    "owner": "R2",
+    "support": [
+      "R5"
+    ],
+    "desc": "Deploy the S02-03 Heat stack and the S03-12 Kubernetes bootstrap on the powerful PC.",
+    "accept": [
+      "K8s nodes boot from the Glance image on the Terraform network; all nodes Ready",
+      "Guest RAM stays within the S01-18 budget; teardown and redeploy work"
+    ],
+    "points": 5,
+    "priority": "P0",
+    "deps": [
+      "S02-03",
+      "S02-18",
+      "S03-12"
+    ],
+    "tags": [
+      "Integration",
+      "Powerful PC",
+      "Heat",
+      "Kubernetes"
+    ]
+  },
+  {
+    "id": "S03-21",
+    "sprint": 3,
+    "title": "Real Helm deploy of all services + gateway",
+    "owner": "R5",
+    "support": [
+      "R3"
+    ],
+    "desc": "Deploy the S03-11 release and the S03-18 gateway on the real cluster.",
+    "accept": [
+      "All five services, PostgreSQL and Kafka are healthy behind the gateway",
+      "Images match the release digests; no secret values in tracked files"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [
+      "S03-11",
+      "S03-18",
+      "S03-20"
+    ],
+    "tags": [
+      "Integration",
+      "Powerful PC",
+      "Kubernetes",
+      "Gateway"
+    ]
+  },
+  {
+    "id": "S03-22",
+    "sprint": 3,
+    "title": "Enable encryption at rest and TLS on the real host",
+    "owner": "R4",
+    "support": [
+      "R2",
+      "R5"
+    ],
+    "desc": "Turn on the S03-16 Swift encryption and PostgreSQL volume encryption and the S03-17 TLS setup on the powerful PC.",
+    "accept": [
+      "An object read from the Swift object-server disk is ciphertext; API reads return plaintext",
+      "Non-TLS connections to the gateway, PostgreSQL and Kafka are refused"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [
+      "S03-16",
+      "S03-17",
+      "S03-21"
+    ],
+    "tags": [
+      "Integration",
+      "Powerful PC",
+      "Encryption",
+      "TLS"
+    ]
+  },
+  {
+    "id": "S03-23",
+    "sprint": 3,
+    "title": "Enable PostgreSQL/Kafka replication + failover test on the real host",
+    "owner": "R3",
+    "support": [
+      "R5"
+    ],
+    "desc": "Apply the S03-19 replication settings on the real cluster and test failover.",
+    "accept": [
+      "Killing the PostgreSQL primary or one Kafka broker loses no committed attendance data",
+      "Recovery times are recorded; single-host limits are stated"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [
+      "S03-19",
+      "S03-21"
+    ],
+    "tags": [
+      "Integration",
+      "Powerful PC",
+      "HA"
+    ]
+  },
+  {
+    "id": "S03-24",
+    "sprint": 3,
+    "title": "Integration checkpoint 2: full flow + real burst test",
+    "owner": "R4",
+    "support": [
+      "R5",
+      "R3"
+    ],
+    "desc": "Run upload → Swift → Kafka → recognition → PostgreSQL → review → P/A export on the real cluster, then send a burst of photos to show Kafka absorbing the peak and the worker scaling.",
+    "accept": [
+      "Reviewed P/A export matches the golden fixture",
+      "Burst shows lag rising, replicas increasing within the cap and lag returning to zero with no lost jobs"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [
+      "S03-10",
+      "S03-13",
+      "S03-21"
+    ],
+    "tags": [
+      "Integration",
+      "Powerful PC",
+      "E2E",
+      "Autoscaling"
     ]
   },
   {
@@ -1047,18 +1370,14 @@
     "support": [
       "R2"
     ],
-    "desc": "Create immutable multi-platform release builds, artifact provenance and a release command that deploys to the invoking teammate’s own local DevStack/Kubernetes context; provide a safe and tested rollback.",
+    "desc": "Rehearse release and rollback scripts with a sample image and stub deployment target.",
     "accept": [
-      "Release is identified by Git commit + immutable image digest; automated tests gate deployment",
-      "All five teammates can deploy the same signed-off release locally, and a documented rollback restores a previous digest"
+      "Rehearse release and rollback scripts with a sample image and stub deployment target",
+      "Release is identified by Git commit + image digest; rollback restores the previous digest"
     ],
     "points": 5,
     "priority": "P0",
-    "deps": [
-      "S03-11",
-      "S03-12",
-      "S01-11"
-    ],
+    "deps": [],
     "tags": [
       "CI/CD",
       "Reproducibility"
@@ -1070,17 +1389,14 @@
     "title": "Scaling, replicas and HA evidence",
     "owner": "R5",
     "support": [],
-    "desc": "Collect comparable metrics on service replica scaling, recovery and load balancing inside local DevStack environments; differentiate application-level replica behavior from infrastructure-level HA.",
+    "desc": "Use a sample workload to test replica recovery checks and document single-host limits.",
     "accept": [
-      "Before/after local scaling metrics and health checks are recorded",
-      "Any unavailable infrastructure HA property is explicitly described as a limitation"
+      "Use a sample workload to test replica recovery checks and document single-host limits",
+      "Single-host infrastructure limits are written as limitations, not claimed as HA"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S03-13",
-      "S03-14"
-    ],
+    "deps": [],
     "tags": [
       "Scalability",
       "HA"
@@ -1094,17 +1410,14 @@
     "support": [
       "R4"
     ],
-    "desc": "Repeat scripted disruptions for worker, Kafka delay and Swift errors in independent local deployments to verify retries, dead-letter handling and observable failures.",
+    "desc": "Interrupt a local consumer or stub object fetch and verify retry and recovery.",
     "accept": [
-      "At least two independent local environments repeat the same recovery/failure assertions",
-      "Sanitized evidence records retries, DLQ handling, signals and steps for rerun"
+      "Interrupt a local consumer or stub object fetch and verify retry and recovery",
+      "Retries, DLQ handling and alerts are recorded for each injected failure"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S03-05",
-      "S03-14"
-    ],
+    "deps": [],
     "tags": [
       "Reliability",
       "Demo"
@@ -1116,17 +1429,14 @@
     "title": "Swift access, encryption and retention verification",
     "owner": "R2",
     "support": [],
-    "desc": "Audit private containers, encryption approach, transport/TLS, object policies, deletion behavior and Terraform state protection.",
+    "desc": "Test Swift access, retention and encryption probes against pass and fail responses.",
     "accept": [
-      "Evidence shows what encryption/retention controls exist",
-      "Any unimplemented Swift storage feature is listed as gap"
+      "Test Swift access, retention and encryption probes against pass and fail responses",
+      "Probe fails if any container is public, unencrypted or missing expiry"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S03-06",
-      "S03-07"
-    ],
+    "deps": [],
     "tags": [
       "Swift",
       "Security"
@@ -1138,17 +1448,14 @@
     "title": "PostgreSQL restore rehearsal and consistency",
     "owner": "R3",
     "support": [],
-    "desc": "Create restoreable backup procedure, test migration rollback, and specify consistency limitations relative to Swift/Kafka.",
+    "desc": "Restore a synthetic PostgreSQL backup into a disposable database and compare rows.",
     "accept": [
-      "Restore on disposable instance passes fixture tests",
-      "No credentials/biometric backups shipped in repo"
+      "Restore a synthetic PostgreSQL backup into a disposable database and compare rows",
+      "No credentials or biometric backups are committed"
     ],
     "points": 3,
     "priority": "P1",
-    "deps": [
-      "S03-07",
-      "S03-10"
-    ],
+    "deps": [],
     "tags": [
       "Database",
       "DR"
@@ -1157,22 +1464,19 @@
   {
     "id": "S04-06",
     "sprint": 4,
-    "title": "Resource/cost sizing and IaaS–PaaS–SaaS rationale",
-    "owner": "R2",
+    "title": "Resource/cost sizing and service-model validation",
+    "owner": "R4",
     "support": [
-      "R1"
+      "R2"
     ],
-    "desc": "Collect comparable resource usage and storage-retention measurements through a single command; justify service-model classification and discuss scaling/cost constraints.",
+    "desc": "Validate the resource reporter against sample measurements and trace each measured workload to its IaaS, PaaS or SaaS role.",
     "accept": [
-      "A consistent measurement script generates comparable reports from local installations",
-      "IaaS/PaaS/SaaS choices and cost assumptions are separated from observed values"
+      "Validate the resource reporter against sample measurements and trace each measured workload to its IaaS, PaaS or SaaS role",
+      "Observed values are reported separately from cost assumptions"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S04-02",
-      "S04-04"
-    ],
+    "deps": [],
     "tags": [
       "Cloud",
       "Cost"
@@ -1181,7 +1485,7 @@
   {
     "id": "S04-07",
     "sprint": 4,
-    "title": "Five-way clean-start end-to-end demo & reproducibility evidence",
+    "title": "End-to-end acceptance runner",
     "owner": "R1",
     "support": [
       "R2",
@@ -1189,18 +1493,14 @@
       "R4",
       "R5"
     ],
-    "desc": "Freeze a synthetic/consented class fixture and run the full teacher-upload → Swift → Kafka → recognition → PostgreSQL/official roster → reviewed P/A export scenario from the exact same source revision on all five independent local DevStack deployments.",
+    "desc": "Package a repeatable end-to-end runner and verify it rejects a mismatched P/A export. The real run happens in S04-18.",
     "accept": [
-      "5/5 teammates produce the same expected fixture identifiers, processing states and reviewed P/A export; audit exceptions are explained",
-      "Each run records commit SHA, version manifest, model checksum, image digests, anonymized logs and test outcome without private credentials"
+      "Package a repeatable end-to-end runner and verify it rejects a mismatched P/A export",
+      "Runner records commit SHA, model checksum and image digests in its report"
     ],
     "points": 5,
     "priority": "P0",
-    "deps": [
-      "S03-04",
-      "S03-10",
-      "S03-12"
-    ],
+    "deps": [],
     "tags": [
       "E2E",
       "Reproducibility",
@@ -1215,16 +1515,14 @@
     "support": [
       "R3"
     ],
-    "desc": "Have teammates execute teacher/admin flows and privacy-sensitive error paths using a clean test profile.",
+    "desc": "Run keyboard, error and access-control UI scenarios against fixture responses.",
     "accept": [
-      "Signed check sheet covers unauthorized attempts",
+      "Run keyboard, error and access-control UI scenarios against fixture responses",
       "UX bugs have tracked severity and resolution status"
     ],
     "points": 2,
     "priority": "P1",
-    "deps": [
-      "S04-07"
-    ],
+    "deps": [],
     "tags": [
       "QA",
       "UX"
@@ -1238,17 +1536,14 @@
     "support": [
       "R5"
     ],
-    "desc": "Benchmark the same fixed test fixture, model revision and workload definition across local runs; report runtime differences without changing functional expectations.",
+    "desc": "Benchmark the pinned CPU model against fixed photos and record throughput and p95 latency.",
     "accept": [
-      "Benchmark uses a recorded fixed fixture and immutable model revision",
-      "Differences in throughput are reported separately from the required identical correctness assertions"
+      "Benchmark the pinned CPU model against fixed photos and record throughput and p95 latency",
+      "Throughput and p95 latency targets are frozen before the final run"
     ],
     "points": 3,
     "priority": "P1",
-    "deps": [
-      "S03-08",
-      "S04-02"
-    ],
+    "deps": [],
     "tags": [
       "Benchmark",
       "AI"
@@ -1257,20 +1552,19 @@
   {
     "id": "S04-10",
     "sprint": 4,
-    "title": "Reproducibility dossier & mandatory cloud evidence",
+    "title": "Cloud evidence collector",
     "owner": "R2",
     "support": [
       "R5"
     ],
-    "desc": "Consolidate the five local deployment proofs, exact package/model/cloud revision manifests, service verification, cleanup instructions and required OpenStack/Kubernetes/IaaS–PaaS–SaaS explanations for the course report.",
+    "desc": "Build a cloud evidence collector and verify missing service evidence fails validation.",
     "accept": [
-      "Evidence index includes five independent successful build/deploy/test reports and a zero-unrecorded-manual-step audit",
-      "Course-required OpenStack services and cloud concepts map to tested artifacts or transparent documented gaps"
+      "Collector maps every brief requirement to an evidence field and rejects a missing or invalid field in fixture tests",
+      "Collector accepts a complete synthetic evidence bundle; S04-18 supplies the two real deployment bundles"
     ],
     "points": 3,
     "priority": "P0",
     "deps": [
-      "S04-06",
       "S04-07"
     ],
     "tags": [
@@ -1287,18 +1581,14 @@
       "R1",
       "R5"
     ],
-    "desc": "Write the technical report, reproducibility runbook, environment/secret handling guide, operational playbooks, API reference and required cloud justification, using only implemented and tested features.",
+    "desc": "Validate API examples and document expected deployment, recovery and export results.",
     "accept": [
-      "Another teammate can follow the complete clean-start runbook without verbal assistance",
-      "Documentation links real tests, logs, version manifest, report diagrams and limitations"
+      "Runbook passes a local rehearsal using synthetic command output and documents deployment, recovery and export results",
+      "S04-18 records an independent clean-start walkthrough and final observed results"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S04-01",
-      "S04-04",
-      "S04-10"
-    ],
+    "deps": [],
     "tags": [
       "Docs",
       "Handover"
@@ -1315,16 +1605,15 @@
       "R4",
       "R5"
     ],
-    "desc": "Design the PowerPoint around problem, architecture, DevStack evidence, AI/privacy, end-to-end results and limits; assign each speaker.",
+    "desc": "Produce the defense deck with five speaker notes, using results from the real deployment.",
     "accept": [
       "Five speaking slots defined and rehearsed",
-      "Every major claim has a supporting screenshot/test"
+      "Every major claim is backed by a screenshot or result from the real deployment (S04-18)"
     ],
     "points": 3,
     "priority": "P0",
     "deps": [
-      "S04-10",
-      "S04-11"
+      "S04-18"
     ],
     "tags": [
       "Presentation",
@@ -1334,7 +1623,7 @@
   {
     "id": "S04-13",
     "sprint": 4,
-    "title": "Ten-minute demo video and dry-run",
+    "title": "Ten-minute demo script and dry run",
     "owner": "R1",
     "support": [
       "R2",
@@ -1342,17 +1631,14 @@
       "R4",
       "R5"
     ],
-    "desc": "Capture a narrated 10-minute demo with the required photo→Swift→recognition→Kafka→PostgreSQL→P/A flow and cloud controls.",
+    "desc": "Produce a timed demo script and dry-run it with fixture responses. The final recording is made on the real deployment in S04-19.",
     "accept": [
-      "Video duration and playability checked",
-      "Backup recording and demo script stored"
+      "Produce a timed demo script and rehearse a recording with fixture responses",
+      "Script is timed to 10 minutes and covers every step of the brief’s required flow"
     ],
     "points": 3,
     "priority": "P0",
-    "deps": [
-      "S04-07",
-      "S04-12"
-    ],
+    "deps": [],
     "tags": [
       "Video",
       "Demo"
@@ -1366,16 +1652,15 @@
     "support": [
       "R1"
     ],
-    "desc": "Archive the actual AI prompts used to assist local DevStack deployment and Terraform creation of Swift image containers, plus the human checks and committed resulting resources.",
+    "desc": "Archive actual AI prompts used for deployment or Terraform work with the corresponding files.",
     "accept": [
-      "Report appendix includes the genuine deployment and Terraform prompts used in the project",
-      "Every cited prompt corresponds to reviewed code or a verified result, not invented execution evidence"
+      "Report appendix contains the genuine deployment and Terraform prompts actually used (S02-18)",
+      "Each cited prompt maps to a committed file or verified result, not invented output"
     ],
     "points": 2,
     "priority": "P0",
     "deps": [
-      "S02-02",
-      "S04-11"
+      "S02-18"
     ],
     "tags": [
       "Report",
@@ -1385,30 +1670,169 @@
   {
     "id": "S04-15",
     "sprint": 4,
-    "title": "Final acceptance: 5/5 reproducible installs & soutenance handoff",
+    "title": "Single-host release acceptance checklist",
     "owner": "R1",
     "support": [
       "R5"
     ],
-    "desc": "Require evidence for independent clean deployment and the complete validated attendance journey by all five teammates, then present the report, slides, 10-minute video and supervised live tests.",
+    "desc": "Build a release checklist and test it against complete and incomplete sample reports.",
     "accept": [
-      "Five independent clean-start validation reports all pass; any unresolved parity failure prevents claiming 100% reproducibility",
-      "All five members sign off P0 issues, secure handling of demo data, a live demonstration and a 10-minute playable video"
+      "Build a release checklist and test it against complete and incomplete sample reports",
+      "Checklist blocks release if any real-integration issue (S02-17 … S04-20) lacks evidence"
     ],
     "points": 3,
     "priority": "P0",
     "deps": [
-      "S04-01",
-      "S04-07",
-      "S04-10",
-      "S04-11",
-      "S04-12",
-      "S04-13",
-      "S04-14"
+      "S02-17",
+      "S02-18",
+      "S02-19",
+      "S03-20",
+      "S03-21",
+      "S03-22",
+      "S03-23",
+      "S03-24",
+      "S04-18",
+      "S04-19",
+      "S04-20"
     ],
     "tags": [
       "Acceptance",
       "Reproducibility"
+    ]
+  },
+  {
+    "id": "S04-16",
+    "sprint": 4,
+    "title": "User guide (guide d’utilisation)",
+    "owner": "R1",
+    "support": [
+      "R3"
+    ],
+    "desc": "Write a teacher guide for upload, review and export. Walk through the instructions with the synthetic session and capture the expected screens.",
+    "accept": [
+      "Guide covers upload, review and export using a synthetic session and example screens",
+      "S04-18 records an independent tester walkthrough and captures final deployment screens"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [],
+    "tags": [
+      "Docs",
+      "Deliverable"
+    ]
+  },
+  {
+    "id": "S04-17",
+    "sprint": 4,
+    "title": "Final architecture diagram (matches deployed system)",
+    "owner": "R1",
+    "support": [
+      "R2",
+      "R5"
+    ],
+    "desc": "Produce the deployment diagram from a sample inventory and check that each required component is represented. Regenerate from the real inventory during final integration.",
+    "accept": [
+      "Every box and arrow corresponds to a deployed component or a documented limitation",
+      "High-resolution SVG/PNG embedded in the report and slides"
+    ],
+    "points": 2,
+    "priority": "P0",
+    "deps": [
+      "S01-17",
+      "S04-18"
+    ],
+    "tags": [
+      "Architecture",
+      "Deliverable"
+    ]
+  },
+  {
+    "id": "S04-18",
+    "sprint": 4,
+    "title": "Real end-to-end acceptance on two clean deployments",
+    "owner": "R1",
+    "support": [
+      "R2",
+      "R3",
+      "R4",
+      "R5"
+    ],
+    "desc": "Run the S04-07 runner and the S04-10 evidence collector against the real deployment, twice, each from a clean DevStack deployment.",
+    "accept": [
+      "Both clean deployments pass 100% of mandatory functional tests and the frozen performance targets",
+      "Two real evidence bundles map each brief requirement to observed results and record commit, model and image digests",
+      "An independent tester follows the runbook and teacher guide; final screenshots and limitations are captured"
+    ],
+    "points": 3,
+    "priority": "P0",
+    "deps": [
+      "S03-22",
+      "S03-23",
+      "S03-24",
+      "S04-07",
+      "S04-10",
+      "S04-11",
+      "S04-16"
+    ],
+    "tags": [
+      "Integration",
+      "Powerful PC",
+      "E2E",
+      "Acceptance"
+    ]
+  },
+  {
+    "id": "S04-19",
+    "sprint": 4,
+    "title": "Final video and live demo on the real deployment",
+    "owner": "R1",
+    "support": [
+      "R2",
+      "R3",
+      "R4",
+      "R5"
+    ],
+    "desc": "Record the 10-minute video on the real deployment following the S04-13 script; prepare the live demo with a VM snapshot and the recording as backup.",
+    "accept": [
+      "Video ≤10 minutes shows photo → Swift → recognition → Kafka → PostgreSQL → official list comparison → P/A export",
+      "Backup snapshot restores a working demo; recording stored with the report"
+    ],
+    "points": 2,
+    "priority": "P0",
+    "deps": [
+      "S04-13",
+      "S04-18"
+    ],
+    "tags": [
+      "Integration",
+      "Powerful PC",
+      "Video",
+      "Demo"
+    ]
+  },
+  {
+    "id": "S04-20",
+    "sprint": 4,
+    "title": "Real release deploy and rollback on the powerful PC",
+    "owner": "R5",
+    "support": [
+      "R2"
+    ],
+    "desc": "Run the S04-01 CI/CD release and rollback against the real cluster.",
+    "accept": [
+      "Tests gate the deployment; the release deploys by digest",
+      "Rollback restores the previous digest and the flow still passes"
+    ],
+    "points": 2,
+    "priority": "P0",
+    "deps": [
+      "S04-01",
+      "S03-21"
+    ],
+    "tags": [
+      "Integration",
+      "Powerful PC",
+      "CI/CD"
     ]
   }
 ]

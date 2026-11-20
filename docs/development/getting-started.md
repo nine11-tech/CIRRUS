@@ -6,11 +6,9 @@ reruns preserve existing configuration. No packages or infrastructure are instal
 Preflight reports capabilities only and never certifies DevStack readiness. Optional future tools are reported, not required.
 Docker, Terraform, kubectl and cloud/model versions remain unselected until feasibility evidence permits exact locks.
 
-DevStack host selection follows ADR 0002. Record RAM, free disk, CPU and virtualization in each readiness report;
-resource minima must be established with the chosen topology, not guessed by this foundation.
-Linux amd64: candidate Ubuntu 24.04 isolated local host/guest. Linux arm64: unverified.
-WSL2 ARM64: foundation checks can run; DevStack systemd, networking, images, KVM/nesting and plugin support unverified.
-macOS Intel/Apple Silicon: requires an appropriate local Linux VM; architecture and nested compute remain unverified.
+DevStack host selection follows ADR 0002. The five developer PCs run independent issue tests with fixtures or adapters. Record CPU, RAM, free disk and virtualization on the designated integration host;
+resource minima must be established with the selected Nova topology and S01-18 host budget.
+Linux amd64 Ubuntu 24.04 is the candidate isolated integration host. Other developer architectures need role-specific local test verification.
 No full installation or verified alternative exists in this repository yet.
 
 Health now means foundation validation. API/database/cluster health checks will be implemented alongside real components.

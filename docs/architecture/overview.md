@@ -17,3 +17,4 @@ Keystone supplies IAM; Nova compute, Neutron isolation, Glance images and Heat o
 Self-managed PostgreSQL/Kafka/Kubernetes provide a PaaS-like platform; the attendance UI is SaaS functionality.
 Docker images run in Kubernetes on local Nova guests. Metrics, centralized sanitized logs, traces and alerts are planned.
 Recognition scaling must be driven by measured queue/load signals. Resource sizing and retention require measurements.
+The complete DevStack and Nova guest cluster run on the designated powerful PC. Each contributor develops and tests their owned area on their own PC with synthetic fixtures and service adapters. Integration checkpoints occur in Sprints 2 and 3, followed by two clean acceptance deployments in Sprint 4. Replicas demonstrate application recovery within one physical host.

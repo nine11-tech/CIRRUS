@@ -15,8 +15,8 @@ def validate():
     if data != original:
         errors.append('Backlog differs from canonical roadmap')
     ids = {i['id'] for i in data}
-    if len(ids) != 59 or len(data) != 59:
-        errors.append('Expected 59 unique issues')
+    if len(ids) != 81 or len(data) != 81:
+        errors.append('Expected 81 unique issues')
     for issue in data:
         if any(dep not in ids for dep in issue['deps']):
             errors.append('Unknown dependency: ' + issue['id'])
