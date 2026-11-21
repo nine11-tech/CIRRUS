@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cirrus.invalid/contracts/kafka/v1/notification.requested.schema.json",
+  "type": "object",
+  "properties": {
+    "event_id": {
+      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+    },
+    "event_type": {
+      "const": "notification.requested"
+    },
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "correlation_id": {
+      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+    },
+    "occurred_at": {
+      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Timestamp"
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "notification_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "session_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "module_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "finalization_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "recipient_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "channel": {
+          "const": "in_app"
+        }
+      },
+      "required": [
+        "notification_id",
+        "session_id",
+        "module_id",
+        "finalization_id",
+        "recipient_id",
+        "channel"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "event_id",
+    "event_type",
+    "schema_version",
+    "correlation_id",
+    "occurred_at",
+    "payload"
+  ],
+  "additionalProperties": false
+}

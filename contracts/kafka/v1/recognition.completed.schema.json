@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cirrus.invalid/contracts/kafka/v1/recognition.completed.schema.json",
+  "type": "object",
+  "properties": {
+    "event_id": {
+      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+    },
+    "event_type": {
+      "const": "recognition.completed"
+    },
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "correlation_id": {
+      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+    },
+    "occurred_at": {
+      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Timestamp"
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "result_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "job_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "session_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "snapshot_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "roster_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "completed",
+            "incomplete",
+            "failed"
+          ]
+        }
+      },
+      "required": [
+        "result_id",
+        "job_id",
+        "session_id",
+        "snapshot_id",
+        "roster_version",
+        "outcome"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "event_id",
+    "event_type",
+    "schema_version",
+    "correlation_id",
+    "occurred_at",
+    "payload"
+  ],
+  "additionalProperties": false
+}

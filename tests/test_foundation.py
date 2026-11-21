@@ -19,7 +19,7 @@ class FoundationTests(unittest.TestCase):
         import shutil
         with tempfile.TemporaryDirectory() as temp:
             target = Path(temp) / 'repo'
-            shutil.copytree(ROOT, target, ignore=shutil.ignore_patterns('.git', '.env', '__pycache__'))
+            shutil.copytree(ROOT, target, ignore=shutil.ignore_patterns('.git', '.env', '__pycache__', '.venv', '.local'))
             subprocess.run(['bash', 'scripts/bootstrap/setup.sh'], cwd=target, check=True, stdout=subprocess.DEVNULL)
             config = target / '.env'
             self.assertEqual(config.stat().st_mode & 0o777, 0o600)

@@ -1,0 +1,120 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cirrus.invalid/contracts/common/v1.json",
+  "$defs": {
+    "Id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$"
+    },
+    "Timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "pattern": "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,6})?Z$"
+    },
+    "ObjectReference": {
+      "type": "object",
+      "properties": {
+        "container": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "object_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "etag": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{32}$"
+        }
+      },
+      "required": [
+        "container",
+        "object_id",
+        "etag"
+      ],
+      "additionalProperties": false
+    },
+    "Error": {
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "enum": [
+            "validation_error",
+            "unauthenticated",
+            "forbidden",
+            "not_found",
+            "conflict",
+            "unsupported_version",
+            "precondition_failed",
+            "rate_limited",
+            "dependency_unavailable"
+          ]
+        },
+        "correlation_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        }
+      },
+      "required": [
+        "code",
+        "correlation_id"
+      ],
+      "additionalProperties": false
+    },
+    "Decision": {
+      "type": "object",
+      "properties": {
+        "student_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "status": {
+          "type": "string",
+          "enum": [
+            "P",
+            "A"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "student_id",
+        "status",
+        "reason"
+      ],
+      "additionalProperties": false
+    },
+    "Resolution": {
+      "type": "object",
+      "properties": {
+        "detection_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "student_id": {
+          "anyOf": [
+            {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        }
+      },
+      "required": [
+        "detection_id",
+        "student_id",
+        "reason"
+      ],
+      "additionalProperties": false
+    }
+  }
+}

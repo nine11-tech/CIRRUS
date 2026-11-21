@@ -1,0 +1,80 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cirrus.invalid/contracts/kafka/v1/attendance.generated.schema.json",
+  "type": "object",
+  "properties": {
+    "event_id": {
+      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+    },
+    "event_type": {
+      "const": "attendance.generated"
+    },
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "correlation_id": {
+      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+    },
+    "occurred_at": {
+      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Timestamp"
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "finalization_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "session_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "module_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "snapshot_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "roster_version": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "review_id": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "finalized_by": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+        },
+        "finalized_at": {
+          "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Timestamp"
+        },
+        "export_version": {
+          "const": 1
+        },
+        "state": {
+          "const": "finalized"
+        }
+      },
+      "required": [
+        "finalization_id",
+        "session_id",
+        "module_id",
+        "snapshot_id",
+        "roster_version",
+        "review_id",
+        "finalized_by",
+        "finalized_at",
+        "export_version",
+        "state"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "event_id",
+    "event_type",
+    "schema_version",
+    "correlation_id",
+    "occurred_at",
+    "payload"
+  ],
+  "additionalProperties": false
+}

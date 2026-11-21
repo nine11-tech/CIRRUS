@@ -1,0 +1,811 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "CIRRUS recognition",
+    "version": "1.0.0",
+    "description": "S01-08 proposed contract; R1/R4/R5 confirmation pending. No implementation."
+  },
+  "jsonSchemaDialect": "https://json-schema.org/draft/2020-12/schema",
+  "servers": [
+    {
+      "url": "/api/v1/recognition"
+    }
+  ],
+  "security": [
+    {
+      "KeystoneToken": []
+    }
+  ],
+  "paths": {
+    "/jobs": {
+      "post": {
+        "operationId": "createRecognitionJob",
+        "summary": "Accept an internal job using private object references",
+        "description": "Same logical job as photo.stored consumption; deduplicate by photo_id. Never accepts image bytes or embeddings in JSON.",
+        "x-authorization": {
+          "allowed_roles": [
+            "worker"
+          ],
+          "module_scope_required": true
+        },
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "Successful operation",
+            "headers": {
+              "X-Correlation-ID": {
+                "required": true,
+                "schema": {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                },
+                "description": "Echo validated correlation ID; generate one if request header invalid."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "job_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "session_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "running",
+                        "completed",
+                        "incomplete",
+                        "failed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "job_id",
+                    "session_id",
+                    "status"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error412"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "session_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                  },
+                  "module_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                  },
+                  "snapshot_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                  },
+                  "roster_version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "photo_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                  },
+                  "object_ref": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/ObjectReference"
+                  }
+                },
+                "required": [
+                  "session_id",
+                  "module_id",
+                  "snapshot_id",
+                  "roster_version",
+                  "photo_id",
+                  "object_ref"
+                ],
+                "additionalProperties": false
+              }
+            }
+          }
+        }
+      }
+    },
+    "/jobs/{job_id}": {
+      "get": {
+        "operationId": "getRecognitionJob",
+        "summary": "Read recognition job status",
+        "description": "Read recognition job status",
+        "x-authorization": {
+          "allowed_roles": [
+            "teacher",
+            "admin",
+            "worker"
+          ],
+          "module_scope_required": true
+        },
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          },
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "headers": {
+              "X-Correlation-ID": {
+                "required": true,
+                "schema": {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                },
+                "description": "Echo validated correlation ID; generate one if request header invalid."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "job_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "session_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "status": {
+                      "type": "string",
+                      "enum": [
+                        "queued",
+                        "running",
+                        "completed",
+                        "incomplete",
+                        "failed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "job_id",
+                    "session_id",
+                    "status"
+                  ],
+                  "additionalProperties": false
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error412"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/results/{result_id}": {
+      "get": {
+        "operationId": "getRecognitionResult",
+        "summary": "Read protected identity proposals, not final attendance",
+        "description": "Read protected identity proposals, not final attendance",
+        "x-authorization": {
+          "allowed_roles": [
+            "teacher",
+            "admin",
+            "worker"
+          ],
+          "module_scope_required": true
+        },
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          },
+          {
+            "name": "result_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful operation",
+            "headers": {
+              "X-Correlation-ID": {
+                "required": true,
+                "schema": {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                },
+                "description": "Echo validated correlation ID; generate one if request header invalid."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "result_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "job_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "session_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "snapshot_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "roster_version": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "outcome": {
+                      "type": "string",
+                      "enum": [
+                        "completed",
+                        "incomplete",
+                        "failed"
+                      ]
+                    },
+                    "detections": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "detection_id": {
+                            "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                          },
+                          "assessment": {
+                            "type": "string",
+                            "enum": [
+                              "reliable",
+                              "unknown",
+                              "ambiguous",
+                              "low_confidence"
+                            ]
+                          },
+                          "candidates": {
+                            "type": "array",
+                            "items": {
+                              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                            },
+                            "minItems": 0,
+                            "maxItems": 1000
+                          }
+                        },
+                        "required": [
+                          "detection_id",
+                          "assessment",
+                          "candidates"
+                        ],
+                        "additionalProperties": false,
+                        "allOf": [
+                          {
+                            "if": {
+                              "properties": {
+                                "assessment": {
+                                  "const": "reliable"
+                                }
+                              }
+                            },
+                            "then": {
+                              "properties": {
+                                "candidates": {
+                                  "minItems": 1,
+                                  "maxItems": 1,
+                                  "uniqueItems": true
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "assessment": {
+                                  "const": "unknown"
+                                }
+                              }
+                            },
+                            "then": {
+                              "properties": {
+                                "candidates": {
+                                  "minItems": 0,
+                                  "maxItems": 0,
+                                  "uniqueItems": true
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "assessment": {
+                                  "const": "ambiguous"
+                                }
+                              }
+                            },
+                            "then": {
+                              "properties": {
+                                "candidates": {
+                                  "minItems": 2,
+                                  "maxItems": 1000,
+                                  "uniqueItems": true
+                                }
+                              }
+                            }
+                          },
+                          {
+                            "if": {
+                              "properties": {
+                                "assessment": {
+                                  "const": "low_confidence"
+                                }
+                              }
+                            },
+                            "then": {
+                              "properties": {
+                                "candidates": {
+                                  "minItems": 1,
+                                  "maxItems": 1000,
+                                  "uniqueItems": true
+                                }
+                              }
+                            }
+                          }
+                        ]
+                      },
+                      "minItems": 0,
+                      "maxItems": 1000
+                    },
+                    "error_code": {
+                      "type": "string",
+                      "enum": [
+                        "object_unavailable",
+                        "invalid_image",
+                        "inference_failed"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "result_id",
+                    "job_id",
+                    "session_id",
+                    "snapshot_id",
+                    "roster_version",
+                    "outcome",
+                    "detections"
+                  ],
+                  "additionalProperties": false,
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "outcome": {
+                            "const": "failed"
+                          }
+                        }
+                      },
+                      "then": {
+                        "required": [
+                          "error_code"
+                        ],
+                        "properties": {
+                          "detections": {
+                            "maxItems": 0
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error412"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "securitySchemes": {
+      "KeystoneToken": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "Scoped Keystone token; do not assume JWT. No competing identity store."
+      }
+    },
+    "schemas": {
+      "Error": {
+        "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Error"
+      }
+    },
+    "responses": {
+      "Error400": {
+        "description": "Malformed request",
+        "headers": {
+          "X-Correlation-ID": {
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            },
+            "description": "Echo validated correlation ID; generate one if request header invalid."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "const": "validation_error"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "Error401": {
+        "description": "Missing or invalid Keystone token",
+        "headers": {
+          "X-Correlation-ID": {
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            },
+            "description": "Echo validated correlation ID; generate one if request header invalid."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "const": "unauthenticated"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "Error403": {
+        "description": "Role or module scope denied",
+        "headers": {
+          "X-Correlation-ID": {
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            },
+            "description": "Echo validated correlation ID; generate one if request header invalid."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "const": "forbidden"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "Error404": {
+        "description": "Resource not visible or absent",
+        "headers": {
+          "X-Correlation-ID": {
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            },
+            "description": "Echo validated correlation ID; generate one if request header invalid."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "const": "not_found"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "Error409": {
+        "description": "Invalid session state, unresolved review or idempotency conflict",
+        "headers": {
+          "X-Correlation-ID": {
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            },
+            "description": "Echo validated correlation ID; generate one if request header invalid."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "const": "conflict"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "Error412": {
+        "description": "Stale expected revision",
+        "headers": {
+          "X-Correlation-ID": {
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            },
+            "description": "Echo validated correlation ID; generate one if request header invalid."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "const": "precondition_failed"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "Error422": {
+        "description": "Schema or business validation failed",
+        "headers": {
+          "X-Correlation-ID": {
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            },
+            "description": "Echo validated correlation ID; generate one if request header invalid."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "const": "validation_error"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "Error429": {
+        "description": "Rate limited",
+        "headers": {
+          "X-Correlation-ID": {
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            },
+            "description": "Echo validated correlation ID; generate one if request header invalid."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "const": "rate_limited"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      },
+      "Error503": {
+        "description": "Dependency unavailable",
+        "headers": {
+          "X-Correlation-ID": {
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            },
+            "description": "Echo validated correlation ID; generate one if request header invalid."
+          }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "allOf": [
+                {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Error"
+                },
+                {
+                  "properties": {
+                    "code": {
+                      "const": "dependency_unavailable"
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

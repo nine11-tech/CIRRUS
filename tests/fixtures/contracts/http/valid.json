@@ -1,0 +1,3858 @@
+[
+  {
+    "id": "http-1",
+    "service": "auth",
+    "path": "/me",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "subject_id": "synthetic-reviewer",
+      "project_id": "synthetic-project",
+      "roles": [
+        "teacher"
+      ],
+      "module_ids": [
+        "synthetic-module"
+      ]
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-2",
+    "service": "auth",
+    "path": "/me",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-3",
+    "service": "auth",
+    "path": "/me",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-4",
+    "service": "auth",
+    "path": "/me",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-5",
+    "service": "auth",
+    "path": "/me",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-6",
+    "service": "auth",
+    "path": "/me",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-7",
+    "service": "auth",
+    "path": "/me",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-8",
+    "service": "auth",
+    "path": "/access-checks",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "module_id": "synthetic-module",
+      "action": "attendance.review"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "http-9",
+    "service": "auth",
+    "path": "/access-checks",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "allowed": true
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-10",
+    "service": "auth",
+    "path": "/access-checks",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-11",
+    "service": "auth",
+    "path": "/access-checks",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-12",
+    "service": "auth",
+    "path": "/access-checks",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-13",
+    "service": "auth",
+    "path": "/access-checks",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-14",
+    "service": "auth",
+    "path": "/access-checks",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-15",
+    "service": "auth",
+    "path": "/access-checks",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-16",
+    "service": "students",
+    "path": "/students",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "student_id": "SYN-001",
+      "student_name": "Synthetic Student Alpha"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "http-17",
+    "service": "students",
+    "path": "/students",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "student_id": "SYN-001",
+      "student_name": "Synthetic Student Alpha"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "201"
+  },
+  {
+    "id": "http-18",
+    "service": "students",
+    "path": "/students",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-19",
+    "service": "students",
+    "path": "/students",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-20",
+    "service": "students",
+    "path": "/students",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-21",
+    "service": "students",
+    "path": "/students",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-22",
+    "service": "students",
+    "path": "/students",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-23",
+    "service": "students",
+    "path": "/students",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-24",
+    "service": "students",
+    "path": "/students/{student_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "student_id": "SYN-001",
+      "student_name": "Synthetic Student Alpha"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "student_id": "SYN-001"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-25",
+    "service": "students",
+    "path": "/students/{student_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "student_id": "SYN-001"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-26",
+    "service": "students",
+    "path": "/students/{student_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "student_id": "SYN-001"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-27",
+    "service": "students",
+    "path": "/students/{student_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "student_id": "SYN-001"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-28",
+    "service": "students",
+    "path": "/students/{student_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "student_id": "SYN-001"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-29",
+    "service": "students",
+    "path": "/students/{student_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "student_id": "SYN-001"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-30",
+    "service": "students",
+    "path": "/students/{student_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "student_id": "SYN-001"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-31",
+    "service": "students",
+    "path": "/modules",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "items": [
+        {
+          "module_id": "synthetic-module",
+          "module_name": "Synthetic Module"
+        }
+      ]
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-32",
+    "service": "students",
+    "path": "/modules",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-33",
+    "service": "students",
+    "path": "/modules",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-34",
+    "service": "students",
+    "path": "/modules",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-35",
+    "service": "students",
+    "path": "/modules",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-36",
+    "service": "students",
+    "path": "/modules",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-37",
+    "service": "students",
+    "path": "/modules",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-38",
+    "service": "students",
+    "path": "/modules",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "module_id": "synthetic-module",
+      "module_name": "Synthetic Module"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "http-39",
+    "service": "students",
+    "path": "/modules",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "module_id": "synthetic-module",
+      "module_name": "Synthetic Module"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "201"
+  },
+  {
+    "id": "http-40",
+    "service": "students",
+    "path": "/modules",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-41",
+    "service": "students",
+    "path": "/modules",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-42",
+    "service": "students",
+    "path": "/modules",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-43",
+    "service": "students",
+    "path": "/modules",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-44",
+    "service": "students",
+    "path": "/modules",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-45",
+    "service": "students",
+    "path": "/modules",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-46",
+    "service": "students",
+    "path": "/modules/{module_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "module_id": "synthetic-module",
+      "module_name": "Synthetic Module"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-47",
+    "service": "students",
+    "path": "/modules/{module_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-48",
+    "service": "students",
+    "path": "/modules/{module_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-49",
+    "service": "students",
+    "path": "/modules/{module_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-50",
+    "service": "students",
+    "path": "/modules/{module_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-51",
+    "service": "students",
+    "path": "/modules/{module_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-52",
+    "service": "students",
+    "path": "/modules/{module_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-53",
+    "service": "students",
+    "path": "/modules/{module_id}/enrollments/{student_id}",
+    "method": "put",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "state": "enrolled"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "student_id": "SYN-001",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "http-54",
+    "service": "students",
+    "path": "/modules/{module_id}/enrollments/{student_id}",
+    "method": "put",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "state": "enrolled"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "student_id": "SYN-001",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-55",
+    "service": "students",
+    "path": "/modules/{module_id}/enrollments/{student_id}",
+    "method": "put",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "student_id": "SYN-001",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-56",
+    "service": "students",
+    "path": "/modules/{module_id}/enrollments/{student_id}",
+    "method": "put",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "student_id": "SYN-001",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-57",
+    "service": "students",
+    "path": "/modules/{module_id}/enrollments/{student_id}",
+    "method": "put",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "student_id": "SYN-001",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-58",
+    "service": "students",
+    "path": "/modules/{module_id}/enrollments/{student_id}",
+    "method": "put",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "student_id": "SYN-001",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-59",
+    "service": "students",
+    "path": "/modules/{module_id}/enrollments/{student_id}",
+    "method": "put",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "student_id": "SYN-001",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-60",
+    "service": "students",
+    "path": "/modules/{module_id}/enrollments/{student_id}",
+    "method": "put",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "student_id": "SYN-001",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-61",
+    "service": "students",
+    "path": "/modules/{module_id}/rosters",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "source_id": "synthetic-administration",
+      "expected_roster_version": 0,
+      "students": [
+        {
+          "student_id": "SYN-003",
+          "student_name": "Synthetic Student Gamma"
+        },
+        {
+          "student_id": "SYN-001",
+          "student_name": "Synthetic Student Alpha"
+        },
+        {
+          "student_id": "SYN-006",
+          "student_name": "Synthetic Student Zeta"
+        },
+        {
+          "student_id": "SYN-002",
+          "student_name": "Synthetic Student Beta"
+        },
+        {
+          "student_id": "SYN-005",
+          "student_name": "Synthetic Student Epsilon"
+        },
+        {
+          "student_id": "SYN-004",
+          "student_name": "Synthetic Student Delta"
+        }
+      ]
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "http-62",
+    "service": "students",
+    "path": "/modules/{module_id}/rosters",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "source_id": "synthetic-administration",
+      "captured_at": "2026-01-01T09:00:00Z",
+      "students": [
+        {
+          "student_id": "SYN-003",
+          "student_name": "Synthetic Student Gamma"
+        },
+        {
+          "student_id": "SYN-001",
+          "student_name": "Synthetic Student Alpha"
+        },
+        {
+          "student_id": "SYN-006",
+          "student_name": "Synthetic Student Zeta"
+        },
+        {
+          "student_id": "SYN-002",
+          "student_name": "Synthetic Student Beta"
+        },
+        {
+          "student_id": "SYN-005",
+          "student_name": "Synthetic Student Epsilon"
+        },
+        {
+          "student_id": "SYN-004",
+          "student_name": "Synthetic Student Delta"
+        }
+      ]
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "201"
+  },
+  {
+    "id": "http-63",
+    "service": "students",
+    "path": "/modules/{module_id}/rosters",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-64",
+    "service": "students",
+    "path": "/modules/{module_id}/rosters",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-65",
+    "service": "students",
+    "path": "/modules/{module_id}/rosters",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-66",
+    "service": "students",
+    "path": "/modules/{module_id}/rosters",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-67",
+    "service": "students",
+    "path": "/modules/{module_id}/rosters",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-68",
+    "service": "students",
+    "path": "/modules/{module_id}/rosters",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "module_id": "synthetic-module",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-69",
+    "service": "students",
+    "path": "/rosters/{snapshot_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "source_id": "synthetic-administration",
+      "captured_at": "2026-01-01T09:00:00Z",
+      "students": [
+        {
+          "student_id": "SYN-003",
+          "student_name": "Synthetic Student Gamma"
+        },
+        {
+          "student_id": "SYN-001",
+          "student_name": "Synthetic Student Alpha"
+        },
+        {
+          "student_id": "SYN-006",
+          "student_name": "Synthetic Student Zeta"
+        },
+        {
+          "student_id": "SYN-002",
+          "student_name": "Synthetic Student Beta"
+        },
+        {
+          "student_id": "SYN-005",
+          "student_name": "Synthetic Student Epsilon"
+        },
+        {
+          "student_id": "SYN-004",
+          "student_name": "Synthetic Student Delta"
+        }
+      ]
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "snapshot_id": "synthetic-roster"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-70",
+    "service": "students",
+    "path": "/rosters/{snapshot_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "snapshot_id": "synthetic-roster"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-71",
+    "service": "students",
+    "path": "/rosters/{snapshot_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "snapshot_id": "synthetic-roster"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-72",
+    "service": "students",
+    "path": "/rosters/{snapshot_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "snapshot_id": "synthetic-roster"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-73",
+    "service": "students",
+    "path": "/rosters/{snapshot_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "snapshot_id": "synthetic-roster"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-74",
+    "service": "students",
+    "path": "/rosters/{snapshot_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "snapshot_id": "synthetic-roster"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-75",
+    "service": "students",
+    "path": "/rosters/{snapshot_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "snapshot_id": "synthetic-roster"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-76",
+    "service": "recognition",
+    "path": "/jobs",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "session_id": "synthetic-session",
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "photo_id": "synthetic-photo",
+      "object_ref": {
+        "container": "synthetic-private",
+        "object_id": "synthetic-photo",
+        "etag": "00000000000000000000000000000000"
+      }
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "http-77",
+    "service": "recognition",
+    "path": "/jobs",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "job_id": "synthetic-job",
+      "session_id": "synthetic-session",
+      "status": "queued"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "202"
+  },
+  {
+    "id": "http-78",
+    "service": "recognition",
+    "path": "/jobs",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-79",
+    "service": "recognition",
+    "path": "/jobs",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-80",
+    "service": "recognition",
+    "path": "/jobs",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-81",
+    "service": "recognition",
+    "path": "/jobs",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-82",
+    "service": "recognition",
+    "path": "/jobs",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-83",
+    "service": "recognition",
+    "path": "/jobs",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-84",
+    "service": "recognition",
+    "path": "/jobs/{job_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "job_id": "synthetic-job",
+      "session_id": "synthetic-session",
+      "status": "queued"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "job_id": "synthetic-job"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-85",
+    "service": "recognition",
+    "path": "/jobs/{job_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "job_id": "synthetic-job"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-86",
+    "service": "recognition",
+    "path": "/jobs/{job_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "job_id": "synthetic-job"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-87",
+    "service": "recognition",
+    "path": "/jobs/{job_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "job_id": "synthetic-job"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-88",
+    "service": "recognition",
+    "path": "/jobs/{job_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "job_id": "synthetic-job"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-89",
+    "service": "recognition",
+    "path": "/jobs/{job_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "job_id": "synthetic-job"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-90",
+    "service": "recognition",
+    "path": "/jobs/{job_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "job_id": "synthetic-job"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-91",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "result_id": "synthetic-result",
+      "job_id": "synthetic-job",
+      "session_id": "synthetic-session",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "outcome": "completed",
+      "detections": [
+        {
+          "detection_id": "face-known",
+          "assessment": "reliable",
+          "candidates": [
+            "SYN-001"
+          ]
+        },
+        {
+          "detection_id": "face-unknown",
+          "assessment": "unknown",
+          "candidates": []
+        },
+        {
+          "detection_id": "face-duplicate",
+          "assessment": "reliable",
+          "candidates": [
+            "SYN-001"
+          ]
+        },
+        {
+          "detection_id": "face-ambiguous",
+          "assessment": "ambiguous",
+          "candidates": [
+            "SYN-004",
+            "SYN-005"
+          ]
+        }
+      ]
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-92",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-93",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-94",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-95",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-96",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-97",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-98",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "http-99",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "session_id": "synthetic-session",
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "state": "draft",
+      "revision": 1
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "201"
+  },
+  {
+    "id": "http-100",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-101",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-102",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-103",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-104",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-105",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-106",
+    "service": "attendance",
+    "path": "/sessions/{session_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "session_id": "synthetic-session",
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "state": "draft",
+      "revision": 1
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-107",
+    "service": "attendance",
+    "path": "/sessions/{session_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-108",
+    "service": "attendance",
+    "path": "/sessions/{session_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-109",
+    "service": "attendance",
+    "path": "/sessions/{session_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-110",
+    "service": "attendance",
+    "path": "/sessions/{session_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-111",
+    "service": "attendance",
+    "path": "/sessions/{session_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-112",
+    "service": "attendance",
+    "path": "/sessions/{session_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-113",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/photos",
+    "method": "post",
+    "direction": "request",
+    "media_type": "multipart/form-data",
+    "body": {
+      "file": "SYNTHETIC-UPLOAD-PLACEHOLDER"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "http-114",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/photos",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "photo_id": "synthetic-photo",
+      "state": "stored"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "201"
+  },
+  {
+    "id": "http-115",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/photos",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-116",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/photos",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-117",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/photos",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-118",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/photos",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-119",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/photos",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-120",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/photos",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-121",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliations",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "recognition_result_id": "synthetic-result",
+      "expected_revision": 1
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "http-122",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "session_id": "synthetic-session",
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "state": "review_required",
+      "revision": 2
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-123",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-124",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-125",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-126",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-127",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-128",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-129",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliation",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "session_id": "synthetic-session",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "recognition_result_id": "synthetic-result",
+      "revision": 2,
+      "review_required": true,
+      "rows": [
+        {
+          "student_id": "SYN-003",
+          "proposed_status": null
+        },
+        {
+          "student_id": "SYN-001",
+          "proposed_status": "P"
+        },
+        {
+          "student_id": "SYN-006",
+          "proposed_status": null
+        },
+        {
+          "student_id": "SYN-002",
+          "proposed_status": null
+        },
+        {
+          "student_id": "SYN-005",
+          "proposed_status": null
+        },
+        {
+          "student_id": "SYN-004",
+          "proposed_status": null
+        }
+      ],
+      "flagged_detection_ids": [
+        "face-known",
+        "face-duplicate",
+        "face-unknown",
+        "face-ambiguous"
+      ]
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-130",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliation",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-131",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliation",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-132",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliation",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-133",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliation",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-134",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliation",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-135",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reconciliation",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-136",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reviews",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "expected_revision": 2,
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "recognition_result_id": "synthetic-result",
+      "decisions": [
+        {
+          "student_id": "SYN-003",
+          "status": "P",
+          "reason": "Synthetic human presence confirmation"
+        },
+        {
+          "student_id": "SYN-001",
+          "status": "P",
+          "reason": "Synthetic human presence confirmation"
+        },
+        {
+          "student_id": "SYN-006",
+          "status": "A",
+          "reason": "Synthetic individually confirmed absence"
+        },
+        {
+          "student_id": "SYN-002",
+          "status": "P",
+          "reason": "Synthetic human presence confirmation"
+        },
+        {
+          "student_id": "SYN-005",
+          "status": "P",
+          "reason": "Synthetic human presence confirmation"
+        },
+        {
+          "student_id": "SYN-004",
+          "status": "A",
+          "reason": "Synthetic individually confirmed absence"
+        }
+      ],
+      "resolutions": [
+        {
+          "detection_id": "face-known",
+          "student_id": "SYN-001",
+          "reason": "Synthetic human resolution"
+        },
+        {
+          "detection_id": "face-duplicate",
+          "student_id": "SYN-001",
+          "reason": "Synthetic human resolution"
+        },
+        {
+          "detection_id": "face-unknown",
+          "student_id": "SYN-002",
+          "reason": "Synthetic human resolution"
+        },
+        {
+          "detection_id": "face-ambiguous",
+          "student_id": "SYN-005",
+          "reason": "Synthetic human resolution"
+        }
+      ]
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "http-137",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reviews",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "review_id": "synthetic-review",
+      "session_id": "synthetic-session",
+      "reviewer_id": "synthetic-reviewer",
+      "reviewed_at": "2026-01-01T10:00:00Z",
+      "revision": 3,
+      "state": "reviewed"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "201"
+  },
+  {
+    "id": "http-138",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reviews",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-139",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reviews",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-140",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reviews",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-141",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reviews",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-142",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reviews",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-143",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/reviews",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-144",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalizations",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "review_id": "synthetic-review",
+      "expected_revision": 3
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "http-145",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalizations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "finalization_id": "synthetic-finalization",
+      "session_id": "synthetic-session",
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "review_id": "synthetic-review",
+      "finalized_by": "synthetic-reviewer",
+      "finalized_at": "2026-01-01T10:01:00Z",
+      "export_version": 1,
+      "state": "finalized"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "201"
+  },
+  {
+    "id": "http-146",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalizations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-147",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalizations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-148",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalizations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-149",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalizations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-150",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalizations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-151",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalizations",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-152",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalization",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "finalization_id": "synthetic-finalization",
+      "session_id": "synthetic-session",
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "review_id": "synthetic-review",
+      "finalized_by": "synthetic-reviewer",
+      "finalized_at": "2026-01-01T10:01:00Z",
+      "export_version": 1,
+      "state": "finalized"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-153",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalization",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-154",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalization",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-155",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalization",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-156",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalization",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-157",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalization",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-158",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/finalization",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-159",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/export",
+    "method": "get",
+    "direction": "response",
+    "media_type": "text/csv",
+    "body": "student_id,student_name,status\nSYN-003,Synthetic Student Gamma,P\nSYN-001,Synthetic Student Alpha,P\nSYN-006,Synthetic Student Zeta,A\nSYN-002,Synthetic Student Beta,P\nSYN-005,Synthetic Student Epsilon,P\nSYN-004,Synthetic Student Delta,A\n",
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-160",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/export",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-161",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/export",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-162",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/export",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-163",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/export",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-164",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/export",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-165",
+    "service": "attendance",
+    "path": "/sessions/{session_id}/export",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "session_id": "synthetic-session"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-166",
+    "service": "notifications",
+    "path": "/requests",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "session_id": "synthetic-session",
+      "module_id": "synthetic-module",
+      "finalization_id": "synthetic-finalization",
+      "recipient_id": "synthetic-reviewer",
+      "channel": "in_app"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "http-167",
+    "service": "notifications",
+    "path": "/requests",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "notification_id": "synthetic-notification",
+      "session_id": "synthetic-session",
+      "finalization_id": "synthetic-finalization",
+      "status": "queued"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "202"
+  },
+  {
+    "id": "http-168",
+    "service": "notifications",
+    "path": "/requests",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-169",
+    "service": "notifications",
+    "path": "/requests",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-170",
+    "service": "notifications",
+    "path": "/requests",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-171",
+    "service": "notifications",
+    "path": "/requests",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-172",
+    "service": "notifications",
+    "path": "/requests",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-173",
+    "service": "notifications",
+    "path": "/requests",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  },
+  {
+    "id": "http-174",
+    "service": "notifications",
+    "path": "/requests/{notification_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "notification_id": "synthetic-notification",
+      "session_id": "synthetic-session",
+      "finalization_id": "synthetic-finalization",
+      "status": "queued"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "notification_id": "synthetic-notification"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "http-175",
+    "service": "notifications",
+    "path": "/requests/{notification_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "unauthenticated",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "notification_id": "synthetic-notification"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "401"
+  },
+  {
+    "id": "http-176",
+    "service": "notifications",
+    "path": "/requests/{notification_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "forbidden",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "notification_id": "synthetic-notification"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "403"
+  },
+  {
+    "id": "http-177",
+    "service": "notifications",
+    "path": "/requests/{notification_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "conflict",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "notification_id": "synthetic-notification"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "409"
+  },
+  {
+    "id": "http-178",
+    "service": "notifications",
+    "path": "/requests/{notification_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "precondition_failed",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "notification_id": "synthetic-notification"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "412"
+  },
+  {
+    "id": "http-179",
+    "service": "notifications",
+    "path": "/requests/{notification_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "notification_id": "synthetic-notification"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "422"
+  },
+  {
+    "id": "http-180",
+    "service": "notifications",
+    "path": "/requests/{notification_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "dependency_unavailable",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "notification_id": "synthetic-notification"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "503"
+  }
+]

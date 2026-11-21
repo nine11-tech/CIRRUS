@@ -7,6 +7,7 @@ lint:
 	python3 -m compileall -q scripts tests
 validate: lint
 	python3 scripts/checks/validate.py
+	python3 scripts/checks/contracts.py
 test:
 	python3 -m unittest discover -s tests -v
 clean:
