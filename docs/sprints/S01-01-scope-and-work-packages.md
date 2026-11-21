@@ -1,6 +1,6 @@
 # S01-01 — Scope and individual work packages
 
-Status: DRAFT — PENDING ACCEPTANCE AND PEER REVIEW.
+Status: DRAFT — LOCAL DOCUMENTARY ACCEPTANCE VERIFIED; FINALIZATION AND PEER REVIEW PENDING.
 Owner: R1 — Abderrahman (Chaoui), GitHub `ChAoUiv04sh`.
 Canonical issue: [S01-01, GitHub issue #1](https://github.com/nine11-tech/CIRRUS/issues/1).
 Sprint: 1. Priority: P0. Estimate: 2 points. Support roles: none. Dependencies: none.
@@ -12,7 +12,7 @@ CIRRUS aims to identify attendance from a teacher-uploaded classroom photo, comp
 
 The project includes five services (`auth`, `students`, `recognition`, `attendance`, `notifications`), a web interface, PostgreSQL, Swift, Kafka, cloud provisioning, security, observability and final demonstration evidence. These are planned project deliverables, not achievements established by this document.
 
-S01-01 records the five individual work packages, a proposed meeting cadence, open questions and risks, and an illustrative local acceptance report. It does not implement application behavior, contracts, provisioning, group registration, the official calendar or integration-host booking. S01-15 and S01-18 retain those planning responsibilities. S01-02 depends on S01-01; this draft does not establish that its prerequisite is complete.
+S01-01 records the five individual work packages, the confirmed meeting cadence, open questions and risks, and an illustrative local acceptance report. It does not implement application behavior, contracts, provisioning, group registration, the official calendar or integration-host booking. S01-15 and S01-18 retain those planning responsibilities. S01-02 depends on S01-01; this draft does not establish that its prerequisite is complete.
 
 The existing [architecture overview](../architecture/overview.md), [foundation ADR](../decisions/0001-foundation.md), [local cloud ADR](../decisions/0002-local-cloud.md), [engineering instructions](../../AGENTS.md) and [contribution rules](../../CONTRIBUTING.md) govern the work:
 
@@ -29,7 +29,7 @@ The role descriptions come from the canonical roadmap. Names and GitHub accounts
 
 CONFIRMED — All five CIRRUS team members unanimously agreed to their assigned R1–R5 responsibilities during an actual team meeting.
 
-Evidence: direct report from the team coordinator. Meeting minutes and individual approval links: NOT PROVIDED. This reported team agreement confirms the responsibility assignments; detailed handoffs remain PENDING CONFIRMATION, and no individual handoff approvals have been reported. Acceptance and peer review of this draft remain pending.
+Evidence: direct report from the team coordinator. Meeting minutes and individual approval links: NOT PROVIDED. This reported team agreement confirms the responsibility assignments; detailed handoffs remain PENDING CONFIRMATION, and no individual handoff approvals have been reported. Executed local documentary verification is recorded separately in section 6; finalization and peer review remain pending.
 
 ### R1 — Abderrahman — Product, Frontend & Coordination
 
@@ -78,23 +78,23 @@ Recorded owner: Ismail, GitHub `oubellaismail`.
 
 ## 3. Meeting cadence
 
-The recurring schedule remains proposed. R1's meeting coordination and decision-log maintenance responsibilities are CONFIRMED, based on the team coordinator's direct report.
+The recurring meeting arrangement is CONFIRMED by team agreement communicated through WhatsApp, as reported directly by R1. R1's previously confirmed meeting coordination and decision-log maintenance responsibilities are preserved.
 
 | Item | Arrangement and status |
 | --- | --- |
-| Frequency | Weekly — PROPOSED |
-| Day | Sunday — PROPOSED |
-| Time | 21:00–22:00 — PROPOSED |
-| Timezone | Africa/Casablanca |
-| Duration | 60 minutes — PROPOSED |
-| Communication channel | TBD |
+| Frequency | Weekly — CONFIRMED |
+| Day | Sunday — CONFIRMED |
+| Time | 21:00–22:00 — CONFIRMED |
+| Timezone | Africa/Casablanca (Morocco time) — CONFIRMED |
+| Duration | 60 minutes — CONFIRMED |
+| Communication channel | Discord — CONFIRMED |
 | Meeting coordinator | R1 — Abderrahman — CONFIRMED |
 | Decision-log maintainer | R1 — Abderrahman — CONFIRMED |
-| Schedule approval | PENDING TEAM APPROVAL |
+| Schedule approval | CONFIRMED — reported team agreement through WhatsApp |
 
-The actual meeting confirming responsibilities does not establish approval of the recurring Sunday meeting schedule. No meeting date or attendance record has been provided.
+Evidence source: team agreement communicated through WhatsApp, as reported directly by R1. This is a reported agreement, not an independently inspected WhatsApp transcript. Message dates/timestamps, screenshots, meeting minutes, individual approval links and a Discord invitation URL have not been provided; none are inferred. The earlier actual meeting confirming responsibilities is separate from this recurring-schedule confirmation.
 
-Proposed agenda: review local evidence, handoffs, blockers and open log entries. This agenda is also pending team confirmation. Record the schedule agreement and its evidence before treating the cadence as approved.
+Proposed agenda: review local evidence, handoffs, blockers and open log entries. The agenda remains pending team confirmation; the recurring arrangement above is confirmed.
 
 ## 4. Decision and risk log
 
@@ -102,7 +102,7 @@ The log preserves the original questions and risks, records confirmed decisions 
 
 | Unique ID | Question, decision or risk | Responsible owner | Status | Next action | Evidence/reference |
 | --- | --- | --- | --- | --- | --- |
-| S01-01-Q01 | Original question: will the team agree to the proposed cadence, coordinator, day/time and channel? R1 coordination and decision-log maintenance are now CONFIRMED; weekly schedule and communication channel remain OPEN. | R1 — confirmed coordinator and decision-log maintainer; recurring schedule/channel require team approval | OPEN — QUESTION (schedule/channel); R1 duties CONFIRMED | Obtain team approval of the proposed weekly Sunday 21:00–22:00 Africa/Casablanca schedule and agree on a channel; record the approval reference. | Section 3; coordinator's direct report confirms R1 duties; no recurring-schedule/channel approval reported |
+| S01-01-Q01 | Original question: will the team agree to the proposed cadence, coordinator, day/time and channel? Final arrangement: weekly Sunday 21:00–22:00 Africa/Casablanca (60 minutes), on Discord, CONFIRMED. R1 coordination and decision-log maintenance remain CONFIRMED. | R1 — confirmed coordinator and decision-log maintainer | RESOLVED — recurring arrangement and R1 duties CONFIRMED | Retain the reported agreement and this original question; R1 coordinates meetings and maintains the log. | Section 3; team agreement through WhatsApp, reported directly by R1; no message dates, screenshots, minutes, individual approval links or invitation URL provided |
 | S01-01-Q02 | Original question: do the five contributors confirm this consolidated package summary and their handoffs? R1–R5 responsibility assignments are now unanimously CONFIRMED; detailed handoffs remain pending under S01-01-Q05. | Recorded package owners: R1, R2, R3, R4, R5; confirmed coordination/log maintenance: R1 | RESOLVED — responsibility agreement; handoff follow-up in S01-01-Q05 | Retain the reported responsibility agreement; follow up detailed handoffs separately without changing canonical assignments. | Section 2; coordinator's direct report of the actual team meeting; minutes/individual approval links NOT PROVIDED; [canonical backlog](backlog.json) |
 | S01-01-R01 | Risk: the integration PC's controller, capacity, virtualization and availability are unconfirmed; integration may be blocked. | R1 owns S01-18, supported by R2/R5; physical PC owner and integration lead: TBD | OPEN — RISK | Resolve specs, ownership, per-guest budget with at least 15% headroom and bookings in S01-18 after S01-15. No host probing or booking is performed here. | [S01-18](../../roadmap.html#s01-18); [ADR 0002](../decisions/0002-local-cloud.md) |
 | S01-01-Q03 | Question: what are the official sprint dates, defense date and group-registration acknowledgment? | R1, recorded S01-15 owner | OPEN — QUESTION | Obtain official confirmations and record calendar/submission evidence under S01-15. No dates or acknowledgment are invented here. | [S01-15](../../roadmap.html#s01-15); [brief](../source/requirements.txt) |
@@ -143,25 +143,63 @@ When this template is actually used, record the review date, procedures, expecte
 
 ## 6. Acceptance criteria assessment
 
-The criteria below reproduce the live GitHub issue and canonical backlog unchanged. Neither criterion is DONE in this draft.
+The criteria below reproduce the canonical backlog unchanged and match the GitHub issue criteria verified in Step 12. The local assessment below evaluates documentary acceptance only; it does not mark the GitHub issue DONE or establish peer approval. This step does not query or modify GitHub.
 
-| Exact acceptance criterion | Proposed documentary evidence | Current assessment |
+| Exact acceptance criterion | Documentary evidence | Current assessment |
 | --- | --- | --- |
-| Five work packages, owners and meeting cadence are recorded | Sections 2 and 3; canonical role mappings and the coordinator's direct report confirm all five responsibility areas and R1 coordination/log maintenance | DRAFT — responsibility assignments and R1 duties CONFIRMED; recurring schedule PROPOSED; detailed handoff confirmation and acceptance verification pending |
-| A decision log tracks open questions, risks and owners | Section 4, preserving log history and tracking remaining open items with IDs, accountable or Proposed/TBD/Unassigned owners, next actions and source references | DRAFT — responsibility agreement RESOLVED; schedule/channel, handoffs, integration-PC risk, calendar/registration and placement remain OPEN; unresolved ownership confirmation and acceptance verification pending |
+| Five work packages, owners and meeting cadence are recorded | Sections 2 and 3; canonical role mappings, reported responsibility agreement and R1's report of WhatsApp agreement on the recurring arrangement | PASS — executed local documentary assessment A01/A03 and negative checks N01–N04 below; detailed handoffs remain pending |
+| A decision log tracks open questions, risks and owners | Section 4, preserving log history and tracking remaining open items with IDs, responsible or Proposed/TBD/Unassigned owners, statuses, next actions and source references | PASS — executed local documentary assessment A02/A03 and negative checks N05–N07 below; this verifies tracking, not resolution or assignment of unknown owners |
 
-The description's additional deliverable, a sample local acceptance report, is provided in section 5 as an ILLUSTRATIVE TEMPLATE with every example NOT RUN. It is not an executed acceptance report. Actual review evidence and peer review remain outstanding under CONTRIBUTING.md.
+The description's additional deliverable, a sample local acceptance report, is provided in section 5 as an ILLUSTRATIVE TEMPLATE with every example NOT RUN. It remains separate from the executed local assessment below. Peer review remains outstanding under CONTRIBUTING.md.
+
+### 6.1 Executed local acceptance assessment
+
+This is actual local documentation verification, separate from the six illustrative cases in section 5. PASS means the stated documentary check was observed to pass; it does not independently authenticate the reported team agreements, approve handoffs, establish application behavior or satisfy peer review. No GitHub issue checkbox or PR state is changed.
+
+| Execution field | Actual record |
+| --- | --- |
+| Verification date | 2026-11-21T13:17:35+00:00, Africa/Casablanca; actual local assessment timestamp, not a team-message or meeting timestamp |
+| Verification environment | Repository root; Linux 7.2.15+kali-amd64, x86_64; Python 3.14.8, standard library only; no installations or network operations |
+| Reviewed revision | HEAD `ee660c14139c1f1669185f1076354ffb02f9c65a` plus the uncommitted Step 13 diff to this file; branch `docs/S01-01-scope-work-packages` |
+| Assessed-content SHA-256 | `c4f23a5f665e9961a8feeb70e67c8a867babb16a9d19c60e35a0d8e16afe2249` |
+| Digest definition | UTF-8 document with the entire section 6.1 excluded, from its preceding newline through the newline before section 7; this avoids a self-referential digest and identifies the assessed content, including the unchanged sample |
+| Inputs | This Markdown document; `roadmap.html` embedded issue data; `docs/sprints/backlog.json`; literal `OWNERS` mapping in `scripts/issues/publish.py`; original document read with `git show HEAD:docs/sprints/S01-01-scope-and-work-packages.md` |
+| Procedure/command evidence | Step 13 session transcript: a one-shot `python3 -B -` standard-library checker reading these inputs, parsing sections/tables, asserting the checks below and printing PASS lines A01–A06/N01–N07; no checker file or modified fixture was written |
+| Mutation isolation | Seven independent copies of the document or parsed log were altered only in memory; each expected rejection was observed; the actual file was not used as a failure fixture |
+| Executor/reviewer | Codex executed the local checks; peer reviewer not selected and peer approval NOT RUN |
+
+The checker compares the entire backlog with the roadmap's embedded JSON, reads the publisher's owner mapping with `ast.literal_eval` without executing the publisher, and parses the numbered Markdown sections. For AC1 it compares the five package IDs and recorded names/accounts with that mapping, checks each responsibility confirmation, and requires every confirmed cadence field plus the reported evidence source. For AC2 it parses six-column log rows, requires unique IDs and nonempty fields, checks responsible roles or explicit unknown-owner markers, and verifies the expected OPEN/RESOLVED split. The evidence references below identify actual command-output lines in this session, not invented reports or external approval links.
+
+| Evidence reference | Verification procedure | Expected result | Observed result | Result |
+| --- | --- | --- | --- | --- |
+| A01 — AC1 | Compare section 2 with canonical owner mappings; inspect section 3's frequency, day, time, timezone, duration, channel, R1 duties and reported evidence. | Exactly five correctly owned, confirmed packages; complete confirmed cadence; accurate report provenance. | R1 Abderrahman/ChAoUiv04sh, R2 Khalid/khalidfaqir, R3 Hamza/mizolah123, R4 Anass/nine11-tech, R5 Ismail/oubellaismail; all responsibilities confirmed; weekly Sunday 21:00–22:00 Africa/Casablanca, 60 minutes, Discord confirmed; R1 duties confirmed; coordinator's responsibility report and R1's reported WhatsApp agreement distinguished. | PASS |
+| A02 — AC2 | Parse section 4; check IDs, six nonempty fields, questions/risk, status and responsible owner/unknown markers. | Questions and risks tracked with unique IDs, statuses and explicit responsible or unknown owners. | Six unique entries; Q01/Q02 RESOLVED; R01/Q03/Q04/Q05 OPEN; responsible roles present; physical PC/integration lead and placement approver TBD, specific handoff approvers Unassigned. | PASS |
+| A03 — exact criteria | Compare section 6 criterion text with canonical S01-01 acceptance strings; compare backlog with roadmap JSON. | Both exact criteria preserved and canonical sources agree. | Both strings match exactly; backlog equals canonical roadmap data. | PASS |
+| A04 — sample preservation | Compare section 5 byte-for-byte with HEAD; count EX-01–EX-06 and inspect observed/evidence cells. | Sample exists and all six illustrative examples remain NOT RUN. | Section 5 unchanged; six cases, each with NOT RUN observed result and evidence. | PASS |
+| A05 — references | Compare the link list with HEAD; resolve local targets and HTML fragments; compare all Sxx-xx references with canonical IDs. | Existing links preserved; local targets/fragments and canonical IDs valid. | 19 local link occurrences/anchors resolve; 31 distinct canonical IDs valid; original link list unchanged. | PASS |
+| A06 — history/scope | Compare five package bodies, Q02/R01/Q03/Q04/Q05 rows and placement rationale with HEAD. Inspect the complete diff for boundaries and unsupported evidence. | Confirmed responsibilities, detailed handoffs, existing risk/questions and architecture preserved; only authorized documentation changes. | Package bodies, five preserved rows and placement rationale unchanged; Q01 retains its original question with the new resolution; architecture/backlog/ADRs untouched; no fabricated message metadata or approval artifacts. | PASS |
+| N01 — missing role | Remove the entire R5 package from an in-memory document copy, then rerun AC1. | AC1 rejects missing role. | Role-set check rejected the four-package copy. | PASS |
+| N02 — missing package owner | Replace only R5's recorded owner line in a fresh copy, then rerun AC1. | AC1 rejects missing owner. | Canonical owner check rejected the copy. | PASS |
+| N03 — missing cadence | Remove section 3's cadence content in a fresh copy, then rerun AC1. | AC1 rejects missing cadence. | Cadence-field check rejected the copy. | PASS |
+| N04 — unsupported confirmation | Remove the reported WhatsApp evidence phrase in a fresh copy while keeping confirmed cadence fields. | AC1 rejects unsupported approval. | Cadence-evidence check rejected the copy. | PASS |
+| N05 — empty log owner | Empty Q01's owner field in an in-memory parsed-log copy, then rerun AC2. | AC2 rejects empty owner field. | Required-field check rejected the copy. | PASS |
+| N06 — unmarked unknown owner | Replace Q01's owner with `unknown` in a fresh copy without a role or Proposed/TBD/Unassigned marker. | AC2 rejects an owner without a responsible role or explicit permitted unknown marker. | Owner-marker check rejected the copy. | PASS |
+| N07 — duplicate log ID | Give Q02 the same ID as Q01 in a fresh parsed-log copy, then rerun AC2. | AC2 rejects duplicate IDs. | Unique-ID check rejected the copy. | PASS |
+| V01 — whitespace | Run `git diff --check`. | Exit 0 with no whitespace errors. | Exit 0; no output. | PASS |
+| V02 — repository validator | Inspect and run `python3 -B scripts/checks/validate.py`. | Exit 0; roadmap fidelity, dependencies, Markdown links, shell syntax and safe environment defaults pass. | Exit 0; printed `PASS: roadmap fidelity, dependencies, Markdown links, shell syntax, environment defaults`. | PASS |
+| L01 — external evidence limits | Independently inspect WhatsApp messages, Discord access and external link reachability. | Independently corroborated agreement/access, if performed. | NOT RUN — no message artifacts/invitation supplied and no network checks in this local assessment; existing external links preserved. | NOT RUN |
+| L02 — peer review | Obtain an independent peer's review and approval. | Recorded peer approval. | NOT RUN — reviewer selection and approval remain outstanding; no review request made. | NOT RUN |
+
+Actual outcome: both exact documentary acceptance criteria PASS locally; six positive checks and seven in-memory negative checks PASS. These results do not close S01-01. Detailed handoffs (Q05), final placement (Q04), unresolved ownership and peer review still block document finalization. The proposed agenda remains unapproved. Calendar/registration (S01-15) and integration-host confirmation (S01-18) remain tracked future work, not failures of the two documentary criteria and not completed by this assessment. No application test, deployment, new CI result or independent team-approval audit is claimed.
 
 ## 7. Outstanding confirmations
 
 Before this document is finalized, obtain evidence for:
 
 - Specific agreement on detailed handoffs, with approvers and evidence recorded under S01-01-Q05. The five responsibility assignments are already CONFIRMED by the reported unanimous team agreement.
-- Team approval of the proposed weekly Sunday 21:00–22:00 Africa/Casablanca schedule (60 minutes).
-- Agreement on the meeting communication channel, currently TBD. R1 coordination and decision-log maintenance are already CONFIRMED.
 - Responsible ownership for remaining Proposed/TBD/Unassigned risk and decision duties, including unknown approvers, and a record of how open items will be followed up.
 - Team/reviewer agreement on final documentation placement under S01-01-Q04.
-- Actual acceptance review and evidence, plus selection of a peer reviewer and their approval. The illustrative report cannot serve as acceptance or peer approval.
+- Selection of a peer reviewer and their approval of the document and its actual local acceptance evidence. Local verification does not establish peer approval; the illustrative report cannot serve as execution evidence.
 
 Track official calendar/registration facts in S01-15 and integration-PC ownership, capacity, lead and bookings in S01-18. Their confirmations remain open in this log; finalizing S01-01 does not complete those issues or authorize their execution.
 
