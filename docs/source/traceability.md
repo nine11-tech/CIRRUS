@@ -23,3 +23,10 @@ Source authority: requirements.docx and extracted requirements.txt. The official
 All application/cloud evidence is NOT RUN at initialization. The specification requires retaining actual AI prompts
 used for deployment and Terraform Swift container creation. Record verbatim prompts and reviewed outputs in the report;
 no deployment or Terraform execution prompt is claimed by this initialization.
+
+S01-02 now has a [V1 attendance specification](../domain/attendance-rules.md),
+[Given/When/Then scenarios](../../tests/acceptance/S01-02-attendance.feature) and
+[local synthetic acceptance checks](../../tests/test_attendance_acceptance.py).
+These compare a reviewed export with a fixed expected CSV and reject unreviewed
+final export. They provide local specification evidence only; R1/R4 approval,
+real service integration and deployment evidence remain pending.
