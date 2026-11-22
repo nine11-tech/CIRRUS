@@ -1,5 +1,6 @@
 """Offline S01-08 JSON Schema / OpenAPI example checks. No running services."""
 import csv
+from copy import deepcopy
 from datetime import datetime
 from functools import cache
 import io
@@ -13,6 +14,9 @@ ROOT = Path(__file__).resolve().parents[2]
 CONTRACTS = ROOT / 'contracts'
 FIXTURES = ROOT / 'tests' / 'fixtures' / 'contracts'
 FORMATS = FormatChecker()
+EVENT_TOPICS = frozenset({'photo.stored', 'recognition.completed', 'attendance.generated',
+                          'notification.requested', 'delivery.failed'})
+CONSUMER_POLICY = 'https://cirrus.invalid/contracts/kafka/consumer-v1.policy.schema.json'
 
 
 @FORMATS.checks('date-time', raises=(ValueError, TypeError))
@@ -26,11 +30,16 @@ def load(path):
     return json.loads(path.read_text(encoding='utf-8'))
 
 
+def schema_paths():
+    return [CONTRACTS / 'common/v1.json', CONTRACTS / 'kafka/consumer-v1.policy.schema.json',
+            *sorted((CONTRACTS / 'kafka/v1').glob('*.json'))]
+
+
 @cache
 def registry():
     # No retrieve callback: unknown references fail closed, without network I/O.
     resources = []
-    for path in [CONTRACTS / 'common' / 'v1.json', *sorted((CONTRACTS / 'kafka' / 'v1').glob('*.json'))]:
+    for path in schema_paths():
         schema = load(path)
         resources.append((schema['$id'], Resource.from_contents(schema)))
     return Registry().with_resources(resources)
@@ -76,9 +85,53 @@ def validate_http(example):
     validator(content[example['media_type']]['schema']).validate(example['body'])
 
 
-def validate_event(topic, event):
+@cache
+def producer_schema(topic):
     # Caller selects schema from subscribed topic, never from untrusted event_type.
-    validator(load(CONTRACTS / 'kafka' / 'v1' / f'{topic}.schema.json')).validate(event)
+    if topic not in EVENT_TOPICS:
+        raise ValueError('Unknown Kafka contract topic')
+    return load(CONTRACTS / 'kafka/v1' / f'{topic}.schema.json')
+
+
+@cache
+def consumer_schema(topic):
+    """Derive a separate reader schema; never mutate the strict producer contract.
+
+    Only version and unknown TOP-LEVEL payload metadata are relaxed. Existing
+    required fields, nested Swift references, enums and DLQ conditions stay intact.
+    """
+    schema = deepcopy(producer_schema(topic))
+    schema['$id'] = schema['$id'].replace('.schema.json', '.consumer.schema.json')
+    schema['properties']['schema_version'] = {'$ref': CONSUMER_POLICY + '#/$defs/Version'}
+    payload = schema['properties']['payload']
+    payload['additionalProperties'] = {'$ref': CONSUMER_POLICY + '#/$defs/ExtensionValue'}
+    payload['propertyNames'] = {'anyOf': [
+        {'enum': list(payload['properties'])},
+        {'$ref': CONSUMER_POLICY + '#/$defs/ExtensionName'},
+    ]}
+    return schema
+
+
+def validate_producer_event(topic, event):
+    validator(producer_schema(topic)).validate(event)
+
+
+def validate_consumer_event(topic, event):
+    validator(consumer_schema(topic)).validate(event)
+
+
+def validate_event(topic, event):
+    """Backward-compatible name for STRICT producer validation, never a reader."""
+    validate_producer_event(topic, event)
+
+
+def partition_key(topic, event):
+    """Offline contract helper; no producer, partitioner or retry is implemented."""
+    validate_producer_event(topic, event)
+    field = producer_schema(topic).get('x-kafka-key')
+    if field is None:
+        raise ValueError('No business-topic partition key contract for this topic')
+    return event['payload'][field]
 
 
 def check_csv(value, roster, decisions):
@@ -90,8 +143,10 @@ def check_csv(value, roster, decisions):
 
 
 def validate():
-    for path in [CONTRACTS / 'common' / 'v1.json', *sorted((CONTRACTS / 'kafka' / 'v1').glob('*.json'))]:
+    for path in schema_paths():
         Draft202012Validator.check_schema(load(path))
+    for topic in EVENT_TOPICS:
+        Draft202012Validator.check_schema(consumer_schema(topic))
     for path in sorted((CONTRACTS / 'http' / 'v1').glob('*.json')):
         spec = load(path)
         for operations in spec['paths'].values():
@@ -107,9 +162,15 @@ def validate():
     for example in load(FIXTURES / 'http' / 'valid.json'):
         validate_http(example)
     for path in sorted((FIXTURES / 'kafka' / 'valid').glob('*.json')):
-        validate_event(path.stem, load(path))
+        event = load(path)
+        validate_producer_event(path.stem, event)
+        validate_consumer_event(path.stem, event)
+        if path.stem != 'delivery.failed':
+            partition_key(path.stem, event)
+    for example in load(FIXTURES / 'kafka/consumer/compatible.json'):
+        validate_consumer_event(example['topic'], example['event'])
 
 
 if __name__ == '__main__':
     validate()
-    print('PASS: S01-08 HTTP and Kafka schemas and valid synthetic examples (offline)')
+    print('PASS: S01-08 HTTP, strict Kafka producers, compatible consumers and topic keys (offline)')

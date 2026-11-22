@@ -1,6 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://cirrus.invalid/contracts/kafka/v1/notification.requested.schema.json",
+  "x-kafka-key": "session_id",
   "type": "object",
   "properties": {
     "event_id": {
