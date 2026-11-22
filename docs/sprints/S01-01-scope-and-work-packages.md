@@ -1,6 +1,6 @@
 # S01-01 — Scope and individual work packages
 
-Status: DRAFT — LOCAL DOCUMENTARY ACCEPTANCE VERIFIED; FINALIZATION AND PEER REVIEW PENDING.
+Status: DRAFT — documentary verification and human acceptance have separate evidence boundaries.
 Owner: R1 — Abderrahman (Chaoui), GitHub `ChAoUiv04sh`.
 Canonical issue: [S01-01, GitHub issue #1](https://github.com/nine11-tech/CIRRUS/issues/1).
 Sprint: 1. Priority: P0. Estimate: 2 points. Support roles: none. Dependencies: none.
@@ -143,18 +143,18 @@ When this template is actually used, record the review date, procedures, expecte
 
 ## 6. Acceptance criteria assessment
 
-The criteria below reproduce the canonical backlog unchanged and match the GitHub issue criteria verified in Step 12. The local assessment below evaluates documentary acceptance only; it does not mark the GitHub issue DONE or establish peer approval. This step does not query or modify GitHub.
+The two exact criteria below are unchanged from the canonical backlog and roadmap. Historical reported outcomes and newly reproducible mechanical checks have separate evidence. Neither establishes institutional authorization, final document acceptance or peer approval; GitHub holds current publication and review facts.
 
 | Exact acceptance criterion | Documentary evidence | Current assessment |
 | --- | --- | --- |
-| Five work packages, owners and meeting cadence are recorded | Sections 2 and 3; canonical role mappings, reported responsibility agreement and R1's report of WhatsApp agreement on the recurring arrangement | PASS — executed local documentary assessment A01/A03 and negative checks N01–N04 below; detailed handoffs remain pending |
-| A decision log tracks open questions, risks and owners | Section 4, preserving log history and tracking remaining open items with IDs, responsible or Proposed/TBD/Unassigned owners, statuses, next actions and source references | PASS — executed local documentary assessment A02/A03 and negative checks N05–N07 below; this verifies tracking, not resolution or assignment of unknown owners |
+| Five work packages, owners and meeting cadence are recorded | Sections 2 and 3; canonical role mappings and explicitly attributed team reports | Historical reported PASS; maintained A01/A03 and N01–N04 provide separate reproducible evidence in section 6.2; detailed handoffs remain open |
+| A decision log tracks open questions, risks and owners | Section 4; unique IDs, questions/risks, explicit owners or qualified unknowns, statuses, next actions and references | Historical reported PASS; maintained A02/A03 and N05–N07 provide separate reproducible evidence in section 6.2; tracking does not resolve unknown ownership |
 
-The description's additional deliverable, a sample local acceptance report, is provided in section 5 as an ILLUSTRATIVE TEMPLATE with every example NOT RUN. It remains separate from the executed local assessment below. Peer review remains outstanding under CONTRIBUTING.md.
+Section 5 is an ILLUSTRATIVE TEMPLATE, not an executed acceptance report. Its six examples remain NOT RUN. The maintained checker verifies that distinction and preserves the sample byte-for-byte.
 
-### 6.1 Executed local acceptance assessment
+### 6.1 Historical reported verification
 
-This is actual local documentation verification, separate from the six illustrative cases in section 5. PASS means the stated documentary check was observed to pass; it does not independently authenticate the reported team agreements, approve handoffs, establish application behavior or satisfy peer review. No GitHub issue checkbox or PR state is changed.
+The original Step 13 record reported six positive and seven negative checks as executed. The original checker source and execution transcript were not retained. Its execution cannot be independently replayed. This does not establish that the original results were false. The following record preserves the historical procedure, observations and reported outcomes; it is not evidence of a new execution or a claim that the maintained checker is the original source.
 
 | Execution field | Actual record |
 | --- | --- |
@@ -164,33 +164,83 @@ This is actual local documentation verification, separate from the six illustrat
 | Assessed-content SHA-256 | `c4f23a5f665e9961a8feeb70e67c8a867babb16a9d19c60e35a0d8e16afe2249` |
 | Digest definition | UTF-8 document with the entire section 6.1 excluded, from its preceding newline through the newline before section 7; this avoids a self-referential digest and identifies the assessed content, including the unchanged sample |
 | Inputs | This Markdown document; `roadmap.html` embedded issue data; `docs/sprints/backlog.json`; literal `OWNERS` mapping in `scripts/issues/publish.py`; original document read with `git show HEAD:docs/sprints/S01-01-scope-and-work-packages.md` |
-| Procedure/command evidence | Step 13 session transcript: a one-shot `python3 -B -` standard-library checker reading these inputs, parsing sections/tables, asserting the checks below and printing PASS lines A01–A06/N01–N07; no checker file or modified fixture was written |
+| Procedure/command evidence | Originally cited Step 13 session transcript (not retained): a one-shot `python3 -B -` standard-library checker reading these inputs, parsing sections/tables, asserting the checks below and printing PASS lines A01–A06/N01–N07; no checker file or modified fixture was written |
 | Mutation isolation | Seven independent copies of the document or parsed log were altered only in memory; each expected rejection was observed; the actual file was not used as a failure fixture |
 | Executor/reviewer | Codex executed the local checks; peer reviewer not selected and peer approval NOT RUN |
 
-The checker compares the entire backlog with the roadmap's embedded JSON, reads the publisher's owner mapping with `ast.literal_eval` without executing the publisher, and parses the numbered Markdown sections. For AC1 it compares the five package IDs and recorded names/accounts with that mapping, checks each responsibility confirmation, and requires every confirmed cadence field plus the reported evidence source. For AC2 it parses six-column log rows, requires unique IDs and nonempty fields, checks responsible roles or explicit unknown-owner markers, and verifies the expected OPEN/RESOLVED split. The evidence references below identify actual command-output lines in this session, not invented reports or external approval links.
+The historical record describes a checker that compares the entire backlog with the roadmap's embedded JSON, reads the publisher's owner mapping with `ast.literal_eval` without executing the publisher, and parses the numbered Markdown sections. For AC1 it compares the five package IDs and recorded names/accounts with that mapping, checks each responsibility confirmation, and requires every confirmed cadence field plus the reported evidence source. For AC2 it parses six-column log rows, requires unique IDs and nonempty fields, checks responsible roles or explicit unknown-owner markers, and verifies the expected OPEN/RESOLVED split. The record attributed the evidence references below to session output; those output lines are not retained as independently reviewable evidence.
 
-| Evidence reference | Verification procedure | Expected result | Observed result | Result |
+| Evidence reference | Verification procedure | Expected result | Historically reported observation | Historical result |
 | --- | --- | --- | --- | --- |
-| A01 — AC1 | Compare section 2 with canonical owner mappings; inspect section 3's frequency, day, time, timezone, duration, channel, R1 duties and reported evidence. | Exactly five correctly owned, confirmed packages; complete confirmed cadence; accurate report provenance. | R1 Abderrahman/ChAoUiv04sh, R2 Khalid/khalidfaqir, R3 Hamza/mizolah123, R4 Anass/nine11-tech, R5 Ismail/oubellaismail; all responsibilities confirmed; weekly Sunday 21:00–22:00 Africa/Casablanca, 60 minutes, Discord confirmed; R1 duties confirmed; coordinator's responsibility report and R1's reported WhatsApp agreement distinguished. | PASS |
-| A02 — AC2 | Parse section 4; check IDs, six nonempty fields, questions/risk, status and responsible owner/unknown markers. | Questions and risks tracked with unique IDs, statuses and explicit responsible or unknown owners. | Six unique entries; Q01/Q02 RESOLVED; R01/Q03/Q04/Q05 OPEN; responsible roles present; physical PC/integration lead and placement approver TBD, specific handoff approvers Unassigned. | PASS |
-| A03 — exact criteria | Compare section 6 criterion text with canonical S01-01 acceptance strings; compare backlog with roadmap JSON. | Both exact criteria preserved and canonical sources agree. | Both strings match exactly; backlog equals canonical roadmap data. | PASS |
-| A04 — sample preservation | Compare section 5 byte-for-byte with HEAD; count EX-01–EX-06 and inspect observed/evidence cells. | Sample exists and all six illustrative examples remain NOT RUN. | Section 5 unchanged; six cases, each with NOT RUN observed result and evidence. | PASS |
-| A05 — references | Compare the link list with HEAD; resolve local targets and HTML fragments; compare all Sxx-xx references with canonical IDs. | Existing links preserved; local targets/fragments and canonical IDs valid. | 19 local link occurrences/anchors resolve; 31 distinct canonical IDs valid; original link list unchanged. | PASS |
-| A06 — history/scope | Compare five package bodies, Q02/R01/Q03/Q04/Q05 rows and placement rationale with HEAD. Inspect the complete diff for boundaries and unsupported evidence. | Confirmed responsibilities, detailed handoffs, existing risk/questions and architecture preserved; only authorized documentation changes. | Package bodies, five preserved rows and placement rationale unchanged; Q01 retains its original question with the new resolution; architecture/backlog/ADRs untouched; no fabricated message metadata or approval artifacts. | PASS |
-| N01 — missing role | Remove the entire R5 package from an in-memory document copy, then rerun AC1. | AC1 rejects missing role. | Role-set check rejected the four-package copy. | PASS |
-| N02 — missing package owner | Replace only R5's recorded owner line in a fresh copy, then rerun AC1. | AC1 rejects missing owner. | Canonical owner check rejected the copy. | PASS |
-| N03 — missing cadence | Remove section 3's cadence content in a fresh copy, then rerun AC1. | AC1 rejects missing cadence. | Cadence-field check rejected the copy. | PASS |
-| N04 — unsupported confirmation | Remove the reported WhatsApp evidence phrase in a fresh copy while keeping confirmed cadence fields. | AC1 rejects unsupported approval. | Cadence-evidence check rejected the copy. | PASS |
-| N05 — empty log owner | Empty Q01's owner field in an in-memory parsed-log copy, then rerun AC2. | AC2 rejects empty owner field. | Required-field check rejected the copy. | PASS |
-| N06 — unmarked unknown owner | Replace Q01's owner with `unknown` in a fresh copy without a role or Proposed/TBD/Unassigned marker. | AC2 rejects an owner without a responsible role or explicit permitted unknown marker. | Owner-marker check rejected the copy. | PASS |
-| N07 — duplicate log ID | Give Q02 the same ID as Q01 in a fresh parsed-log copy, then rerun AC2. | AC2 rejects duplicate IDs. | Unique-ID check rejected the copy. | PASS |
-| V01 — whitespace | Run `git diff --check`. | Exit 0 with no whitespace errors. | Exit 0; no output. | PASS |
-| V02 — repository validator | Inspect and run `python3 -B scripts/checks/validate.py`. | Exit 0; roadmap fidelity, dependencies, Markdown links, shell syntax and safe environment defaults pass. | Exit 0; printed `PASS: roadmap fidelity, dependencies, Markdown links, shell syntax, environment defaults`. | PASS |
+| A01 — AC1 | Compare section 2 with canonical owner mappings; inspect section 3's frequency, day, time, timezone, duration, channel, R1 duties and reported evidence. | Exactly five correctly owned, confirmed packages; complete confirmed cadence; accurate report provenance. | R1 Abderrahman/ChAoUiv04sh, R2 Khalid/khalidfaqir, R3 Hamza/mizolah123, R4 Anass/nine11-tech, R5 Ismail/oubellaismail; all responsibilities confirmed; weekly Sunday 21:00–22:00 Africa/Casablanca, 60 minutes, Discord confirmed; R1 duties confirmed; coordinator's responsibility report and R1's reported WhatsApp agreement distinguished. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| A02 — AC2 | Parse section 4; check IDs, six nonempty fields, questions/risk, status and responsible owner/unknown markers. | Questions and risks tracked with unique IDs, statuses and explicit responsible or unknown owners. | Six unique entries; Q01/Q02 RESOLVED; R01/Q03/Q04/Q05 OPEN; responsible roles present; physical PC/integration lead and placement approver TBD, specific handoff approvers Unassigned. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| A03 — exact criteria | Compare section 6 criterion text with canonical S01-01 acceptance strings; compare backlog with roadmap JSON. | Both exact criteria preserved and canonical sources agree. | Both strings match exactly; backlog equals canonical roadmap data. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| A04 — sample preservation | Compare section 5 byte-for-byte with HEAD; count EX-01–EX-06 and inspect observed/evidence cells. | Sample exists and all six illustrative examples remain NOT RUN. | Section 5 unchanged; six cases, each with NOT RUN observed result and evidence. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| A05 — references | Compare the link list with HEAD; resolve local targets and HTML fragments; compare all Sxx-xx references with canonical IDs. | Existing links preserved; local targets/fragments and canonical IDs valid. | 19 local link occurrences/anchors resolve; 31 distinct canonical IDs valid; original link list unchanged. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| A06 — history/scope | Compare five package bodies, Q02/R01/Q03/Q04/Q05 rows and placement rationale with HEAD. Inspect the complete diff for boundaries and unsupported evidence. | Confirmed responsibilities, detailed handoffs, existing risk/questions and architecture preserved; only authorized documentation changes. | Package bodies, five preserved rows and placement rationale unchanged; Q01 retains its original question with the new resolution; architecture/backlog/ADRs untouched; no fabricated message metadata or approval artifacts. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| N01 — missing role | Remove the entire R5 package from an in-memory document copy, then rerun AC1. | AC1 rejects missing role. | Role-set check rejected the four-package copy. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| N02 — missing package owner | Replace only R5's recorded owner line in a fresh copy, then rerun AC1. | AC1 rejects missing owner. | Canonical owner check rejected the copy. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| N03 — missing cadence | Remove section 3's cadence content in a fresh copy, then rerun AC1. | AC1 rejects missing cadence. | Cadence-field check rejected the copy. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| N04 — unsupported confirmation | Remove the reported WhatsApp evidence phrase in a fresh copy while keeping confirmed cadence fields. | AC1 rejects unsupported approval. | Cadence-evidence check rejected the copy. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| N05 — empty log owner | Empty Q01's owner field in an in-memory parsed-log copy, then rerun AC2. | AC2 rejects empty owner field. | Required-field check rejected the copy. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| N06 — unmarked unknown owner | Replace Q01's owner with `unknown` in a fresh copy without a role or Proposed/TBD/Unassigned marker. | AC2 rejects an owner without a responsible role or explicit permitted unknown marker. | Owner-marker check rejected the copy. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| N07 — duplicate log ID | Give Q02 the same ID as Q01 in a fresh parsed-log copy, then rerun AC2. | AC2 rejects duplicate IDs. | Unique-ID check rejected the copy. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| V01 — whitespace | Run `git diff --check`. | Exit 0 with no whitespace errors. | Exit 0; no output. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
+| V02 — repository validator | Inspect and run `python3 -B scripts/checks/validate.py`. | Exit 0; roadmap fidelity, dependencies, Markdown links, shell syntax and safe environment defaults pass. | Exit 0; printed `PASS: roadmap fidelity, dependencies, Markdown links, shell syntax, environment defaults`. | REPORTED PASS — NOT INDEPENDENTLY REPLAYABLE |
 | L01 — external evidence limits | Independently inspect WhatsApp messages, Discord access and external link reachability. | Independently corroborated agreement/access, if performed. | NOT RUN — no message artifacts/invitation supplied and no network checks in this local assessment; existing external links preserved. | NOT RUN |
 | L02 — peer review | Obtain an independent peer's review and approval. | Recorded peer approval. | NOT RUN — reviewer selection and approval remain outstanding; no review request made. | NOT RUN |
 
-Actual outcome: both exact documentary acceptance criteria PASS locally; six positive checks and seven in-memory negative checks PASS. These results do not close S01-01. Detailed handoffs (Q05), final placement (Q04), unresolved ownership and peer review still block document finalization. The proposed agenda remains unapproved. Calendar/registration (S01-15) and integration-host confirmation (S01-18) remain tracked future work, not failures of the two documentary criteria and not completed by this assessment. No application test, deployment, new CI result or independent team-approval audit is claimed.
+The historical record's six positive and seven negative PASS claims are retained above as reported outcomes only. Its stated content digest identifies the historical assessed content with section 6.1 excluded; it is not an execution attestation or a digest of this revised document.
+
+### 6.2 New reproducible verification
+
+The [maintained verifier](../../scripts/checks/verify_s01_01_acceptance.py) and [synthetic tests](../../tests/test_s01_01_acceptance.py) are NEW repository-owned verification, reconstructed from the documented behavior. They do not replay Step 13 or recover its missing source. They use Python 3.12+ standard library and Git; no installation, network access, publisher execution or Git modification is required.
+
+The verifier always reads the CURRENT working-tree report, including local edits. Its output identifies the actual report and input SHA-256 digests, verifier source digest and resolved reference versions. It does not require the report to match an old committed digest. Paths are repository-relative; `--repo PATH` selects another repository root without relying on a personal path.
+
+From the repository root:
+
+```sh
+python3 -B scripts/checks/verify_s01_01_acceptance.py --historical-ref ee660c14139c1f1669185f1076354ffb02f9c65a --scope-ref 8f955af5d34a68ad5e7a06f64de9144dab56d642
+python3 -B -m unittest discover -s tests -p test_s01_01_acceptance.py -v
+make validate
+make test
+python3 -B scripts/checks/audit_clean_clone.py --include-untracked
+git diff --check
+```
+
+The two reference options have those fixed defaults. `--historical-ref` selects the historical sample/link baseline; `--scope-ref` selects the pre-correction preservation baseline. These are explicitly historical versions, not publication status or a requirement for HEAD to remain fixed. A checkout must contain these commit objects; shallow or incomplete history may lack them. The utility never fetches them. Missing references are ERROR, not skipped checks.
+
+Verifier exits: 0 means all six mechanical checks passed; 1 means a completed verification found documentary failures; 2 means an input could not be read or parsed and verification is incomplete. Output reasons identify the failed context. Human evidence is outside automated PASS. Results are deterministic for unchanged inputs and references; JSON key ordering is stable and no timestamp is generated by the verifier.
+
+| Case | Maintained production logic | Scope of the new check |
+| --- | --- | --- |
+| A01 | `check_a01` | Parse exactly five packages and their canonical owners; parse required cadence fields; require reported provenance and explicit authenticity limits; reject recognized unsupported proof claims |
+| A02 | `check_a02` | Parse the six-column log; require populated fields, unique IDs, roles or qualified unknowns, and consistent question/risk status categories; OPEN questions are allowed |
+| A03 | `check_a03` | Compare exact report criteria with backlog/roadmap and check owner, sprint, priority, estimate, support and dependency metadata |
+| A04 | `check_a04` | Compare section 5 with the historical baseline and require EX-01–EX-06 observed/evidence cells to remain NOT RUN |
+| A05 | `check_a05` | Preserve historical link-target multiplicity while allowing valid additions; check relative targets, ATX Markdown/explicit HTML anchors and canonical roadmap IDs; external URLs are not contacted |
+| A06 | `check_a06` | Check required sections, package bodies, cadence provenance, complete decision log and placement rationale against the scope baseline; compare the utility's explicit `PROTECTED` canonical/governance/S01-07 file list with that baseline |
+
+Every negative test starts with a fresh valid synthetic in-memory document and invokes the same `verify`/check functions used by the CLI. It asserts the specific rejection reason; no real agreement, credential, photo, embedding or external service is used.
+
+| Case | Executable test | Required observed rejection |
+| --- | --- | --- |
+| N01 | `test_N01_missing_role` | `packages:expected_R1_through_R5_once` |
+| N02 | `test_N02_missing_package_owner` | `package_owner:R5` |
+| N03 | `test_N03_missing_cadence` | `cadence:required_fields` |
+| N04 | `test_N04_missing_reported_attribution` | `cadence:reported_evidence_attribution` |
+| N05 | `test_N05_empty_log_owner` | `log:empty_owner:S01-01-Q01` |
+| N06 | `test_N06_unqualified_unknown` | `log:unqualified_owner:S01-01-Q01` |
+| N07 | `test_N07_duplicate_log_id` | `log:duplicate_id` |
+
+New observed execution: 2026-11-22T15:35:22Z (UTC), Linux x86_64, Python 3.14.8. The explicit-reference verifier command above returned exit 0: A01 PASS, A02 PASS, A03 PASS, A04 PASS, A05 PASS and A06 PASS within their mechanical scope. The S01-01 unittest command returned exit 0: 39 tests passed, including N01 PASS, N02 PASS, N03 PASS, N04 PASS, N05 PASS, N06 PASS and N07 PASS, each observing its specific rejection reason. The other 32 methods include the valid-document control, malformed inputs, reference failures, boundary changes, safe AST parsing, working-tree input selection and deterministic output. These are actual new outcomes, not historical Step 13 execution. Document and input digests are printed by the verifier; the evaluated document digest belongs in the execution output rather than inside this self-changing document.
+
+### 6.3 Human verification boundaries
+
+Automation verifies structure, attribution and selected preservation properties. It cannot independently authenticate real team agreements, WhatsApp messages, institutional authorization, the truth of historical reports or peer approval. Recognized wording checks are bounded safeguards, not general semantic proof that every assertion is supported. A06's mechanical comparisons do not prove that a user authorized historical decisions, and its explicit protected-path list is not a general security audit.
+
+Q05 detailed handoffs, Q04 placement confirmation and the other existing Proposed/TBD/Unassigned duties remain accurately tracked in section 4. The proposed agenda remains unapproved. Calendar/registration belongs to S01-15 and integration-host confirmation to S01-18. None is completed by documentary checks. An independent human review remains necessary; current review, CI and merge facts belong in GitHub rather than this durable report.
 
 ## 7. Outstanding confirmations
 
@@ -199,7 +249,7 @@ Before this document is finalized, obtain evidence for:
 - Specific agreement on detailed handoffs, with approvers and evidence recorded under S01-01-Q05. The five responsibility assignments are already CONFIRMED by the reported unanimous team agreement.
 - Responsible ownership for remaining Proposed/TBD/Unassigned risk and decision duties, including unknown approvers, and a record of how open items will be followed up.
 - Team/reviewer agreement on final documentation placement under S01-01-Q04.
-- Selection of a peer reviewer and their approval of the document and its actual local acceptance evidence. Local verification does not establish peer approval; the illustrative report cannot serve as execution evidence.
+- Independent peer review of the document and maintained verification evidence. Machine results do not establish approval; the illustrative report cannot serve as execution evidence.
 
 Track official calendar/registration facts in S01-15 and integration-PC ownership, capacity, lead and bookings in S01-18. Their confirmations remain open in this log; finalizing S01-01 does not complete those issues or authorize their execution.
 
