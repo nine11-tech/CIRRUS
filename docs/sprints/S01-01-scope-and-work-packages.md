@@ -71,9 +71,11 @@ Recorded owner: Anass, GitHub `nine11-tech`.
 
 Recorded owner: Ismail, GitHub `oubellaismail`.
 
+This package is a summary, not an exhaustive list of all 17 R5-owned issues. The [complete canonical backlog](backlog.json) retains the full scope, acceptance criteria, support roles and dependencies.
+
 - Responsibility boundaries: Kafka, notifications, event tests, CI, Kubernetes release workloads and automation. Recorded areas include `services/notifications/`, `infrastructure/kubernetes/` and CI workflows; R2 retains the cloud provisioning responsibilities above.
-- Major expected deliverables: reproducibility/version locks (S01-06), Kubernetes release templates (S03-11), Kafka-lag autoscaling (S03-13), notification behavior (S03-15), real service deployment (S03-21), and release/rollback evidence (S04-01/S04-20).
-- Documented handoffs: R2/R4 support S01-06 and R2 supports S03-11. S03-21 depends on S03-11, S03-18 and R2's S03-20, with R3 support. S04-20 depends on S04-01 and S03-21, with R2 support. These handoffs do not establish that any deployment has run.
+- Major expected deliverables: reproducibility/version locks (S01-06); baseline CI with passing/invalid fixtures and rejection of failing tests, lint, secret findings and missing locks (S01-11); portable Compose role profiles with deterministic smoke output within the 8 GB development budget (S01-14); local Kafka broker/topics/schema tests validating schema versions and correlation IDs and rejecting invalid events (S02-11); synthetic storage → Kafka → recognition contract tests in which failed uploads never emit `photo.stored` (S02-14); retry, DLQ and idempotency tests preventing duplicate sessions/audit rows and tracing poison messages (S03-05); Kubernetes release templates (S03-11); Kafka-lag autoscaling (S03-13); notification behavior (S03-15); real service deployment (S03-21); and release/rollback evidence (S04-01/S04-20).
+- Documented handoffs: R2/R4 support S01-06 and S01-11; R1/R3/R4 support S01-14. S01-11 and S01-14 have no recorded dependencies. S02-11 depends on R3's S01-08 and has no recorded support roles. S02-14 depends on S02-11, has R2/R4 support, and feeds R4's S02-19 checkpoint. S03-05 has R3/R4 support and no recorded dependencies; it feeds R3's S03-10 contract tests. R2 supports S03-11. S03-21 depends on S03-11, S03-18 and R2's S03-20, with R3 support. S04-20 depends on S04-01 and S03-21, with R2 support. These are canonical relationships, not specifically approved handoffs or evidence that any deployment has run.
 - Responsibility assignment: CONFIRMED by the reported unanimous team agreement. Detailed handoffs: PENDING CONFIRMATION; no specific handoff approval reported.
 
 ## 3. Meeting cadence
@@ -107,7 +109,7 @@ The log preserves the original questions and risks, records confirmed decisions 
 | S01-01-R01 | Risk: the integration PC's controller, capacity, virtualization and availability are unconfirmed; integration may be blocked. | R1 owns S01-18, supported by R2/R5; physical PC owner and integration lead: TBD | OPEN — RISK | Resolve specs, ownership, per-guest budget with at least 15% headroom and bookings in S01-18 after S01-15. No host probing or booking is performed here. | [S01-18](../../roadmap.html#s01-18); [ADR 0002](../decisions/0002-local-cloud.md) |
 | S01-01-Q03 | Question: what are the official sprint dates, defense date and group-registration acknowledgment? | R1, recorded S01-15 owner | OPEN — QUESTION | Obtain official confirmations and record calendar/submission evidence under S01-15. No dates or acknowledgment are invented here. | [S01-15](../../roadmap.html#s01-15); [brief](../source/requirements.txt) |
 | S01-01-Q04 | Question: should the planning document remain under docs/sprints/ despite the generic apps/web/ and tests/e2e/ issue wording? | Proposed: R1 to coordinate; placement approval owner: TBD | OPEN — QUESTION | Confirm the proposed location and record the decision/reference before finalization; do not edit the issue in this draft. | Section 7; [GitHub issue #1](https://github.com/nine11-tech/CIRRUS/issues/1); [publisher deliverable mapping](../../scripts/issues/publish.py) |
-| S01-01-Q05 | Question: have the detailed handoffs in each R1–R5 package been specifically agreed? No individual handoff approvals have been reported. | R1 coordinates follow-up and maintains the log; specific handoff approvers: Unassigned | OPEN — QUESTION | R1 to identify the appropriate approvers with the affected package owners, obtain specific handoff confirmations and record evidence. | Section 2; outstanding handoff portion of S01-01-Q02; no specific handoff agreement reported |
+| S01-01-Q05 | Question: have the detailed handoffs in each R1–R5 package been specifically agreed? No individual handoff approvals have been reported. R5 expressed conditional willingness to confirm after the package lists the full R5 scope; this is not approval. | R1 coordinates follow-up and maintains the log; specific handoff approvers: Unassigned | OPEN — QUESTION | R1 to identify the appropriate approvers with the affected package owners, obtain specific handoff confirmations and record evidence; request R5 confirmation after the package correction. | Section 2; outstanding handoff portion of S01-01-Q02; [R5 review, 2026-11-22](https://github.com/nine11-tech/CIRRUS/pull/84#pullrequestreview-6013502001); no specific handoff agreement reported |
 
 Existing architectural decisions remain in ADR 0001 and ADR 0002. This log does not approve frameworks, cloud versions, a physical host, resource measurements or a new architecture. Future resolution should cite the applicable ADR or owning issue and retain the history of the question and its evidence.
 
@@ -201,17 +203,18 @@ The verifier always reads the CURRENT working-tree report, including local edits
 From the repository root:
 
 ```sh
-python3 -B scripts/checks/verify_s01_01_acceptance.py --historical-ref ee660c14139c1f1669185f1076354ffb02f9c65a --scope-ref 8f955af5d34a68ad5e7a06f64de9144dab56d642
+python3 -B scripts/checks/verify_s01_01_acceptance.py --historical-ref ee660c14139c1f1669185f1076354ffb02f9c65a
 python3 -B -m unittest discover -s tests -p test_s01_01_acceptance.py -v
-make validate
-make test
+python3 -B scripts/checks/validate.py
 python3 -B scripts/checks/audit_clean_clone.py --include-untracked
 git diff --check
 ```
 
-The two reference options have those fixed defaults. `--historical-ref` selects the historical sample/link baseline; `--scope-ref` selects the pre-correction preservation baseline. These are explicitly historical versions, not publication status or a requirement for HEAD to remain fixed. A checkout must contain these commit objects; shallow or incomplete history may lack them. The utility never fetches them. Missing references are ERROR, not skipped checks.
+For this correction's three-file write restriction, do not run the existing `make validate` recipe: its `lint` prerequisite uses `compileall`, which explicitly writes bytecode even with bytecode imports disabled. Run `python3 -B scripts/checks/validate.py` and compile Python sources in memory with the built-in `compile` function instead. The full `make test` suite also creates temporary directories and files outside the allowed paths; record it as NOT RUN under this restriction. The targeted S01-01 suite uses only in-memory fixtures and adapters. Normal unrestricted contribution checks remain governed by CONTRIBUTING.md.
 
-Verifier exits: 0 means all six mechanical checks passed; 1 means a completed verification found documentary failures; 2 means an input could not be read or parsed and verification is incomplete. Output reasons identify the failed context. Human evidence is outside automated PASS. Results are deterministic for unchanged inputs and references; JSON key ordering is stable and no timestamp is generated by the verifier.
+`--historical-ref` retains the fixed default above for A04's section 5 sample and A05's link-preservation baseline. A checkout must contain that commit object; shallow or incomplete history may lack it. The utility never fetches it. Missing references are ERROR, not skipped checks. The former A06 scope baseline and shared-file snapshot comparisons are retired: valid log additions/updates, package-summary growth and ordinary shared-file maintenance are allowed. A02 still rejects malformed log records, A03 still compares current canonical data, and A05 still validates current linked resources.
+
+Verifier exits: 0 means all five mechanical checks A01–A05 passed; 1 means a completed verification found documentary failures; 2 means an input could not be read or parsed and verification is incomplete. Output reasons identify the failed context. Human evidence is outside automated PASS. Results are deterministic for unchanged inputs and references; JSON key ordering is stable and no timestamp is generated by the verifier.
 
 | Case | Maintained production logic | Scope of the new check |
 | --- | --- | --- |
@@ -220,7 +223,6 @@ Verifier exits: 0 means all six mechanical checks passed; 1 means a completed ve
 | A03 | `check_a03` | Compare exact report criteria with backlog/roadmap and check owner, sprint, priority, estimate, support and dependency metadata |
 | A04 | `check_a04` | Compare section 5 with the historical baseline and require EX-01–EX-06 observed/evidence cells to remain NOT RUN |
 | A05 | `check_a05` | Preserve historical link-target multiplicity while allowing valid additions; check relative targets, ATX Markdown/explicit HTML anchors and canonical roadmap IDs; external URLs are not contacted |
-| A06 | `check_a06` | Check required sections, package bodies, cadence provenance, complete decision log and placement rationale against the scope baseline; compare the utility's explicit `PROTECTED` canonical/governance/S01-07 file list with that baseline |
 
 Every negative test starts with a fresh valid synthetic in-memory document and invokes the same `verify`/check functions used by the CLI. It asserts the specific rejection reason; no real agreement, credential, photo, embedding or external service is used.
 
@@ -234,11 +236,43 @@ Every negative test starts with a fresh valid synthetic in-memory document and i
 | N06 | `test_N06_unqualified_unknown` | `log:unqualified_owner:S01-01-Q01` |
 | N07 | `test_N07_duplicate_log_id` | `log:duplicate_id` |
 
+Previous-revision execution record: the following original paragraph belongs to verifier revision `20bcdfacb3d7bc33469f4296538c492a7b5d51ea`, before A06 retirement. Its reference to the command "above" means that revision's command, which also supplied `--scope-ref 8f955af5d34a68ad5e7a06f64de9144dab56d642`. Its six-check result and 39-test count are preserved history, not results for the revised verifier.
+
 New observed execution: 2026-11-22T15:35:22Z (UTC), Linux x86_64, Python 3.14.8. The explicit-reference verifier command above returned exit 0: A01 PASS, A02 PASS, A03 PASS, A04 PASS, A05 PASS and A06 PASS within their mechanical scope. The S01-01 unittest command returned exit 0: 39 tests passed, including N01 PASS, N02 PASS, N03 PASS, N04 PASS, N05 PASS, N06 PASS and N07 PASS, each observing its specific rejection reason. The other 32 methods include the valid-document control, malformed inputs, reference failures, boundary changes, safe AST parsing, working-tree input selection and deterministic output. These are actual new outcomes, not historical Step 13 execution. Document and input digests are printed by the verifier; the evaluated document digest belongs in the execution output rather than inside this self-changing document.
+
+Reported historical GitHub Actions evidence for the previous revision: the push and pull-request jobs each completed 85 tests successfully, including 39 S01-01 tests. The supplied historical run references are [run 45039983621](https://github.com/nine11-tech/CIRRUS/actions/runs/45039983621) and [run 45039987111](https://github.com/nine11-tech/CIRRUS/actions/runs/45039987111). These results were obtained before the current uncommitted A06 correction and do not validate the revised verifier or local patch. The results and references were supplied in the documentation-correction request; the run pages were not independently retrieved during this correction.
+
+Current correction verification, recorded 2026-11-22T17:47:25Z (UTC): Linux x86_64, Python 3.14.8; branch `docs/S01-01-scope-work-packages`, HEAD `20bcdfacb3d7bc33469f4296538c492a7b5d51ea` plus the uncommitted correction to the three authorized files. Verifier source SHA-256: `472c95dc138273beb46fe60d7021bb9b5f1c730dc8ac8c76f02423712af73320`; test source SHA-256: `dd09f56318365a06c264b0440faca86e7c52b4c7a501921a075639eb4d81501f`. These identify the executed code, not a new commit. Python commands used `-B` and `PYTHONDONTWRITEBYTECODE=1` to prevent import bytecode writes.
+
+| Command/check | Exit code | Observed result |
+| --- | --- | --- |
+| `python3 -B scripts/checks/verify_s01_01_acceptance.py --historical-ref ee660c14139c1f1669185f1076354ffb02f9c65a` | 0 | PASS: exactly A01–A05; current-input/report/source digests printed; only the historical report reference remains |
+| `python3 -B -m unittest discover -s tests -p test_s01_01_acceptance.py -v` | 0 | 49 tests passed, including N01–N07, valid question/risk growth, ownership/status updates, qualified unknown owners, package-summary growth, loader/shared-file maintenance and malformed-log rejection |
+| `python3 -B scripts/checks/validate.py` | 0 | PASS: roadmap fidelity, dependencies, Markdown links, shell syntax, environment defaults |
+| In-memory Python syntax check, `python3 -B -` | 0 | Compiled all 9 Python sources under `scripts/` and `tests/` with built-in `compile`, without writing bytecode; also confirmed A01–A05 source bodies, section 5 and section 6.1 are unchanged from HEAD |
+| `python3 -B scripts/checks/audit_clean_clone.py --include-untracked` | 0 | PASS: 49 tracked entries, 0 selected untracked entries, 11 HEAD-history commits, 69 unique blobs, no findings |
+| `git diff --check` | 0 | No output; no whitespace errors |
+| `make validate` | NOT RUN | Existing `compileall` recipe writes outside the three-file allowlist; direct validator and in-memory syntax checks above ran instead |
+| `make test` | NOT RUN | Existing foundation/audit tests create temporary files outside the allowlist; the 49-test S01-01 suite ran instead |
+| GitHub Actions CI for the current local patch | NOT RUN | The updated complete test suite and GitHub CI have NOT RUN for the local patch; the historical 85-test jobs above apply only to the previous revision |
+
+The read-only syntax procedure was:
+
+```sh
+python3 -B - <<'PY'
+from pathlib import Path
+paths = sorted(p for folder in ('scripts', 'tests') for p in Path(folder).rglob('*.py'))
+for path in paths:
+    compile(path.read_bytes(), str(path), 'exec')
+print('PASS:', len(paths), 'Python sources compiled in memory')
+PY
+```
+
+Filesystem inventory checks included existing ignored bytecode caches and found changes only in the three authorized files; no extra files were created. This is local documentary verification, not execution of the full repository suite or CI. No new CI, peer approval, application/deployment acceptance, commit or GitHub action is claimed. Document digests belong in verifier output rather than this self-changing report; rerun the standalone verifier after recording evidence edits.
 
 ### 6.3 Human verification boundaries
 
-Automation verifies structure, attribution and selected preservation properties. It cannot independently authenticate real team agreements, WhatsApp messages, institutional authorization, the truth of historical reports or peer approval. Recognized wording checks are bounded safeguards, not general semantic proof that every assertion is supported. A06's mechanical comparisons do not prove that a user authorized historical decisions, and its explicit protected-path list is not a general security audit.
+Automation verifies structure, attribution and selected preservation properties. It cannot independently authenticate real team agreements, WhatsApp messages, institutional authorization, the truth of historical reports or peer approval. Recognized wording checks are bounded safeguards, not general semantic proof that every assertion is supported. Free-text scope changes require human review; the verifier is not a general security or authorization audit. A02 currently accepts OPEN risks and OPEN/RESOLVED questions; A01 retains the pending-handoff attribution requirements. Further lifecycle changes need an explicit verifier update.
 
 Q05 detailed handoffs, Q04 placement confirmation and the other existing Proposed/TBD/Unassigned duties remain accurately tracked in section 4. The proposed agenda remains unapproved. Calendar/registration belongs to S01-15 and integration-host confirmation to S01-18. None is completed by documentary checks. An independent human review remains necessary; current review, CI and merge facts belong in GitHub rather than this durable report.
 

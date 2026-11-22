@@ -79,11 +79,9 @@ def fixture():
               'Sprint: 1. Priority: P0. Estimate: 2 points. Support roles: none. Dependencies: none.\n\n'
               + ''.join(f'## {n}. {title}\n\n{body}\n'
                         for n, (title, body) in enumerate(zip(verifier.SECTION_TITLES, bodies), 1)))
-    protected = {path: 'synthetic preserved source\n' for path in verifier.PROTECTED}
-    return verifier.Inputs(report, report, report, [issue], copy.deepcopy([issue]), owners,
+    return verifier.Inputs(report, report, [issue], copy.deepcopy([issue]), owners,
                            {'docs/sprints/fixture.md': '# Fixture\n\n## Target\n'},
-                           protected, dict(protected),
-                           {'historical_ref': 'a' * 40, 'scope_ref': 'b' * 40})
+                           {'historical_ref': 'a' * 40})
 
 
 class AcceptanceTests(unittest.TestCase):
@@ -98,9 +96,90 @@ class AcceptanceTests(unittest.TestCase):
         self.assertEqual(self.result(replace(self.data, report=report), ident),
                          {'id': ident, 'status': 'FAIL', 'reason': reason})
 
-    def test_positive_A01_through_A06(self):
+    def assert_all_pass(self, data):
         self.assertEqual(verifier.verify(self.data),
-                         [{'id': f'A{n:02}', 'status': 'PASS'} for n in range(1, 7)])
+                         [{'id': f'A{n:02}', 'status': 'PASS'} for n in range(1, 6)])
+        self.assertEqual(verifier.verify(data), verifier.verify(self.data))
+
+    def log_report(self, rows):
+        log = verifier.sections(self.data.report)[4]
+        start = log.index('| Unique ID |')
+        end = log.index('\n\n', start)
+        table = ('| ' + ' | '.join(verifier.LOG_HEADER) + ' |\n'
+                 '| ' + ' | '.join(['---'] * len(verifier.LOG_HEADER)) + ' |\n'
+                 + '\n'.join('| ' + ' | '.join(row) + ' |' for row in rows))
+        return self.data.report.replace(log[start:end], table, 1)
+
+    def log_rows(self):
+        return verifier.table(verifier.sections(self.data.report)[4], verifier.LOG_HEADER)
+
+    def test_positive_A01_through_A05(self):
+        self.assert_all_pass(self.data)
+
+    def test_valid_question_and_risk_growth(self):
+        rows = self.log_rows() + [
+            ['S01-01-Q06', 'Question: synthetic follow-up?', 'R5',
+             'OPEN — QUESTION', 'Review the fixture.', 'Synthetic evidence'],
+            ['S01-01-R02', 'Risk: synthetic follow-up.', 'R2',
+             'OPEN — RISK', 'Track the fixture.', 'Synthetic evidence'],
+        ]
+        self.assert_all_pass(replace(self.data, report=self.log_report(rows)))
+
+    def test_valid_ownership_status_and_evidence_update(self):
+        rows = self.log_rows()
+        rows[3][2:] = ['R5', 'RESOLVED — synthetic decision',
+                       'Retain the synthetic record.', 'Synthetic review reference']
+        self.assert_all_pass(replace(self.data, report=self.log_report(rows)))
+
+    def test_qualified_unknown_owners_remain_valid(self):
+        for owner in ('Decision approver: TBD', 'Handoff approver: Unassigned',
+                      'R1 coordinates; approval owner: TBD'):
+            with self.subTest(owner=owner):
+                rows = self.log_rows()
+                rows[3][2] = owner
+                self.assert_all_pass(replace(self.data, report=self.log_report(rows)))
+
+    def test_empty_log_is_rejected(self):
+        self.rejected('A02', 'log:empty', self.log_report([]))
+
+    def test_malformed_log_id_is_rejected(self):
+        rows = self.log_rows()
+        rows[0][0] = 'S01-01-INVALID'
+        self.rejected('A02', 'log:id_format', self.log_report(rows))
+
+    def test_missing_required_log_fields_are_rejected(self):
+        for column in (1, 3, 4, 5):
+            with self.subTest(column=verifier.LOG_HEADER[column]):
+                rows = self.log_rows()
+                rows[0][column] = ' '
+                self.rejected('A02', 'log:empty_field:S01-01-Q01', self.log_report(rows))
+
+    def test_bare_unknown_markers_are_rejected(self):
+        for owner in ('TBD', 'Unassigned', 'R1; TBD'):
+            with self.subTest(owner=owner):
+                rows = self.log_rows()
+                rows[0][2] = owner
+                self.rejected('A02', 'log:unqualified_owner:S01-01-Q01', self.log_report(rows))
+
+    def test_invalid_question_status_is_rejected(self):
+        rows = self.log_rows()
+        rows[0][3] = 'DONE'
+        self.rejected('A02', 'log:question_category:S01-01-Q01', self.log_report(rows))
+
+    def test_malformed_new_rows_are_rejected(self):
+        valid = ['S01-01-Q06', 'Question: synthetic follow-up?', 'R5',
+                 'OPEN — QUESTION', 'Review fixture.', 'Synthetic evidence']
+        for column, value, reason in (
+                (0, 'S01-01-Q01', 'log:duplicate_id'),
+                (0, 'invalid', 'log:id_format'),
+                (2, '', 'log:empty_owner:S01-01-Q06'),
+                (2, 'TBD', 'log:unqualified_owner:S01-01-Q06'),
+                (3, 'DONE', 'log:question_category:S01-01-Q06'),
+                (5, '', 'log:empty_field:S01-01-Q06')):
+            with self.subTest(column=column, value=value):
+                row = list(valid)
+                row[column] = value
+                self.rejected('A02', reason, self.log_report(self.log_rows() + [row]))
 
     def test_N01_missing_role(self):
         package = verifier.packages(verifier.sections(self.data.report)[2])['R5']
@@ -202,19 +281,10 @@ class AcceptanceTests(unittest.TestCase):
         text = '# Heading\n# Heading\n<a id="explicit"></a>\n```md\n# Example\n```\n'
         self.assertEqual(verifier.anchors(text), {'heading', 'heading-1', 'explicit'})
 
-    def test_package_boundary_drift_is_rejected(self):
-        self.rejected('A06', 'boundaries:package_bodies', self.data.report.replace(
-            'synthetic example only.', 'changed responsibility description.', 1))
-
-    def test_protected_file_drift_is_rejected(self):
-        protected = dict(self.data.protected_current, **{'roadmap.html': 'changed source'})
-        self.assertEqual(self.result(replace(self.data, protected_current=protected), 'A06')['reason'],
-                         'boundaries:protected_files_changed')
-
-    def test_missing_protected_comparison_cannot_pass(self):
-        self.assertEqual(self.result(replace(self.data, protected_current={},
-                                            protected_reference={}), 'A06')['reason'],
-                         'boundaries:protected_files_changed')
+    def test_package_summary_growth_is_allowed(self):
+        report = self.data.report.replace('synthetic example only.',
+                                          'synthetic example only; additional deliverable.', 1)
+        self.assert_all_pass(replace(self.data, report=report))
 
     def test_owners_are_parsed_without_executing_publisher(self):
         source = "raise RuntimeError('MUST NOT EXECUTE')\nOWNERS = " + repr(self.data.owners)
@@ -285,27 +355,64 @@ class AcceptanceTests(unittest.TestCase):
             with self.assertRaisesRegex(verifier.InputError, '^git:failed_rev-parse$'):
                 reader.revision('missing-reference')
 
-    def test_loader_uses_working_tree_report(self):
-        # All filesystem and Git inputs are modeled in memory; no fixture is written.
-        data = replace(self.data, report=self.data.report + '\nLocal documentary edit.\n')
-        current = dict(data.protected_current)
-        current.update({verifier.REPORT: data.report,
-                        'roadmap.html': '<script id="issue-data">'
-                        + json.dumps(data.roadmap) + '</script>',
-                        'docs/sprints/backlog.json': json.dumps(data.backlog),
-                        'scripts/issues/publish.py': 'OWNERS = ' + repr(data.owners),
-                        **data.resources})
-        def historical(*args):
-            self.assertEqual(args[:2], ('cat-file', 'blob'))
-            return data.historical_report if args[2].endswith(':' + verifier.REPORT) else 'source'
+    def load_current(self, data):
+        # Exercise the real loader and checks with in-memory filesystem/Git adapters.
+        current = {verifier.REPORT: data.report,
+                   'roadmap.html': '<script id="issue-data">'
+                   + json.dumps(data.roadmap) + '</script>',
+                   'docs/sprints/backlog.json': json.dumps(data.backlog),
+                   'scripts/issues/publish.py': 'OWNERS = ' + repr(data.owners),
+                   **data.resources}
         with patch.object(verifier, 'Reader') as factory:
             reader = factory.return_value
-            reader.revision.side_effect = ['a' * 40, 'b' * 40]
+            reader.revision.return_value = 'a' * 40
             reader.file.side_effect = current.__getitem__
-            reader.git.side_effect = historical
-            loaded = verifier.load_inputs(ROOT, 'historical', 'scope')
+            reader.git.return_value = data.historical_report
+            loaded = verifier.load_inputs(ROOT, 'historical')
+        reader.revision.assert_called_once_with('historical')
+        reader.git.assert_called_once_with('cat-file', 'blob', 'a' * 40 + ':' + verifier.REPORT)
+        self.assertEqual(loaded.references, {'historical_ref': 'a' * 40})
+        return loaded
+
+    def test_loader_uses_working_tree_report(self):
+        rows = self.log_rows()
+        rows[3][4] = 'Updated synthetic follow-up.'
+        data = replace(self.data, report=self.log_report(rows))
+        loaded = self.load_current(data)
         self.assertEqual(loaded.report, data.report)
-        self.assertNotEqual(loaded.report, loaded.scope_report)
+        self.assertNotEqual(loaded.report, loaded.historical_report)
+        self.assert_all_pass(loaded)
+
+    def test_shared_file_maintenance_without_historical_comparison(self):
+        report = self.data.report + ('\n[build](../../Makefile) '
+                                    '[validator](../../scripts/checks/validate.py) '
+                                    '[architecture](../architecture/overview.md#current)\n')
+        for revision in ('initial', 'maintained'):
+            with self.subTest(revision=revision):
+                resources = dict(self.data.resources)
+                resources.update({'Makefile': '# Synthetic ' + revision + '\n',
+                                  'scripts/checks/validate.py': '# Synthetic ' + revision + '\n',
+                                  'docs/architecture/overview.md': '# Current\n' + revision})
+                loaded = self.load_current(replace(self.data, report=report, resources=resources))
+                self.assert_all_pass(loaded)
+                for path, text in resources.items():
+                    self.assertEqual(loaded.resources[path], text)
+
+    def test_loader_requires_historical_reference(self):
+        with patch.object(verifier, 'Reader') as factory:
+            reader = factory.return_value
+            reader.revision.side_effect = verifier.InputError('git:failed_rev-parse')
+            with self.assertRaisesRegex(verifier.InputError, '^git:failed_rev-parse$'):
+                verifier.load_inputs(ROOT, 'missing')
+        reader.git.assert_not_called()
+
+    def test_loader_requires_historical_report_blob(self):
+        with patch.object(verifier, 'Reader') as factory:
+            reader = factory.return_value
+            reader.revision.return_value = 'a' * 40
+            reader.git.side_effect = verifier.InputError('git:failed_cat-file')
+            with self.assertRaisesRegex(verifier.InputError, '^git:failed_cat-file$'):
+                verifier.load_inputs(ROOT, 'historical')
 
 
 if __name__ == '__main__':

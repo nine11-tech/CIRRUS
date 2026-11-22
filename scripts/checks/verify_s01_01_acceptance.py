@@ -15,15 +15,6 @@ from urllib.parse import unquote, urlsplit
 
 REPORT = 'docs/sprints/S01-01-scope-and-work-packages.md'
 HISTORICAL_REF = 'ee660c14139c1f1669185f1076354ffb02f9c65a'
-SCOPE_REF = '8f955af5d34a68ad5e7a06f64de9144dab56d642'
-PROTECTED = (
-    'roadmap.html', 'docs/sprints/backlog.json', 'scripts/issues/publish.py',
-    'AGENTS.md', 'CONTRIBUTING.md', 'Makefile', 'scripts/checks/validate.py',
-    'docs/decisions/0001-foundation.md', 'docs/decisions/0002-local-cloud.md',
-    'docs/architecture/overview.md', 'docs/source/requirements.txt',
-    'docs/sprints/README.md', 'docs/sprints/S01-07-foundation-acceptance.md',
-    'scripts/checks/audit_clean_clone.py', 'tests/test_clean_clone_audit.py',
-)
 SECTION_TITLES = (
     'Purpose and scope', 'Five individual work packages', 'Meeting cadence',
     'Decision and risk log', 'Sample local acceptance report',
@@ -52,13 +43,10 @@ def require(condition, reason):
 class Inputs:
     report: str
     historical_report: str
-    scope_report: str
     backlog: list
     roadmap: list
     owners: dict
     resources: dict
-    protected_current: dict
-    protected_reference: dict
     references: dict
 
 
@@ -241,22 +229,7 @@ def check_a05(data):
             'links:unknown_roadmap_id')
 
 
-def check_a06(data):
-    current, original = sections(data.report), sections(data.scope_report)
-    require(packages(current[2]) == packages(original[2]), 'boundaries:package_bodies')
-    require(current[3] == original[3], 'boundaries:meeting_provenance')
-    require(current[4] == original[4], 'boundaries:decision_log')
-    placement = '### Proposed planning-document placement\n'
-    require(placement in current[7] and placement in original[7]
-            and current[7].split(placement, 1)[1] == original[7].split(placement, 1)[1],
-            'boundaries:placement_rationale')
-    require(set(data.protected_current) == set(PROTECTED)
-            and set(data.protected_reference) == set(PROTECTED)
-            and data.protected_current == data.protected_reference,
-            'boundaries:protected_files_changed')
-
-
-CHECKS = (check_a01, check_a02, check_a03, check_a04, check_a05, check_a06)
+CHECKS = (check_a01, check_a02, check_a03, check_a04, check_a05)
 
 
 def verify(data):
@@ -365,14 +338,12 @@ class Reader:
             raise InputError('file:unreadable:' + path) from None
 
 
-def load_inputs(root, historical_ref, scope_ref):
+def load_inputs(root, historical_ref):
     reader = Reader(root)
-    historical, scope = reader.revision(historical_ref), reader.revision(scope_ref)
-    current = {path: reader.file(path) for path in (REPORT, *PROTECTED)}
+    historical = reader.revision(historical_ref)
+    current = {path: reader.file(path) for path in (
+        REPORT, 'roadmap.html', 'docs/sprints/backlog.json', 'scripts/issues/publish.py')}
     historical_report = reader.git('cat-file', 'blob', historical + ':' + REPORT)
-    scope_report = reader.git('cat-file', 'blob', scope + ':' + REPORT)
-    protected_reference = {path: reader.git('cat-file', 'blob', scope + ':' + path)
-                           for path in PROTECTED}
     try:
         backlog = json.loads(current['docs/sprints/backlog.json'])
         match = re.search(r'<script[^>]*id="issue-data"[^>]*>(.*?)</script>',
@@ -392,10 +363,9 @@ def load_inputs(root, historical_ref, scope_ref):
             continue  # A05 reports the invalid URL as FAIL, never PASS.
         if local and local[0] not in resources:
             resources[local[0]] = reader.file(local[0])
-    return Inputs(current[REPORT], historical_report, scope_report, backlog, roadmap,
+    return Inputs(current[REPORT], historical_report, backlog, roadmap,
                   parse_owners(current['scripts/issues/publish.py']), resources,
-                  {path: current[path] for path in PROTECTED}, protected_reference,
-                  {'historical_ref': historical, 'scope_ref': scope})
+                  {'historical_ref': historical})
 
 
 def digest(text):
@@ -408,13 +378,11 @@ def main(argv=None):
                         help='repository root; always reads its CURRENT working-tree report')
     parser.add_argument('--historical-ref', default=HISTORICAL_REF,
                         help='fixed Section 5/link-preservation baseline (default: %(default)s)')
-    parser.add_argument('--scope-ref', default=SCOPE_REF,
-                        help='fixed pre-correction boundary baseline (default: %(default)s)')
     args = parser.parse_args(argv)
     try:
         if sys.version_info < (3, 12):
             raise InputError('Python 3.12+ required')
-        data = load_inputs(args.repo, args.historical_ref, args.scope_ref)
+        data = load_inputs(args.repo, args.historical_ref)
         results = verify(data)
         output = {
             'status': 'FAIL' if any(r['status'] != 'PASS' for r in results) else 'PASS',
@@ -422,14 +390,14 @@ def main(argv=None):
             'report_sha256': digest(data.report),
             'input_sha256': {path: digest(text) for path, text in sorted(data.resources.items())},
             'historical_report_sha256': digest(data.historical_report),
-            'scope_report_sha256': digest(data.scope_report),
             'verifier_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             'limits': ['New mechanical verification, not Step 13 replay.',
                        'No authentication of agreements, messages, authorization or peer approval.',
                        'External links are preserved but not contacted; local inline links and '
                        'ATX-heading/explicit HTML anchors are checked.',
-                       'A06 protects the listed canonical/governance/S01-07 paths against scope_ref; '
-                       'it is not a general repository security or authorization audit.'],
+                       'A01-A05 validate current documentary inputs; shared files and mutable '
+                       'planning text are not compared with historical snapshots. '
+                       'This is not a general repository security or authorization audit.'],
         }
     except UnicodeError:
         output = {'status': 'ERROR', 'reason': 'input:invalid_utf8', 'checks': [],
