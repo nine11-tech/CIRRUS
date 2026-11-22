@@ -237,6 +237,30 @@ class PinTests(unittest.TestCase):
         self.write('.github/workflows/ci.yml', f'steps:\n  - {{uses: actions/checkout@{SHA}}}\n')
         self.assertEqual(self.errors(), [])
 
+    def test_quoted_compose_image_key_is_checked(self):
+        for key in ('"image"', "'image'", 'image '):
+            with self.subTest(key=key):
+                self.write('compose.yaml', f'services: {{db: {{{key}: postgres:latest}}}}\n')
+                self.assertRejects('"postgres:latest" must be')
+
+    def test_quoted_workflow_uses_key_is_checked(self):
+        for key in ("'uses'", '"uses"', 'uses '):
+            with self.subTest(key=key):
+                self.write('.github/workflows/ci.yml',
+                           f'steps:\n  - {{{key}: actions/checkout@v4}}\n')
+                self.assertRejects('"actions/checkout@v4" must be pinned')
+
+    def test_quoted_block_style_keys_are_checked(self):
+        self.write('compose.yaml', 'services:\n  db:\n    "image": postgres:latest\n')
+        self.write('.github/workflows/ci.yml', "steps:\n  - 'uses': actions/checkout@v4\n")
+        self.assertRejects('"postgres:latest" must be')
+        self.assertRejects('"actions/checkout@v4" must be pinned')
+
+    def test_quoted_keys_with_pinned_values_pass(self):
+        self.write('compose.yaml', f'services: {{db: {{"image": "{IMAGE}"}}}}\n')
+        self.write('.github/workflows/ci.yml', f"steps:\n  - {{'uses': actions/checkout@{SHA}}}\n")
+        self.assertEqual(self.errors(), [])
+
     def test_yaml_alias_image_fails_closed(self):
         self.write('compose.yaml', 'services:\n  db:\n    image: *db_image\n')
         self.assertRejects('"*db_image" must be')

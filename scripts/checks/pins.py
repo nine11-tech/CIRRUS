@@ -23,8 +23,9 @@ FROM_LINE = re.compile(r'^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)', re.I | re.M)
 # flow mapping/sequence after "{", "[" or ",". Any value that is not a plain
 # pinned reference (anchors, aliases, block scalars) then fails the pin rules.
 KEY_PREFIX = r'(?:^[ \t]*(?:-[ \t]*)?|[{\[,][ \t]*)'
-IMAGE_LINE = re.compile(KEY_PREFIX + r'image:[ \t]*["\']?([^"\'\s#,}\]]+)', re.M)
-USES_LINE = re.compile(KEY_PREFIX + r'uses:[ \t]*["\']?([^"\'\s#,}\]]+)', re.M)
+# The key may be quoted ("image", 'uses') and may have spaces before the colon.
+IMAGE_LINE = re.compile(KEY_PREFIX + r'(["\']?)image\1[ \t]*:[ \t]*["\']?([^"\'\s#,}\]]+)', re.M)
+USES_LINE = re.compile(KEY_PREFIX + r'(["\']?)uses\1[ \t]*:[ \t]*["\']?([^"\'\s#,}\]]+)', re.M)
 # Exact version only: no wildcard, range or "===" arbitrary equality.
 REQUIREMENT = re.compile(r'^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?==[0-9A-Za-z][0-9A-Za-z.+!-]*(?=\s|;|$)')
 HASH_OPTION = re.compile(r'--hash[= ](\S+)')
@@ -33,6 +34,11 @@ ARG_LINE = re.compile(r'^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=["\']?([^"\'\s]+)', r
 VARIABLE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
 # Options that pull in more dependency input than the lock line itself.
 INCLUDE_OPTION = re.compile(r'^(?:-[rce]|--requirement\b|--constraint\b|--editable\b)')
+
+
+def refs(pattern, text):
+    """The referenced value is always the pattern's last group."""
+    return [m.group(m.re.groups) for m in pattern.finditer(text)]
 
 
 def files(root, patterns):
@@ -128,7 +134,7 @@ def check_images(root, manifest):
         if pattern is FROM_LINE:
             first = FROM_LINE.search(text)
             args = dict(ARG_LINE.findall(text[:first.start()] if first else text))
-        for raw in pattern.findall(text):
+        for raw in refs(pattern, text):
             ref = resolve(raw, args)
             if ref is None:
                 errors.append(f'{rel}: image "{raw}" uses a variable without a pinned default')
@@ -146,7 +152,7 @@ def check_actions(root, manifest):
         rel = path.relative_to(root)
         if rel.parts[:2] != ('.github', 'workflows'):
             continue
-        for ref in USES_LINE.findall(path.read_text(encoding='utf-8')):
+        for ref in refs(USES_LINE, path.read_text(encoding='utf-8')):
             if ref.startswith('./'):
                 continue
             if ref.startswith('docker://'):

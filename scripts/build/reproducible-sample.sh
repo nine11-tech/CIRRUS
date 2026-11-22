@@ -9,7 +9,6 @@ cd "$ROOT"
 
 CONTEXT=infrastructure/docker/reproducibility-sample
 OUT="${OUT:-.local/s01-06}"
-BUILDER="${BUILDER:-cirrus-s01-06}"
 PLATFORMS="${PLATFORMS:-linux/amd64,linux/arm64}"
 
 # The BuildKit image is itself pinned in the version manifest.
@@ -20,11 +19,16 @@ BUILDKIT="$(python3 -c 'import tomllib; print(tomllib.load(open("infrastructure/
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1795305600}"
 export SOURCE_DATE_EPOCH
 
-# Never reuse an existing builder: its driver or BuildKit image may not be the
-# pinned one. Recreate it from the manifest digest, then check what is running.
-docker buildx rm "$BUILDER" >/dev/null 2>&1 || true
+# Use a throwaway builder created here from the pinned BuildKit digest. Never reuse
+# or remove an existing builder: it may run another image, or belong to someone else.
+BUILDER="cirrus-s01-06-$$-$RANDOM"
+if docker buildx inspect "$BUILDER" >/dev/null 2>&1; then
+  echo "FAIL: builder $BUILDER already exists; refusing to touch it" >&2
+  exit 1
+fi
 docker buildx create --name "$BUILDER" --driver docker-container \
   --driver-opt "image=$BUILDKIT" >/dev/null
+trap 'docker buildx rm "$BUILDER" >/dev/null 2>&1 || true' EXIT
 docker buildx inspect --bootstrap "$BUILDER" >/dev/null
 running="$(docker inspect --format '{{.Config.Image}}' "buildx_buildkit_${BUILDER}0")"
 if [ "$running" != "$BUILDKIT" ]; then
