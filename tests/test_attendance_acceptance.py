@@ -6,7 +6,8 @@ import json
 from pathlib import Path
 import unittest
 
-from attendance_adapter import AcceptanceError, AttendanceAdapter, assert_expected_csv
+from attendance_adapter import (AcceptanceError, AttendanceAdapter,
+                                SyntheticExportAuthorizer, assert_expected_csv)
 
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures" / "attendance"
@@ -21,7 +22,10 @@ class AttendanceAcceptanceTests(unittest.TestCase):
         self.roster = fixture("official-roster.json")
         self.cases = fixture("recognition-cases.json")
         self.review = fixture("review-decisions.json")
-        self.adapter = AttendanceAdapter(self.roster)
+        self.authorizer = SyntheticExportAuthorizer()
+        self.exporter = self.authorizer.issue(
+            "synthetic-reviewer", {"synthetic-module": {"attendance.export"}})
+        self.adapter = AttendanceAdapter(self.roster, export_authorizer=self.authorizer)
         self.adapter.receive(self.cases["reviewed-example"])
 
     def assert_rejected(self, review, message, *, authorized=True, adapter=None):
@@ -30,8 +34,8 @@ class AttendanceAcceptanceTests(unittest.TestCase):
             adapter.finalize(review, authorized=authorized)
         self.assertEqual(adapter.audit, [])
         self.assertIsNone(adapter.final_rows)
-        with self.assertRaisesRegex(AcceptanceError, "Cannot export"):
-            adapter.export_csv()
+        with self.assertRaisesRegex(AcceptanceError, "Cannot export an unreviewed or unfinalized"):
+            adapter.export_csv(credential=self.exporter)
 
     def test_known_face_proposes_p_but_missing_students_have_no_a(self):
         draft = self.adapter.draft()
@@ -57,7 +61,7 @@ class AttendanceAcceptanceTests(unittest.TestCase):
         # Review input order must not replace the official snapshot order.
         self.review["decisions"].reverse()
         self.adapter.finalize(self.review, authorized=True)
-        actual = self.adapter.export_csv()
+        actual = self.adapter.export_csv(credential=self.exporter)
         expected = (FIXTURES / "expected-reviewed.csv").read_text(encoding="utf-8")
         assert_expected_csv(actual, expected)
         rows = list(csv.DictReader(io.StringIO(actual)))
@@ -67,7 +71,7 @@ class AttendanceAcceptanceTests(unittest.TestCase):
 
     def test_csv_comparison_rejects_wrong_status_order_missing_and_duplicate_rows(self):
         self.adapter.finalize(self.review, authorized=True)
-        actual = self.adapter.export_csv()
+        actual = self.adapter.export_csv(credential=self.exporter)
         lines = actual.splitlines(keepends=True)
         variants = [actual.replace(",A\n", ",P\n", 1), "".join(lines[:-1]),
                     "".join(lines + [lines[1]]),
@@ -113,14 +117,14 @@ class AttendanceAcceptanceTests(unittest.TestCase):
 
     def test_failed_incomplete_and_absent_results_cannot_finalize(self):
         for name in ("failed", "incomplete", None):
-            adapter = AttendanceAdapter(self.roster)
+            adapter = AttendanceAdapter(self.roster, export_authorizer=self.authorizer)
             if name:
                 adapter.receive(self.cases[name])
             with self.subTest(case=name):
                 self.assert_rejected(self.review, "Recognition must be complete", adapter=adapter)
 
     def test_no_face_result_needs_explicit_manual_verification(self):
-        adapter = AttendanceAdapter(self.roster)
+        adapter = AttendanceAdapter(self.roster, export_authorizer=self.authorizer)
         adapter.receive(self.cases["no-faces"])
         self.assert_rejected(None, "Human review required", adapter=adapter)
         review = deepcopy(self.review)
@@ -129,13 +133,13 @@ class AttendanceAcceptanceTests(unittest.TestCase):
         self.assert_rejected(review, "No-face result requires", adapter=adapter)
         review["no_faces_reason"] = "Every student's attendance verified by synthetic manual roll call"
         adapter.finalize(review, authorized=True)
-        self.assertIn(",A\n", adapter.export_csv())
+        self.assertIn(",A\n", adapter.export_csv(credential=self.exporter))
         verification = next(row for row in adapter.audit if row["what"] == "no_faces_manual_verification")
         self.assertEqual(verification["why"], review["no_faces_reason"])
 
     def test_low_confidence_and_outside_roster_need_resolution(self):
         for name in ("low-confidence", "outside-roster"):
-            adapter = AttendanceAdapter(self.roster)
+            adapter = AttendanceAdapter(self.roster, export_authorizer=self.authorizer)
             result = self.cases[name]
             adapter.receive(result)
             self.assertEqual(set(adapter.draft()["flags"]), {result["detections"][0]["detection_id"]})
@@ -148,7 +152,7 @@ class AttendanceAcceptanceTests(unittest.TestCase):
                 review["resolutions"] = [{"detection_id": result["detections"][0]["detection_id"],
                                           "student_id": None, "reason": "Explicitly excluded after review"}]
                 adapter.finalize(review, authorized=True)
-                self.assertNotIn("SYN-999", adapter.export_csv())
+                self.assertNotIn("SYN-999", adapter.export_csv(credential=self.exporter))
 
     def test_unauthorized_review_cannot_change_attendance(self):
         self.assert_rejected(self.review, "Unauthorized reviewer", authorized=False)
@@ -189,9 +193,9 @@ class AttendanceAcceptanceTests(unittest.TestCase):
         self.assertEqual(self.adapter.draft(), before)
         self.assertEqual(len(self.adapter.events), 1)
         self.adapter.finalize(self.review, authorized=True)
-        before = (self.adapter.export_csv(), deepcopy(self.adapter.audit))
+        before = (self.adapter.export_csv(credential=self.exporter), deepcopy(self.adapter.audit))
         self.adapter.receive(self.cases["reviewed-example"])
-        self.assertEqual((self.adapter.export_csv(), self.adapter.audit), before)
+        self.assertEqual((self.adapter.export_csv(credential=self.exporter), self.adapter.audit), before)
 
     def test_conflicting_event_id_is_rejected_without_change(self):
         changed = deepcopy(self.cases["reviewed-example"])
@@ -235,7 +239,7 @@ class AttendanceAcceptanceTests(unittest.TestCase):
 
     def test_finalized_session_rejects_review_changes_and_late_results(self):
         self.adapter.finalize(self.review, authorized=True)
-        before = (self.adapter.export_csv(), deepcopy(self.adapter.audit))
+        before = (self.adapter.export_csv(credential=self.exporter), deepcopy(self.adapter.audit))
         review = deepcopy(self.review)
         review["decisions"][0]["status"] = "A"
         with self.assertRaisesRegex(AcceptanceError, "separate correction workflow"):
@@ -244,4 +248,179 @@ class AttendanceAcceptanceTests(unittest.TestCase):
         changed["event_id"] = "synthetic-late-result"
         with self.assertRaisesRegex(AcceptanceError, "separate correction workflow"):
             self.adapter.receive(changed)
-        self.assertEqual((self.adapter.export_csv(), self.adapter.audit), before)
+        self.assertEqual((self.adapter.export_csv(credential=self.exporter), self.adapter.audit), before)
+
+    def assert_export_denied(self, adapter, credential, message):
+        before = deepcopy((adapter.result, adapter.events, adapter.audit, adapter.final_rows))
+        with self.assertRaisesRegex(AcceptanceError, message):
+            adapter.export_csv(credential=credential)
+        self.assertEqual((adapter.result, adapter.events, adapter.audit, adapter.final_rows), before)
+
+    def assert_result_rejected(self, result, message):
+        adapter = AttendanceAdapter(self.roster, export_authorizer=self.authorizer)
+        incoming = deepcopy(result)
+        with self.assertRaisesRegex(AcceptanceError, message):
+            adapter.receive(result)
+        self.assertEqual(result, incoming)
+        self.assertIsNone(adapter.result)
+        self.assertEqual(adapter.events, {})
+        self.assertTrue(all(row["status"] is None for row in adapter.draft()["rows"]))
+        # Even an otherwise valid human review cannot finalize malformed input.
+        self.assert_rejected(self.review, "Recognition must be complete", adapter=adapter)
+
+    def test_export_denies_same_actor_for_another_module(self):
+        self.adapter.finalize(self.review, authorized=True)
+        expected = (FIXTURES / "expected-reviewed.csv").read_text(encoding="utf-8")
+        self.assertEqual(self.adapter.export_csv(credential=self.exporter), expected)
+
+        other_roster = deepcopy(self.roster)
+        other_roster.update(module_id="synthetic-other-module", snapshot_id="synthetic-other-roster")
+        other = AttendanceAdapter(other_roster, "synthetic-other-session", export_authorizer=self.authorizer)
+        result = deepcopy(self.cases["reviewed-example"])
+        result.update(session_id="synthetic-other-session", snapshot_id="synthetic-other-roster")
+        other.receive(result)
+        review = deepcopy(self.review)
+        review.update(session_id="synthetic-other-session", snapshot_id="synthetic-other-roster",
+                      reviewer_id="synthetic-other-reviewer")
+        other.finalize(review, authorized=True)
+        # A later caller-side change cannot replace the copied trusted module.
+        other_roster["module_id"] = "synthetic-module"
+        self.assert_export_denied(other, self.exporter, "module-scoped permission denied")
+        allowed = self.authorizer.issue(
+            "synthetic-other-reviewer", {"synthetic-other-module": {"attendance.export"}})
+        self.assertEqual(other.export_csv(credential=allowed), expected)
+
+    def test_export_denies_unauthenticated_actor(self):
+        self.adapter.finalize(self.review, authorized=True)
+        self.assert_export_denied(self.adapter, None, "unauthenticated actor")
+        with self.assertRaisesRegex(AcceptanceError, "unauthenticated actor"):
+            self.adapter.export_csv()  # No default authorization for legacy callers.
+
+    def test_export_denies_insufficient_permission(self):
+        self.adapter.finalize(self.review, authorized=True)
+        reviewer_only = self.authorizer.issue(
+            "synthetic-reviewer", {"synthetic-module": {"attendance.review"}})
+        self.assert_export_denied(self.adapter, reviewer_only, "module-scoped permission denied")
+
+    def test_authorized_actor_cannot_export_unfinalized_session(self):
+        self.assert_export_denied(self.adapter, self.exporter, "Cannot export an unreviewed or unfinalized")
+
+    def test_export_rejects_spoofed_identity_role_and_module(self):
+        self.adapter.finalize(self.review, authorized=True)
+        forged = {"actor_id": "synthetic-reviewer", "role": "admin",
+                  "module_id": "synthetic-module", "permissions": ["attendance.export"]}
+        for credential in (forged, object(), "synthetic-reviewer", True):
+            with self.subTest(credential_type=type(credential).__name__):
+                self.assert_export_denied(self.adapter, credential, "unauthenticated actor")
+        for field, value in (("module_id", "synthetic-module"), ("role", "admin"),
+                             ("actor_id", "synthetic-reviewer")):
+            with self.subTest(field=field), self.assertRaises(TypeError):
+                self.adapter.export_csv(credential=self.exporter, **{field: value})
+
+    def test_export_rechecks_authentication_on_every_read(self):
+        self.adapter.finalize(self.review, authorized=True)
+        self.assertTrue(self.adapter.export_csv(credential=self.exporter))
+        self.authorizer.revoke(self.exporter)
+        self.assert_export_denied(self.adapter, self.exporter, "unauthenticated actor")
+
+    def test_export_without_authorization_adapter_is_denied(self):
+        adapter = AttendanceAdapter(self.roster)
+        adapter.receive(self.cases["reviewed-example"])
+        adapter.finalize(self.review, authorized=True)
+        self.assert_export_denied(adapter, self.exporter, "authorization adapter required")
+
+    def test_snapshot_requires_a_trusted_module_binding(self):
+        for module in (None, "", " "):
+            roster = deepcopy(self.roster)
+            roster["module_id"] = module
+            with self.subTest(module=module), self.assertRaisesRegex(AcceptanceError, "module ID"):
+                AttendanceAdapter(roster, export_authorizer=self.authorizer)
+        roster = deepcopy(self.roster)
+        roster.pop("module_id")
+        with self.assertRaisesRegex(AcceptanceError, "module ID"):
+            AttendanceAdapter(roster, export_authorizer=self.authorizer)
+
+    def test_duplicate_detection_ids_are_rejected_without_deduplication(self):
+        for identical in (True, False):
+            result = deepcopy(self.cases["reviewed-example"])
+            duplicate = deepcopy(result["detections"][0])
+            if not identical:
+                duplicate["candidates"] = ["SYN-002"]
+            result["detections"].append(duplicate)
+            with self.subTest(identical=identical):
+                self.assert_result_rejected(result, "Duplicate detection IDs")
+
+    def test_invalid_detection_identifiers_are_rejected(self):
+        for value in (None, "", " ", 7, True, [], {}):
+            result = deepcopy(self.cases["reviewed-example"])
+            result["detections"][0]["detection_id"] = value
+            with self.subTest(value=value):
+                self.assert_result_rejected(result, "Invalid detection ID")
+        result = deepcopy(self.cases["reviewed-example"])
+        result["detections"][0].pop("detection_id")
+        self.assert_result_rejected(result, "Invalid detection ID")
+
+    def test_invalid_recognition_outcomes_are_rejected(self):
+        for value in ("success", "unknown", "Completed", "", " ", None, 1, 1.5, True, [], {}):
+            result = deepcopy(self.cases["reviewed-example"])
+            result["outcome"] = value
+            with self.subTest(value=value):
+                self.assert_result_rejected(result, "Invalid recognition outcome")
+        result = deepcopy(self.cases["reviewed-example"])
+        result.pop("outcome")
+        self.assert_result_rejected(result, "Invalid recognition outcome")
+
+    def test_invalid_assessment_values_are_rejected(self):
+        for value in ("known", "duplicate", "missing", "failed", "Reliable", "low-confidence",
+                      "", " ", None, 1, 1.5, True, [], {}):
+            result = deepcopy(self.cases["reviewed-example"])
+            result["detections"][0]["assessment"] = value
+            with self.subTest(value=value):
+                self.assert_result_rejected(result, "Invalid recognition assessment")
+        result = deepcopy(self.cases["reviewed-example"])
+        result["detections"][0].pop("assessment")
+        self.assert_result_rejected(result, "Invalid recognition assessment")
+
+    def test_malformed_detection_collections_and_candidates_are_rejected(self):
+        for value in (None, {}, "", [None], [7], [[]]):
+            result = deepcopy(self.cases["reviewed-example"])
+            result["detections"] = value
+            with self.subTest(detections=value):
+                self.assert_result_rejected(result, "Invalid recognition detections")
+        result = deepcopy(self.cases["reviewed-example"])
+        result.pop("detections")
+        self.assert_result_rejected(result, "Invalid recognition detections")
+        for value in (None, {}, "SYN-001", 1, [None], [7]):
+            result = deepcopy(self.cases["reviewed-example"])
+            result["detections"][0]["candidates"] = value
+            with self.subTest(candidates=value):
+                self.assert_result_rejected(result, "Invalid recognition candidates")
+        result = deepcopy(self.cases["reviewed-example"])
+        result["detections"][0].pop("candidates")
+        self.assert_result_rejected(result, "Invalid recognition candidates")
+
+    def test_malformed_result_cannot_replace_current_recognition(self):
+        for malformed in ("duplicate", "outcome", "assessment"):
+            result = deepcopy(self.cases["reviewed-example"])
+            result["event_id"] = "synthetic-invalid-result"
+            if malformed == "duplicate":
+                result["detections"].append(deepcopy(result["detections"][0]))
+                message = "Duplicate detection IDs"
+            elif malformed == "outcome":
+                result["outcome"] = []
+                message = "Invalid recognition outcome"
+            else:
+                result["detections"][0]["assessment"] = {}
+                message = "Invalid recognition assessment"
+            before = deepcopy((self.adapter.result, self.adapter.events, self.adapter.audit, self.adapter.final_rows))
+            with self.subTest(malformed=malformed):
+                with self.assertRaisesRegex(AcceptanceError, message):
+                    self.adapter.receive(result)
+                self.assertEqual((self.adapter.result, self.adapter.events, self.adapter.audit, self.adapter.final_rows), before)
+                review = deepcopy(self.review)
+                review["recognition_event_id"] = result["event_id"]
+                self.assert_rejected(review, "different recognition result")
+        # The previous VALID result remains usable; the invalid one was never accepted.
+        self.adapter.finalize(self.review, authorized=True)
+        self.assertEqual(self.adapter.export_csv(credential=self.exporter),
+                         (FIXTURES / "expected-reviewed.csv").read_text(encoding="utf-8"))

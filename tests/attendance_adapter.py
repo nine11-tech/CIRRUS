@@ -17,10 +17,42 @@ def has_text(value):
     return isinstance(value, str) and bool(value.strip())
 
 
+class SyntheticExportAuthorizer:
+    """Test-harness authority only: opaque in-memory handles, no real IAM.
+
+    Only trusted test setup calls issue(); request data cannot assert an identity,
+    role or permission. A production caller must use Keystone-backed validation.
+    """
+    def __init__(self):
+        self._sessions = {}
+
+    def issue(self, subject_id, permissions_by_module):
+        if not has_text(subject_id):
+            raise AcceptanceError("Synthetic authenticated subject required")
+        credential = object()
+        self._sessions[credential] = (subject_id, deepcopy(permissions_by_module))
+        return credential
+
+    def revoke(self, credential):
+        self._sessions.pop(credential, None)
+
+    def require_export(self, credential, module_id):
+        if type(credential) is not object or credential not in self._sessions:
+            raise AcceptanceError("Cannot export: unauthenticated actor")
+        _, permissions = self._sessions[credential]
+        if "attendance.export" not in permissions.get(module_id, ()):
+            raise AcceptanceError("Cannot export: module-scoped permission denied")
+
+
 class AttendanceAdapter:
-    def __init__(self, roster, session_id="synthetic-session"):
+    def __init__(self, roster, session_id="synthetic-session", *, export_authorizer=None):
         self.roster = deepcopy(roster)
         self.session_id = session_id
+        # Bound from a trusted fixture snapshot, never an export/request parameter.
+        self._module_id = self.roster.get("module_id")
+        if not has_text(self._module_id):
+            raise AcceptanceError("Roster requires a module ID")
+        self._export_authorizer = export_authorizer
         self.ids = [row["student_id"] for row in self.roster["students"]]
         if not self.ids or len(self.ids) != len(set(self.ids)):
             raise AcceptanceError("Roster must contain unique students")
@@ -44,14 +76,25 @@ class AttendanceAdapter:
             return  # Exact replay has no business effect, even after finalization.
         if self.final_rows is not None:
             raise AcceptanceError("Finalized session requires a separate correction workflow")
-        detection_ids = [d["detection_id"] for d in result["detections"]]
+        outcome = result.get("outcome")
+        if not isinstance(outcome, str) or outcome not in {"completed", "incomplete", "failed"}:
+            raise AcceptanceError("Invalid recognition outcome")
+        detections = result.get("detections")
+        if not isinstance(detections, list) or any(not isinstance(d, dict) for d in detections):
+            raise AcceptanceError("Invalid recognition detections")
+        detection_ids = [d.get("detection_id") for d in detections]
+        if not all(has_text(ident) for ident in detection_ids):
+            raise AcceptanceError("Invalid detection ID")
         if len(detection_ids) != len(set(detection_ids)):
             raise AcceptanceError("Duplicate detection IDs")
-        if result["outcome"] not in {"completed", "incomplete", "failed"}:
-            raise AcceptanceError("Invalid recognition outcome")
-        if any(d["assessment"] not in {"reliable", "unknown", "ambiguous", "low_confidence"}
-               for d in result["detections"]):
+        if any(not isinstance(d.get("assessment"), str)
+               or d["assessment"] not in {"reliable", "unknown", "ambiguous", "low_confidence"}
+               for d in detections):
             raise AcceptanceError("Invalid recognition assessment")
+        if any(not isinstance(d.get("candidates"), list)
+               or not all(has_text(candidate) for candidate in d["candidates"])
+               for d in detections):
+            raise AcceptanceError("Invalid recognition candidates")
         self.result = deepcopy(result)
         self.events[event_id] = deepcopy(result)
 
@@ -140,7 +183,11 @@ class AttendanceAdapter:
         self.audit = deepcopy(audit)
         self.final_rows = rows
 
-    def export_csv(self):
+    def export_csv(self, *, credential=None):
+        # Check access on EVERY read, before testing state or constructing CSV.
+        if self._export_authorizer is None:
+            raise AcceptanceError("Cannot export: authorization adapter required")
+        self._export_authorizer.require_export(credential, self._module_id)
         if self.final_rows is None:
             raise AcceptanceError("Cannot export an unreviewed or unfinalized session")
         output = io.StringIO(newline="")

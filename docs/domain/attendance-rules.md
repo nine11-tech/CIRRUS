@@ -38,11 +38,11 @@ Aucune photo, donnée biométrique, clé secrète ou information d'étudiant ré
 | BR-01 | Une reconnaissance fiable peut proposer P ; aucune proposition ne finalise la séance. |
 | BR-02 | Toute absence A exige une décision humaine explicite pour cet étudiant, avec motif. Aucune absence par défaut, délai ou complément de la liste reconnue. |
 | BR-03 | Chaque visage inconnu doit être signalé et résolu par une personne autorisée : attribution vérifiée à un étudiant de la liste ou exclusion explicite motivée. |
-| BR-04 | Les doublons de détection sont signalés et revus ; un étudiant ne possède qu'une ligne de présence. |
+| BR-04 | Plusieurs détections d'un même étudiant sont signalées et revues ; un étudiant ne possède qu'une ligne de présence. Chaque détection possède un ID distinct dans son résultat : un ID de détection répété rend ce résultat invalide, sans déduplication silencieuse. |
 | BR-05 | Identités ambiguës et faible confiance exigent une revue ; aucun seuil numérique n'est inventé dans S01-02. |
 | BR-06 | Un traitement échoué ou incomplet ne finalise rien. Pour cet exemple V1, la finalisation attend un résultat complet. Zéro visage exige une vérification manuelle explicite de la séance et une décision pour chaque étudiant. |
 | BR-07 | L'export final contient tous les étudiants du snapshot officiel exactement une fois, avec leurs noms officiels et dans l'ordre original. Aucune personne hors liste n'est ajoutée silencieusement. |
-| BR-08 | Seules les personnes autorisées sur le module peuvent revoir, modifier ou finaliser. Le test injecte une autorisation locale ; Keystone reste propriétaire de l'identité et des droits réels. |
+| BR-08 | Seules les personnes autorisées sur le module peuvent revoir, modifier ou finaliser. L'export CSV exige aussi un acteur authentifié avec la permission d'export pour le module de la séance, déterminé depuis son snapshot officiel de confiance et jamais depuis un identifiant de module fourni par l'appelant. Ce contrôle précède toute restitution du CSV. Le test injecte une autorisation locale ; Keystone reste propriétaire de l'identité et des droits réels. |
 | BR-09 | Revue, résolutions d'identité, corrections, absences et finalisation sont traçables : qui, quand, quoi, avant, après et pourquoi. |
 | BR-10 | Le rejeu identique d'un événement ne crée ni présence ni audit supplémentaire. Même identifiant avec contenu différent : rejet. Aucun mécanisme Kafka n'est implémenté ici. |
 | BR-11 | Chaque séance référence un snapshot identifié et versionné. Une revue porte sur ce snapshot, cette séance et un résultat précis ; un nouveau résultat rend l'ancienne revue inutilisable. |
@@ -55,6 +55,37 @@ séance ; les A doivent rester des confirmations individuelles explicites.
 Une résolution d'identité ne suffit pas, à elle seule, à finaliser une présence.
 Une correction manuelle peut établir P même sans visage détecté ou infirmer une
 proposition P ; son motif est obligatoire.
+
+### Validité des résultats de reconnaissance
+
+Ces domaines sont ceux déjà utilisés par les fixtures et l'adaptateur V1 :
+
+| Champ requis | Valeurs permises, de type chaîne |
+| --- | --- |
+| `outcome` du résultat | `completed`, `incomplete`, `failed` |
+| `assessment` de chaque détection | `reliable`, `unknown`, `ambiguous`, `low_confidence` |
+
+Une valeur absente, vide, mal orthographiée ou d'un autre type est refusée par
+`AcceptanceError`, sans valeur par défaut. `known`, `duplicate`, `missing` et
+`failed` ne sont pas de nouvelles catégories d'assessment : connu correspond à
+une proposition fiable, doublon d'identité et étudiant manquant sont des constats
+du rapprochement, et échec/incomplet sont des états du résultat. Les états
+`failed` et `incomplete` restent valides à la réception et bloquent la finalisation.
+
+`detections` doit être une liste, éventuellement vide, de détections structurées.
+Chaque `detection_id` est une chaîne non vide, unique dans ce résultat, et chaque
+`candidates` une liste d'identifiants non vides. Une liste absente ou mal typée
+n'est jamais interprétée comme « zéro visage ». Un ID de détection dupliqué,
+même avec un contenu identique, est rejeté avant tout dictionnaire de rapprochement
+ou de résolution : ni écrasement ni déduplication. Réutiliser un ID de détection
+dans un autre résultat identifié reste possible ; la revue est liée au résultat
+exact par BR-11. Cela ne modifie pas BR-10 sur le rejeu d'un événement identique.
+
+Un résultat invalide ne remplace pas le résultat valide courant, ne crée pas de
+reçu d'événement, de présence finale ou d'audit partiel. Une revue visant cet
+événement rejeté ne peut pas finaliser. Un résultat valide précédent reste
+utilisable avec sa propre revue ; il n'est pas invalidé par une entrée refusée.
+Ces contrôles locaux ne remplacent pas la validation complète des contrats S01-08.
 
 Les cinq frontières restent celles de l'architecture : auth/Keystone pour les
 droits, students pour la liste officielle et ses snapshots, recognition pour les
@@ -84,6 +115,36 @@ standard pour les noms contenant virgules ou guillemets. Les noms viennent du
 snapshot. Les statuts sont exactement P ou A. Un export final non revu est refusé.
 Ce choix suit la demande R3 ; aucun contrat existant n'impose un autre format.
 
+### Autorisation de lecture et d'export CSV
+
+Un CSV final contient des données pédagogiques : sa finalisation n'en fait pas
+une ressource publique. À chaque export, vérifier d'abord l'authentification et la
+permission sur le module de la séance. Le module cible provient de la séance et
+de son snapshot officiel chargé depuis une source de confiance ; un module, rôle
+ou identifiant d'acteur transmis par l'appelant ne constitue pas une autorisation.
+Un acteur autorisé pour le module A n'obtient aucun CSV du module B sans droit
+pour B. L'absence d'authentification, une permission insuffisante ou révoquée et
+l'absence du composant de contrôle d'accès entraînent un refus sans contenu CSV.
+Même autorisé, un acteur ne peut exporter une séance non revue/non finalisée.
+Le format, le contenu et l'ordre officiel décrits ci-dessus restent inchangés.
+
+Dans les tests seulement, `SyntheticExportAuthorizer.issue()` est appelé par le
+harnais de confiance pour créer un contexte authentifié fictif : handle opaque
+en mémoire, sujet fictif et permissions copiées par module. `attendance.export`
+est une permission de test, pas une nouvelle matrice de rôles de production.
+`AttendanceAdapter` capture le module de la copie du snapshot à sa construction ;
+`export_csv(credential=...)` n'accepte aucun paramètre `module_id`, `role` ou
+`actor_id`. Chaque lecture consulte l'autorisation injectée avant de tester l'état
+ou construire le CSV. Un dictionnaire prétendant être administrateur, un ID de
+personne, un booléen ou un handle inconnu ne remplace pas cette vérification.
+
+Cette autorité en mémoire n'authentifie personne réellement et ne doit pas être
+exposée à des requêtes client. Son injection, ses émissions/révocations et le
+booléen `authorized` de la finalisation restent des mécanismes du harnais de test.
+La production doit valider l'identité via Keystone, dériver les droits côté serveur
+et charger la séance/snapshot de confiance. Aucun endpoint, fournisseur d'identité,
+compte réel, jeton réel ou service d'autorisation n'est implémenté ici.
+
 ## Acceptation et reproduction locale
 
 - [Scénarios Given/When/Then](../../tests/acceptance/S01-02-attendance.feature).
@@ -108,6 +169,34 @@ Gherkin. Chaque scénario indique le test unittest correspondant. La comparaison
 avec le CSV attendu est exacte, et ses contre-exemples changent un statut, l'ordre,
 suppriment une ligne ou la dupliquent. Les refus vérifient l'absence de finalisation
 et d'audit partiel. Aucun succès d'intégration ou de déploiement n'est revendiqué.
+
+Les 16 scénarios initiaux restent présents avec leur sens d'origine. Les cas
+supplémentaires couvrent les accès CSV par module et la validation négative des
+résultats. Les 23 méthodes d'acceptation initiales sont conservées, avec un contexte
+d'export explicite pour ne pas contourner le nouveau contrôle. Les entrées invalides
+sont construites en mémoire ; les fixtures et le CSV de référence ne changent pas.
+
+## Compatibilité examinée en lecture seule
+
+- S01-08 / PR #86 : commit `8158da82f2103d9f86f757d535de8b94a89f486a`.
+  L'OpenAPI d'export exige une identité Keystone, un rôle autorisé et le périmètre
+  du module ; le module provient de la ressource, pas d'un paramètre client.
+  Les domaines `outcome` et `assessment` ci-dessus correspondent exactement à
+  ceux de son résultat de reconnaissance. Le format CSV et les règles de revue
+  sont conservés. Le champ local `recognition_event_id` désigne le résultat de
+  l'exemple S01-02 ; les fixtures ne deviennent pas des enveloppes Kafka.
+- `origin/dev` récupéré : `06128fe7e90ad2a65d8504ed768abd58f5ffe298`, comparé à
+  l'ancêtre commun `940a7ac03cdb316354e6f36dd55bc671b1226694`. Ses changements
+  concernent S01-07 : guide des sprints, rapport, auditeur et tests de l'auditeur.
+  Aucun chemin modifié ne recoupe ceux de S01-02. Cela n'est pas une preuve de
+  réussite du futur résultat fusionné : relancer la CI sur le dernier `dev`
+  avant intégration, puis sur la révision intégrée. Aucun merge/rebase/cherry-pick
+  n'est effectué dans ce travail.
+- S01-01 reste la dépendance canonique. La tête récupérée de PR #84,
+  `20bcdfacb3d7bc33469f4296538c492a7b5d51ea`, n'est pas ancêtre de ce `origin/dev`,
+  qui ne contient pas encore son document S01-01. Son intégration et la clôture
+  de la dépendance restent à confirmer avec R1 ; aucune approbation ou clôture
+  GitHub n'est déduite de ce contrôle Git.
 
 ## Décisions d'équipe encore ouvertes
 
