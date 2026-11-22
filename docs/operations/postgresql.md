@@ -36,16 +36,31 @@ diagnostic. Ce bootstrap n'est pas un runner avec suivi de versions ; l'historiq
 les checksums, les réexécutions idempotentes et les scripts de rollback sont S02-06.
 Aucune suppression de base n'est automatisée dans le runbook.
 
+### Sécurité de l'historique S01-09
+
+Avant le correctif de compatibilité Kafka du 22 novembre 2026, la PR #88 a été
+vérifiée ouverte et non fusionnée, au commit `80280d196dc49397b0f09ef7b108846fb01727de`.
+Son descriptif et les revues décrivent uniquement des clusters de test jetables ;
+l'API GitHub des déploiements ne retourne aucun enregistrement. Aucun déploiement
+persistant n'est documenté dans ces sources. Les fichiers `001_initial.sql`
+restent donc une proposition initiale, dont celui d'attendance est corrigé ici.
+Ces vérifications ne constituent pas un inventaire de toutes les bases externes.
+Si une base persistante a déjà reçu cette migration, conserver son historique
+et préparer une migration additive pour élargir la colonne, remplacer le CHECK
+et supprimer le défaut ; ne pas réappliquer ni réécrire silencieusement `001`.
+
 ## Test local sûr
 
 Prérequis : environnement Linux/WSL du dépôt, utilisateur non root, Python 3.12+,
 GNU Make et outils serveur/client PostgreSQL (`initdb`, `pg_ctl`, `psql`). Le script
 cherche d'abord le répertoire de `pg_config --bindir`, puis PATH. Le client seul
 ne suffit pas. Aucune dépendance Python tierce, téléchargement ou installation
-n'est réalisé. La version exacte du serveur sera enregistrée lors d'une exécution
-réussie ; aucune plage de compatibilité SQL ou image CPU n'est certifiée ici.
+n'est réalisé. Le rapport enregistre la version exacte du serveur utilisé ;
+aucune plage de compatibilité SQL ou image CPU n'est certifiée ici.
 
 ```sh
+# Si les outils PostgreSQL 18 sont installés dans ce répertoire :
+export PATH="/usr/lib/postgresql/18/bin:$PATH"
 make validate
 make test
 make test-postgresql
@@ -76,6 +91,9 @@ sans remplacer PostgreSQL par SQLite ni déclarer le test réussi.
 
 - Initialisation fraîche, nombre de tables et absence de FK entre services.
 - Étudiants/modules/inscriptions et références Swift valides ; doublons et FK invalides.
+- Versions de reconnaissance compatibles `1.x.y` préservées exactement jusqu'à
+  16 caractères ; refus d'un autre majeur, des versions mal formées, NULL,
+  omises ou trop longues. La version réelle doit être fournie sans défaut implicite.
 - Ordre non alphabétique, noms historiques, snapshots immuables, taille et positions.
 - Proposition P/NULL, aucun A automatique, refus de finalisation sans revue.
 - Revue distincte de finalisation, P/A final dans l'ordre S01-02, décision individuelle motivée.
@@ -93,3 +111,9 @@ la rétention et le déploiement ne sont pas testés par cette suite.
 Voir le [rapport S01-09](../sprints/S01-09-schema-validation.md) pour les commandes,
 résultats réels et blocages. Les validations S01-09 ne remplacent pas les futurs
 checkpoints PostgreSQL/services sur le PC puissant désigné.
+
+Les [propositions R5](../architecture/postgresql-schema.md#propositions-de-provisionnement-r5-sans-implémentation)
+(PostgreSQL 18.7 candidat, bases par service, rôles migrateur/application et
+credentials hors Git) ne sont pas mises en œuvre par ce runbook. L'outbox,
+`consumed_events`, le provisionnement Kubernetes et les jobs de migration restent
+des travaux ultérieurs distincts.

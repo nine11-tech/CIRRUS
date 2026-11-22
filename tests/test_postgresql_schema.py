@@ -17,6 +17,11 @@ FINALIZE = """INSERT INTO attendance.finalizations
  VALUES ('synthetic-final', 'synthetic-session', 'synthetic-result-1', 'synthetic-review',
  'synthetic-finalizer', '2026-01-01T10:01:00Z', 'Human-reviewed synthetic finalization', 'synthetic-correlation');"""
 
+VERSIONED_RESULT = """INSERT INTO attendance.recognition_results
+ (result_id, session_id, job_id, schema_version, outcome, detection_count, correlation_id)
+ VALUES ('versioned-result', 'synthetic-session', 'versioned-job', {version},
+ 'completed', 0, 'synthetic-correlation');"""
+
 
 class MigrationPolicyTests(unittest.TestCase):
     def test_only_service_local_foreign_keys(self):
@@ -74,6 +79,32 @@ class PostgreSQLSchemaTests(unittest.TestCase):
         self.assertEqual(self.run_sql("""SELECT count(*) FROM students.enrollments e
             JOIN students.students s USING (student_id) JOIN students.modules m USING (module_id)
             WHERE e.state='enrolled';"""), '6')
+
+    def test_recognition_compatible_versions_preserved_exactly(self):
+        for version in ('1.0.0', '1.1.0', '1.10.0', '1.0.1', '1.0001.02', '1.1234567.123456'):
+            with self.subTest(version=version):
+                inserted = VERSIONED_RESULT.format(version=f"'{version}'")
+                self.assertEqual(self.run_sql(inserted + """
+                    SELECT schema_version FROM attendance.recognition_results
+                    WHERE result_id='versioned-result';"""), version)
+
+    def test_recognition_incompatible_and_malformed_versions_rejected(self):
+        for version in ('2.0.0', '1.1', 'v1.1.0', '1.x.0', '', '1.1.0-rc1',
+                        '1.1.0+build', ' 1.1.0', '1.1.0\n', '1.١.0'):
+            with self.subTest(version=version):
+                self.rejected(VERSIONED_RESULT.format(version=f"'{version}'"), '23514')
+
+    def test_recognition_null_version_rejected(self):
+        self.rejected(VERSIONED_RESULT.format(version='NULL'), '23502')
+
+    def test_recognition_missing_version_rejected(self):
+        self.rejected("""INSERT INTO attendance.recognition_results
+            (result_id, session_id, job_id, outcome, detection_count, correlation_id)
+            VALUES ('versioned-result', 'synthetic-session', 'versioned-job',
+            'completed', 0, 'synthetic-correlation');""", '23502')
+
+    def test_recognition_version_exceeding_storage_limit_rejected(self):
+        self.rejected(VERSIONED_RESULT.format(version="'1.12345678.123456'"), '22001')
 
     def test_identifiers_and_required_fields(self):
         for bad_id in ('bad id', 'éleve', '-first', 'x' * 65):
@@ -180,8 +211,8 @@ class PostgreSQLSchemaTests(unittest.TestCase):
         # Add a new result because result references themselves are immutable.
         for outcome, count in (('failed', 0), ('incomplete', 4), ('completed', 0)):
             extra = f"""INSERT INTO attendance.recognition_results
-              (result_id,session_id,job_id,outcome,detection_count,received_at,correlation_id)
-              VALUES ('new-result','synthetic-session','new-job','{outcome}',{count},'2026-01-01T09:55:00Z','synthetic-correlation');
+              (result_id,session_id,job_id,schema_version,outcome,detection_count,received_at,correlation_id)
+              VALUES ('new-result','synthetic-session','new-job','1.0.0','{outcome}',{count},'2026-01-01T09:55:00Z','synthetic-correlation');
               UPDATE attendance.sessions SET current_result_id='new-result', revision=3;
               INSERT INTO attendance.proposals SELECT session_id,'new-result',snapshot_id,student_id,proposed_status
               FROM attendance.proposals WHERE result_id='synthetic-result-1';
@@ -197,8 +228,8 @@ class PostgreSQLSchemaTests(unittest.TestCase):
 
     def test_new_result_invalidates_old_review(self):
         self.rejected("""INSERT INTO attendance.recognition_results
-            (result_id,session_id,job_id,outcome,detection_count,correlation_id)
-            VALUES ('late-result','synthetic-session','late-job','completed',0,'synthetic-correlation');
+            (result_id,session_id,job_id,schema_version,outcome,detection_count,correlation_id)
+            VALUES ('late-result','synthetic-session','late-job','1.0.0','completed',0,'synthetic-correlation');
             UPDATE attendance.sessions SET current_result_id='late-result', revision=4;
             """ + FINALIZE, review=True)
 
@@ -207,7 +238,7 @@ class PostgreSQLSchemaTests(unittest.TestCase):
             'UPDATE attendance.review_decisions SET status=\'A\';',
             'DELETE FROM attendance.finalizations;',
             'UPDATE attendance.sessions SET revision=4;',
-            "INSERT INTO attendance.recognition_results (result_id,session_id,job_id,outcome,detection_count,correlation_id) VALUES ('late','synthetic-session','late-job','completed',0,'synthetic-correlation');",
+            "INSERT INTO attendance.recognition_results (result_id,session_id,job_id,schema_version,outcome,detection_count,correlation_id) VALUES ('late','synthetic-session','late-job','1.0.0','completed',0,'synthetic-correlation');",
         ):
             with self.subTest(change=change):
                 self.rejected(FINALIZE + change, review=True)

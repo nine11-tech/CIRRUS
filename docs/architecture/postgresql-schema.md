@@ -125,6 +125,7 @@ erDiagram
         varchar result_id PK
         varchar session_id FK
         varchar event_id UK
+        varchar schema_version
         varchar outcome
         integer detection_count
     }
@@ -185,7 +186,7 @@ dans la table suivante et dans le SQL.
 | `attendance.roster_snapshots`, `attendance.roster_rows` | Même identité/version/source et ordre ; date et acteur de copie ; FK uniquement locale entre lignes et snapshot. Identifiant étudiant externe sans FK distante. |
 | `attendance.sessions` | PK `session_id`, FK snapshot, révision positive croissante, acteur/date/corrélation ; FK composite `(session_id, current_result_id)` pour le résultat courant nullable. Liaison au snapshot fixe. |
 | `attendance.photo_objects` | PK `photo_id`, FK séance, référence Swift privée `(container, object_id, etag)`, unicité container/objet ; acteur/date/corrélation du stockage. Aucun contenu photo. |
-| `attendance.recognition_results` | PK `result_id`, FK séance, job externe, `event_id` unique si disponible, version d'enveloppe `1.0.0`, corrélation, réception ; résultat `completed`, `incomplete` ou `failed`, 0–1000 détections, zéro si échec. |
+| `attendance.recognition_results` | PK `result_id`, FK séance, job externe, `event_id` unique si disponible, version d'enveloppe compatible `1.x.y` explicitement fournie, corrélation, réception ; résultat `completed`, `incomplete` ou `failed`, 0–1000 détections, zéro si échec. |
 | `attendance.proposals` | PK `(result_id, student_id)` ; FK composites résultat/séance, séance/snapshot et snapshot/étudiant. Statut uniquement P ou NULL (« à vérifier »), jamais A implicite. |
 | `attendance.review_flags` | PK `(result_id, detection_id)` ; FK résultat/séance. Les doublons de visages ont plusieurs IDs mais une seule proposition par étudiant. |
 | `attendance.reviews` | PK `review_id`, FK composites résultat/séance et séance/snapshot ; unicité `(session_id, session_revision)` ; qui/quand/pourquoi/corrélation ; motif manuel si zéro visage. |
@@ -198,6 +199,19 @@ résultat courant, l'event ID non disponible en REST, la proposition indécise, 
 motif zéro visage hors de ce cas et l'étudiant d'une exclusion. Les identifiants
 suivent S01-08 : 1–64 caractères ASCII, premier alphanumérique puis lettres,
 chiffres, tirets ou soulignés. Le schéma ne définit aucun seuil de confiance.
+
+`recognition_results.schema_version` est un `varchar(16) NOT NULL`, sans valeur
+par défaut, avec `CHECK (schema_version ~ '^1\.[0-9]+\.[0-9]+$')`. Attendance
+est consommateur de `recognition.completed` : il conserve exactement la version
+reçue, notamment `1.0.0`, `1.1.0` ou `1.10.0`, sans la remplacer par `1.0.0`.
+Les composantes mineure et corrective contiennent uniquement des chiffres ASCII.
+Les versions compatibles jusqu'à 16 caractères sont acceptées ; au-delà, la
+limite de stockage les rejette. Cette borne locale n'est pas une limite du
+contrat Kafka S01-08, qui n'en définit pas. Une version absente, NULL, mal formée
+ou d'un autre majeur est refusée. Le futur consommateur valide aussi le reste
+du contrat et son profil de confidentialité avant toute écriture ; cette
+contrainte SQL ne remplace pas la validation d'événement. Les producteurs
+S01-08 restent stricts sur leur propre version, actuellement `1.0.0`.
 
 Les FK utilisent le comportement restrictif par défaut, sans cascade de
 suppression. Les PK et UNIQUE créent leurs index B-tree. Index supplémentaires :
@@ -275,12 +289,16 @@ copies/backups ne sont pas démontrés par le DDL.
 | Source locale et commit | Alignement S01-09 |
 | --- | --- |
 | `docs/S01-02-attendance-spec`, `ba453557735090dacc1d5bf58ad0a61cd39af5d6` | BR-01 à BR-12 : proposition P/NULL, décisions P/A humaines, résolutions motivées, snapshot fixe, revue liée au résultat et absence de modification silencieuse après finalisation. Les six IDs, noms, ordre et P/A synthétiques suivent l'exemple. |
-| `feat/S01-08-api-kafka-contracts`, `9003de7a08b9cce34fe4d911526a461bbe2eb37f` | IDs textuels, snapshot/version/source, quatre états de séance dérivés, révision, result/review/finalization IDs, Swift container/object/etag, corrélation et version `1.0.0`. Les métadonnées de revue sont internes, pas des champs fournis par le client. |
+| `feat/S01-08-api-kafka-contracts`, `8158da82f2103d9f86f757d535de8b94a89f486a` (PR #86) | IDs textuels, snapshot/version/source, quatre états de séance dérivés, révision, result/review/finalization IDs, Swift container/object/etag, corrélation. Consommateurs compatibles `1.x.y` ; stockage local limité à 16 caractères, version exacte préservée. Les métadonnées de revue sont internes, pas des champs fournis par le client. |
 
-Les refs locales et `origin/*` examinées avaient les mêmes commits. Les contenus
-ont été lus avec `git show`, sans merge, cherry-pick, rebase ni copie de leurs
-implémentations. Ces deux propositions sont absentes du commit de base
-`06128fe7e90ad2a65d8504ed768abd58f5ffe298` ; leurs approbations restent à confirmer.
+La référence S01-02 conserve l'analyse initiale. Le 22 novembre 2026,
+`git ls-remote origin refs/pull/86/head` a confirmé la révision S01-08 ci-dessus ;
+`git show` a permis de lire `contracts/README.md` et
+`contracts/kafka/consumer-v1.policy.schema.json` à ce commit. Les revues GitHub
+R4 et R5 approuvent cette même révision ; la PR #86 reste ouverte. Aucune fusion,
+aucun cherry-pick, rebase ou copie de ces contrats n'a été effectué. Ces deux
+propositions sont absentes du commit de base
+`06128fe7e90ad2a65d8504ed768abd58f5ffe298` ; le gel d'intégration reste à confirmer.
 La compatibilité est une analyse et des fixtures alignées, pas une exécution de
 leurs services ou de leurs suites de tests dans cette branche.
 
@@ -292,7 +310,22 @@ leurs services ou de leurs suites de tests dans cette branche.
 | Moment de création de la copie de snapshot, correction administrative et photos multiples par séance | R1/R4 avec R3 ; aucune politique de regroupement inventée ici |
 | Classification des détections et exhaustivité des signalements, accès aux résultats protégés | R4 avec R3 ; aucun seuil numérique fixé |
 | Conservation, effacement des snapshots/revues/objets et sauvegardes, accès autorisés et données réelles | R4/R1 avec R3 ; aucun délai inventé, données réelles toujours bloquées |
-| Version PostgreSQL et image exacte, vérification CPU, rôles de déploiement, rétention idempotence/outbox | R5 avec R3/R4 ; aucun serveur ou image de production choisi |
+| Version PostgreSQL et image exacte, vérification CPU, rôles de déploiement, rétention idempotence/outbox | Propositions R5 ci-dessous ; confirmation R3/R4/R5 et exécution sur les CPU cibles encore nécessaires |
 | Fusion/approbation de S01-02 et S01-08 et gel des contrats d'intégration | R1/R4/R5 ; ces documents ne valent pas leur approbation |
+
+### Propositions de provisionnement R5, sans implémentation
+
+La revue R5 de [la PR #88](https://github.com/nine11-tech/CIRRUS/pull/88)
+propose les choix suivants. Ils restent à confirmer ; ce correctif ne crée
+aucune infrastructure ni aucun rôle.
+
+| Sujet | Proposition R5 et limite |
+| --- | --- |
+| Version candidate | PostgreSQL **18.7**, image `postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a`, statut `candidate` dans `infrastructure/versions.toml` de S01-06 / [PR #90](https://github.com/nine11-tech/CIRRUS/pull/90), vérifié par `git show` au commit `defc65ae3fc488809d6b3f6a6adfe6393fbb8794`. Les essais locaux de ce correctif sont distincts de cette image ; aucune nouvelle preuve CPU ou image n'est revendiquée. |
+| Isolation | Une instance PostgreSQL avec une base par service ; aucun accès SQL entre services. Keystone conserve l'identité et l'autorisation, sans magasin d'identités concurrent pour auth. |
+| Rôles | Par service, `<svc>_migrator` possède le schéma et applique les migrations ; `<svc>_app` reçoit USAGE et les seuls droits applicatifs nécessaires, sans DDL ni contournement des contraintes. |
+| Credentials | Kubernetes Secrets au déploiement ou configuration d'environnement locale ; jamais de valeurs secrètes commitées. |
+| Fiabilité | Tables `outbox` et `consumed_events` différées à une migration ultérieure (S02-06 / S03-05). Rétention à convenir avec les contrats Kafka et la confidentialité. |
+| Travaux ultérieurs | Provisionnement local S01-14, provisionnement Kubernetes S03-19/S03-23 et jobs de migration avec rôle migrateur/runner S02-06 restent des tâches séparées. |
 
 Instructions de migration et tests : [runbook PostgreSQL](../operations/postgresql.md).

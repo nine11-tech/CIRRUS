@@ -57,7 +57,7 @@ CREATE TABLE attendance.recognition_results (
     session_id attendance.identifier NOT NULL REFERENCES attendance.sessions,
     job_id attendance.identifier NOT NULL,
     event_id attendance.identifier UNIQUE,
-    schema_version varchar(5) NOT NULL DEFAULT '1.0.0' CHECK (schema_version = '1.0.0'),
+    schema_version varchar(16) NOT NULL CHECK (schema_version ~ '^1\.[0-9]+\.[0-9]+$'),
     outcome varchar(10) NOT NULL CHECK (outcome IN ('completed', 'incomplete', 'failed')),
     detection_count integer NOT NULL CHECK (detection_count BETWEEN 0 AND 1000),
     received_at timestamptz NOT NULL DEFAULT CURRENT_TIMESTAMP,

@@ -39,8 +39,8 @@ INSERT INTO attendance.photo_objects (photo_id, session_id, container, object_id
  VALUES ('synthetic-photo', 'synthetic-session', 'synthetic-private', 'synthetic-class-object',
  '00000000000000000000000000000000', '2026-01-01T09:40:00Z', 'synthetic-teacher', 'synthetic-correlation');
 INSERT INTO attendance.recognition_results
- (result_id, session_id, job_id, event_id, outcome, detection_count, received_at, correlation_id)
- VALUES ('synthetic-result-1', 'synthetic-session', 'synthetic-job', 'synthetic-event', 'completed', 4,
+ (result_id, session_id, job_id, event_id, schema_version, outcome, detection_count, received_at, correlation_id)
+ VALUES ('synthetic-result-1', 'synthetic-session', 'synthetic-job', 'synthetic-event', '1.0.0', 'completed', 4,
  '2026-01-01T09:50:00Z', 'synthetic-correlation');
 UPDATE attendance.sessions SET current_result_id = 'synthetic-result-1', revision = 2
  WHERE session_id = 'synthetic-session';
