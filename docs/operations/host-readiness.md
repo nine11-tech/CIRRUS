@@ -17,16 +17,25 @@ can be much larger than the real capacity available on the laptop:
 python3 scripts/checks/preflight.py --physical-free-gib 114 --enforce --output .local/host-readiness.json
 ```
 
-The probe blocks Linux hosts that miss the configured vCPU, RAM, RAM-headroom, effective-storage,
-systemd or nested-virtualization requirements. Effective storage is the lower of guest-visible free
-space and operator-supplied physical backing free space. Missing physical capacity produces a warning
-because a thin-provisioned virtual disk cannot prove its own backing capacity.
+The probe blocks Linux hosts that miss the configured vCPU, RAM, current or planned RAM-headroom,
+effective-storage, systemd or nested-virtualization requirements. Planned RAM subtracts explicit
+control-plane and Nova-guest reservations before checking the required 15% headroom.
+
+Storage is measured at the configured DevStack data path, not only `/`. For a thin-provisioned VM,
+effective capacity is the lower of data-path free space and operator-supplied physical-backing free
+space. Missing physical capacity or an unavailable data path blocks readiness instead of producing an
+unverified pass.
+
+Nested virtualization requires exposed `vmx`/`svm` flags, `/dev/kvm` and a successful bounded
+`kvm-ok` execution. Device existence alone is insufficient. Saved profiles and budgets are schema-
+validated, invalid values fail with a controlled message, and generated reports copy only allowlisted
+host fields so arbitrary profile content cannot leak into evidence.
 
 Deterministic fixtures exercise both outcomes:
 
 ```sh
-python3 scripts/checks/preflight.py --profile tests/fixtures/host-readiness/capable.json
-python3 scripts/checks/preflight.py --profile tests/fixtures/host-readiness/undersized.json
+python3 scripts/checks/preflight.py --profile tests/fixtures/host-readiness/capable.json --enforce
+python3 scripts/checks/preflight.py --profile tests/fixtures/host-readiness/undersized.json --enforce
 ```
 
 A `READY` report means only that the host meets the selected capacity gate. It does not prove that

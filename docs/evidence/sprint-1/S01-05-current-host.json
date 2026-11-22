@@ -1,36 +1,66 @@
 {
-  "schema_version": 1,
+  "schema_version": 2,
   "issue": "S01-05",
   "status": "READY",
-  "budget_status": "provisional pending S01-18 team approval",
+  "budget": {
+    "budget_status": "provisional pending S01-18 team approval",
+    "minimum_vcpus": 8,
+    "minimum_memory_mib": 30000,
+    "minimum_available_memory_percent": 15,
+    "minimum_effective_free_disk_gib": 100,
+    "control_plane_reserved_memory_mib": 10000,
+    "nova_guest_reserved_memory_mib": 16000,
+    "devstack_data_path": "/opt/stack/data"
+  },
   "observed": {
     "os": "Linux",
     "architecture": "x86_64",
     "kernel": "7.0.0-38-generic",
     "vcpu_count": 8,
     "memory_total_mib": 32045.39,
-    "memory_available_mib": 22200.23,
-    "guest_disk_free_gib": 438.46,
+    "memory_available_mib": 22113.70,
+    "guest_root_free_gib": 438.41,
+    "data_path": "/opt/stack/data",
+    "data_path_exists": true,
+    "data_path_free_gib": 438.41,
+    "storage_backing_type": "thin-provisioned",
     "physical_backing_free_gib": 114.0,
-    "effective_free_gib": 114.0,
     "virtualization_flags": ["svm"],
     "kvm_present": true,
+    "kvm_accessible_to_probe_user": false,
+    "kvm_usable": true,
+    "kvm_probe": "kvm-ok",
     "systemd_runtime": true
+  },
+  "memory_plan": {
+    "control_plane_reserved_mib": 10000,
+    "nova_guest_reserved_mib": 16000,
+    "planned_remaining_mib": 6045.39,
+    "planned_remaining_percent": 18.87
+  },
+  "storage": {
+    "data_path": "/opt/stack/data",
+    "data_path_free_gib": 438.41,
+    "physical_backing_free_gib": 114.0,
+    "effective_free_gib": 114.0
   },
   "checks": {
     "linux": "PASS",
     "systemd": "PASS",
     "vcpu_budget": "PASS",
     "ram_budget": "PASS",
-    "ram_headroom": "PASS",
+    "current_ram_headroom": "PASS",
+    "planned_ram_headroom": "PASS",
+    "devstack_data_path": "PASS",
+    "physical_storage_known": "PASS",
     "disk_budget": "PASS",
     "nested_virtualization": "PASS"
   },
   "warnings": [
     "Physical backing storage has only 14 GiB margin above the provisional 100 GiB minimum",
-    "Direct probe-user KVM access is absent; separate Nova/libvirt checks confirmed active guests",
+    "Direct probe-user KVM access is absent; bounded kvm-ok evidence confirms usability",
     "Docker and kubectl are not installed; they are non-blocking for Sprint 1"
   ],
-  "scope": "Sanitized live host evidence; no hostname, address, account or credential recorded",
+  "scope": "Allowlisted sanitized live host evidence; no hostname, address, account or credential recorded",
   "devstack_compatibility": "HOST READY ONLY; SWIFT AND HEAT ARE NOT YET INSTALLED"
 }

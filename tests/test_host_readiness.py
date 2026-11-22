@@ -1,3 +1,4 @@
+import copy
 import importlib.util
 import json
 import shutil
@@ -13,29 +14,94 @@ probe = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(probe)
 FIXTURES = ROOT / "tests/fixtures/host-readiness"
 BUDGET = json.loads((ROOT / "config/host-readiness-budget.json").read_text())
+CAPABLE = json.loads((FIXTURES / "capable.json").read_text())
+
+
+def blocked(result):
+    return {item["name"] for item in result["checks"] if item["status"] == "BLOCK"}
 
 
 class HostReadinessTests(unittest.TestCase):
     def test_capable_profile_is_ready_and_uses_physical_backing_limit(self):
-        result = probe.evaluate(probe.load_json(FIXTURES / "capable.json"), BUDGET)
+        result = probe.evaluate(copy.deepcopy(CAPABLE), BUDGET)
         self.assertEqual(result["status"], "READY")
         self.assertEqual(result["storage"]["effective_free_gib"], 114)
         self.assertEqual({item["status"] for item in result["checks"]}, {"PASS"})
         self.assertIn("less than 25% margin", " ".join(result["warnings"]))
 
-    def test_undersized_profile_blocks_each_required_capacity(self):
+    def test_undersized_profile_blocks_required_capacities(self):
         result = probe.evaluate(probe.load_json(FIXTURES / "undersized.json"), BUDGET)
-        blocked = {item["name"] for item in result["checks"] if item["status"] == "BLOCK"}
         self.assertEqual(result["status"], "BLOCKED")
-        self.assertTrue({"vcpu_budget", "ram_budget", "ram_headroom", "disk_budget",
-                         "nested_virtualization"}.issubset(blocked))
+        self.assertTrue({"vcpu_budget", "ram_budget", "current_ram_headroom", "disk_budget",
+                         "nested_virtualization"}.issubset(blocked(result)))
 
-    def test_missing_physical_capacity_warns_about_thin_provisioning(self):
-        profile = probe.load_json(FIXTURES / "capable.json")
+    def test_missing_physical_capacity_blocks_thin_provisioned_profile(self):
+        profile = copy.deepcopy(CAPABLE)
         profile["physical_backing_free_gib"] = None
         result = probe.evaluate(profile, BUDGET)
-        self.assertIn("thin-provisioned", " ".join(result["warnings"]))
-        self.assertIn("guest-visible", result["storage"]["basis"])
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertTrue({"physical_storage_known", "disk_budget"}.issubset(blocked(result)))
+
+    def test_missing_or_unmeasurable_data_path_blocks(self):
+        profile = copy.deepcopy(CAPABLE)
+        profile["data_path_exists"] = False
+        profile["data_path_free_gib"] = None
+        result = probe.evaluate(profile, BUDGET)
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertTrue({"devstack_data_path", "disk_budget"}.issubset(blocked(result)))
+
+    def test_planned_nova_reservation_must_leave_headroom(self):
+        budget = copy.deepcopy(BUDGET)
+        budget["nova_guest_reserved_memory_mib"] = 25000
+        result = probe.evaluate(copy.deepcopy(CAPABLE), budget)
+        self.assertIn("planned_ram_headroom", blocked(result))
+
+    def test_kvm_device_and_flags_are_insufficient_without_successful_probe(self):
+        profile = copy.deepcopy(CAPABLE)
+        profile["kvm_usable"] = False
+        result = probe.evaluate(profile, BUDGET)
+        self.assertIn("nested_virtualization", blocked(result))
+
+    def test_exact_capacity_boundaries_pass(self):
+        profile = copy.deepcopy(CAPABLE)
+        profile["vcpu_count"] = BUDGET["minimum_vcpus"]
+        profile["memory_total_mib"] = BUDGET["minimum_memory_mib"]
+        profile["memory_available_mib"] = BUDGET["minimum_memory_mib"] * 0.15
+        profile["data_path_free_gib"] = BUDGET["minimum_effective_free_disk_gib"]
+        profile["physical_backing_free_gib"] = BUDGET["minimum_effective_free_disk_gib"]
+        budget = copy.deepcopy(BUDGET)
+        budget["control_plane_reserved_memory_mib"] = 9500
+        budget["nova_guest_reserved_memory_mib"] = 16000
+        self.assertEqual(probe.evaluate(profile, budget)["status"], "READY")
+
+    def test_invalid_and_incomplete_profiles_fail_with_controlled_errors(self):
+        cases = []
+        missing = copy.deepcopy(CAPABLE)
+        missing.pop("memory_total_mib")
+        cases.append(missing)
+        wrong_type = copy.deepcopy(CAPABLE)
+        wrong_type["vcpu_count"] = "eight"
+        cases.append(wrong_type)
+        nonfinite = copy.deepcopy(CAPABLE)
+        nonfinite["data_path_free_gib"] = float("nan")
+        cases.append(nonfinite)
+        bad_flags = copy.deepcopy(CAPABLE)
+        bad_flags["virtualization_flags"] = ["unknown"]
+        cases.append(bad_flags)
+        for profile in cases:
+            with self.subTest(profile=profile), self.assertRaises(ValueError):
+                probe.evaluate(profile, BUDGET)
+
+    def test_report_uses_allowlist_and_drops_untrusted_extra_fields(self):
+        profile = copy.deepcopy(CAPABLE)
+        profile["password"] = "must-not-appear"
+        profile["tools"]["unexpected-tool"] = True
+        with self.assertRaisesRegex(ValueError, "known tool"):
+            probe.evaluate(profile, BUDGET)
+        profile["tools"].pop("unexpected-tool")
+        result = probe.evaluate(profile, BUDGET)
+        self.assertNotIn("password", result["observed"])
+        self.assertNotIn("must-not-appear", json.dumps(result))
 
     def test_cli_writes_report_and_returns_blocking_status(self):
         with tempfile.TemporaryDirectory() as temp:

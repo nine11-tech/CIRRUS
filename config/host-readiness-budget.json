@@ -3,5 +3,8 @@
   "minimum_vcpus": 8,
   "minimum_memory_mib": 30000,
   "minimum_available_memory_percent": 15,
-  "minimum_effective_free_disk_gib": 100
+  "minimum_effective_free_disk_gib": 100,
+  "control_plane_reserved_memory_mib": 10000,
+  "nova_guest_reserved_memory_mib": 16000,
+  "devstack_data_path": "/opt/stack/data"
 }

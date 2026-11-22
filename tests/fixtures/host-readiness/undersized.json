@@ -6,10 +6,16 @@
   "vcpu_count": 4,
   "memory_total_mib": 16000,
   "memory_available_mib": 1000,
-  "guest_disk_free_gib": 250,
+  "guest_root_free_gib": 250,
+  "data_path": "/opt/stack/data",
+  "data_path_exists": true,
+  "data_path_free_gib": 55,
+  "storage_backing_type": "thin-provisioned",
   "physical_backing_free_gib": 60,
   "virtualization_flags": [],
   "kvm_present": false,
   "kvm_accessible_to_probe_user": false,
+  "kvm_usable": false,
+  "kvm_probe": "simulated-failure",
   "tools": {"git": true, "bash": true, "make": true}
 }
