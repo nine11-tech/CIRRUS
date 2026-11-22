@@ -1,0 +1,220 @@
+# CIRRUS version manifest (S01-06): the single source of truth for pinned versions.
+# Checked by `make pins` (scripts/checks/pins.py).
+#
+# Every entry has:
+#   current  - what was actually observed (or "not installed")
+#   target   - the pin to use; "TBD" only while status = "tbd"
+#   evidence - where the value comes from (issue, PR or roadmap ID)
+#   owner    - R1..R5
+#   status   - approved | candidate | tbd
+#               approved  = agreed pin, use it
+#               candidate = proposed, waiting for owner validation or team approval
+#               tbd       = not decided yet
+#
+# Rules: no floating tags such as "latest"; container images are pinned by digest;
+# GitHub Actions are pinned by full commit SHA; Python locks carry hashes.
+
+schema_version = 1
+
+# --- Powerful PC host (R2, see #89) -----------------------------------------
+
+[host.os]
+current = "Ubuntu 24.04 LTS x86_64"
+target = "Ubuntu 24.04 LTS x86_64"
+evidence = "#89"
+owner = "R2"
+status = "approved"
+
+[host.python]
+current = "3.12.3"
+target = "3.12.3"
+evidence = "#89"
+owner = "R2"
+status = "approved"
+
+# --- Local cloud: DevStack / OpenStack (R2) ----------------------------------
+
+[cloud.devstack]
+current = "master@1d2fc21b6d234a059956719bb06dc53f03b249be"
+target = "TBD"
+note = "Candidate branch stable/2026.1; exact commit pinned after S01-13 validates Swift and Heat."
+evidence = "#89, S01-13"
+owner = "R2"
+status = "tbd"
+
+[cloud.heat]
+current = "not installed"
+target = "TBD"
+note = "DevStack plugin on the branch/commit matching DevStack."
+evidence = "#89, S01-13"
+owner = "R2"
+status = "tbd"
+
+[cloud.python-openstackclient]
+current = "10.4.0"
+target = "10.4.0"
+evidence = "#89"
+owner = "R2"
+status = "candidate"
+
+[cloud.python-heatclient]
+current = "not installed"
+target = "TBD"
+evidence = "#89, S01-13"
+owner = "R2"
+status = "tbd"
+
+[cloud.glance-image]
+current = "Ubuntu 24.04 qcow2 of unknown release and checksum"
+target = "TBD"
+note = "Candidate: Ubuntu 24.04 minimal cloud image (amd64), pinned by dated release and SHA-256 after S01-13 validation; fallback: standard Ubuntu 24.04 cloud image."
+evidence = "#89, S01-13"
+owner = "R2"
+status = "tbd"
+
+[cloud.terraform]
+current = "1.17.1"
+target = "1.17.1"
+evidence = "#89"
+owner = "R2"
+status = "approved"
+
+[cloud.terraform-provider-openstack]
+current = "3.4.0"
+target = "3.4.0"
+note = "Commit .terraform.lock.hcl; never commit Terraform state."
+evidence = "#89"
+owner = "R2"
+status = "approved"
+
+# --- Kubernetes on Nova (proposed by R2, accepted by R5; team approval pending) --
+
+[kubernetes.k3s]
+current = "not installed"
+target = "v1.35.10+k3s1"
+evidence = "#89"
+owner = "R2"
+status = "candidate"
+
+[kubernetes.kubectl]
+current = "not installed"
+target = "v1.35.10"
+evidence = "#89"
+owner = "R5"
+status = "candidate"
+
+[kubernetes.helm]
+current = "not installed"
+target = "v3.22.1"
+evidence = "#89"
+owner = "R5"
+status = "candidate"
+
+[kubernetes.keda]
+current = "not installed"
+target = "v2.21.0"
+evidence = "S03-13"
+owner = "R5"
+status = "candidate"
+
+# --- Container build tooling (R5) --------------------------------------------
+
+[build.docker-engine]
+current = "29.5.2 (Colima, R5 laptop)"
+target = "29.9.3"
+note = "Install on the powerful PC under S01-18."
+evidence = "S01-06, S01-18"
+owner = "R5"
+status = "candidate"
+
+[build.docker-buildx]
+current = "0.28.0 (R5 laptop)"
+target = "v0.38.2"
+evidence = "S01-06, S01-18"
+owner = "R5"
+status = "candidate"
+
+[build.docker-compose]
+current = "2.39.4 (R5 laptop)"
+target = "v5.7.0"
+evidence = "S01-14, S01-18"
+owner = "R5"
+status = "candidate"
+
+# --- Container images: always tag + digest ------------------------------------
+
+[images.python]
+current = "python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b"
+target = "python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194a65c365dfb1b0fe13a4fa5b"
+note = "glibc base required by the manylinux wheels in R4's lock (#82); do not switch to Alpine."
+evidence = "S01-06"
+owner = "R5"
+status = "approved"
+
+[images.kafka]
+current = "apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7"
+target = "apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7"
+note = "KRaft mode, no ZooKeeper."
+evidence = "S01-06, S02-11"
+owner = "R5"
+status = "approved"
+
+[images.postgres]
+current = "postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a"
+target = "postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a"
+note = "R3 tested PostgreSQL 18.6 locally in #88; R3 to confirm 18.7."
+evidence = "#88"
+owner = "R3"
+status = "candidate"
+
+[images.buildkit]
+current = "moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe"
+target = "moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe"
+note = "Builder used for reproducible image builds."
+evidence = "S01-06"
+owner = "R5"
+status = "approved"
+
+# --- CI (GitHub Actions pinned by commit SHA) --------------------------------
+
+[ci.actions-checkout]
+current = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
+target = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
+note = "v4.2.2"
+evidence = "S01-06"
+owner = "R5"
+status = "approved"
+
+# --- Python dependency locks (hashes required) --------------------------------
+
+[locks.recognition-experiments]
+current = "pending merge of #82"
+target = "services/recognition/experiments/requirements.lock"
+evidence = "#82"
+owner = "R4"
+status = "candidate"
+
+[locks.contract-tools]
+current = "pending merge of #86"
+target = "tests/contracts/requirements.lock"
+evidence = "#86"
+owner = "R3"
+status = "candidate"
+
+# --- Hugging Face models (full commit revision) -------------------------------
+
+[models.sface-fp32]
+current = "opencv/face_recognition_sface@3d7082438a6e4551e840c9b2bb60b71e8da4b524"
+target = "opencv/face_recognition_sface@3d7082438a6e4551e840c9b2bb60b71e8da4b524"
+note = "Authoritative file hashes live in services/recognition/experiments/models.lock.json."
+evidence = "#82"
+owner = "R4"
+status = "candidate"
+
+[models.yunet-fp32]
+current = "opencv/face_detection_yunet@3cc26e7f1014a5ee5d74a42acee58bafc9d0a310"
+target = "opencv/face_detection_yunet@3cc26e7f1014a5ee5d74a42acee58bafc9d0a310"
+note = "Authoritative file hashes live in services/recognition/experiments/models.lock.json."
+evidence = "#82"
+owner = "R4"
+status = "candidate"
