@@ -13,6 +13,8 @@ REST provides synchronous operations; Kafka carries object references and correl
 
 PostgreSQL stores structured records, audit and object IDs; photos remain in Swift. Separate service schemas/roles;
 no cross-service writes. Transactional outbox/idempotency, retries and dead-letter behavior need contracts in S01-08.
+S01-09 proposes the [PostgreSQL ERD and local schema constraints](postgresql-schema.md)
+with [isolated migration/test instructions](../operations/postgresql.md); production services and role provisioning remain planned.
 Keystone supplies IAM; Nova compute, Neutron isolation, Glance images and Heat orchestration form IaaS.
 Self-managed PostgreSQL/Kafka/Kubernetes provide a PaaS-like platform; the attendance UI is SaaS functionality.
 Docker images run in Kubernetes on local Nova guests. Metrics, centralized sanitized logs, traces and alerts are planned.

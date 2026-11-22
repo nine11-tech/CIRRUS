@@ -1,4 +1,4 @@
-.PHONY: setup preflight lint test validate clean
+.PHONY: setup preflight lint test test-postgresql validate clean
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -9,5 +9,7 @@ validate: lint
 	python3 scripts/checks/validate.py
 test:
 	python3 -m unittest discover -s tests -v
+test-postgresql:
+	python3 -B scripts/checks/postgresql.py
 clean:
 	find scripts tests -type d -name __pycache__ -exec rm -rf {} +

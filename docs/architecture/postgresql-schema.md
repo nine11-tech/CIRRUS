@@ -1,0 +1,298 @@
+# S01-09 — ERD et schéma PostgreSQL
+
+Statut : proposition R3, données synthétiques uniquement. Approbations R1/R4/R5
+encore attendues pour les décisions indiquées ci-dessous. Ce travail définit le
+stockage et ses contraintes ; les cinq services restent à implémenter.
+
+Sources : [brief](../source/requirements.txt),
+[roadmap canonique](../../roadmap.html#s01-09), [backlog](../sprints/backlog.json),
+[architecture](overview.md), [confidentialité](../security/privacy.md),
+[ADR 0003](../decisions/0003-postgresql-schema.md).
+
+Critères exacts de S01-09, R3 avec soutien R4, dépendance S01-02 :
+
+- « Apply migrations to a fresh local PostgreSQL instance and check roster constraints ».
+- « The schema has no column for photo bytes — only Swift object references ».
+
+## Propriété et copie des références
+
+`students` possède étudiants, modules, inscriptions, snapshots officiels et
+métadonnées Swift des photos de référence. `attendance` possède séances, références
+aux photos de séance, rapprochements, revues et finalisations. Chaque migration
+peut être appliquée seule dans une base indépendante. Aucun FK, trigger ou vue
+n'accède à l'autre schéma. Les rôles de déploiement seront propres à chaque
+service ; ce bootstrap ne crée ni rôles globaux, ni identités, ni mots de passe.
+L'accès PUBLIC aux schémas est révoqué. Le provisionnement devra donner à chaque
+rôle uniquement USAGE et les droits nécessaires sur son schéma, sans propriété
+DDL, TRUNCATE, désactivation des triggers ou droits sur le schéma voisin.
+Ce travail ne démontre pas encore l'isolation des rôles de production.
+
+`attendance.roster_snapshots` et `attendance.roster_rows` sont une copie locale
+immuable de la réponse REST autorisée de `students`. Les IDs externes n'ont pas de
+FK vers une base étrangère. Le futur service vérifie module, snapshot, version,
+provenance, noms et ordre avant de les enregistrer dans une transaction. La base
+garantit ensuite l'intégrité interne de cette copie, pas son authenticité distante.
+Le module et la version d'une séance se retrouvent via son snapshot local.
+
+`recognition` garde les résultats détaillés. `attendance.recognition_results`
+conserve leur référence et les seules métadonnées nécessaires à la revue, sans
+dupliquer détections complètes, candidats, scores ou biométrie. Les signalements
+ne contiennent que des IDs de détection. `auth` s'appuie sur Keystone ; un étudiant
+est un dossier pédagogique, jamais un compte. Les IDs des acteurs sont des
+références Keystone, sans table locale d'identité. `notifications` ne reçoit aucun
+accès SQL à ces données.
+
+## ERD — référentiel students
+
+Les noms dans le diagramme sont les noms SQL sans le préfixe `students`.
+Les liens représentent exclusivement des FK locales ; `||` signifie un,
+`o|` zéro ou un, `o{` zéro à plusieurs, `|{` un à plusieurs.
+
+```mermaid
+erDiagram
+    modules ||--o{ enrollments : inscrit
+    students ||--o{ enrollments : appartient
+    students ||--o{ reference_objects : reference_Swift
+    modules ||--o{ roster_snapshots : versions
+    roster_snapshots ||--|{ roster_rows : ordre_officiel
+    students ||--o{ roster_rows : identifiant_pedagogique
+    students {
+        varchar student_id PK
+        varchar student_name
+        timestamptz created_at
+    }
+    modules {
+        varchar module_id PK
+        varchar module_name
+    }
+    enrollments {
+        varchar module_id PK,FK
+        varchar student_id PK,FK
+        varchar state
+    }
+    reference_objects {
+        varchar reference_id PK
+        varchar student_id FK
+        varchar container
+        varchar object_id
+        varchar etag
+    }
+    roster_snapshots {
+        varchar snapshot_id PK
+        varchar module_id FK
+        integer roster_version
+        varchar source_id
+        integer row_count
+    }
+    roster_rows {
+        varchar snapshot_id PK,FK
+        varchar student_id PK,FK
+        integer roster_position
+        varchar student_name
+    }
+```
+
+## ERD — domaine attendance
+
+Tous ces noms appartiennent au schéma `attendance`. Le snapshot est une copie
+REST, sans relation SQL avec `students`. Le FK composite de `sessions` vers son
+résultat courant impose que celui-ci appartienne à la même séance.
+
+```mermaid
+erDiagram
+    roster_snapshots ||--|{ roster_rows : copie_ordonnee
+    roster_snapshots ||--o{ sessions : fige
+    sessions ||--o{ photo_objects : objets_Swift
+    sessions ||--o{ recognition_results : references
+    recognition_results ||--o{ proposals : propositions
+    recognition_results ||--o{ review_flags : signalements
+    recognition_results ||--o{ reviews : revues_versionnees
+    roster_rows ||--o{ proposals : eleve_du_snapshot
+    reviews ||--|{ review_decisions : decisions_individuelles
+    roster_rows ||--o{ review_decisions : eleve_du_snapshot
+    reviews ||--o{ review_resolutions : resolutions
+    review_flags ||--o{ review_resolutions : detection_signalee
+    roster_rows o|--o{ review_resolutions : identifie_ou_exclut
+    reviews ||--o| finalizations : revue_choisie
+    sessions ||--o| finalizations : une_finalisation
+    sessions {
+        varchar session_id PK
+        varchar snapshot_id FK
+        varchar current_result_id FK
+        integer revision
+    }
+    recognition_results {
+        varchar result_id PK
+        varchar session_id FK
+        varchar event_id UK
+        varchar outcome
+        integer detection_count
+    }
+    proposals {
+        varchar result_id PK,FK
+        varchar student_id PK,FK
+        char proposed_status
+    }
+    review_flags {
+        varchar result_id PK,FK
+        varchar detection_id PK
+    }
+    reviews {
+        varchar review_id PK
+        varchar session_id FK
+        varchar result_id FK
+        varchar snapshot_id FK
+        integer session_revision
+        varchar reviewer_id
+        timestamptz reviewed_at
+    }
+    review_decisions {
+        varchar review_id PK,FK
+        varchar student_id PK,FK
+        varchar snapshot_id FK
+        char status
+        varchar reason
+    }
+    review_resolutions {
+        varchar review_id PK,FK
+        varchar detection_id PK,FK
+        varchar student_id FK
+        varchar reason
+    }
+    finalizations {
+        varchar finalization_id PK
+        varchar session_id FK,UK
+        varchar review_id FK,UK
+        varchar result_id FK
+        varchar finalized_by
+        timestamptz finalized_at
+    }
+```
+
+Le diagramme résume les colonnes ; les migrations sont la définition complète.
+`roster_snapshots`, `roster_rows` et `photo_objects` ont la structure détaillée
+dans la table suivante et dans le SQL.
+
+## Tables, clés et règles
+
+| Tables | Rôle et intégrité |
+| --- | --- |
+| `students.students`, `students.modules` | PK textuelles opaques ; nom obligatoire, non blanc, limité à 200 caractères ; date de création. |
+| `students.enrollments` | PK `(module_id, student_id)`, FK locales étudiant/module ; état `enrolled` ou `withdrawn`, horodatage. Pas de FK du snapshot vers cette relation mutable : retirer une inscription ne réécrit pas l'histoire. |
+| `students.reference_objects` | PK `reference_id`, FK étudiant, unicité `(container, object_id)` ; etag obligatoire de 32 caractères hexadécimaux. Métadonnées uniquement. |
+| `students.roster_snapshots` | PK `snapshot_id`, FK module, unicité `(module_id, roster_version)` ; source, version positive, capture qui/quand, corrélation, taille 1–1000. |
+| `students.roster_rows` | PK `(snapshot_id, student_id)` ; FK snapshot/étudiant ; unicité `(snapshot_id, roster_position)` ; copie du nom officiel. |
+| `attendance.roster_snapshots`, `attendance.roster_rows` | Même identité/version/source et ordre ; date et acteur de copie ; FK uniquement locale entre lignes et snapshot. Identifiant étudiant externe sans FK distante. |
+| `attendance.sessions` | PK `session_id`, FK snapshot, révision positive croissante, acteur/date/corrélation ; FK composite `(session_id, current_result_id)` pour le résultat courant nullable. Liaison au snapshot fixe. |
+| `attendance.photo_objects` | PK `photo_id`, FK séance, référence Swift privée `(container, object_id, etag)`, unicité container/objet ; acteur/date/corrélation du stockage. Aucun contenu photo. |
+| `attendance.recognition_results` | PK `result_id`, FK séance, job externe, `event_id` unique si disponible, version d'enveloppe `1.0.0`, corrélation, réception ; résultat `completed`, `incomplete` ou `failed`, 0–1000 détections, zéro si échec. |
+| `attendance.proposals` | PK `(result_id, student_id)` ; FK composites résultat/séance, séance/snapshot et snapshot/étudiant. Statut uniquement P ou NULL (« à vérifier »), jamais A implicite. |
+| `attendance.review_flags` | PK `(result_id, detection_id)` ; FK résultat/séance. Les doublons de visages ont plusieurs IDs mais une seule proposition par étudiant. |
+| `attendance.reviews` | PK `review_id`, FK composites résultat/séance et séance/snapshot ; unicité `(session_id, session_revision)` ; qui/quand/pourquoi/corrélation ; motif manuel si zéro visage. |
+| `attendance.review_decisions` | PK `(review_id, student_id)` ; FK revue/snapshot et snapshot/étudiant ; P/A obligatoire, motif individuel obligatoire. Acteur et date viennent de la revue. |
+| `attendance.review_resolutions` | PK `(review_id, detection_id)` ; FK composites vers revue, signalement et étudiant du snapshot. `student_id` NULL signifie exclusion explicite motivée ; plusieurs détections peuvent pointer vers un seul étudiant. |
+| `attendance.finalizations` | PK `finalization_id` ; une ligne maximum par séance et par revue ; FK composite séance/résultat/revue ; qui/quand/pourquoi/corrélation ; version d'export fixée à 1. |
+
+Les colonnes obligatoires portent NOT NULL ; les exceptions volontaires sont le
+résultat courant, l'event ID non disponible en REST, la proposition indécise, le
+motif zéro visage hors de ce cas et l'étudiant d'une exclusion. Les identifiants
+suivent S01-08 : 1–64 caractères ASCII, premier alphanumérique puis lettres,
+chiffres, tirets ou soulignés. Le schéma ne définit aucun seuil de confiance.
+
+Les FK utilisent le comportement restrictif par défaut, sans cascade de
+suppression. Les PK et UNIQUE créent leurs index B-tree. Index supplémentaires :
+inscriptions par étudiant, références Swift par étudiant, lignes officielles par
+étudiant, séances par snapshot, objets de séance par séance, revues par résultat.
+Les clés composites servent aussi les recherches par résultat, snapshot ou séance
+en première position. Aucun gain de performance n'est revendiqué sans mesure.
+
+## Snapshots, revue et finalisation
+
+Un snapshot et toutes ses lignes se créent dans une seule transaction. Un trigger
+différé vérifie le nombre exact de lignes au commit. Des positions positives,
+distinctes et bornées par `row_count` garantissent l'ordre contigu 1..N. Les
+modifications/suppressions de snapshots et lignes sont refusées. Une insertion
+ultérieure ne peut ni dépasser la taille ni réutiliser une position. Changer un
+nom courant ou une inscription n'altère aucun nom officiel enregistré. Une nouvelle
+liste exige un nouveau snapshot/version, jamais un UPDATE du précédent.
+
+Une revue et ses décisions/résolutions se créent également dans une transaction.
+Le contrôle différé exige un résultat courant complet, la révision courante,
+exactement une proposition et une décision par étudiant, toutes les résolutions
+requises et, à zéro visage, un motif explicite de vérification manuelle. Chaque A
+est ainsi une décision individuelle avec motif, sans valeur A par défaut.
+Les signalements et propositions sont figés dès la première revue du résultat.
+Les différentes revues restent conservées, avec une révision de séance distincte.
+
+Une finalisation recontrôle immédiatement la revue, son résultat et sa révision,
+ainsi que la chronologie réception → revue → finalisation. Les écritures du domaine
+prennent le verrou de la séance pour sérialiser les insertions avec finalisation.
+Une séance finalisée refuse les écritures ordinaires, résultats tardifs compris.
+Le SQL n'implémente pas de parcours de correction après finalisation ni d'effacement
+administratif ; ces parcours exigent des décisions ultérieures approuvées.
+Les tests présents ne constituent pas un essai de charge ou de concurrence.
+
+Trois vues évitent de dupliquer les statuts :
+
+- `session_states` distingue `draft`, `review_required`, `reviewed`, `finalized`.
+- `final_decisions` expose exclusivement les décisions de la revue finalisée,
+  avec les noms/positions officiels. Tout export doit demander explicitement
+  `ORDER BY roster_position` : une table ou vue SQL n'a pas d'ordre implicite.
+- `decision_audit` expose acteur/date/corrélation, séance/snapshot/résultat/revue,
+  proposition initiale, décision précédente via LAG et décision après revue,
+  motif. Les résolutions et finalisations conservent leurs propres motifs et
+  acteurs. L'absence de décision précédente apparaît comme NULL, jamais A.
+
+Cette trace immuable documente les décisions ; elle ne prétend pas implémenter
+l'audit de toute modification sensible future. Le runner de migrations avec
+historique/checksums, le rollback et l'audit général restent S02-06.
+
+## Obligations des futurs services
+
+Le SQL ne prouve ni l'autorisation Keystone, ni la présence réelle d'un humain,
+ni la provenance authentique d'un ID. Le futur service doit dériver l'acteur et
+l'heure côté serveur, contrôler le périmètre du module, importer la liste autorisée,
+vérifier les références de résultats et leur snapshot/version, identifier tous les
+signalements auprès de recognition et contrôler les données d'entrée.
+Il doit enregistrer atomiquement le résultat courant, la révision et leurs effets ;
+un nouveau résultat invalide l'ancienne revue. Il fournit `expected_revision`,
+gère les conflits et sérialise les transitions dans ses transactions.
+
+Les contraintes uniques rejettent les doublons. Elles n'implémentent pas le rejeu
+idempotent de S01-08 : canonisation, détection de contenu divergent, reçus,
+outbox et absence de nouvel audit lors d'un rejeu relèvent des futurs services.
+Aucun événement Kafka ni contenu arbitraire JSON n'est stocké ici.
+
+Seules des références Swift sans URL signée sont permises dans les tables
+d'objets. Pas de BYTEA, large object OID, tableau de flottants, vecteur, JSON
+générique, photo ou embedding. Les champs texte bornés ne permettent pas de
+certifier la nature réelle d'une chaîne : validation et minimisation des entrées
+restent nécessaires. Chiffrement, rétention, consentement et suppression des
+copies/backups ne sont pas démontrés par le DDL.
+
+## Compatibilité examinée en lecture seule
+
+| Source locale et commit | Alignement S01-09 |
+| --- | --- |
+| `docs/S01-02-attendance-spec`, `ba453557735090dacc1d5bf58ad0a61cd39af5d6` | BR-01 à BR-12 : proposition P/NULL, décisions P/A humaines, résolutions motivées, snapshot fixe, revue liée au résultat et absence de modification silencieuse après finalisation. Les six IDs, noms, ordre et P/A synthétiques suivent l'exemple. |
+| `feat/S01-08-api-kafka-contracts`, `9003de7a08b9cce34fe4d911526a461bbe2eb37f` | IDs textuels, snapshot/version/source, quatre états de séance dérivés, révision, result/review/finalization IDs, Swift container/object/etag, corrélation et version `1.0.0`. Les métadonnées de revue sont internes, pas des champs fournis par le client. |
+
+Les refs locales et `origin/*` examinées avaient les mêmes commits. Les contenus
+ont été lus avec `git show`, sans merge, cherry-pick, rebase ni copie de leurs
+implémentations. Ces deux propositions sont absentes du commit de base
+`06128fe7e90ad2a65d8504ed768abd58f5ffe298` ; leurs approbations restent à confirmer.
+La compatibilité est une analyse et des fixtures alignées, pas une exécution de
+leurs services ou de leurs suites de tests dans cette branche.
+
+## Décisions nécessitant approbation
+
+| Décision / limite | Approbation attendue |
+| --- | --- |
+| S01-02 V1 : revue individuelle de tous les P/A, exclusion des inconnus, zéro visage et correction après finalisation | R1 et R4 avec R3 |
+| Moment de création de la copie de snapshot, correction administrative et photos multiples par séance | R1/R4 avec R3 ; aucune politique de regroupement inventée ici |
+| Classification des détections et exhaustivité des signalements, accès aux résultats protégés | R4 avec R3 ; aucun seuil numérique fixé |
+| Conservation, effacement des snapshots/revues/objets et sauvegardes, accès autorisés et données réelles | R4/R1 avec R3 ; aucun délai inventé, données réelles toujours bloquées |
+| Version PostgreSQL et image exacte, vérification CPU, rôles de déploiement, rétention idempotence/outbox | R5 avec R3/R4 ; aucun serveur ou image de production choisi |
+| Fusion/approbation de S01-02 et S01-08 et gel des contrats d'intégration | R1/R4/R5 ; ces documents ne valent pas leur approbation |
+
+Instructions de migration et tests : [runbook PostgreSQL](../operations/postgresql.md).
