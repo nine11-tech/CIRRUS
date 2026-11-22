@@ -20,11 +20,17 @@ BUILDKIT="$(python3 -c 'import tomllib; print(tomllib.load(open("infrastructure/
 SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH:-1795305600}"
 export SOURCE_DATE_EPOCH
 
-if ! docker buildx inspect "$BUILDER" >/dev/null 2>&1; then
-  docker buildx create --name "$BUILDER" --driver docker-container \
-    --driver-opt "image=$BUILDKIT" >/dev/null
-fi
+# Never reuse an existing builder: its driver or BuildKit image may not be the
+# pinned one. Recreate it from the manifest digest, then check what is running.
+docker buildx rm "$BUILDER" >/dev/null 2>&1 || true
+docker buildx create --name "$BUILDER" --driver docker-container \
+  --driver-opt "image=$BUILDKIT" >/dev/null
 docker buildx inspect --bootstrap "$BUILDER" >/dev/null
+running="$(docker inspect --format '{{.Config.Image}}' "buildx_buildkit_${BUILDER}0")"
+if [ "$running" != "$BUILDKIT" ]; then
+  echo "FAIL: builder runs $running, expected $BUILDKIT" >&2
+  exit 1
+fi
 
 mkdir -p "$OUT"
 digests=()

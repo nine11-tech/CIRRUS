@@ -96,7 +96,7 @@ class PinTests(unittest.TestCase):
 
     def test_unpinned_lock_entry_is_rejected(self):
         self.write('requirements.lock', 'numpy>=2 --hash=sha256:' + 'd' * 64 + '\n')
-        self.assertRejects('must be pinned with ==')
+        self.assertRejects('exact version with ==')
 
     def test_tbd_requires_tbd_status(self):
         self.write('infrastructure/versions.toml', VALID.replace('status = "tbd"', 'status = "candidate"'))
@@ -195,6 +195,51 @@ class PinTests(unittest.TestCase):
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 1, result.stdout)
         self.assertIn('python:latest', result.stdout)
+
+    def test_wildcard_and_inexact_versions_are_rejected(self):
+        for spec in ('numpy==2.*', 'numpy===2.2.6', 'numpy==2.2.6,<3'):
+            with self.subTest(spec=spec):
+                self.write('requirements.lock', f'{spec} --hash=sha256:{"d" * 64}\n')
+                self.assertRejects('exact version')
+
+    def test_malformed_hashes_are_rejected(self):
+        for digest in ('sha256:invalid', 'sha256:' + 'd' * 63, 'sha256:' + 'D' * 64,
+                       'md5:' + 'd' * 32):
+            with self.subTest(digest=digest):
+                self.write('requirements.lock', f'numpy==2.2.6 --hash={digest}\n')
+                self.assertRejects('not sha256:<64 hex>')
+
+    def test_one_bad_hash_among_good_ones_is_rejected(self):
+        self.write('requirements.lock', f'numpy==2.2.6 --hash=sha256:{"d" * 64} '
+                   '--hash=sha256:invalid\n')
+        self.assertRejects('not sha256:<64 hex>')
+
+    def test_environment_marker_after_exact_version_passes(self):
+        self.write('requirements.lock', 'numpy==2.2.6 ; python_version >= "3.12" \\\n'
+                   f'    --hash=sha256:{"d" * 64}\n')
+        self.assertEqual(self.errors(), [])
+
+    def test_compose_flow_mapping_image_is_checked(self):
+        self.write('compose.yaml', 'services: {db: {image: postgres:latest}}\n')
+        self.assertRejects('"postgres:latest" must be')
+
+    def test_workflow_flow_mapping_action_is_checked(self):
+        self.write('.github/workflows/ci.yml', 'steps:\n  - {uses: actions/checkout@v4}\n')
+        self.assertRejects('"actions/checkout@v4" must be pinned')
+
+    def test_flow_mapping_with_other_keys_is_checked(self):
+        self.write('.github/workflows/ci.yml',
+                   'steps:\n  - {name: checkout, uses: actions/checkout@v4}\n')
+        self.assertRejects('"actions/checkout@v4" must be pinned')
+
+    def test_pinned_flow_mappings_pass(self):
+        self.write('compose.yaml', f'services: {{db: {{image: "{IMAGE}"}}}}\n')
+        self.write('.github/workflows/ci.yml', f'steps:\n  - {{uses: actions/checkout@{SHA}}}\n')
+        self.assertEqual(self.errors(), [])
+
+    def test_yaml_alias_image_fails_closed(self):
+        self.write('compose.yaml', 'services:\n  db:\n    image: *db_image\n')
+        self.assertRejects('"*db_image" must be')
 
     def test_unreadable_manifest_fails_closed(self):
         self.write('infrastructure/versions.toml', 'schema_version = [')

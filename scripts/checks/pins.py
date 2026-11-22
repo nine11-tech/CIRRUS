@@ -19,9 +19,16 @@ ACTION_REF = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$')
 EVIDENCE = re.compile(r'#\d+|S0[1-4]-\d{2}')
 FLOATING = re.compile(r'(^|[^a-z])latest([^a-z]|$)', re.I)
 FROM_LINE = re.compile(r'^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)', re.I | re.M)
-IMAGE_LINE = re.compile(r'^\s*image:\s*["\']?([^"\'\s#]+)', re.M)
-USES_LINE = re.compile(r'^\s*(?:-\s*)?uses:\s*["\']?([^"\'\s#]+)', re.M)
-REQUIREMENT = re.compile(r'^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?==\S+')
+# A key at the start of a line (block style, optionally a list item) or inside a
+# flow mapping/sequence after "{", "[" or ",". Any value that is not a plain
+# pinned reference (anchors, aliases, block scalars) then fails the pin rules.
+KEY_PREFIX = r'(?:^[ \t]*(?:-[ \t]*)?|[{\[,][ \t]*)'
+IMAGE_LINE = re.compile(KEY_PREFIX + r'image:[ \t]*["\']?([^"\'\s#,}\]]+)', re.M)
+USES_LINE = re.compile(KEY_PREFIX + r'uses:[ \t]*["\']?([^"\'\s#,}\]]+)', re.M)
+# Exact version only: no wildcard, range or "===" arbitrary equality.
+REQUIREMENT = re.compile(r'^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?==[0-9A-Za-z][0-9A-Za-z.+!-]*(?=\s|;|$)')
+HASH_OPTION = re.compile(r'--hash[= ](\S+)')
+SHA256 = re.compile(r'sha256:[0-9a-f]{64}')
 ARG_LINE = re.compile(r'^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=["\']?([^"\'\s]+)', re.I | re.M)
 VARIABLE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
 # Options that pull in more dependency input than the lock line itself.
@@ -166,10 +173,14 @@ def check_python_locks(root, manifest):
                 continue
             if line.startswith('-'):
                 continue  # Installer options such as --only-binary carry no dependency.
+            name = line.split()[0]
+            hashes = HASH_OPTION.findall(line)
             if not REQUIREMENT.match(line):
-                errors.append(f'{rel}: "{line.split()[0]}" must be pinned with ==')
-            elif '--hash=sha256:' not in line:
-                errors.append(f'{rel}: "{line.split()[0]}" has no --hash')
+                errors.append(f'{rel}: "{name}" must be pinned to one exact version with ==')
+            elif not hashes:
+                errors.append(f'{rel}: "{name}" has no --hash')
+            elif not all(SHA256.fullmatch(h) for h in hashes):
+                errors.append(f'{rel}: "{name}" has a hash that is not sha256:<64 hex>')
     for key, _, entry in entries({'locks': manifest.get('locks', {})}):
         if entry.get('status') == 'approved' and not (root / entry.get('target', '')).is_file():
             errors.append(f'{key}: approved lock file {entry.get("target")} is missing')
