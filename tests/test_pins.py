@@ -2,6 +2,8 @@ import importlib.util
 import json
 from pathlib import Path
 import shutil
+import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -122,6 +124,62 @@ class PinTests(unittest.TestCase):
                             'revision': 'e' * 40}]}
         self.write('services/recognition/experiments/models.lock.json', json.dumps(lock))
         self.assertRejects('differs from')
+
+    def test_model_missing_from_lock_is_rejected(self):
+        self.write('services/recognition/experiments/models.lock.json', json.dumps({'models': []}))
+        self.assertRejects('models.sface-fp32: missing from')
+
+    def test_extra_lock_models_are_allowed(self):
+        lock = {'models': [
+            {'id': 'sface-fp32', 'repository': 'opencv/face_recognition_sface', 'revision': 'c' * 40},
+            {'id': 'sface-int8', 'repository': 'opencv/face_recognition_sface', 'revision': 'c' * 40}]}
+        self.write('services/recognition/experiments/models.lock.json', json.dumps(lock))
+        self.assertEqual(self.errors(), [])
+
+    def test_arg_default_base_is_resolved_and_checked(self):
+        self.write('app/Dockerfile', 'ARG BASE=python:latest\nFROM ${BASE}\n')
+        self.assertRejects('"python:latest" must be')
+
+    def test_pinned_arg_default_base_passes(self):
+        self.write('app/Dockerfile', f'ARG BASE={IMAGE}\nFROM $BASE AS base\nFROM base\n')
+        self.assertEqual(self.errors(), [])
+
+    def test_variable_without_default_is_rejected(self):
+        self.write('app/Dockerfile', 'ARG BASE\nFROM ${BASE}\n')
+        self.assertRejects('variable without a pinned default')
+
+    def test_compose_variable_image_is_rejected(self):
+        self.write('compose.yaml', 'services:\n  app:\n    image: ${APP_IMAGE}\n')
+        self.assertRejects('variable without a pinned default')
+
+    def test_docker_action_must_be_digest_pinned(self):
+        self.write('.github/workflows/ci.yml', 'steps:\n  - uses: docker://alpine:latest\n')
+        self.assertRejects('"alpine:latest" must be')
+
+    def test_pinned_docker_action_passes(self):
+        self.write('.github/workflows/ci.yml', f'steps:\n  - uses: docker://{IMAGE}\n')
+        self.assertEqual(self.errors(), [])
+
+    def test_lock_includes_are_rejected(self):
+        for option in ('-r extra-requirements.txt', '--requirement=extra.txt',
+                       '-c constraints.txt', '-e .'):
+            with self.subTest(option=option):
+                self.write('requirements-review.lock', option + '\n')
+                self.write('extra-requirements.txt', 'numpy>=2\n')
+                self.assertRejects('includes unchecked dependency input')
+
+    def test_installer_options_are_allowed(self):
+        self.write('requirements.lock', '--only-binary=:all:\nnumpy==2.2.6 \\\n'
+                   '    --hash=sha256:' + 'd' * 64 + '\n')
+        self.assertEqual(self.errors(), [])
+
+    def test_cli_rejects_reviewer_cases(self):
+        self.write('app/Dockerfile', 'ARG BASE=python:latest\nFROM ${BASE}\n')
+        shutil.copytree(ROOT / 'scripts', self.root / 'scripts')
+        result = subprocess.run([sys.executable, 'scripts/checks/pins.py'], cwd=self.root,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('python:latest', result.stdout)
 
     def test_unreadable_manifest_fails_closed(self):
         self.write('infrastructure/versions.toml', 'schema_version = [')

@@ -22,6 +22,10 @@ FROM_LINE = re.compile(r'^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)', re.I | re.M)
 IMAGE_LINE = re.compile(r'^\s*image:\s*["\']?([^"\'\s#]+)', re.M)
 USES_LINE = re.compile(r'^\s*(?:-\s*)?uses:\s*["\']?([^"\'\s#]+)', re.M)
 REQUIREMENT = re.compile(r'^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?==\S+')
+ARG_LINE = re.compile(r'^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=["\']?([^"\'\s]+)', re.I | re.M)
+VARIABLE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
+# Options that pull in more dependency input than the lock line itself.
+INCLUDE_OPTION = re.compile(r'^(?:-[rce]|--requirement\b|--constraint\b|--editable\b)')
 
 
 def files(root, patterns):
@@ -72,36 +76,70 @@ def check_manifest(manifest):
     return errors
 
 
+def check_image_ref(rel, ref, pinned):
+    if not IMAGE_REF.match(ref) or FLOATING.search(ref.split('@')[0]):
+        return [f'{rel}: image "{ref}" must be name:tag@sha256:<digest>']
+    if ref not in pinned:
+        return [f'{rel}: image "{ref}" is not listed in {MANIFEST}']
+    return []
+
+
+def resolve(ref, args):
+    """Substitute Dockerfile ARG defaults; None if any variable has no default."""
+    unresolved = []
+
+    def value(match):
+        name = match.group(1) or match.group(2)
+        if name not in args:
+            unresolved.append(name)
+            return ''
+        return args[name]
+    result = VARIABLE.sub(value, ref)
+    return None if unresolved or '$' in result else result
+
+
+def pinned_images(manifest):
+    return {e['target'] for e in manifest.get('images', {}).values() if isinstance(e, dict)}
+
+
 def check_images(root, manifest):
     errors = []
-    pinned = {e['target'] for e in manifest.get('images', {}).values() if isinstance(e, dict)}
+    pinned = pinned_images(manifest)
     sources = [(p, FROM_LINE) for p in files(root, ['Dockerfile', 'Dockerfile.*', '*.Dockerfile'])]
     sources += [(p, IMAGE_LINE) for p in files(root, ['compose*.yml', 'compose*.yaml',
                                                     'docker-compose*.yml', 'docker-compose*.yaml'])]
     for path, pattern in sources:
         stages = set()
         text = path.read_text(encoding='utf-8')
+        rel = path.relative_to(root)
         for match in re.finditer(r'^\s*FROM\s+.*\s+AS\s+(\S+)', text, re.I | re.M):
             stages.add(match.group(1).lower())
-        for ref in pattern.findall(text):
-            if ref.lower() in stages or ref.lower() == 'scratch' or ref.startswith('$'):
+        # Only Dockerfile ARG defaults are resolved; Compose variables come from the
+        # environment at run time, so they cannot be checked and are rejected.
+        args = dict(ARG_LINE.findall(text)) if pattern is FROM_LINE else {}
+        for raw in pattern.findall(text):
+            ref = resolve(raw, args)
+            if ref is None:
+                errors.append(f'{rel}: image "{raw}" uses a variable without a pinned default')
                 continue
-            rel = path.relative_to(root)
-            if not IMAGE_REF.match(ref) or FLOATING.search(ref.split('@')[0]):
-                errors.append(f'{rel}: image "{ref}" must be name:tag@sha256:<digest>')
-            elif ref not in pinned:
-                errors.append(f'{rel}: image "{ref}" is not listed in {MANIFEST}')
+            if ref.lower() in stages or ref.lower() == 'scratch':
+                continue
+            errors += check_image_ref(rel, ref, pinned)
     return errors
 
 
-def check_actions(root):
+def check_actions(root, manifest):
     errors = []
+    pinned = pinned_images(manifest)
     for path in files(root, ['*.yml', '*.yaml']):
         rel = path.relative_to(root)
         if rel.parts[:2] != ('.github', 'workflows'):
             continue
         for ref in USES_LINE.findall(path.read_text(encoding='utf-8')):
-            if ref.startswith(('./', 'docker://')):
+            if ref.startswith('./'):
+                continue
+            if ref.startswith('docker://'):
+                errors += check_image_ref(rel, ref.removeprefix('docker://'), pinned)
                 continue
             if not ACTION_REF.match(ref):
                 errors.append(f'{rel}: action "{ref}" must be pinned to a full commit SHA')
@@ -116,8 +154,14 @@ def check_python_locks(root, manifest):
         logical = re.sub(r'\\\n', ' ', text)
         for line in logical.splitlines():
             line = line.split('#', 1)[0].strip()
-            if not line or line.startswith('-'):
+            if not line:
                 continue
+            if INCLUDE_OPTION.match(line):
+                errors.append(f'{rel}: "{line.split()[0]}" includes unchecked dependency '
+                              'input; list every requirement in the lock')
+                continue
+            if line.startswith('-'):
+                continue  # Installer options such as --only-binary carry no dependency.
             if not REQUIREMENT.match(line):
                 errors.append(f'{rel}: "{line.split()[0]}" must be pinned with ==')
             elif '--hash=sha256:' not in line:
@@ -129,14 +173,18 @@ def check_python_locks(root, manifest):
 
 
 def check_models(root, manifest):
-    """If R4's model lock exists, its revisions must match the manifest."""
+    """If R4's model lock exists, every manifest model must be in it at the same revision."""
     lock = root / 'services/recognition/experiments/models.lock.json'
     if not lock.is_file():
         return []
     errors = []
     locked = {m['id']: f"{m['repository']}@{m['revision']}" for m in json.loads(lock.read_text())['models']}
     for name, entry in manifest.get('models', {}).items():
-        if name in locked and locked[name] != entry.get('target'):
+        if not isinstance(entry, dict) or entry.get('status') == 'tbd':
+            continue
+        if name not in locked:
+            errors.append(f'models.{name}: missing from {lock.relative_to(root)}')
+        elif locked[name] != entry.get('target'):
             errors.append(f'models.{name}: differs from {lock.relative_to(root)}')
     return errors
 
@@ -148,7 +196,7 @@ def check(root=ROOT):
         manifest = tomllib.loads(path.read_text(encoding='utf-8'))
     except (OSError, tomllib.TOMLDecodeError) as error:
         return [f'{MANIFEST}: cannot read ({type(error).__name__})']
-    return (check_manifest(manifest) + check_images(root, manifest) + check_actions(root)
+    return (check_manifest(manifest) + check_images(root, manifest) + check_actions(root, manifest)
             + check_python_locks(root, manifest) + check_models(root, manifest))
 
 
