@@ -114,9 +114,13 @@ def check_images(root, manifest):
         rel = path.relative_to(root)
         for match in re.finditer(r'^\s*FROM\s+.*\s+AS\s+(\S+)', text, re.I | re.M):
             stages.add(match.group(1).lower())
-        # Only Dockerfile ARG defaults are resolved; Compose variables come from the
+        # FROM only sees global ARGs (declared before the first FROM); stage-local
+        # ARGs never change a base image. Compose variables come from the
         # environment at run time, so they cannot be checked and are rejected.
-        args = dict(ARG_LINE.findall(text)) if pattern is FROM_LINE else {}
+        args = {}
+        if pattern is FROM_LINE:
+            first = FROM_LINE.search(text)
+            args = dict(ARG_LINE.findall(text[:first.start()] if first else text))
         for raw in pattern.findall(text):
             ref = resolve(raw, args)
             if ref is None:

@@ -144,6 +144,21 @@ class PinTests(unittest.TestCase):
         self.write('app/Dockerfile', f'ARG BASE={IMAGE}\nFROM $BASE AS base\nFROM base\n')
         self.assertEqual(self.errors(), [])
 
+    def test_stage_local_arg_does_not_hide_floating_global_base(self):
+        self.write('app/Dockerfile', f'ARG BASE=python:latest\nFROM ${{BASE}} AS base\n'
+                   f'ARG BASE={IMAGE}\nFROM base\n')
+        self.assertRejects('"python:latest" must be')
+
+    def test_stage_local_arg_does_not_reject_pinned_global_base(self):
+        self.write('app/Dockerfile', f'ARG BASE={IMAGE}\nFROM ${{BASE}} AS base\n'
+                   'ARG BASE=python:latest\nFROM base\n')
+        self.assertEqual(self.errors(), [])
+
+    def test_stage_local_default_does_not_fill_global_arg(self):
+        self.write('app/Dockerfile', f'ARG BASE\nFROM ${{BASE}} AS base\n'
+                   f'ARG BASE={IMAGE}\nFROM base\n')
+        self.assertRejects('variable without a pinned default')
+
     def test_variable_without_default_is_rejected(self):
         self.write('app/Dockerfile', 'ARG BASE\nFROM ${BASE}\n')
         self.assertRejects('variable without a pinned default')
