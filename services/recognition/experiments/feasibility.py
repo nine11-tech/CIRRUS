@@ -119,7 +119,24 @@ def measure(operation, repeats):
         operation()
         cpu.append((time.process_time() - start_cpu) * 1000)
         wall.append((time.perf_counter() - start_wall) * 1000)
-    return {'cpu': summarize(cpu), 'wall': summarize(wall)}
+    return {'cpu': summarize(cpu), 'wall': summarize(wall),
+            'cpu_samples_ms': cpu, 'wall_samples_ms': wall}
+
+
+def cpu_identity():
+    """Record exposed CPU identity fields, excluding host/serial identifiers."""
+    fields = {}
+    allowed = {'model name', 'Hardware', 'CPU implementer', 'CPU architecture',
+               'CPU variant', 'CPU part', 'CPU revision'}
+    try:
+        for line in Path('/proc/cpuinfo').read_text().splitlines():
+            key, separator, value = line.partition(':')
+            if separator and key.strip() in allowed:
+                fields.setdefault(key.strip(), value.strip())
+    except OSError:
+        pass
+    return {'reported_processor': platform.processor() or 'unavailable',
+            'exposed_fields': fields}
 
 
 def benchmark(models, repeats):
@@ -164,6 +181,7 @@ def benchmark(models, repeats):
         'model_lock_sha256': digest_file(HERE / 'models.lock.json'),
         'observed_at_utc': datetime.now(timezone.utc).isoformat(),
         'host': {'os': sys.platform, 'architecture': platform.machine(),
+                 'cpu_identity': cpu_identity(),
                  'kernel': platform.release(), 'logical_cpus': os.cpu_count(),
                  'python': platform.python_version()},
         'runtime': versions, 'opencv_threads': 1, 'target': 'CPU',

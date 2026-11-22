@@ -16,6 +16,24 @@ spec.loader.exec_module(experiment)
 
 
 class ModelExperimentTests(unittest.TestCase):
+    def test_measure_preserves_samples_and_matching_summaries(self):
+        with patch.object(experiment.time, 'perf_counter', side_effect=[0, .002, 1, 1.004]), \
+                patch.object(experiment.time, 'process_time', side_effect=[0, .001, 1, 1.003]):
+            result = experiment.measure(lambda: None, 2)
+        for clock in ('cpu', 'wall'):
+            samples = result[clock + '_samples_ms']
+            self.assertEqual(len(samples), 2)
+            self.assertEqual(result[clock], experiment.summarize(samples))
+
+    def test_cpu_identity_excludes_serial_and_handles_unavailable_fields(self):
+        with patch.object(Path, 'read_text', return_value='model name : Synthetic CPU\nSerial : secret\n'), \
+                patch.object(experiment.platform, 'processor', return_value=''):
+            self.assertEqual(experiment.cpu_identity(), {
+                'reported_processor': 'unavailable', 'exposed_fields': {'model name': 'Synthetic CPU'}})
+        with patch.object(Path, 'read_text', side_effect=OSError), \
+                patch.object(experiment.platform, 'processor', return_value=''):
+            self.assertEqual(experiment.cpu_identity()['exposed_fields'], {})
+
     def test_fixture_pixels_have_fixed_hashes(self):
         hashes = {112: 'e15fc6d0c567e30fc6c26b3e8e295465d6f24151c7dcae5f98d96dd147b8b50d',
                   320: '708cd47a9f2420ca29c22ea61b9b83a762897f1983b779f92abc4cafafe3b4a0'}

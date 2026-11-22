@@ -19,6 +19,61 @@ REQUEST = adapter.Request('synthetic-project', 'synthetic-module', 'synthetic-su
 
 
 class PrivacyTests(unittest.TestCase):
+    def test_interrupted_deletion_keeps_scope_until_cleanup_finishes(self):
+        class FailOnce(dict):
+            def __init__(self, values, after_removal):
+                super().__init__(values)
+                self.after_removal = after_removal
+                self.failed = False
+
+            def pop(self, key, default=None):
+                if self.failed:
+                    return super().pop(key, default)
+                self.failed = True
+                if self.after_removal:
+                    super().pop(key, default)
+                raise OSError('synthetic interrupted storage operation')
+
+        for stage in ('references', 'derived', 'objects'):
+            for after_removal in (False, True):
+                with self.subTest(stage=stage, after_removal=after_removal):
+                    store = adapter.PrivacyAdapter()
+                    key = store.upload(CONTEXT, REQUEST, NOW)
+                    setattr(store, stage, FailOnce(getattr(store, stage), after_removal))
+                    with self.assertRaises(OSError):
+                        store.delete(CONTEXT, REQUEST, key)
+                    self.assertEqual(store.audit[-1]['outcome'], 'storage_failure')
+                    before = (dict(store.objects), dict(store.references), dict(store.derived))
+                    residuals = key in store.references or key in store.derived
+                    if residuals:
+                        self.assertIn(key, store.objects)
+                    # A failure after the final removal has already completed cleanup.
+                    if key in store.objects:
+                        admin = replace(CONTEXT, roles=frozenset({'privacy_admin'}))
+                        attackers = (
+                            (CONTEXT, replace(REQUEST, subject='other-subject')),
+                            (admin, replace(REQUEST, module='other-module')),
+                            (replace(admin, project='other-project'),
+                             replace(REQUEST, project='other-project')),
+                        )
+                        for context, request in attackers:
+                            with self.assertRaisesRegex(adapter.Denied, 'object_scope'):
+                                store.delete(context, request, key)
+                            self.assertEqual((store.objects, store.references, store.derived), before)
+                    store.delete(CONTEXT, REQUEST, key)
+                    self.assertEqual((store.objects, store.references, store.derived), ({}, {}, {}))
+                    store.delete(CONTEXT, REQUEST, key)
+
+    def test_orphaned_residuals_without_ownership_fail_closed(self):
+        store = adapter.PrivacyAdapter()
+        key = store.upload(CONTEXT, REQUEST, NOW)
+        store.objects.pop(key)  # Reproduce the previous implementation's interrupted state.
+        before = (store.references.copy(), store.derived.copy())
+        for request in (REQUEST, replace(REQUEST, subject='other-subject')):
+            with self.assertRaisesRegex(adapter.Denied, 'ownership_missing'):
+                store.delete(CONTEXT, request, key)
+            self.assertEqual((store.references, store.derived), before)
+
     def test_authorization_and_deletion_scenarios(self):
         scenarios = json.loads((ROOT / 'tests/fixtures/privacy/scenarios.json').read_text())
         for scenario in scenarios:

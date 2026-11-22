@@ -13,7 +13,8 @@ make test
 
 For S01-04 use Linux, CPython 3.12 and a virtual environment. The lock contains
 hashed binary wheels for Linux aarch64 and x86_64. Only aarch64 was executed here;
-x86_64 wheel availability is not execution or deployment evidence. No application
+x86_64 wheel availability is not execution or deployment evidence. Developers on
+macOS or Windows should use a Linux VM or Linux container for this benchmark. No application
 container or multi-architecture image is provided by this experiment.
 
 ```sh
@@ -38,7 +39,8 @@ crop exercises feature extraction without claiming alignment or successful ident
 matching. This is intentionally outside the future upload/recognition contracts.
 
 Each benchmark runs in a fresh process. It records model-loading CPU/wall time,
-20 CPU/wall samples per stage after three warmups, nearest-rank p95 and whole-process
+20 raw CPU/wall samples per stage with summaries after three warmups, exposed CPU
+identity fields, nearest-rank p95 and whole-process
 peak RSS in KiB (Linux getrusage). Peak RSS includes imports, model load and warmup;
 it is not incremental model memory or a deployment RAM budget. OpenCV runs one
 thread with OpenCL disabled and explicit CPU DNN target. Timings vary across runs.
@@ -47,3 +49,10 @@ See [observed evidence](../../../docs/evidence/sprint-1/S01-04.md).
 Do not use this synthetic result to choose an identity threshold, claim accuracy,
 bias safety, classroom throughput, cross-CPU compatibility or final-host readiness.
 Those require authorized evaluation and later roadmap evidence.
+
+
+At the Sprint 2 checkpoint, R4 and R2 should rerun this command on the designated
+integration CPU and retain its architecture-specific report. x86_64 execution
+remains pending. The locked manylinux wheels require glibc. R5 owns the future
+container base and shared version manifest in S01-06, referencing these locks.
+R5's optional benchmark CI job belongs to S01-11.

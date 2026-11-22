@@ -90,13 +90,19 @@ class PrivacyAdapter:
         try:
             self._authorize(context, request)
             record = self.objects.get(key)
+            if record is None and (key in self.references or key in self.derived):
+                raise Denied('ownership_missing')
             if record is not None and (record.project, record.module, record.subject) != (
                     request.project, request.module, request.subject):
                 raise Denied('object_scope')
-            self.objects.pop(key, None)
+            # Retain trusted scope until every dependent descriptor is removed.
             self.references.pop(key, None)
             self.derived.pop(key, None)
+            self.objects.pop(key, None)
         except Denied as error:
             self._log('delete', request, str(error))
+            raise
+        except OSError:
+            self._log('delete', request, 'storage_failure')
             raise
         self._log('delete', request, 'accepted')

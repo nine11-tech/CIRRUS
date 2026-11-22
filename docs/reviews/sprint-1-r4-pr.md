@@ -2,7 +2,8 @@
 
 Branch: feat/s01-r4-privacy-model-feasibility
 Base: dev
-Publication: pending user approval; no push or PR creation performed.
+Published as PR #82 into dev on 2026-11-20. Both Foundation checks passed at
+commit ea6283b. Review feedback and subsequent validation are recorded below.
 
 ## Proposed PR description
 
@@ -55,7 +56,8 @@ INT8 is a documented alternative and has not been benchmarked; x86_64 remains un
 - Optional experiment dependencies are exact and hash-pinned; normal CI is offline.
 - Real-data processing blocked; institutional retention decisions remain pending.
 - S01-03 reviewed before S01-04; full combined review completed before approval request.
-- Peer review and remote branch CI remain pending publication.
+- R1, R2, R3 and R5 supplied feedback on ea6283b. R3 requested a deletion fix,
+  and R2/R5 requested evidence corrections. Re-review of the correction is pending.
 
 ## Final self-review findings
 
@@ -67,3 +69,40 @@ INT8 is a documented alternative and has not been benchmarked; x86_64 remains un
   added an explicit rejection test for an unmeasured optional runtime.
 - Verified the committed evidence's runner/dependency/model hashes against current files.
 - make validate and all 27 tests pass; the isolated environment passes pip check.
+
+
+## Review corrections on 2026-11-22
+
+Deletion now retains the primary ownership descriptor until both dependent stores
+are cleared. Tests inject a storage failure before and after each of the three
+removals. Wrong-subject, wrong-module and wrong-project retries preserve remaining
+data, while the authorized retry completes cleanup. Residual data without trusted
+ownership is rejected for manual reconciliation. This adapter rehearses sequential
+in-memory failures. Durable cross-service recovery remains future integration work.
+
+Publication and previous CI results are tied to ea6283b above. Local validation of
+these corrections passes all 31 tests. The correction requires remote CI and peer
+re-review after publication. A fresh benchmark records exposed CPU identity and raw timings
+in S01-04-aarch64-review.json. The initial evidence remains tied to its original
+runner at ea6283b.
+
+
+## Teammate feedback disposition
+
+| Reviewer concern | Disposition and evidence |
+| --- | --- |
+| R1 partial storage failure coverage | Implemented before/after failure injection at all three removals, unauthorized retries and authorized recovery |
+| R1/R2/R3/R5 stale publication and CI claims | Corrected all three cited documents, tying previous successful CI to ea6283b |
+| R1 spoofing and malicious image uploads | Added both threats and required controls to the threat model |
+| R1 CPU identity and detailed samples | Implemented and executed a fresh aarch64 benchmark with raw samples and exposed CPU fields |
+| R3 authorization after primary removal | Primary ownership retained through dependent cleanup, orphaned residuals rejected, regression tests fail on the previous implementation |
+| R3 durable PostgreSQL/Swift deletion | Documented integration follow-up for R2/R3, with durable scope, idempotent retries, audit and reconciliation required before real storage |
+| R5 integration CPU rerun | Documented Sprint 2 R4/R2 checkpoint requirement, x86_64 execution remains pending |
+| R5 glibc image base | Documented manylinux/glibc requirement, R5 owns image/version choice in S01-06 |
+| R5 macOS/Windows environment | Added explicit Linux VM/container guidance |
+| R5 optional benchmark CI | Recorded R5 follow-up in S01-11 |
+| R5 shared manifest reuse | Recorded that S01-06 should reference both existing locks |
+
+The future integration items above are tracked reviewer follow-ups. Their execution
+requires the respective owner and integration environment. Current Sprint 1 review
+covers the local experiment, its failure cases and measured synthetic evidence.

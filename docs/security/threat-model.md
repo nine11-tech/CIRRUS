@@ -25,7 +25,7 @@ attendance decisions. Policy roles below are test claims, not new identity recor
 | Admin crosses tenant boundary | Admin privilege remains project-scoped | Cross-project privacy admin denied |
 | Object ID substituted for another subject | Compare object project, module and subject before deletion | Wrong-subject and wrong-module deletion leaves all stores intact |
 | Real photo arrives without consent | Recorded consent plus approved institutional policy | Missing-consent denial; real input stays disabled even with consent |
-| Repeated erasure leaves derived material | Idempotent removal across owned stores, confirmed via APIs/events | Three in-memory descriptor stores cleared; no cross-service DB writes |
+| Repeated erasure leaves derived material | Retain trusted scope until dependent cleanup completes | Failure injection before/after each removal verifies authorized recovery and rejects unauthorized retries; orphaned data fails closed for reconciliation |
 | Logs/events leak biometric data | No images, embeddings or tokens in Kafka/logs; sanitize audit | Adapter audit contains fixed action/outcome only; production correlation/schema checks belong to S01-08 |
 | Private object becomes public, stale or exposed | Swift ACL, TLS, encryption, expiry and short-lived access | Design requirement only; real probes and deployment evidence belong to later issues |
 | Backups/retries recreate erased data | Deletion tombstones, retry fencing, key/backup expiry and restore filtering | Not implemented here; R2/R3 must define and test restore/erasure before real processing |
@@ -40,3 +40,14 @@ Deletion rehearsal removes only in-memory object/reference/derived descriptors.
 Future erasure must coordinate Swift, recognition, student metadata and attendance
 services through contracts, include legal retention exceptions, and verify backups
 and in-flight jobs. No real erasure guarantees are established by these tests.
+
+
+Face spoofing through printed photos, screens or replayed imagery requires an
+approved capture policy, spoofing evaluation and human review before finalization.
+Malicious image uploads require size/pixel limits, content validation, decoder
+isolation and malformed-image failure tests before real ingestion. These controls
+remain requirements for the future upload and recognition implementation.
+
+Partial-failure coverage here is sequential and in-memory. Recovery across process
+restarts, concurrent workers and real PostgreSQL/Swift operations requires durable
+scope metadata and reconciliation in the integration implementation.
