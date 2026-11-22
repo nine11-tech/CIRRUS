@@ -263,7 +263,36 @@ class PinTests(unittest.TestCase):
 
     def test_yaml_alias_image_fails_closed(self):
         self.write('compose.yaml', 'services:\n  db:\n    image: *db_image\n')
-        self.assertRejects('"*db_image" must be')
+        self.assertRejects('compose.yaml:3: "image:" must be followed by one plain reference')
+
+    def test_multiline_flow_mapping_image_fails_closed(self):
+        self.write('compose.yaml', 'services:\n  db: {"image":\n    postgres:latest}\n')
+        self.assertRejects('compose.yaml:2: ""image":" must be followed by one plain reference')
+
+    def test_multiline_flow_mapping_uses_fails_closed(self):
+        self.write('.github/workflows/ci.yml',
+                   'steps:\n  - {"uses":\n      actions/checkout@v4}\n')
+        self.assertRejects('ci.yml:2: ""uses":" must be followed by one plain reference')
+
+    def test_block_style_value_on_next_line_fails_closed(self):
+        self.write('compose.yaml', 'services:\n  db:\n    image:\n      postgres:latest\n')
+        self.write('.github/workflows/ci.yml', 'steps:\n  - uses:\n      actions/checkout@v4\n')
+        self.assertRejects('compose.yaml:3: "image:" must be followed')
+        self.assertRejects('ci.yml:2: "uses:" must be followed')
+
+    def test_non_plain_yaml_values_fail_closed(self):
+        for value in ('|\n      python:latest', '>-\n      python:latest', f'&base {IMAGE}',
+                      f'!!str {IMAGE}', f'[{IMAGE}]', '# comment only'):
+            with self.subTest(value=value):
+                self.write('compose.yaml', f'services:\n  db:\n    image: {value}\n')
+                self.assertRejects('must be followed by one plain reference')
+
+    def test_pinned_values_with_comments_and_flow_neighbours_pass(self):
+        self.write('compose.yaml', f'services:\n  db: {{"image": "{IMAGE}", restart: "no"}}\n'
+                   f'  web:\n    image: {IMAGE} # pinned\n')
+        self.write('.github/workflows/ci.yml',
+                   f'steps:\n  - {{name: checkout, "uses": actions/checkout@{SHA}}}\n')
+        self.assertEqual(self.errors(), [])
 
     def test_unreadable_manifest_fails_closed(self):
         self.write('infrastructure/versions.toml', 'schema_version = [')

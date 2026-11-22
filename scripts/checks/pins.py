@@ -19,13 +19,17 @@ ACTION_REF = re.compile(r'^[A-Za-z0-9_.-]+/[A-Za-z0-9_./-]+@[0-9a-f]{40}$')
 EVIDENCE = re.compile(r'#\d+|S0[1-4]-\d{2}')
 FLOATING = re.compile(r'(^|[^a-z])latest([^a-z]|$)', re.I)
 FROM_LINE = re.compile(r'^\s*FROM\s+(?:--platform=\S+\s+)?(\S+)', re.I | re.M)
-# A key at the start of a line (block style, optionally a list item) or inside a
-# flow mapping/sequence after "{", "[" or ",". Any value that is not a plain
-# pinned reference (anchors, aliases, block scalars) then fails the pin rules.
+# YAML is checked without a parser, so it fails closed. An `image`/`uses` key is
+# found at the start of a line (block style, optionally a list item) or inside a
+# flow mapping/sequence after "{", "[" or ","; it may be quoted and may have spaces
+# before the colon. Its value must then be one plain reference on the same line.
+# Anything else (value on the next line, block scalar, anchor, alias, tag, nested
+# collection) is rejected rather than skipped.
 KEY_PREFIX = r'(?:^[ \t]*(?:-[ \t]*)?|[{\[,][ \t]*)'
-# The key may be quoted ("image", 'uses') and may have spaces before the colon.
-IMAGE_LINE = re.compile(KEY_PREFIX + r'(["\']?)image\1[ \t]*:[ \t]*["\']?([^"\'\s#,}\]]+)', re.M)
-USES_LINE = re.compile(KEY_PREFIX + r'(["\']?)uses\1[ \t]*:[ \t]*["\']?([^"\'\s#,}\]]+)', re.M)
+IMAGE_KEY = re.compile(KEY_PREFIX + r'(["\']?)image\1[ \t]*:', re.M)
+USES_KEY = re.compile(KEY_PREFIX + r'(["\']?)uses\1[ \t]*:', re.M)
+PLAIN_VALUE = re.compile(r'[ \t]*(["\']?)(?![&*!|>{\[%@`])((?:\$\{[^}\s]*\}|[^"\'\s#,}\]])+)\1'
+                         r'(?=[ \t]*(?:$|#|[,}\]]))')
 # Exact version only: no wildcard, range or "===" arbitrary equality.
 REQUIREMENT = re.compile(r'^([A-Za-z0-9][A-Za-z0-9._-]*)(\[[^\]]*\])?==[0-9A-Za-z][0-9A-Za-z.+!-]*(?=\s|;|$)')
 HASH_OPTION = re.compile(r'--hash[= ](\S+)')
@@ -36,9 +40,19 @@ VARIABLE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*
 INCLUDE_OPTION = re.compile(r'^(?:-[rce]|--requirement\b|--constraint\b|--editable\b)')
 
 
-def refs(pattern, text):
-    """The referenced value is always the pattern's last group."""
-    return [m.group(m.re.groups) for m in pattern.finditer(text)]
+def yaml_values(key, text, rel):
+    """Return (values, errors) for every `key`; unreadable values are errors."""
+    values, errors = [], []
+    for match in key.finditer(text):
+        rest = text[match.end():].split('\n', 1)[0]
+        value = PLAIN_VALUE.match(rest)
+        if value:
+            values.append(value.group(2))
+        else:
+            line = text.count('\n', 0, match.start()) + 1
+            errors.append(f'{rel}:{line}: "{match.group(0).strip(" \t-{[,")}" must be followed by one '
+                          'plain reference on the same line')
+    return values, errors
 
 
 def files(root, patterns):
@@ -119,7 +133,7 @@ def check_images(root, manifest):
     errors = []
     pinned = pinned_images(manifest)
     sources = [(p, FROM_LINE) for p in files(root, ['Dockerfile', 'Dockerfile.*', '*.Dockerfile'])]
-    sources += [(p, IMAGE_LINE) for p in files(root, ['compose*.yml', 'compose*.yaml',
+    sources += [(p, IMAGE_KEY) for p in files(root, ['compose*.yml', 'compose*.yaml',
                                                     'docker-compose*.yml', 'docker-compose*.yaml'])]
     for path, pattern in sources:
         stages = set()
@@ -134,7 +148,12 @@ def check_images(root, manifest):
         if pattern is FROM_LINE:
             first = FROM_LINE.search(text)
             args = dict(ARG_LINE.findall(text[:first.start()] if first else text))
-        for raw in refs(pattern, text):
+        if pattern is FROM_LINE:
+            found = FROM_LINE.findall(text)
+        else:
+            found, problems = yaml_values(pattern, text, rel)
+            errors += problems
+        for raw in found:
             ref = resolve(raw, args)
             if ref is None:
                 errors.append(f'{rel}: image "{raw}" uses a variable without a pinned default')
@@ -152,7 +171,9 @@ def check_actions(root, manifest):
         rel = path.relative_to(root)
         if rel.parts[:2] != ('.github', 'workflows'):
             continue
-        for ref in refs(USES_LINE, path.read_text(encoding='utf-8')):
+        found, problems = yaml_values(USES_KEY, path.read_text(encoding='utf-8'), rel)
+        errors += problems
+        for ref in found:
             if ref.startswith('./'):
                 continue
             if ref.startswith('docker://'):
