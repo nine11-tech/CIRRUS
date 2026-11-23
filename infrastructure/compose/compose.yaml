@@ -61,7 +61,8 @@ services:
       # Small heap so the probe JVM does not compete with the broker for the memory limit.
       test: [CMD-SHELL, KAFKA_HEAP_OPTS=-Xmx64m /opt/kafka/bin/kafka-broker-api-versions.sh --bootstrap-server kafka:19092 >/dev/null]
       interval: 10s
-      timeout: 20s
+      # Raise for slow hosts, e.g. CPU emulation: CIRRUS_KAFKA_HEALTH_TIMEOUT=120s.
+      timeout: ${CIRRUS_KAFKA_HEALTH_TIMEOUT:-20s}
       retries: 18
       start_period: 20s
     mem_limit: 1g

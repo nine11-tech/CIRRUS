@@ -18,6 +18,8 @@ LOCAL="${CIRRUS_LOCAL_DIR:-$ROOT/.local/compose}"
 # Containers may use at most half of the 8 GB development machine; the rest is for the
 # OS, editor, browser and the developer's own tools.
 BUDGET_MIB="${CIRRUS_PROFILE_BUDGET_MIB:-4096}"
+# Seconds to wait for the profile to become healthy; raise it for slow (emulated) hosts.
+WAIT="${CIRRUS_WAIT_TIMEOUT:-300}"
 
 usage() {
   echo "usage: $0 up <data|events|full> | down | smoke <data|events|full>" >&2
@@ -88,7 +90,7 @@ case "$action" in
       exit 0
     fi
     check_budget
-    "${compose[@]}" --profile "$profile" up --detach --wait --wait-timeout 300
+    "${compose[@]}" --profile "$profile" up --detach --wait --wait-timeout "$WAIT"
     "${compose[@]}" --profile "$profile" ps
     ;;
 
@@ -113,7 +115,7 @@ case "$action" in
     trap cleanup EXIT
     ensure_secret
     check_budget
-    "${compose[@]}" --profile "$profile" up --detach --wait --wait-timeout 300
+    "${compose[@]}" --profile "$profile" up --detach --wait --wait-timeout "$WAIT"
 
     status=0
     for check in "${checks[@]}"; do
@@ -127,6 +129,10 @@ case "$action" in
     done
     echo "memory in use:"
     docker stats --no-stream --format '  {{.Name}} {{.MemUsage}}' $("${compose[@]}" ps -q)
+    # Evidence only, not part of the fixture: the CPU architecture the containers ran on.
+    for id in $("${compose[@]}" ps -q); do
+      echo "  machine: $(docker exec "$id" uname -m)"
+    done
     exit "$status"
     ;;
 esac

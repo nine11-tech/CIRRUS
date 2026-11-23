@@ -44,6 +44,13 @@ with no host ports and its own password. It compares the output of the smoke che
 its volumes and its password, and nothing else. The output contains only values that are
 the same on every fresh stack: no timestamps, IDs or random values.
 
+`make check-kafka-host` (with `make up-events` running) produces and consumes one event
+through `localhost:9092` from a container on the host network. CI runs it after the smoke
+tests.
+
+On a slow host, for example arm64 under emulation, raise the waits:
+`CIRRUS_KAFKA_HEALTH_TIMEOUT=120s CIRRUS_WAIT_TIMEOUT=1800 make smoke-full`.
+
 ## Memory budget
 
 The development machine has 8 GB. Containers may use at most half (4096 MiB). The other

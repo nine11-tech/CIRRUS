@@ -13,3 +13,21 @@ jobs:
       - name: Validate available Python baseline
         run: python3 -c 'import sys; assert sys.version_info >= (3,12)'
       - run: make setup validate test
+  compose-smoke:
+    # S01-14: start every Compose profile from the pinned images and compare the smoke
+    # output with tests/fixtures/compose; then check Kafka's host listener.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Smoke-test the data, events and full profiles
+        run: make smoke-full
+      - name: Start the events profile
+        run: make up-events
+      - name: Produce and consume through localhost:9092 from the host network
+        run: make check-kafka-host
+      - name: Stop the development stack
+        if: always()
+        run: make down

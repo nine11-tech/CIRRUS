@@ -18,6 +18,8 @@ SCRIPT = ROOT / 'scripts/compose/profile.sh'
 COMPOSE = ROOT / 'infrastructure/compose/compose.yaml'
 PORTS = ROOT / 'infrastructure/compose/compose.ports.yaml'
 FIXTURES = ROOT / 'tests/fixtures/compose'
+LISTENER = ROOT / 'scripts/compose/host-listener.sh'
+WORKFLOW = ROOT / '.github/workflows/foundation.yml'
 SMOKE_PROJECT = re.compile(r'cirrus-smoke-\d+-\d+')
 
 FAKE_DOCKER = textwrap.dedent('''\
@@ -40,6 +42,9 @@ FAKE_DOCKER = textwrap.dedent('''\
         elif 'run' in args:
             check = args[-1].removeprefix('smoke-')
             print(os.environ.get('FAKE_OUTPUT_' + check.upper(), ''), end='')
+    elif args[:1] == ['run']:
+        env = dict(a.split('=', 1) for a in args if a.startswith('MESSAGE='))
+        print(os.environ.get('FAKE_RECEIVED', env.get('MESSAGE', '')))
     ''')
 
 LIMITS = {
@@ -141,6 +146,37 @@ class ProfileRunnerTests(unittest.TestCase):
             self.assertEqual(calls, [], args)
 
 
+class HostListenerTests(unittest.TestCase):
+    def run_listener(self, **extra_env):
+        tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, tmp)
+        fake = tmp / 'bin/docker'
+        fake.parent.mkdir()
+        fake.write_text(FAKE_DOCKER)
+        fake.chmod(0o755)
+        log = tmp / 'calls.log'
+        env = dict(os.environ, PATH=f'{fake.parent}{os.pathsep}{os.environ["PATH"]}',
+                   FAKE_LOG=str(log), **extra_env)
+        result = subprocess.run(['bash', str(LISTENER)], cwd=ROOT, env=env,
+                                capture_output=True, text=True)
+        return result, log.read_text().splitlines()
+
+    def test_client_uses_host_network_and_pinned_image(self):
+        result, calls = self.run_listener()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('PASS', result.stdout)
+        call = '\n'.join(calls)  # one docker run; its sh -c script spans several lines
+        self.assertEqual(call.count('run --rm'), 1)
+        self.assertIn('--network host', call)
+        self.assertIn('SERVER=localhost:9092', call)
+        self.assertRegex(call, r'apache/kafka:[0-9.]+@sha256:[0-9a-f]{64}')
+
+    def test_wrong_message_fails(self):
+        result, _ = self.run_listener(FAKE_RECEIVED='')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('FAIL: sent', result.stderr)
+
+
 class ComposeFileTests(unittest.TestCase):
     def services(self, text):
         block = text.split('\nservices:\n', 1)[1]
@@ -175,6 +211,12 @@ class ComposeFileTests(unittest.TestCase):
         self.assertIn('POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password', text)
         self.assertNotRegex(text, r'POSTGRES_PASSWORD:')
         self.assertIn('${CIRRUS_SECRETS_DIR:?', text)
+
+    def test_ci_runs_smoke_and_host_listener_check(self):
+        job = WORKFLOW.read_text().split('\n  compose-smoke:\n', 1)[1]
+        for command in ('make smoke-full', 'make up-events', 'make check-kafka-host', 'make down'):
+            self.assertIn(f'run: {command}', job)
+        self.assertIn('if: always()', job)
 
     def test_fixtures_have_no_volatile_values(self):
         for path in FIXTURES.glob('*.expected'):

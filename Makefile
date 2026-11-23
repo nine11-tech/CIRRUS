@@ -1,5 +1,5 @@
 .PHONY: setup preflight lint pins test validate sample-repro clean \
-	up-data up-events up-full down smoke-data smoke-events smoke-full
+	up-data up-events up-full down smoke-data smoke-events smoke-full check-kafka-host
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -20,5 +20,7 @@ down:
 	bash scripts/compose/profile.sh down
 smoke-data smoke-events smoke-full:
 	bash scripts/compose/profile.sh smoke $(@:smoke-%=%)
+check-kafka-host:
+	bash scripts/compose/host-listener.sh
 clean:
 	find scripts tests -type d -name __pycache__ -exec rm -rf {} +
