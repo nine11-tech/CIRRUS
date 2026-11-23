@@ -12,4 +12,5 @@ Linux amd64 Ubuntu 24.04 is the candidate isolated integration host. Other devel
 No full installation or verified alternative exists in this repository yet.
 
 Health now means foundation validation. API/database/cluster health checks will be implemented alongside real components.
+Local containers: `make up-data`, `make up-events` or `make up-full` start a role profile and `make smoke-<profile>` checks it; see the [Compose README](../../infrastructure/compose/README.md).
 make clean removes Python caches only. .env and local credentials remain ignored. Inspect git diff before every commit.

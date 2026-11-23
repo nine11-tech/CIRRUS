@@ -1,4 +1,5 @@
-.PHONY: setup preflight lint pins test validate sample-repro clean
+.PHONY: setup preflight lint pins test validate sample-repro clean \
+	up-data up-events up-full down smoke-data smoke-events smoke-full
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -13,5 +14,11 @@ test:
 	python3 -m unittest discover -s tests -v
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
+up-data up-events up-full:
+	bash scripts/compose/profile.sh up $(@:up-%=%)
+down:
+	bash scripts/compose/profile.sh down
+smoke-data smoke-events smoke-full:
+	bash scripts/compose/profile.sh smoke $(@:smoke-%=%)
 clean:
 	find scripts tests -type d -name __pycache__ -exec rm -rf {} +
