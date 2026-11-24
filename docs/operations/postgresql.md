@@ -45,6 +45,11 @@ l'API GitHub des déploiements ne retourne aucun enregistrement. Aucun déploiem
 persistant n'est documenté dans ces sources. Les fichiers `001_initial.sql`
 restent donc une proposition initiale, dont celui d'attendance est corrigé ici.
 Ces vérifications ne constituent pas un inventaire de toutes les bases externes.
+Le 24 novembre 2026, avant le passage de `varchar(16)` à `text`, l'API GitHub
+confirme `merged_at: null` pour #88 à `f18213680039155daa6e481f29be0c425ecef70b`.
+Le descriptif et les revues ne rapportent que des clusters jetables ; la liste
+des déploiements GitHub est vide. Aucun usage persistant n'est documenté dans
+ces sources, ce qui permet de corriger la proposition initiale.
 Si une base persistante a déjà reçu cette migration, conserver son historique
 et préparer une migration additive pour élargir la colonne, remplacer le CHECK
 et supprimer le défaut ; ne pas réappliquer ni réécrire silencieusement `001`.
@@ -91,9 +96,10 @@ sans remplacer PostgreSQL par SQLite ni déclarer le test réussi.
 
 - Initialisation fraîche, nombre de tables et absence de FK entre services.
 - Étudiants/modules/inscriptions et références Swift valides ; doublons et FK invalides.
-- Versions de reconnaissance compatibles `1.x.y` préservées exactement jusqu'à
-  16 caractères ; refus d'un autre majeur, des versions mal formées, NULL,
-  omises ou trop longues. La version réelle doit être fournie sans défaut implicite.
+- Versions de reconnaissance compatibles `1.x.y` préservées exactement en `text`,
+  y compris `1.12345678.123456` et des versions plus longues ; refus d'un autre
+  majeur, des versions mal formées, des espaces/sauts de ligne, NULL et des valeurs
+  omises. La version réelle doit être fournie sans défaut implicite.
 - Ordre non alphabétique, noms historiques, snapshots immuables, taille et positions.
 - Proposition P/NULL, aucun A automatique, refus de finalisation sans revue.
 - Revue distincte de finalisation, P/A final dans l'ordre S01-02, décision individuelle motivée.

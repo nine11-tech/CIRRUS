@@ -4,9 +4,10 @@ Branche : `feat/S01-09-postgresql-schema`
 Commit de base : `06128fe7e90ad2a65d8504ed768abd58f5ffe298`  
 Date de validation initiale : **22 novembre 2026**
 
-Les sections 1 à 7 conservent les preuves historiques précédant la correction
-des revues R4/R5. La section 8 documente le correctif et sa nouvelle validation ;
-les anciens nombres de tests ne décrivent pas la suite actuelle.
+Les sections 1 à 8 conservent les preuves historiques des validations du
+22 novembre 2026. La section 9 documente la suppression du plafond de longueur
+le 24 novembre 2026 ; ses résultats décrivent la suite actuelle. Les anciennes
+limites de longueur et leurs rejets en section 8 ne sont plus le comportement attendu.
 
 Le backlog et la roadmap restent inchangés.
 
@@ -205,6 +206,9 @@ La clôture définitive de S01-09 reste conditionnée à la revue du pair et aux
 
 ## 8. Correctif des revues R4/R5 — 22 novembre 2026
 
+Preuve historique : le `varchar(16)` et le rejet à 17 caractères décrits dans
+cette section ont été remplacés par `text` et une relecture exacte en section 9.
+
 ### Périmètre et sécurité de migration
 
 État initial : branche `docs/S01-02-attendance-spec`, arbre propre. Passage
@@ -234,15 +238,15 @@ existants sont conservés.
 
 Cinq méthodes de test supplémentaires, avec sous-cas :
 
-| Cas | Assertion SQL attendue |
+| Cas | Assertion SQL historique au 22 novembre 2026 |
 | --- | --- |
 | `1.0.0`, `1.1.0`, `1.10.0`, `1.0.1` | Insertion acceptée et relecture de la version exacte. |
 | `1.0001.02` | Valeur numérique compatible conservée sans normalisation. |
-| `1.1234567.123456` (16 caractères) | Limite acceptée et version exacte préservée. |
+| `1.1234567.123456` (16 caractères) | Ancienne limite acceptée et version exacte préservée. |
 | `2.0.0`, `1.1`, `v1.1.0`, `1.x.0` | Rejet CHECK, SQLSTATE `23514`. |
 | Chaîne vide, suffixes prerelease/build, espace initial, saut de ligne final, chiffre non ASCII | Rejet CHECK, SQLSTATE `23514`. |
 | NULL explicite et colonne omise | Deux cas distincts, SQLSTATE `23502`. |
-| `1.12345678.123456` (17 caractères) | Rejet de longueur, SQLSTATE `22001`. |
+| `1.12345678.123456` (17 caractères) | Ancien rejet de longueur, SQLSTATE `22001` ; attente remplacée par l'acceptation en section 9. |
 
 Le harnais existant crée un cluster privé avec `initdb`, sans TCP ni connexion à
 une base existante ; les transactions de fixtures sont annulées et le cluster
@@ -279,19 +283,20 @@ l'image PostgreSQL 18.7 candidate ni validation d'intégration Kafka/Keystone/Sw
 `git ls-remote origin refs/pull/86/head` retourne
 `8158da82f2103d9f86f757d535de8b94a89f486a`. Les lectures `git show` de
 `contracts/README.md` et `contracts/kafka/consumer-v1.policy.schema.json`
-confirment les consommateurs compatibles `1.x.y` numériques ASCII. Les deux
-approbations R4/R5 de #86 portent sur cette révision ; la PR reste ouverte.
-La référence obsolète de l'architecture est remplacée par ce SHA. Aucun fichier
-S01-08 n'est modifié et aucun de ses tests ou services n'est revendiqué exécuté
-ici. Le stockage S01-09 ajoute sa borne explicite de 16 caractères, absente du
-contrat consommateur ; les producteurs restent stricts sur leur version.
+confirment les consommateurs compatibles `1.x.y` numériques ASCII. La référence
+de compatibilité a été vérifiée à ce SHA le 22 novembre 2026. Aucun fichier
+S01-08 n'a été modifié et aucun de ses tests ou services n'a été exécuté lors de
+cette validation historique. Le stockage avait encore une borne de 16 caractères,
+absente du contrat consommateur : ce défaut est corrigé en section 9.
 
 L'architecture et le runbook consignent les propositions R5 : PostgreSQL 18.7
-candidat avec l'image épinglée de S01-06/#90, une instance et une base par
+candidat avec l'image épinglée de S01-06, une instance et une base par
 service, rôles migrateur/application séparés, credentials dans Kubernetes
-Secrets ou configuration locale hors Git. Le pin a été lu avec `git show` à
-`defc65ae3fc488809d6b3f6a6adfe6393fbb8794`. Aucune nouvelle exécution de cette
-image ni preuve CPU n'est ajoutée. `outbox`, `consumed_events`, provisionnement
+Secrets ou configuration locale hors Git. La référence du manifeste est corrigée
+vers [PR #91](https://github.com/nine11-tech/CIRRUS/pull/91), commit
+`932e0bfe9ae85d093582b5ea634a4fd8cd2b8119`, lu avec `git show` le 24 novembre 2026 ;
+le digest est inchangé. Aucune exécution locale de cette image ni preuve CPU
+n'est ajoutée. `outbox`, `consumed_events`, provisionnement
 Kubernetes et jobs de migration restent des tâches/migrations ultérieures.
 
 ### Compatibilité Git, sans intégration de branches
@@ -301,15 +306,127 @@ La comparaison des chemins et l'aperçu en lecture seule
 `git merge-tree --trivial-merge BASE HEAD origin/dev` ne signalent aucun conflit
 avec cette révision. Son Makefile n'a pas changé depuis la base `06128fe`.
 
-Au moment de la vérification, #90 est fermée et non fusionnée (`merged_at: null`).
-L'aperçu en lecture seule contre son commit `defc65a` signale dans le Makefile
-un conflit sur `.PHONY` et un second hunk entre les cibles adjacentes
-`test-postgresql` et `sample-repro`. Lors d'une intégration ultérieure, conserver
-les deux cibles et leurs recettes, `validate: lint pins`, et l'union :
+L'aperçu actualisé contre `origin/dev` est consigné en section 9, avec les
+conflits liés aux changements S01-06 et S01-02 intégrés depuis cette vérification.
+
+Aucun merge, rebase, cherry-pick, commit, push ou message GitHub n'est effectué.
+Le Makefile, les contrats S01-08, le backlog et la roadmap restent inchangés.
+
+## 9. Suppression du plafond de version — 24 novembre 2026
+
+### État initial et sécurité de migration
+
+Branche vérifiée : `feat/S01-09-postgresql-schema`, commit de départ
+`f18213680039155daa6e481f29be0c425ecef70b`. Arbre initial propre, aucun
+`MERGE_HEAD`, aucun changement de branche. AGENTS.md, CONTRIBUTING.md, le brief,
+les critères de la roadmap et les fichiers S01-09 ont été lus avant modification.
+
+L'API GitHub a confirmé pour #88 `merged_at: null` et le même commit de tête.
+Le descriptif et les revues ne rapportent que des clusters jetables ; la liste
+des déploiements est vide. Aucun usage persistant n'est documenté dans ces
+sources : l'édition de la proposition initiale est retenue. Cette vérification
+ne constitue pas un inventaire des bases externes ; si `001` a été appliquée
+sur une base persistante, son historique doit rester intact et le changement
+doit être porté par une migration additive.
+
+### Correction et régressions PostgreSQL
+
+Seul le type de `attendance.recognition_results.schema_version` change :
+
+```sql
+schema_version text NOT NULL
+CHECK (schema_version ~ '^1\.[0-9]+\.[0-9]+$')
+```
+
+La version reçue reste obligatoire et sans défaut implicite. Le CHECK de majeur
+compatible reste identique ; aucune autre contrainte, FK ou fonction n'est modifiée.
+Le test qui attendait `22001` pour une version compatible de 17 caractères est
+remplacé par un test de conservation exacte des versions longues. Le nombre de
+méthodes reste inchangé ; les sous-cas de régression sont enrichis.
+
+| Cas testés | Résultat réel |
+| --- | --- |
+| `1.0.0`, `1.1.0`, `1.10.0`, `1.0.1`, `1.0001.02`, `1.1234567.123456` | Acceptés, relecture exacte. |
+| `1.12345678.123456`, `1.123456789.123456789`, `1.` suivi de 64 zéros puis `.0002` | Acceptés, relecture exacte ; 17, 21 et 71 caractères, sans normalisation des zéros. |
+| `2.0.0`, `0.9.0`, `1.1`, `v1.1.0`, `1.x.0`, chaîne vide | Rejet CHECK `23514`. |
+| `1.1.0-beta`, `1.1.0-rc1`, `1.1.0+build`, `1.١.0` | Rejet CHECK `23514`. |
+| Espace initial/final, tabulation finale, LF initial/interne/final, CRLF final | Rejet CHECK `23514`. |
+| NULL et colonne omise | Deux rejets NOT NULL `23502`. |
+
+Les fixtures existantes restent inchangées, avec `1.0.0` explicitement fourni.
+Les tests des frontières Students/Attendance, des snapshots immuables, de la revue
+humaine P/A, des références Swift et de l'audit continuent de réussir.
+
+### Environnement et résultats exécutés
+
+Ubuntu **26.04.1 LTS** sous WSL, **x86_64**, Python **3.14.4**, PostgreSQL
+**18.6 (Ubuntu 18.6-0ubuntu0.26.04.1)**. Outils serveur dans
+`/usr/lib/postgresql/18/bin`. Depuis la racine du dépôt sous PowerShell :
+
+```powershell
+wsl --exec env PATH=/usr/lib/postgresql/18/bin:/usr/local/bin:/usr/bin:/bin make validate test test-postgresql
+git diff --check
+```
+
+| Commande | Résultat du 24 novembre 2026 |
+| --- | --- |
+| `make validate` | PASS — compilation, roadmap/backlog, dépendances, liens Markdown, syntaxe shell et configuration par défaut. |
+| `make test` | PASS — 74 tests découverts en 42.812 s : 47 réussis, 27 ignorés volontairement, 0 échec, 0 erreur. |
+| `make test-postgresql` | PASS — 28 tests réussis en 4.640 s : 27 tests d'intégration et 1 contrôle statique ; 0 échec, 0 erreur, 0 test ignoré. |
+| `git diff --check` | PASS — aucune erreur d'espacement. |
+
+Le harnais existant initialise et nettoie son cluster privé sans TCP, ignore les
+connexions PG ambiantes et annule les transactions de fixtures. Aucun cluster
+système ou base persistante n'est utilisé. Aucun test local PostgreSQL 18.7,
+image conteneur ou arm64 n'est revendiqué.
+
+### Accord Kafka/PostgreSQL vérifié
+
+`git ls-remote` a confirmé S01-08 / #86 à
+`c625075429c2c25955512ebb3905ff7439a3458b`. Le README, la politique consommateur,
+`scripts/checks/contracts.py` et `tests/test_contracts.py` ont été inspectés
+par `git show`. La définition `Version` impose une chaîne `1.x.y` avec chiffres
+ASCII, sans maximum de longueur. Le producteur conserve son contrat strict.
+
+Une vérification complémentaire a chargé en mémoire, depuis ce commit Git, le
+véritable `validate_consumer_event`, les schémas et la fixture synthétique
+`recognition.completed`. Chaque version ci-dessus a été soumise au validateur
+Kafka puis aux assertions PostgreSQL dans un second cluster jetable. Résultat :
+**28 cas concordants**, soit **9 acceptés avec relecture exacte** et **19 rejetés**,
+NULL et omission compris. Le validateur Kafka ne modifie pas les événements
+acceptés. Ce contrôle ciblé n'est pas une exécution complète de la suite S01-08.
+Aucun fichier de contrat ni de test S01-08 n'a été écrit ou modifié.
+
+### Documentation R5 et limites d'intégration
+
+L'architecture et ce rapport référencent le manifeste S01-06 de
+[PR #91](https://github.com/nine11-tech/CIRRUS/pull/91) au commit vérifié
+`932e0bfe9ae85d093582b5ea634a4fd8cd2b8119`. Le digest PostgreSQL 18.7 candidat
+est inchangé. Les mentions de statut vivant des revues/PR sont remplacées par
+des preuves datées ; les résultats historiques du 22 novembre sont conservés
+et distingués du comportement corrigé. Le runbook et l'ERD décrivent `text`.
+
+Dernier `dev` distant vérifié par `git ls-remote` :
+`2f65efc498c8ad94cec05f1154488b52e57779d2`, identique à `origin/dev` local.
+L'aperçu en lecture seule a utilisé :
+
+```sh
+git merge-tree --trivial-merge 06128fe7e90ad2a65d8504ed768abd58f5ffe298 HEAD origin/dev
+```
+
+Il signale des conflits potentiels dans **Makefile** (`.PHONY`, cibles adjacentes
+`test-postgresql` / `sample-repro`) et **services/attendance/README.md** (ajouts
+S01-09 / S01-02 au même emplacement). Les fichiers modifiés par ce correctif ne
+changent pas ces zones. Lors de l'intégration ultérieure, conserver les deux
+cibles, leurs recettes, `validate: lint pins` et les deux références documentaires.
+Union attendue de `.PHONY` :
 
 ```make
 .PHONY: setup preflight lint pins test test-postgresql validate sample-repro clean
 ```
 
-Aucun merge, rebase, cherry-pick, commit, push ou message GitHub n'est effectué.
-Le Makefile, les contrats S01-08, le backlog et la roadmap restent inchangés.
+Cet aperçu ne remplace pas une validation d'intégration. Aucune fusion ou
+résolution de conflit n'a été appliquée. Aucun commit, push, rebase, nouvelle PR,
+commentaire ou revue GitHub n'a été effectué. Provisionnement, Kubernetes,
+outbox et idempotence restent hors périmètre, comme l'intégration réelle des
+services Kafka/Keystone/Swift et les futurs essais sur le PC puissant désigné.

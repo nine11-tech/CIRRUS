@@ -1,7 +1,7 @@
 # S01-09 — ERD et schéma PostgreSQL
 
-Statut : proposition R3, données synthétiques uniquement. Approbations R1/R4/R5
-encore attendues pour les décisions indiquées ci-dessous. Ce travail définit le
+Statut : proposition R3, données synthétiques uniquement. Le registre ci-dessous
+identifie les responsables des décisions à confirmer. Ce travail définit le
 stockage et ses contraintes ; les cinq services restent à implémenter.
 
 Sources : [brief](../source/requirements.txt),
@@ -125,7 +125,7 @@ erDiagram
         varchar result_id PK
         varchar session_id FK
         varchar event_id UK
-        varchar schema_version
+        text schema_version
         varchar outcome
         integer detection_count
     }
@@ -200,14 +200,14 @@ motif zéro visage hors de ce cas et l'étudiant d'une exclusion. Les identifian
 suivent S01-08 : 1–64 caractères ASCII, premier alphanumérique puis lettres,
 chiffres, tirets ou soulignés. Le schéma ne définit aucun seuil de confiance.
 
-`recognition_results.schema_version` est un `varchar(16) NOT NULL`, sans valeur
+`recognition_results.schema_version` est un `text NOT NULL`, sans valeur
 par défaut, avec `CHECK (schema_version ~ '^1\.[0-9]+\.[0-9]+$')`. Attendance
 est consommateur de `recognition.completed` : il conserve exactement la version
-reçue, notamment `1.0.0`, `1.1.0` ou `1.10.0`, sans la remplacer par `1.0.0`.
+reçue, notamment `1.0.0`, `1.1.0`, `1.10.0` ou `1.12345678.123456`, sans la
+remplacer par `1.0.0` ni la normaliser.
 Les composantes mineure et corrective contiennent uniquement des chiffres ASCII.
-Les versions compatibles jusqu'à 16 caractères sont acceptées ; au-delà, la
-limite de stockage les rejette. Cette borne locale n'est pas une limite du
-contrat Kafka S01-08, qui n'en définit pas. Une version absente, NULL, mal formée
+Le type `text` supprime le plafond local de 16 caractères pour suivre le domaine
+de versions du consommateur Kafka S01-08. Une version absente, NULL, mal formée
 ou d'un autre majeur est refusée. Le futur consommateur valide aussi le reste
 du contrat et son profil de confidentialité avant toute écriture ; cette
 contrainte SQL ne remplace pas la validation d'événement. Les producteurs
@@ -289,18 +289,16 @@ copies/backups ne sont pas démontrés par le DDL.
 | Source locale et commit | Alignement S01-09 |
 | --- | --- |
 | `docs/S01-02-attendance-spec`, `ba453557735090dacc1d5bf58ad0a61cd39af5d6` | BR-01 à BR-12 : proposition P/NULL, décisions P/A humaines, résolutions motivées, snapshot fixe, revue liée au résultat et absence de modification silencieuse après finalisation. Les six IDs, noms, ordre et P/A synthétiques suivent l'exemple. |
-| `feat/S01-08-api-kafka-contracts`, `8158da82f2103d9f86f757d535de8b94a89f486a` (PR #86) | IDs textuels, snapshot/version/source, quatre états de séance dérivés, révision, result/review/finalization IDs, Swift container/object/etag, corrélation. Consommateurs compatibles `1.x.y` ; stockage local limité à 16 caractères, version exacte préservée. Les métadonnées de revue sont internes, pas des champs fournis par le client. |
+| `feat/S01-08-api-kafka-contracts`, `c625075429c2c25955512ebb3905ff7439a3458b` (PR #86) | IDs textuels, snapshot/version/source, quatre états de séance dérivés, révision, result/review/finalization IDs, Swift container/object/etag, corrélation. Consommateurs compatibles `1.x.y` sans plafond de 16 caractères ; version exacte préservée en `text`. Les métadonnées de revue sont internes, pas des champs fournis par le client. |
 
-La référence S01-02 conserve l'analyse initiale. Le 22 novembre 2026,
-`git ls-remote origin refs/pull/86/head` a confirmé la révision S01-08 ci-dessus ;
-`git show` a permis de lire `contracts/README.md` et
-`contracts/kafka/consumer-v1.policy.schema.json` à ce commit. Les revues GitHub
-R4 et R5 approuvent cette même révision ; la PR #86 reste ouverte. Aucune fusion,
-aucun cherry-pick, rebase ou copie de ces contrats n'a été effectué. Ces deux
-propositions sont absentes du commit de base
-`06128fe7e90ad2a65d8504ed768abd58f5ffe298` ; le gel d'intégration reste à confirmer.
-La compatibilité est une analyse et des fixtures alignées, pas une exécution de
-leurs services ou de leurs suites de tests dans cette branche.
+La référence S01-02 conserve l'analyse initiale. La compatibilité Kafka a été
+examinée contre S01-08 / [PR #86](https://github.com/nine11-tech/CIRRUS/pull/86)
+au commit `8158da8` le 22 novembre 2026, puis au commit `c625075` le
+24 novembre 2026. `git ls-remote` a confirmé ce dernier SHA ; `git show` a permis
+de lire le README, la politique consommateur, le validateur et ses tests.
+Le [rapport de validation](../sprints/S01-09-schema-validation.md) distingue les
+vérifications exécutées des limites d'intégration. Aucun contrat S01-08 n'est
+modifié ; aucune exécution de ses services n'est revendiquée.
 
 ## Décisions nécessitant approbation
 
@@ -321,7 +319,7 @@ aucune infrastructure ni aucun rôle.
 
 | Sujet | Proposition R5 et limite |
 | --- | --- |
-| Version candidate | PostgreSQL **18.7**, image `postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a`, statut `candidate` dans `infrastructure/versions.toml` de S01-06 / [PR #90](https://github.com/nine11-tech/CIRRUS/pull/90), vérifié par `git show` au commit `defc65ae3fc488809d6b3f6a6adfe6393fbb8794`. Les essais locaux de ce correctif sont distincts de cette image ; aucune nouvelle preuve CPU ou image n'est revendiquée. |
+| Version candidate | PostgreSQL **18.7**, image `postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a`, statut `candidate` dans `infrastructure/versions.toml` de S01-06 / [PR #91](https://github.com/nine11-tech/CIRRUS/pull/91), vérifié par `git show` au commit `932e0bfe9ae85d093582b5ea634a4fd8cd2b8119` le 24 novembre 2026. Les essais locaux de ce correctif sont distincts de cette image ; aucune nouvelle preuve CPU ou image n'est revendiquée. |
 | Isolation | Une instance PostgreSQL avec une base par service ; aucun accès SQL entre services. Keystone conserve l'identité et l'autorisation, sans magasin d'identités concurrent pour auth. |
 | Rôles | Par service, `<svc>_migrator` possède le schéma et applique les migrations ; `<svc>_app` reçoit USAGE et les seuls droits applicatifs nécessaires, sans DDL ni contournement des contraintes. |
 | Credentials | Kubernetes Secrets au déploiement ou configuration d'environnement locale ; jamais de valeurs secrètes commitées. |

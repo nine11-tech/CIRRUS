@@ -89,8 +89,9 @@ class PostgreSQLSchemaTests(unittest.TestCase):
                     WHERE result_id='versioned-result';"""), version)
 
     def test_recognition_incompatible_and_malformed_versions_rejected(self):
-        for version in ('2.0.0', '1.1', 'v1.1.0', '1.x.0', '', '1.1.0-rc1',
-                        '1.1.0+build', ' 1.1.0', '1.1.0\n', '1.١.0'):
+        for version in ('2.0.0', '0.9.0', '1.1', 'v1.1.0', '1.x.0', '', '1.1.0-beta',
+                        '1.1.0-rc1', '1.1.0+build', ' 1.1.0', '1.1.0 ', '1.1.0\t',
+                        '1.1.0\n', '\n1.1.0', '1.1\n.0', '1.1.0\r\n', '1.١.0'):
             with self.subTest(version=version):
                 self.rejected(VERSIONED_RESULT.format(version=f"'{version}'"), '23514')
 
@@ -103,8 +104,16 @@ class PostgreSQLSchemaTests(unittest.TestCase):
             VALUES ('versioned-result', 'synthetic-session', 'versioned-job',
             'completed', 0, 'synthetic-correlation');""", '23502')
 
-    def test_recognition_version_exceeding_storage_limit_rejected(self):
-        self.rejected(VERSIONED_RESULT.format(version="'1.12345678.123456'"), '22001')
+    def test_recognition_long_compatible_versions_preserved_exactly(self):
+        # Kafka's compatible-consumer policy has no 16-character ceiling.
+        for version in ('1.12345678.123456', '1.123456789.123456789',
+                        '1.' + '0' * 64 + '.0002'):
+            with self.subTest(version=version):
+                self.assertGreater(len(version), 16)
+                inserted = VERSIONED_RESULT.format(version=f"'{version}'")
+                self.assertEqual(self.run_sql(inserted + """
+                    SELECT schema_version FROM attendance.recognition_results
+                    WHERE result_id='versioned-result';"""), version)
 
     def test_identifiers_and_required_fields(self):
         for bad_id in ('bad id', 'éleve', '-first', 'x' * 65):
