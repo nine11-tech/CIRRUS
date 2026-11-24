@@ -5,3 +5,14 @@ No runnable implementation or passing deployment is implied.
 S01-08 [OpenAPI v1](../../contracts/http/v1/recognition.openapi.json) describes jobs
 and protected identity proposals. See [event ownership and pending team decisions](../../contracts/README.md).
 Kafka carries result references, never images or embeddings. Recognition cannot finalize attendance.
+
+[Sprint 1 experiments](experiments/README.md) provide a synthetic privacy adapter
+and a separately invoked, pinned CPU feasibility run. See
+[S01-03 evidence](../../docs/evidence/sprint-1/S01-03.md) and
+[S01-04 evidence](../../docs/evidence/sprint-1/S01-04.md). These do not implement the service.
+
+Teachers discover a job with GET `/jobs?session_id=…&photo_id=…`; an empty list
+means asynchronous creation is still pending. GET `/jobs/{job_id}` exposes a
+nullable result reference until terminal status. POST `/jobs` is service-only.
+Result/event/job bindings and detection IDs must validate before attendance
+consumption. See the [workflow](../../contracts/README.md#frontend-workflow-and-refresh-recovery).

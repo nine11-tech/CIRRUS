@@ -21,12 +21,15 @@
       "post": {
         "operationId": "requestNotification",
         "summary": "Request a notification for an authorized finalization",
-        "description": "Verify finalized session and recipient scope. Same logical request as attendance.generated dispatch. Deduplicate by finalization_id, recipient_id and channel. No automatic notification of unreviewed absence.",
+        "description": "Verify finalized session and recipient scope. Same logical request as attendance.generated dispatch. Deduplicate by finalization_id, recipient_id and channel. No automatic notification of unreviewed absence. Required action: notifications.deliver; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "worker"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "notifications.deliver",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access",
+          "service_only": true
         },
         "parameters": [
           {
@@ -88,6 +91,16 @@
                     "status"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-167": {
+                    "value": {
+                      "notification_id": "synthetic-notification",
+                      "session_id": "synthetic-session",
+                      "finalization_id": "synthetic-finalization",
+                      "status": "queued"
+                    }
+                  }
                 }
               }
             }
@@ -141,6 +154,9 @@
                   },
                   "channel": {
                     "const": "in_app"
+                  },
+                  "correlation_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                   }
                 },
                 "required": [
@@ -151,6 +167,17 @@
                   "channel"
                 ],
                 "additionalProperties": false
+              },
+              "examples": {
+                "synthetic": {
+                  "value": {
+                    "session_id": "synthetic-session",
+                    "module_id": "synthetic-module",
+                    "finalization_id": "synthetic-finalization",
+                    "recipient_id": "synthetic-reviewer",
+                    "channel": "in_app"
+                  }
+                }
               }
             }
           }
@@ -161,14 +188,16 @@
       "get": {
         "operationId": "getNotificationStatus",
         "summary": "Read scoped notification delivery status",
-        "description": "Read scoped notification delivery status",
+        "description": "Read scoped notification delivery status Required action: notifications.read; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin",
             "worker"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "notifications.read",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -230,6 +259,16 @@
                     "status"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-174": {
+                    "value": {
+                      "notification_id": "synthetic-notification",
+                      "session_id": "synthetic-session",
+                      "finalization_id": "synthetic-finalization",
+                      "status": "queued"
+                    }
+                  }
                 }
               }
             }
@@ -280,7 +319,7 @@
     },
     "responses": {
       "Error400": {
-        "description": "Malformed request",
+        "description": "Malformed request, missing/malformed correlation ID or request header/body correlation mismatch. validation_error; generate a safe response correlation ID if the header is invalid.",
         "headers": {
           "X-Correlation-ID": {
             "required": true,

@@ -21,13 +21,15 @@
       "post": {
         "operationId": "createAttendanceSession",
         "summary": "Bind session to an immutable official roster snapshot",
-        "description": "Bind session to an immutable official roster snapshot",
+        "description": "Bind session to an immutable official roster snapshot. Use snapshot_id and roster_version from Students GET /modules/{module_id}/rosters/current. Attendance must verify the module, official provenance and current version through authenticated Students REST before binding its immutable copy. A superseded/mismatched snapshot returns 409; rediscover before creating a new session. An existing session keeps its bound snapshot when a new official version is published. Required action: attendance.create; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "attendance.create",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -100,6 +102,18 @@
                     "revision"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-99": {
+                    "value": {
+                      "session_id": "synthetic-session",
+                      "module_id": "synthetic-module",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "state": "draft",
+                      "revision": 1
+                    }
+                  }
                 }
               }
             }
@@ -148,6 +162,9 @@
                   "roster_version": {
                     "type": "integer",
                     "minimum": 1
+                  },
+                  "correlation_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                   }
                 },
                 "required": [
@@ -156,6 +173,15 @@
                   "roster_version"
                 ],
                 "additionalProperties": false
+              },
+              "examples": {
+                "synthetic": {
+                  "value": {
+                    "module_id": "synthetic-module",
+                    "snapshot_id": "synthetic-roster",
+                    "roster_version": 1
+                  }
+                }
               }
             }
           }
@@ -166,14 +192,16 @@
       "get": {
         "operationId": "getAttendanceSession",
         "summary": "Read session state and current revision",
-        "description": "Read session state and current revision",
+        "description": "Read session state and current revision Required action: attendance.read; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin",
             "worker"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "attendance.read",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -246,6 +274,18 @@
                     "revision"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-106": {
+                    "value": {
+                      "session_id": "synthetic-session",
+                      "module_id": "synthetic-module",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "state": "draft",
+                      "revision": 1
+                    }
+                  }
                 }
               }
             }
@@ -284,13 +324,15 @@
       "post": {
         "operationId": "storeSessionPhoto",
         "summary": "Store an authorized photo privately before emitting photo.stored",
-        "description": "Multipart binary upload; validate media, size, authorization and session state before private Swift storage. Emit only after verified storage. Never log bytes. No upload/inference implementation here.",
+        "description": "Multipart binary upload; validate media, size, authorization and session state before private Swift storage. Emit only after verified storage. Never log bytes. No upload/inference implementation here. The path binds photo_id to this session and its trusted snapshot. 201 means stored and durably scheduled for photo.stored, not synchronous job creation. Return the original upload correlation_id. Retry the same upload with the same idempotency key to recover the original photo; different content with that key is 409. New keys do not imply image-content deduplication. Required action: attendance.upload; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "attendance.upload",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -340,13 +382,31 @@
                     },
                     "state": {
                       "const": "stored"
+                    },
+                    "session_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "correlation_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                     }
                   },
                   "required": [
                     "photo_id",
-                    "state"
+                    "state",
+                    "session_id",
+                    "correlation_id"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-114": {
+                    "value": {
+                      "photo_id": "synthetic-photo",
+                      "state": "stored",
+                      "session_id": "synthetic-session",
+                      "correlation_id": "synthetic-correlation"
+                    }
+                  }
                 }
               }
             }
@@ -390,14 +450,165 @@
                     "type": "string",
                     "format": "binary",
                     "minLength": 1
+                  },
+                  "correlation_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                   }
                 },
                 "required": [
                   "file"
                 ],
                 "additionalProperties": false
+              },
+              "examples": {
+                "synthetic": {
+                  "value": {
+                    "file": "SYNTHETIC-UPLOAD-PLACEHOLDER"
+                  }
+                }
               }
             }
+          }
+        }
+      },
+      "get": {
+        "operationId": "listSessionPhotos",
+        "summary": "Recover stored photo references after a refresh",
+        "description": "Requires attendance.read on the module derived from the trusted session. Returns all stored photo IDs for this session, including photos whose asynchronous recognition job is not yet visible. No image bytes, public/signed URL or Swift credentials. Use recognition GET /jobs with session_id and each photo_id. Each item correlation_id is the original upload trace; response X-Correlation-ID belongs to this GET. Required action: attendance.read; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
+        "x-authorization": {
+          "allowed_roles": [
+            "teacher",
+            "admin",
+            "worker"
+          ],
+          "module_scope_required": true,
+          "required_permission": "attendance.read",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
+        },
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recover stored photo references after a refresh",
+            "headers": {
+              "X-Correlation-ID": {
+                "required": true,
+                "schema": {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                },
+                "description": "Echo validated correlation ID; generate one if request header invalid."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "items": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "photo_id": {
+                            "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                          },
+                          "session_id": {
+                            "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                          },
+                          "snapshot_id": {
+                            "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                          },
+                          "roster_version": {
+                            "type": "integer",
+                            "minimum": 1
+                          },
+                          "state": {
+                            "const": "stored"
+                          },
+                          "correlation_id": {
+                            "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                          }
+                        },
+                        "required": [
+                          "photo_id",
+                          "session_id",
+                          "snapshot_id",
+                          "roster_version",
+                          "state",
+                          "correlation_id"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "minItems": 0,
+                      "maxItems": 1000
+                    }
+                  },
+                  "required": [
+                    "items"
+                  ],
+                  "additionalProperties": false
+                },
+                "examples": {
+                  "r1-attendance-listSessionPhotos-200-response": {
+                    "value": {
+                      "items": [
+                        {
+                          "photo_id": "synthetic-photo",
+                          "session_id": "synthetic-session",
+                          "snapshot_id": "synthetic-roster",
+                          "roster_version": 1,
+                          "state": "stored",
+                          "correlation_id": "synthetic-correlation"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error412"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
           }
         }
       }
@@ -406,14 +617,16 @@
       "post": {
         "operationId": "reconcileAttendance",
         "summary": "Reconcile a completed result without finalizing any absence",
-        "description": "Reject failed/incomplete results, snapshot mismatch and finalized sessions. Any new result invalidates prior review. Missing students remain undecided.",
+        "description": "Reject failed/incomplete results, snapshot mismatch and finalized sessions. Any new result invalidates prior review. Missing students remain undecided. Required action: attendance.reconcile; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin",
             "worker"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "attendance.reconcile",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -494,6 +707,18 @@
                     "revision"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-122": {
+                    "value": {
+                      "session_id": "synthetic-session",
+                      "module_id": "synthetic-module",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "state": "review_required",
+                      "revision": 2
+                    }
+                  }
                 }
               }
             }
@@ -539,6 +764,9 @@
                   "expected_revision": {
                     "type": "integer",
                     "minimum": 1
+                  },
+                  "correlation_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                   }
                 },
                 "required": [
@@ -546,6 +774,14 @@
                   "expected_revision"
                 ],
                 "additionalProperties": false
+              },
+              "examples": {
+                "synthetic": {
+                  "value": {
+                    "recognition_result_id": "synthetic-result",
+                    "expected_revision": 1
+                  }
+                }
               }
             }
           }
@@ -556,13 +792,15 @@
       "get": {
         "operationId": "getAttendanceReconciliation",
         "summary": "Read proposals, missing students and unresolved detections",
-        "description": "Available in review_required state; 409 otherwise. Never label a finalized session as review-required.",
+        "description": "Available in review_required state; 409 otherwise. Never label a finalized session as review-required. Required action: attendance.read; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "attendance.read",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -663,6 +901,50 @@
                     "flagged_detection_ids"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-129": {
+                    "value": {
+                      "session_id": "synthetic-session",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "recognition_result_id": "synthetic-result",
+                      "revision": 2,
+                      "review_required": true,
+                      "rows": [
+                        {
+                          "student_id": "SYN-003",
+                          "proposed_status": null
+                        },
+                        {
+                          "student_id": "SYN-001",
+                          "proposed_status": "P"
+                        },
+                        {
+                          "student_id": "SYN-006",
+                          "proposed_status": null
+                        },
+                        {
+                          "student_id": "SYN-002",
+                          "proposed_status": null
+                        },
+                        {
+                          "student_id": "SYN-005",
+                          "proposed_status": null
+                        },
+                        {
+                          "student_id": "SYN-004",
+                          "proposed_status": null
+                        }
+                      ],
+                      "flagged_detection_ids": [
+                        "face-known",
+                        "face-duplicate",
+                        "face-unknown",
+                        "face-ambiguous"
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -701,13 +983,15 @@
       "post": {
         "operationId": "reviewAttendance",
         "summary": "Record explicit individual decisions and identity resolutions",
-        "description": "Server derives reviewer and time from verified identity and server clock. Every roster student exactly once, every A explicit, all flags resolved, each edit audited with before/after/reason. No automatic absence. Full-list and cross-resource constraints are runtime requirements, not JSON Schema guarantees.",
+        "description": "Server derives reviewer and time from verified identity and server clock. Every roster student exactly once, every A explicit, all flags resolved, each edit audited with before/after/reason. No automatic absence. Full-list and cross-resource constraints are runtime requirements, not JSON Schema guarantees. This endpoint submits a COMPLETE human review, not a draft: all P/A decisions have reasons, all flags have reasoned resolutions; zero faces also requires no_faces_reason. Require the current complete recognition result and exact immutable snapshot. Save atomically as a new immutable review_id and advance session revision. New valid results invalidate prior reviews; invalid results cannot replace the current result. Return 412 on stale expected_revision, 409 on failed/incomplete results or finalized session. Server records aggregate reason, actor and time. Partial work uses PUT /sessions/{session_id}/review-draft. Required action: attendance.review; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "attendance.review",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -781,6 +1065,18 @@
                     "state"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-137": {
+                    "value": {
+                      "review_id": "synthetic-review",
+                      "session_id": "synthetic-session",
+                      "reviewer_id": "synthetic-reviewer",
+                      "reviewed_at": "2026-01-01T10:00:00Z",
+                      "revision": 3,
+                      "state": "reviewed"
+                    }
+                  }
                 }
               }
             }
@@ -855,6 +1151,15 @@
                     "minLength": 1,
                     "maxLength": 200,
                     "pattern": "\\S"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "pattern": "\\S"
+                  },
+                  "correlation_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                   }
                 },
                 "required": [
@@ -863,9 +1168,75 @@
                   "roster_version",
                   "recognition_result_id",
                   "decisions",
-                  "resolutions"
+                  "resolutions",
+                  "reason"
                 ],
                 "additionalProperties": false
+              },
+              "examples": {
+                "synthetic": {
+                  "value": {
+                    "expected_revision": 2,
+                    "snapshot_id": "synthetic-roster",
+                    "roster_version": 1,
+                    "recognition_result_id": "synthetic-result",
+                    "decisions": [
+                      {
+                        "student_id": "SYN-003",
+                        "status": "P",
+                        "reason": "Synthetic human presence confirmation"
+                      },
+                      {
+                        "student_id": "SYN-001",
+                        "status": "P",
+                        "reason": "Synthetic human presence confirmation"
+                      },
+                      {
+                        "student_id": "SYN-006",
+                        "status": "A",
+                        "reason": "Synthetic individually confirmed absence"
+                      },
+                      {
+                        "student_id": "SYN-002",
+                        "status": "P",
+                        "reason": "Synthetic human presence confirmation"
+                      },
+                      {
+                        "student_id": "SYN-005",
+                        "status": "P",
+                        "reason": "Synthetic human presence confirmation"
+                      },
+                      {
+                        "student_id": "SYN-004",
+                        "status": "A",
+                        "reason": "Synthetic individually confirmed absence"
+                      }
+                    ],
+                    "resolutions": [
+                      {
+                        "detection_id": "face-known",
+                        "student_id": "SYN-001",
+                        "reason": "Synthetic human resolution"
+                      },
+                      {
+                        "detection_id": "face-duplicate",
+                        "student_id": "SYN-001",
+                        "reason": "Synthetic human resolution"
+                      },
+                      {
+                        "detection_id": "face-unknown",
+                        "student_id": "SYN-002",
+                        "reason": "Synthetic human resolution"
+                      },
+                      {
+                        "detection_id": "face-ambiguous",
+                        "student_id": "SYN-005",
+                        "reason": "Synthetic human resolution"
+                      }
+                    ],
+                    "reason": "Synthetic authorized human confirmation"
+                  }
+                }
               }
             }
           }
@@ -876,13 +1247,15 @@
       "post": {
         "operationId": "finalizeAttendance",
         "summary": "Finalize only the current authorized complete human review",
-        "description": "409 unless current completed recognition and complete accepted review with no unresolved flags. Persist finalization/audit/outbox atomically. Emit attendance.generated once per finalization; retries reuse event_id. Post-finalization correction workflow deferred.",
+        "description": "409 unless current completed recognition and complete accepted review with no unresolved flags. Persist finalization/audit/outbox atomically. Emit attendance.generated once per finalization; retries reuse event_id. Post-finalization correction workflow deferred. Require attendance.finalize on the resource module, a nonblank reason and a COMPLETE current human review matching the exact current result, snapshot and session revision. Recheck all decisions/resolutions and completed outcome atomically. Reject saved drafts, stale reviews, failed/incomplete results and unresolved detections (409); stale expected_revision is 412. No new result or ordinary edit after finalization. Finalized is terminal in V1. Required action: attendance.finalize; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "attendance.finalize",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -972,6 +1345,22 @@
                     "state"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-145": {
+                    "value": {
+                      "finalization_id": "synthetic-finalization",
+                      "session_id": "synthetic-session",
+                      "module_id": "synthetic-module",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "review_id": "synthetic-review",
+                      "finalized_by": "synthetic-reviewer",
+                      "finalized_at": "2026-01-01T10:01:00Z",
+                      "export_version": 1,
+                      "state": "finalized"
+                    }
+                  }
                 }
               }
             }
@@ -1017,13 +1406,32 @@
                   "expected_revision": {
                     "type": "integer",
                     "minimum": 1
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "pattern": "\\S"
+                  },
+                  "correlation_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                   }
                 },
                 "required": [
                   "review_id",
-                  "expected_revision"
+                  "expected_revision",
+                  "reason"
                 ],
                 "additionalProperties": false
+              },
+              "examples": {
+                "synthetic": {
+                  "value": {
+                    "review_id": "synthetic-review",
+                    "expected_revision": 3,
+                    "reason": "Synthetic authorized human confirmation"
+                  }
+                }
               }
             }
           }
@@ -1034,14 +1442,16 @@
       "get": {
         "operationId": "getAttendanceFinalization",
         "summary": "Read authoritative finalization metadata for scoped downstream verification",
-        "description": "409 unless finalized. Consumers compare the returned finalization_id with the requested or announced ID before requesting delivery.",
+        "description": "409 unless finalized. Consumers compare the returned finalization_id with the requested or announced ID before requesting delivery. Required action: attendance.read; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin",
             "worker"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "attendance.read",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -1123,6 +1533,22 @@
                     "state"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-152": {
+                    "value": {
+                      "finalization_id": "synthetic-finalization",
+                      "session_id": "synthetic-session",
+                      "module_id": "synthetic-module",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "review_id": "synthetic-review",
+                      "finalized_by": "synthetic-reviewer",
+                      "finalized_at": "2026-01-01T10:01:00Z",
+                      "export_version": 1,
+                      "state": "finalized"
+                    }
+                  }
                 }
               }
             }
@@ -1161,13 +1587,15 @@
       "get": {
         "operationId": "exportAttendance",
         "summary": "Export finalized roster in its original order",
-        "description": "409 before finalization. UTF-8 without BOM; comma; LF; final newline; standard CSV escaping. Exactly one P/A row per official snapshot student in original order. Pattern checks header only; runtime must enforce full CSV semantics.",
+        "description": "Each CSV download requires a valid authenticated Keystone identity and module-scoped attendance.export, checked server-side BEFORE state inspection or CSV construction, including repeated downloads. Determine the module from the trusted session and official snapshot; never trust a client module, role, subject or previous access-check response. Invalid/missing/revoked credentials return 401; absent/revoked export permission returns 403; unavailable authority fails closed with 503. Only eligible human-reviewed finalized sessions export (409 otherwise). Return every official snapshot student exactly once in original roster order, official names and approved P/A only. UTF-8 without BOM, comma delimiter, LF, final newline, standard escaping. No auto absence. Responses are private and must not be cached. Required action: attendance.export; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "attendance.export",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -1197,6 +1625,13 @@
                   "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                 },
                 "description": "Echo validated correlation ID; generate one if request header invalid."
+              },
+              "Cache-Control": {
+                "required": true,
+                "schema": {
+                  "const": "no-store"
+                },
+                "description": "Never reuse a protected CSV after revocation."
               }
             },
             "content": {
@@ -1205,6 +1640,618 @@
                   "type": "string",
                   "pattern": "^student_id,student_name,status\n",
                   "minLength": 30
+                },
+                "examples": {
+                  "http-159": {
+                    "value": "student_id,student_name,status\nSYN-003,Synthetic Student Gamma,P\nSYN-001,Synthetic Student Alpha,P\nSYN-006,Synthetic Student Zeta,A\nSYN-002,Synthetic Student Beta,P\nSYN-005,Synthetic Student Epsilon,P\nSYN-004,Synthetic Student Delta,A\n"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error412"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/sessions/{session_id}/review-draft": {
+      "put": {
+        "operationId": "saveAttendanceReviewDraft",
+        "summary": "Save partial reasoned human review without making it finalizable",
+        "description": "Requires attendance.review on the trusted session module and the current completed recognition result. Partial decisions/resolutions are permitted; provided entries must be unique, reasoned and bound to the roster/result. No defaults for missing students or flags. Append a saved draft revision, server-generated review_id/actor/time, and advance the session revision atomically. expected_revision must equal the current session revision (412 otherwise). Failed/incomplete results and finalized sessions return 409. A draft NEVER sets session state reviewed and cannot finalize. Complete submission remains POST /reviews. Draft persistence is separate from the complete immutable reviews in S01-09; no migration is introduced by this contract. Required action: attendance.review; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
+        "x-authorization": {
+          "allowed_roles": [
+            "teacher",
+            "admin",
+            "worker"
+          ],
+          "module_scope_required": true,
+          "required_permission": "attendance.review",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
+        },
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Save partial reasoned human review without making it finalizable",
+            "headers": {
+              "X-Correlation-ID": {
+                "required": true,
+                "schema": {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                },
+                "description": "Echo validated correlation ID; generate one if request header invalid."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "review_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "session_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "snapshot_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "roster_version": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "recognition_result_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "current_revision": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "state": {
+                      "const": "draft"
+                    },
+                    "reviewer_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "saved_at": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Timestamp"
+                    },
+                    "decisions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Decision"
+                      },
+                      "minItems": 0,
+                      "maxItems": 1000
+                    },
+                    "resolutions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Resolution"
+                      },
+                      "minItems": 0,
+                      "maxItems": 1000
+                    },
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200,
+                      "pattern": "\\S"
+                    },
+                    "no_faces_reason": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200,
+                      "pattern": "\\S"
+                    }
+                  },
+                  "required": [
+                    "review_id",
+                    "session_id",
+                    "snapshot_id",
+                    "roster_version",
+                    "recognition_result_id",
+                    "revision",
+                    "current_revision",
+                    "state",
+                    "reviewer_id",
+                    "saved_at",
+                    "decisions",
+                    "resolutions",
+                    "reason"
+                  ],
+                  "additionalProperties": false,
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "state": {
+                            "enum": [
+                              "reviewed",
+                              "finalized"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "decisions": {
+                            "minItems": 1
+                          }
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "r1-attendance-saveAttendanceReviewDraft-200-response": {
+                    "value": {
+                      "review_id": "synthetic-draft-review",
+                      "session_id": "synthetic-session",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "recognition_result_id": "synthetic-result",
+                      "revision": 3,
+                      "current_revision": 3,
+                      "state": "draft",
+                      "reviewer_id": "synthetic-reviewer",
+                      "saved_at": "2026-01-01T10:00:00Z",
+                      "decisions": [
+                        {
+                          "student_id": "SYN-003",
+                          "status": "P",
+                          "reason": "Synthetic human presence confirmation"
+                        }
+                      ],
+                      "resolutions": [],
+                      "reason": "Synthetic partial review"
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error412"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        },
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "object",
+                "properties": {
+                  "expected_revision": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "snapshot_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                  },
+                  "roster_version": {
+                    "type": "integer",
+                    "minimum": 1
+                  },
+                  "recognition_result_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                  },
+                  "decisions": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Decision"
+                    },
+                    "minItems": 0,
+                    "maxItems": 1000
+                  },
+                  "resolutions": {
+                    "type": "array",
+                    "items": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Resolution"
+                    },
+                    "minItems": 0,
+                    "maxItems": 1000
+                  },
+                  "no_faces_reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "pattern": "\\S"
+                  },
+                  "reason": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 200,
+                    "pattern": "\\S"
+                  },
+                  "correlation_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                  }
+                },
+                "required": [
+                  "expected_revision",
+                  "snapshot_id",
+                  "roster_version",
+                  "recognition_result_id",
+                  "decisions",
+                  "resolutions",
+                  "reason"
+                ],
+                "additionalProperties": false
+              },
+              "examples": {
+                "synthetic": {
+                  "value": {
+                    "expected_revision": 2,
+                    "snapshot_id": "synthetic-roster",
+                    "roster_version": 1,
+                    "recognition_result_id": "synthetic-result",
+                    "decisions": [
+                      {
+                        "student_id": "SYN-003",
+                        "status": "P",
+                        "reason": "Synthetic human presence confirmation"
+                      }
+                    ],
+                    "resolutions": [],
+                    "reason": "Synthetic partial review"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/sessions/{session_id}/review": {
+      "get": {
+        "operationId": "getCurrentAttendanceReview",
+        "summary": "Recover the latest saved human review after refresh",
+        "description": "Requires attendance.review on the module derived from the trusted session/snapshot, before any content is returned. A different module cannot access this review. 404 if no saved review exists, 401 invalid/revoked credentials, 403 denied scope. Return saved decisions/resolutions and review_id with saved revision and current_revision. draft is partial, reviewed is complete but not finalized, stale means a new result/revision invalidated the saved review; finalized is read-only. Never silently rebind stale decisions to a new result. Resume partial work by PUT /review-draft with current expected_revision; submit a full current human review with POST /reviews before POST /finalizations. Draft IDs do not count as complete review evidence. Required action: attendance.review; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
+        "x-authorization": {
+          "allowed_roles": [
+            "teacher",
+            "admin",
+            "worker"
+          ],
+          "module_scope_required": true,
+          "required_permission": "attendance.review",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
+        },
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recover the latest saved human review after refresh",
+            "headers": {
+              "X-Correlation-ID": {
+                "required": true,
+                "schema": {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                },
+                "description": "Echo validated correlation ID; generate one if request header invalid."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "review_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "session_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "snapshot_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "roster_version": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "recognition_result_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "revision": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "current_revision": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "state": {
+                      "enum": [
+                        "draft",
+                        "reviewed",
+                        "stale",
+                        "finalized"
+                      ]
+                    },
+                    "reviewer_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "saved_at": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Timestamp"
+                    },
+                    "decisions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Decision"
+                      },
+                      "minItems": 0,
+                      "maxItems": 1000
+                    },
+                    "resolutions": {
+                      "type": "array",
+                      "items": {
+                        "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Resolution"
+                      },
+                      "minItems": 0,
+                      "maxItems": 1000
+                    },
+                    "reason": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200,
+                      "pattern": "\\S"
+                    },
+                    "no_faces_reason": {
+                      "type": "string",
+                      "minLength": 1,
+                      "maxLength": 200,
+                      "pattern": "\\S"
+                    }
+                  },
+                  "required": [
+                    "review_id",
+                    "session_id",
+                    "snapshot_id",
+                    "roster_version",
+                    "recognition_result_id",
+                    "revision",
+                    "current_revision",
+                    "state",
+                    "reviewer_id",
+                    "saved_at",
+                    "decisions",
+                    "resolutions",
+                    "reason"
+                  ],
+                  "additionalProperties": false,
+                  "allOf": [
+                    {
+                      "if": {
+                        "properties": {
+                          "state": {
+                            "enum": [
+                              "reviewed",
+                              "finalized"
+                            ]
+                          }
+                        }
+                      },
+                      "then": {
+                        "properties": {
+                          "decisions": {
+                            "minItems": 1
+                          }
+                        }
+                      }
+                    }
+                  ]
+                },
+                "examples": {
+                  "r1-attendance-getCurrentAttendanceReview-200-response": {
+                    "value": {
+                      "review_id": "synthetic-draft-review",
+                      "session_id": "synthetic-session",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "recognition_result_id": "synthetic-result",
+                      "revision": 3,
+                      "current_revision": 3,
+                      "state": "draft",
+                      "reviewer_id": "synthetic-reviewer",
+                      "saved_at": "2026-01-01T10:00:00Z",
+                      "decisions": [
+                        {
+                          "student_id": "SYN-003",
+                          "status": "P",
+                          "reason": "Synthetic human presence confirmation"
+                        }
+                      ],
+                      "resolutions": [],
+                      "reason": "Synthetic partial review"
+                    }
+                  },
+                  "resume-complete-unfinalized-review": {
+                    "value": {
+                      "review_id": "synthetic-review",
+                      "session_id": "synthetic-session",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "recognition_result_id": "synthetic-result",
+                      "revision": 3,
+                      "current_revision": 3,
+                      "state": "reviewed",
+                      "reviewer_id": "synthetic-reviewer",
+                      "saved_at": "2026-01-01T10:00:00Z",
+                      "decisions": [
+                        {
+                          "student_id": "SYN-003",
+                          "status": "P",
+                          "reason": "Synthetic human presence confirmation"
+                        },
+                        {
+                          "student_id": "SYN-001",
+                          "status": "P",
+                          "reason": "Synthetic human presence confirmation"
+                        },
+                        {
+                          "student_id": "SYN-006",
+                          "status": "A",
+                          "reason": "Synthetic individually confirmed absence"
+                        },
+                        {
+                          "student_id": "SYN-002",
+                          "status": "P",
+                          "reason": "Synthetic human presence confirmation"
+                        },
+                        {
+                          "student_id": "SYN-005",
+                          "status": "P",
+                          "reason": "Synthetic human presence confirmation"
+                        },
+                        {
+                          "student_id": "SYN-004",
+                          "status": "A",
+                          "reason": "Synthetic individually confirmed absence"
+                        }
+                      ],
+                      "resolutions": [
+                        {
+                          "detection_id": "face-known",
+                          "student_id": "SYN-001",
+                          "reason": "Synthetic human resolution"
+                        },
+                        {
+                          "detection_id": "face-duplicate",
+                          "student_id": "SYN-001",
+                          "reason": "Synthetic human resolution"
+                        },
+                        {
+                          "detection_id": "face-unknown",
+                          "student_id": "SYN-002",
+                          "reason": "Synthetic human resolution"
+                        },
+                        {
+                          "detection_id": "face-ambiguous",
+                          "student_id": "SYN-005",
+                          "reason": "Synthetic human resolution"
+                        }
+                      ],
+                      "reason": "Synthetic partial review"
+                    }
+                  },
+                  "resume-stale-review": {
+                    "value": {
+                      "review_id": "synthetic-draft-review",
+                      "session_id": "synthetic-session",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "recognition_result_id": "synthetic-result",
+                      "revision": 3,
+                      "current_revision": 4,
+                      "state": "stale",
+                      "reviewer_id": "synthetic-reviewer",
+                      "saved_at": "2026-01-01T10:00:00Z",
+                      "decisions": [
+                        {
+                          "student_id": "SYN-003",
+                          "status": "P",
+                          "reason": "Synthetic human presence confirmation"
+                        }
+                      ],
+                      "resolutions": [],
+                      "reason": "Synthetic partial review"
+                    }
+                  }
                 }
               }
             }
@@ -1255,7 +2302,7 @@
     },
     "responses": {
       "Error400": {
-        "description": "Malformed request",
+        "description": "Malformed request, missing/malformed correlation ID or request header/body correlation mismatch. validation_error; generate a safe response correlation ID if the header is invalid.",
         "headers": {
           "X-Correlation-ID": {
             "required": true,

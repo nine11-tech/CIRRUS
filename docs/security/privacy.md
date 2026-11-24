@@ -10,3 +10,7 @@ Retention durations and deletion SLAs remain pending institutional approval; unt
 Deletion must cover Swift originals/references/embeddings, PostgreSQL metadata and backups under a documented policy.
 Plan TLS, private Swift ACLs, verified encryption at rest, scoped secrets, state protection and negative access tests.
 These controls are requirements, not implemented guarantees. Synthetic-only foundation contains no biometric pipeline.
+
+S01-03 adds a [privacy register](privacy-register.json), [threat model](threat-model.md)
+and synthetic authorization/deletion adapter under services/recognition/experiments.
+The adapter rejects real data and does not integrate with Keystone or Swift.

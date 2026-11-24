@@ -1,0 +1,8 @@
+# S01-04 only: CPython 3.12 Linux x86_64/aarch64 binary wheels.
+# No application framework or deployment runtime is selected by this lock.
+opencv-python-headless==4.12.0.88 \
+    --hash=sha256:aeb4b13ecb8b4a0beb2668ea07928160ea7c2cd2d9b5ef571bbee6bafe9cc8d0 \
+    --hash=sha256:236c8df54a90f4d02076e6f9c1cc763d794542e886c576a6fee46ec8ff75a7a9
+numpy==2.2.6 \
+    --hash=sha256:f2618db89be1b4e05f7a1a847a9c1c0abd63e63a1607d892dd54668dd92faf87 \
+    --hash=sha256:fd83c01228a688733f1ded5201c678f0c53ecc1006ffbc404db9f7a899ac6249

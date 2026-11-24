@@ -4,9 +4,11 @@ University cloud engineering project for five students across four Agile sprints
 Target: classroom photo → Swift → Kafka/recognition → official-roster reconciliation → human-reviewed P/A export.
 
 IMPLEMENTED: portable foundation bootstrap, capability report, validation, tests and CI definition.
+LOCAL EXPERIMENTS: R4 Sprint 1 synthetic privacy scenarios and pinned CPU model feasibility;
+see [recognition experiments](services/recognition/experiments/README.md).
 SCAFFOLDED: five service boundaries, web client and infrastructure ownership documentation.
 PLANNED: application, local cloud provisioning, containers, CI/CD deployment and observability.
-NOT VERIFIED: DevStack/Kubernetes, model inference, full flow, final-host performance and clean-deployment repeatability.
+NOT VERIFIED: DevStack/Kubernetes, recognition accuracy, full flow, final-host performance and clean-deployment repeatability.
 
 Mandatory stack: local OpenStack DevStack (Keystone, Nova, Neutron, Glance, Swift, Heat), PostgreSQL,
 Kafka, Docker, Kubernetes, Terraform, Hugging Face facial recognition, REST APIs and web UI.

@@ -7,7 +7,7 @@ import io
 import json
 from pathlib import Path
 
-from jsonschema import Draft202012Validator, FormatChecker
+from jsonschema import Draft202012Validator, FormatChecker, ValidationError
 from referencing import Registry, Resource
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -83,6 +83,47 @@ def validate_http(example):
                 raise ValueError(f'Missing response header: {name}')
             validator(header['schema']).validate(example['response_headers'][name])
     validator(content[example['media_type']]['schema']).validate(example['body'])
+    value = example['body']
+    if isinstance(value, dict):
+        if example['direction'] == 'request' and 'correlation_id' in value:
+            if value['correlation_id'] != example['request_parameters']['X-Correlation-ID']:
+                raise ValueError('HTTP 400: request header/body correlation mismatch')
+        if example['direction'] == 'response' and example['service'] == 'recognition' and example['path'] == '/results/{result_id}' and example['status'] == '200':
+            unique_ids(value['detections'], 'detection_id')
+        if example['direction'] == 'response' and 'code' in value:
+            if value['correlation_id'] != example['response_headers']['X-Correlation-ID']:
+                raise ValueError('Error body/response header correlation mismatch')
+        # JSON Schema uniqueItems cannot enforce uniqueness by one property.
+        for name, key in (('decisions', 'student_id'), ('resolutions', 'detection_id')):
+            if name in value:
+                unique_ids(value[name], key)
+
+
+def unique_ids(rows, key):
+    ids = [row[key] for row in rows]
+    if len(ids) != len(set(ids)):
+        raise ValidationError(f'Duplicate {key}; input must not be normalized')
+
+
+def validate_recognition_completion(event, result, job, *, consumer=False):
+    """Offline boundary check after a protected REST fetch, before any effects.
+
+    Kafka keeps references only. The worker/consumer must validate the retrieved
+    result too; a schema-valid envelope alone cannot establish its semantics.
+    No normalization, persistence, authentication or network calls here.
+    """
+    (validate_consumer_event if consumer else validate_producer_event)('recognition.completed', event)
+    validator(http_spec('recognition')['paths']['/results/{result_id}']['get']['responses']['200']['content']['application/json']['schema']).validate(result)
+    validator(http_spec('recognition')['paths']['/jobs/{job_id}']['get']['responses']['200']['content']['application/json']['schema']).validate(job)
+    unique_ids(result['detections'], 'detection_id')
+    for name in ('result_id', 'job_id', 'session_id', 'snapshot_id', 'roster_version', 'outcome'):
+        if event['payload'][name] != result[name]:
+            raise ValueError(f'Recognition completion/result mismatch: {name}')
+    for name in ('result_id', 'job_id', 'session_id', 'snapshot_id', 'roster_version', 'photo_id', 'correlation_id'):
+        if job[name] != result[name]:
+            raise ValueError(f'Recognition job/result mismatch: {name}')
+    if job['status'] != result['outcome'] or event['correlation_id'] != result['correlation_id']:
+        raise ValueError('Recognition outcome or original upload correlation mismatch')
 
 
 @cache
@@ -159,6 +200,8 @@ def validate():
                 for content in contents:
                     for media in content.values():
                         Draft202012Validator.check_schema(media['schema'])
+                        for example in media.get('examples', {}).values():
+                            validator(media['schema']).validate(example['value'])
     for example in load(FIXTURES / 'http' / 'valid.json'):
         validate_http(example)
     for path in sorted((FIXTURES / 'kafka' / 'valid').glob('*.json')):

@@ -4,6 +4,8 @@ Source authority: requirements.docx and extracted requirements.txt. The official
 | Requirement | Planned evidence |
 | --- | --- |
 | Teacher photo upload, roster comparison, reviewed P/A export | S01-02, S03 flow, S04-07 |
+| Authenticated CSV export scoped to the trusted session module | S01-02 BR-08; export authorization scenarios and tests; S01-08 API contract, real Keystone enforcement remains future work |
+| Reject malformed recognition results before P/A finalization | S01-02 negative cases: duplicate detection IDs, invalid/missing outcome or assessment, invalid detection structure and unchanged state |
 | Five services, REST, web | S01-08 contracts, S03 implementation |
 | Keystone, Nova, Neutron, Glance, Swift, Heat | S01-05, S02-17, S02-18, S04-10, S04-18 |
 | PostgreSQL only for structured data, object references | S03 database and S04-05 restore |
@@ -23,3 +25,17 @@ Source authority: requirements.docx and extracted requirements.txt. The official
 All application/cloud evidence is NOT RUN at initialization. The specification requires retaining actual AI prompts
 used for deployment and Terraform Swift container creation. Record verbatim prompts and reviewed outputs in the report;
 no deployment or Terraform execution prompt is claimed by this initialization.
+
+S01-02 now has a [V1 attendance specification](../domain/attendance-rules.md),
+[Given/When/Then scenarios](../../tests/acceptance/S01-02-attendance.feature) and
+[local synthetic acceptance checks](../../tests/test_attendance_acceptance.py).
+These compare a reviewed export with a fixed expected CSV, require authentication
+and export permission on the trusted session module, and reject unreviewed final
+export. Synthetic contexts, forged caller assertions, cross-module access and
+missing/insufficient/revoked access are exercised in the export tests. Negative
+recognition cases cover duplicate detection IDs and invalid/missing/type-incorrect
+outcomes and assessments, without silently converting them to attendance decisions.
+The original 16 scenarios and 23 test methods are preserved; additional cases are
+mapped to executable tests in the feature file. Fixtures and the golden CSV remain
+unchanged. These provide local specification evidence only; R1/R4 approval,
+real service integration and deployment evidence remain pending.

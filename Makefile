@@ -1,14 +1,18 @@
-.PHONY: setup preflight lint test validate clean
+.PHONY: setup preflight lint pins test validate sample-repro clean
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
 	python3 scripts/checks/preflight.py
 lint:
 	python3 -m compileall -q scripts tests
-validate: lint
+pins:
+	python3 -B scripts/checks/pins.py
+validate: lint pins
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 test:
 	python3 -m unittest discover -s tests -v
+sample-repro:
+	bash scripts/build/reproducible-sample.sh
 clean:
 	find scripts tests -type d -name __pycache__ -exec rm -rf {} +

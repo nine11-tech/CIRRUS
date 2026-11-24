@@ -597,7 +597,8 @@
           "student_id": "SYN-005",
           "reason": "Synthetic human resolution"
         }
-      ]
+      ],
+      "reason": "Synthetic authorized human confirmation"
     },
     "request_parameters": {
       "X-Correlation-ID": "synthetic-correlation",
@@ -634,7 +635,8 @@
     "direction": "request",
     "media_type": "application/json",
     "body": {
-      "expected_revision": 3
+      "expected_revision": 3,
+      "reason": "Synthetic authorized human confirmation"
     },
     "request_parameters": {
       "X-Correlation-ID": "synthetic-correlation",
@@ -760,5 +762,428 @@
       "X-Correlation-ID": "synthetic-correlation"
     },
     "status": "401"
+  },
+  {
+    "id": "mismatched-body-correlation",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "correlation_id": "synthetic-other"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "malformed-body-correlation",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "correlation_id": "bad value"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "newline-body-correlation",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "correlation_id": "synthetic-correlation\n"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "newline-X-Correlation-ID",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation\n",
+      "Idempotency-Key": "synthetic-idempotency"
+    }
+  },
+  {
+    "id": "newline-Idempotency-Key",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "request",
+    "media_type": "application/json",
+    "body": {
+      "module_id": "synthetic-module",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "Idempotency-Key": "synthetic-idempotency\n"
+    }
+  },
+  {
+    "id": "duplicate-detection-id",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "result_id": "synthetic-result",
+      "job_id": "synthetic-job",
+      "session_id": "synthetic-session",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "outcome": "completed",
+      "detections": [
+        {
+          "detection_id": "face-known",
+          "assessment": "reliable",
+          "candidates": [
+            "SYN-001"
+          ]
+        },
+        {
+          "detection_id": "face-unknown",
+          "assessment": "unknown",
+          "candidates": []
+        },
+        {
+          "detection_id": "face-duplicate",
+          "assessment": "reliable",
+          "candidates": [
+            "SYN-001"
+          ]
+        },
+        {
+          "detection_id": "face-ambiguous",
+          "assessment": "ambiguous",
+          "candidates": [
+            "SYN-004",
+            "SYN-005"
+          ]
+        },
+        {
+          "detection_id": "face-known",
+          "assessment": "reliable",
+          "candidates": [
+            "SYN-001"
+          ]
+        }
+      ],
+      "photo_id": "synthetic-photo",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "invalid-outcome",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "result_id": "synthetic-result",
+      "job_id": "synthetic-job",
+      "session_id": "synthetic-session",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "outcome": "known",
+      "detections": [
+        {
+          "detection_id": "face-known",
+          "assessment": "reliable",
+          "candidates": [
+            "SYN-001"
+          ]
+        },
+        {
+          "detection_id": "face-unknown",
+          "assessment": "unknown",
+          "candidates": []
+        },
+        {
+          "detection_id": "face-duplicate",
+          "assessment": "reliable",
+          "candidates": [
+            "SYN-001"
+          ]
+        },
+        {
+          "detection_id": "face-ambiguous",
+          "assessment": "ambiguous",
+          "candidates": [
+            "SYN-004",
+            "SYN-005"
+          ]
+        }
+      ],
+      "photo_id": "synthetic-photo",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "failed-with-detections",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "result_id": "synthetic-result",
+      "job_id": "synthetic-job",
+      "session_id": "synthetic-session",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "outcome": "failed",
+      "detections": [
+        {
+          "detection_id": "face-known",
+          "assessment": "reliable",
+          "candidates": [
+            "SYN-001"
+          ]
+        },
+        {
+          "detection_id": "face-unknown",
+          "assessment": "unknown",
+          "candidates": []
+        },
+        {
+          "detection_id": "face-duplicate",
+          "assessment": "reliable",
+          "candidates": [
+            "SYN-001"
+          ]
+        },
+        {
+          "detection_id": "face-ambiguous",
+          "assessment": "ambiguous",
+          "candidates": [
+            "SYN-004",
+            "SYN-005"
+          ]
+        }
+      ],
+      "photo_id": "synthetic-photo",
+      "correlation_id": "synthetic-correlation",
+      "error_code": "inference_failed"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "completed-with-error",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "result_id": "synthetic-result",
+      "job_id": "synthetic-job",
+      "session_id": "synthetic-session",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "outcome": "completed",
+      "detections": [
+        {
+          "detection_id": "face-known",
+          "assessment": "reliable",
+          "candidates": [
+            "SYN-001"
+          ]
+        },
+        {
+          "detection_id": "face-unknown",
+          "assessment": "unknown",
+          "candidates": []
+        },
+        {
+          "detection_id": "face-duplicate",
+          "assessment": "reliable",
+          "candidates": [
+            "SYN-001"
+          ]
+        },
+        {
+          "detection_id": "face-ambiguous",
+          "assessment": "ambiguous",
+          "candidates": [
+            "SYN-004",
+            "SYN-005"
+          ]
+        }
+      ],
+      "photo_id": "synthetic-photo",
+      "correlation_id": "synthetic-correlation",
+      "error_code": "inference_failed"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "malformed-detections",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "result_id": "synthetic-result",
+      "job_id": "synthetic-job",
+      "session_id": "synthetic-session",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "outcome": "completed",
+      "detections": {},
+      "photo_id": "synthetic-photo",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "missing-detections",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "result_id": "synthetic-result",
+      "job_id": "synthetic-job",
+      "session_id": "synthetic-session",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "outcome": "completed",
+      "photo_id": "synthetic-photo",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
+  },
+  {
+    "id": "malformed-candidates",
+    "service": "recognition",
+    "path": "/results/{result_id}",
+    "method": "get",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "result_id": "synthetic-result",
+      "job_id": "synthetic-job",
+      "session_id": "synthetic-session",
+      "snapshot_id": "synthetic-roster",
+      "roster_version": 1,
+      "outcome": "completed",
+      "detections": [
+        {
+          "detection_id": "face-known",
+          "assessment": "reliable",
+          "candidates": "SYN-001"
+        },
+        {
+          "detection_id": "face-unknown",
+          "assessment": "unknown",
+          "candidates": []
+        },
+        {
+          "detection_id": "face-duplicate",
+          "assessment": "reliable",
+          "candidates": [
+            "SYN-001"
+          ]
+        },
+        {
+          "detection_id": "face-ambiguous",
+          "assessment": "ambiguous",
+          "candidates": [
+            "SYN-004",
+            "SYN-005"
+          ]
+        }
+      ],
+      "photo_id": "synthetic-photo",
+      "correlation_id": "synthetic-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "synthetic-correlation",
+      "result_id": "synthetic-result"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-correlation"
+    },
+    "status": "200"
   }
 ]

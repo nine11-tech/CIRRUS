@@ -7,10 +7,11 @@ Kafka/Swift deployment or delivery guarantees are implemented.
 Authority: [official brief](../docs/source/requirements.txt),
 [canonical roadmap](../roadmap.html), [architecture](../docs/architecture/overview.md),
 [privacy requirements](../docs/security/privacy.md). S01-08 depends on S01-02.
-The S01-02 specification was read from local branch `docs/S01-02-attendance-spec`
-at commit `ba45355`; it is not yet present in this branch's `dev` base. Its R1/R4
-approval is still pending. No merge, cherry-pick or duplicate implementation of
-S01-02 is included here. Test transport fields `roster_version` / `result_id`
+S01-02 from PR #85 is now integrated from `origin/dev` at
+`2f65efc498c8ad94cec05f1154488b52e57779d2` via a non-committing merge.
+Its merged [business rules](../docs/domain/attendance-rules.md) and acceptance
+tests are the reference for this correction; their historical approval notes
+are preserved. Test transport fields `roster_version` / `result_id`
 map to S01-02's `version` / recorded recognition result; fixture files in S01-02
 are not pre-existing wire contracts. Their six synthetic roster rows and final
 P/A decisions are preserved in the HTTP example bundle.
@@ -129,9 +130,9 @@ underscores or hyphens. Timestamps are UTC RFC3339 strings ending in Z.
 | Service / contract | Responsibility | Operations |
 | --- | --- | --- |
 | [auth](http/v1/auth.openapi.json) | Keystone adapter; current subject and caller access checks. No passwords, signup, local identities, token minting or JWT assumption. | GET `/me`; POST `/access-checks` |
-| [students](http/v1/students.openapi.json) | Student business records, academic modules, enrollments and ordered immutable official roster snapshots with provenance. | POST `/students`; GET `/students/{student_id}`; GET/POST `/modules`; GET `/modules/{module_id}`; PUT `/modules/{module_id}/enrollments/{student_id}`; POST `/modules/{module_id}/rosters`; GET `/rosters/{snapshot_id}` |
-| [recognition](http/v1/recognition.openapi.json) | Jobs, protected identity proposals and completion outcomes. No final P/A decision. | POST `/jobs`; GET `/jobs/{job_id}`; GET `/results/{result_id}` |
-| [attendance](http/v1/attendance.openapi.json) | Session snapshot binding, authorized photo storage coordination, reconciliation, human decisions, audit, finalization and export. | POST `/sessions`; GET `/sessions/{session_id}`; POST `/sessions/{session_id}/photos`; POST `/sessions/{session_id}/reconciliations`; GET `/sessions/{session_id}/reconciliation`; POST `/sessions/{session_id}/reviews`; POST `/sessions/{session_id}/finalizations`; GET `/sessions/{session_id}/finalization`; GET `/sessions/{session_id}/export` |
+| [students](http/v1/students.openapi.json) | Student business records, academic modules, enrollments and ordered immutable official roster snapshots with provenance. | POST `/students`; GET `/students/{student_id}`; GET/POST `/modules`; GET `/modules/{module_id}`; PUT `/modules/{module_id}/enrollments/{student_id}`; POST `/modules/{module_id}/rosters`; GET `/modules/{module_id}/rosters/current`; GET `/rosters/{snapshot_id}` |
+| [recognition](http/v1/recognition.openapi.json) | Jobs, protected identity proposals and completion outcomes. No final P/A decision. | Service-only POST `/jobs`; GET `/jobs?session_id=…&photo_id=…`; GET `/jobs/{job_id}`; GET `/results/{result_id}` |
+| [attendance](http/v1/attendance.openapi.json) | Session snapshot binding, authorized photo storage coordination, reconciliation, human decisions, audit, finalization and export. | POST `/sessions`; GET `/sessions/{session_id}`; GET/POST `/sessions/{session_id}/photos`; POST `/sessions/{session_id}/reconciliations`; GET `/sessions/{session_id}/reconciliation`; PUT `/sessions/{session_id}/review-draft`; GET `/sessions/{session_id}/review`; POST `/sessions/{session_id}/reviews`; POST `/sessions/{session_id}/finalizations`; GET `/sessions/{session_id}/finalization`; GET `/sessions/{session_id}/export` |
 | [notifications](http/v1/notifications.openapi.json) | Dispatch only for approved attendance, delivery requests and status. | POST `/requests`; GET `/requests/{notification_id}` |
 
 Students are academic records, not identity accounts. `student_id` and Keystone
@@ -151,6 +152,153 @@ references. Upload is coordinated by attendance for the session, without adding
 a sixth storage service. The HTTP recognition job and notification request
 operations are internal adapters to the same logical work as their Kafka inputs;
 they must not create a second job or delivery if both transports are used.
+
+## Frontend workflow and refresh recovery
+
+These are contracts and synthetic exchanges, not deployed endpoints.
+The [ADR](../docs/decisions/0004-contract-discovery.md) records the ownership and
+persistence implications. All resource reads authenticate and check current
+module/action permissions server-side. A role name or client-supplied module ID
+does not establish access. `x-authorization.required_permission` names the
+required action on each operation; concrete Keystone role assignments remain
+team integration work. Create operations require `attendance.create`,
+`attendance.upload`, `attendance.reconcile`, `attendance.review`,
+`attendance.finalize`, or `students.manage` as appropriate. Recognition job and
+notification creation are restricted service operations with respectively
+`recognition.process` and `notifications.deliver`.
+
+1. Select an authorized module from Students GET `/modules`. Call Students GET
+   `/modules/{module_id}/rosters/current` with `students.roster.read`. Students
+   determines official provenance and the current published immutable snapshot.
+   The response includes `module_id`, `snapshot_id`, `roster_version`, `source_id`,
+   `captured_at`, ordered `students`, and server assertions `official: true` and
+   `current: true`. No valid official snapshot gives 404; no inferred enrollment
+   list or stale fallback. A denied module gives 403 before roster lookup.
+2. POST Attendance `/sessions` with that module, snapshot and version.
+   Attendance verifies them against authenticated Students REST. An intervening
+   publication or mismatched binding gives 409: rediscover and retry creation.
+   Once bound, the session's immutable copy is preserved even when a newer
+   official snapshot appears. This defines discovery, not a new administrative
+   publication/freeze policy.
+3. POST `/sessions/{session_id}/photos` as multipart data. The session path
+   associates the server-generated `photo_id` with the trusted session/snapshot.
+   A 201 includes `photo_id`, `session_id`, `state: stored` and the original upload
+   `correlation_id`; it confirms private storage and durable scheduling, **not**
+   synchronous recognition job creation. `photo.stored` still contains only the
+   existing private Swift reference and binding fields. Photos/embeddings never
+   enter Kafka; object references confer no access themselves.
+4. GET Recognition `/jobs?session_id=…&photo_id=…`, requiring `recognition.read`
+   for the module derived from the verified Attendance session/photo. Both query
+   parameters are required. A valid stored photo with no visible job yet returns
+   200 `{"items":[]}`; an absent or mismatched photo returns 404. Poll with bounded
+   backoff. Dependency failure gives 503; it is never interpreted as no faces.
+   The response contains at most one logical job for the photo. The teacher does
+   not call POST `/jobs` to compensate for eventual consistency.
+5. GET `/jobs/{job_id}`: `queued`/`running` require `result_id: null`.
+   `completed`/`incomplete`/`failed` require a persisted non-null `result_id`.
+   The job also exposes `job_id`, `session_id`, `photo_id`, `snapshot_id`,
+   `roster_version` and original upload `correlation_id`. Terminal status becomes
+   visible only once GET `/results/{result_id}` can return that result. A result
+   may be visible before Attendance has consumed its completion; reconciliation
+   can still return 409 while catching up. Retry state reads, not job creation.
+6. GET `/results/{result_id}` returns 200 even for `incomplete` or `failed`:
+   these are valid processing outcomes, distinct from HTTP transport failures.
+   Failed requires a bounded enumerated `error_code` and no detections; completed
+   forbids an error code; incomplete may have partial detections and an enumerated
+   error. Failed/incomplete cannot finalize or produce inferred absences.
+   The result exposes its job/photo/session/snapshot/version and upload trace.
+   Kafka completion retains job/result/session/snapshot/outcome references;
+   Attendance validates the fetched result, unique detection IDs and every
+   binding/outcome/correlation against the job and event **before** any effects.
+7. After a refresh, recover the session ID from the application's persisted route,
+   read Attendance GET `/sessions/{session_id}`, then GET its `/photos` collection.
+   Rediscover jobs by each stored photo ID; no browser-only job ID is needed.
+   GET `/sessions/{session_id}/review` recovers the latest saved human work.
+   No saved review gives 404; 401 invalid/revoked identity; 403 denied module.
+   The saved representation includes `review_id`, exact snapshot/result,
+   `revision`, `current_revision`, state, reasoned decisions/resolutions and
+   server-recorded actor/time. Read responses use current request correlation in
+   the header and original upload correlation in job/photo/result bodies.
+
+HTTP upload retries reuse the same idempotency key and identical content to
+recover the original photo ID; changed content returns 409. This does not promise
+content-based deduplication across different keys. Kafka retries preserve the
+original event/key/bindings. Recognition deduplicates by photo ID across Kafka
+and its internal HTTP adapter; duplicate delivery cannot create another logical
+job. Same ID with different content is rejected. Transport retry is distinct from
+rerunning inference: no public restart or multi-photo aggregation policy is
+introduced. Failed/incomplete outcomes stay blocked pending valid completed
+evidence and human review under S01-02; team decisions about manual fallback and
+photo grouping remain open.
+
+### Saved work and revision transitions
+
+PUT `/sessions/{session_id}/review-draft` saves partial reasoned decisions and
+resolutions for the current completed result. Empty arrays are permitted, but
+each supplied entry must be unique and belong to the bound roster/result.
+An omitted student/flag remains unresolved; saving never fills it with A.
+The server assigns a new saved draft ID, records actor/time, advances the session
+revision and returns the current revision. `expected_revision` always refers to
+the current **session** revision; stale writes return 412 without effects.
+Idempotency replay still precedes the revision check.
+
+The saved-work states are `draft` (partial), `reviewed` (complete, awaiting
+finalization), `stale` (a later valid result/revision invalidated the saved work),
+and `finalized` (read-only). A draft ID is never valid finalization evidence.
+Finishing a draft submits the complete list through POST `/reviews`; this creates
+a new immutable complete `review_id` and advances the session revision. A failed
+submission must preserve the previously saved work. A stale draft is returned
+with its original result/revision for inspection; it must not be silently rebound
+to a newer result. Reconcile the current evidence and explicitly resubmit.
+
+Session transitions remain `draft` → `review_required` on valid recognition,
+`review_required` → `reviewed` on complete human review, and `reviewed` →
+`finalized` on authorized finalization. Saving partial work keeps the session
+`review_required`; editing a complete review through a draft returns it to
+`review_required`. A new valid result before finalization returns it to
+`review_required` and invalidates prior review. Invalid recognition does not
+replace a valid result or create receipts/audit. Finalized is terminal for V1.
+
+S01-09's `attendance.reviews` stores **complete** reviews and requires exact
+current result/revision, reasoned P/A for every roster student, resolved flags
+and a manual reason for zero faces. Draft persistence must be separate in future
+service/storage work; these contracts neither insert partial rows there nor alter
+its migrations. Aggregate review and finalization reasons, previously absent
+from S01-08 request shapes, are now required to match its audit constraints.
+
+### CSV access after finalization
+
+GET `/sessions/{session_id}/export` requires current authentication plus
+module-scoped **`attendance.export` on every download**, before state inspection
+or CSV construction. Determine the target module from the trusted session and
+official snapshot; client module/role/identity claims and earlier access-check
+results grant nothing. Missing/invalid/revoked credentials give 401; insufficient
+or revoked permission gives 403; unavailable authority gives 503 without CSV.
+An authorized but unreviewed/unfinalized session gives 409. Return only eligible
+finalized data, with original official order/names and approved P/A, unchanged
+CSV serialization. Successful responses require `Cache-Control: no-store`.
+
+### Shared references in frontend tools
+
+The absolute common `$ref` URI is an offline identifier, not a hosted URL.
+Configure the OpenAPI parser/code generator's resolver to map exactly
+`https://cirrus.invalid/contracts/common/v1.json` to `contracts/common/v1.json`;
+preserve its JSON Pointer fragment, e.g. `#/$defs/Id`. Include that file beside
+the five OpenAPI inputs in builds. Bundle/dereference through this local mapping
+before passing a self-contained document to tools without resolver hooks. Disable
+network fallback and fail unresolved references. The Python checks use the same
+explicit registry; they are not proof that a particular frontend generator
+supports every OpenAPI 3.1/JSON Schema 2020-12 keyword. Verify the chosen generator
+against these examples, especially conditional schemas and absolute-end regexes.
+
+Optional request-body `correlation_id` must equal `X-Correlation-ID` exactly.
+Missing/malformed headers, malformed IDs or a header/body mismatch return 400
+`validation_error` before effects. When the header is invalid, generate a safe
+response correlation ID. Successful header-only requests remain valid.
+Identifiers and timestamps use `(?![\s\S])` for absolute string end because the
+Python JSON Schema regex implementation lets `$` match before a final newline.
+Regression tests exercise the actual validator, including path/query/body IDs,
+correlation and idempotency headers, and Kafka identifiers.
 
 ## HTTP errors, concurrency and human review
 
@@ -311,7 +459,7 @@ whole draft or deployed Kafka configuration. The following remain proposals:
 | Notification channel and dispatch/delivery split within notifications | R1/R5; in_app is an initial contract proposal, not implemented transport |
 | DLQ names/ACLs, retry policy, outbox and idempotency retention/hashing | R5 with R3/R4; safety constraints above already required |
 | Privacy profile and future schema evolution / corrected finalization migration | R1/R4/R5 with R3; ordinary export_version remains 1, consumer envelope schema_version accepts compatible 1.x |
-| S01-02 merge/approval and S01-08 contract acceptance | R1/R4/R5; prerequisite to treating these drafts as frozen integration contracts |
+| S01-08 contract acceptance after the integrated S01-02 reference | R1/R4/R5; prerequisite to treating these drafts as frozen integration contracts |
 
 S01-09 owns the ERD/migrations, not these schemas. Later service, integration,
 reliability and E2E issues must prove authorization, roster comparison, reviewed

@@ -21,12 +21,14 @@
       "post": {
         "operationId": "createStudent",
         "summary": "Create a student business record, never a login account",
-        "description": "Create a student business record, never a login account",
+        "description": "Create a student business record, never a login account Required action: students.manage; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "admin"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "students.manage",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -78,6 +80,14 @@
                     "student_name"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-17": {
+                    "value": {
+                      "student_id": "SYN-001",
+                      "student_name": "Synthetic Student Alpha"
+                    }
+                  }
                 }
               }
             }
@@ -125,6 +135,9 @@
                     "minLength": 1,
                     "maxLength": 200,
                     "pattern": "\\S"
+                  },
+                  "correlation_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                   }
                 },
                 "required": [
@@ -132,6 +145,14 @@
                   "student_name"
                 ],
                 "additionalProperties": false
+              },
+              "examples": {
+                "synthetic": {
+                  "value": {
+                    "student_id": "SYN-001",
+                    "student_name": "Synthetic Student Alpha"
+                  }
+                }
               }
             }
           }
@@ -142,14 +163,16 @@
       "get": {
         "operationId": "getStudent",
         "summary": "Read an authorized student business record",
-        "description": "Read an authorized student business record",
+        "description": "Read an authorized student business record Required action: students.read; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin",
             "worker"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "students.read",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -201,6 +224,14 @@
                     "student_name"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-24": {
+                    "value": {
+                      "student_id": "SYN-001",
+                      "student_name": "Synthetic Student Alpha"
+                    }
+                  }
                 }
               }
             }
@@ -239,13 +270,15 @@
       "get": {
         "operationId": "listModules",
         "summary": "List caller-visible modules",
-        "description": "List caller-visible modules",
+        "description": "List caller-visible modules Required action: students.read; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "students.read",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -303,6 +336,18 @@
                     "items"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-31": {
+                    "value": {
+                      "items": [
+                        {
+                          "module_id": "synthetic-module",
+                          "module_name": "Synthetic Module"
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -339,12 +384,14 @@
       "post": {
         "operationId": "createModule",
         "summary": "Create an academic module",
-        "description": "Create an academic module",
+        "description": "Create an academic module Required action: students.manage; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "admin"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "students.manage",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -396,6 +443,14 @@
                     "module_name"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-39": {
+                    "value": {
+                      "module_id": "synthetic-module",
+                      "module_name": "Synthetic Module"
+                    }
+                  }
                 }
               }
             }
@@ -443,6 +498,9 @@
                     "minLength": 1,
                     "maxLength": 200,
                     "pattern": "\\S"
+                  },
+                  "correlation_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                   }
                 },
                 "required": [
@@ -450,6 +508,14 @@
                   "module_name"
                 ],
                 "additionalProperties": false
+              },
+              "examples": {
+                "synthetic": {
+                  "value": {
+                    "module_id": "synthetic-module",
+                    "module_name": "Synthetic Module"
+                  }
+                }
               }
             }
           }
@@ -460,14 +526,16 @@
       "get": {
         "operationId": "getModule",
         "summary": "Read an authorized module",
-        "description": "Read an authorized module",
+        "description": "Read an authorized module Required action: students.read; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin",
             "worker"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "students.read",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -519,6 +587,14 @@
                     "module_name"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-46": {
+                    "value": {
+                      "module_id": "synthetic-module",
+                      "module_name": "Synthetic Module"
+                    }
+                  }
                 }
               }
             }
@@ -557,12 +633,14 @@
       "put": {
         "operationId": "setEnrollment",
         "summary": "Set enrollment without changing existing roster snapshots",
-        "description": "Set enrollment without changing existing roster snapshots",
+        "description": "Set enrollment without changing existing roster snapshots Required action: students.manage; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "admin"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "students.manage",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -627,6 +705,13 @@
                     "state"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-54": {
+                    "value": {
+                      "state": "enrolled"
+                    }
+                  }
                 }
               }
             }
@@ -672,12 +757,22 @@
                       "enrolled",
                       "withdrawn"
                     ]
+                  },
+                  "correlation_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                   }
                 },
                 "required": [
                   "state"
                 ],
                 "additionalProperties": false
+              },
+              "examples": {
+                "synthetic": {
+                  "value": {
+                    "state": "enrolled"
+                  }
+                }
               }
             }
           }
@@ -688,12 +783,14 @@
       "post": {
         "operationId": "createRosterSnapshot",
         "summary": "Import a new immutable ordered official roster snapshot",
-        "description": "Reject duplicate student IDs or unknown enrollment. Preserve import order and provenance. Versions assigned by students service.",
+        "description": "Reject duplicate student IDs or unknown enrollment. Preserve import order and provenance. Versions assigned by students service. Required action: students.manage; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "admin"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "students.manage",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -788,6 +885,43 @@
                     "students"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-62": {
+                    "value": {
+                      "module_id": "synthetic-module",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "source_id": "synthetic-administration",
+                      "captured_at": "2026-01-01T09:00:00Z",
+                      "students": [
+                        {
+                          "student_id": "SYN-003",
+                          "student_name": "Synthetic Student Gamma"
+                        },
+                        {
+                          "student_id": "SYN-001",
+                          "student_name": "Synthetic Student Alpha"
+                        },
+                        {
+                          "student_id": "SYN-006",
+                          "student_name": "Synthetic Student Zeta"
+                        },
+                        {
+                          "student_id": "SYN-002",
+                          "student_name": "Synthetic Student Beta"
+                        },
+                        {
+                          "student_id": "SYN-005",
+                          "student_name": "Synthetic Student Epsilon"
+                        },
+                        {
+                          "student_id": "SYN-004",
+                          "student_name": "Synthetic Student Delta"
+                        }
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -857,6 +991,9 @@
                     },
                     "minItems": 1,
                     "maxItems": 1000
+                  },
+                  "correlation_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                   }
                 },
                 "required": [
@@ -865,6 +1002,40 @@
                   "students"
                 ],
                 "additionalProperties": false
+              },
+              "examples": {
+                "synthetic": {
+                  "value": {
+                    "source_id": "synthetic-administration",
+                    "expected_roster_version": 0,
+                    "students": [
+                      {
+                        "student_id": "SYN-003",
+                        "student_name": "Synthetic Student Gamma"
+                      },
+                      {
+                        "student_id": "SYN-001",
+                        "student_name": "Synthetic Student Alpha"
+                      },
+                      {
+                        "student_id": "SYN-006",
+                        "student_name": "Synthetic Student Zeta"
+                      },
+                      {
+                        "student_id": "SYN-002",
+                        "student_name": "Synthetic Student Beta"
+                      },
+                      {
+                        "student_id": "SYN-005",
+                        "student_name": "Synthetic Student Epsilon"
+                      },
+                      {
+                        "student_id": "SYN-004",
+                        "student_name": "Synthetic Student Delta"
+                      }
+                    ]
+                  }
+                }
               }
             }
           }
@@ -875,14 +1046,16 @@
       "get": {
         "operationId": "getRosterSnapshot",
         "summary": "Read immutable roster and its version",
-        "description": "Read immutable roster and its version",
+        "description": "Read immutable roster and its version Required action: students.roster.read; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin",
             "worker"
           ],
-          "module_scope_required": true
+          "module_scope_required": true,
+          "required_permission": "students.roster.read",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -969,6 +1142,224 @@
                     "students"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-69": {
+                    "value": {
+                      "module_id": "synthetic-module",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "source_id": "synthetic-administration",
+                      "captured_at": "2026-01-01T09:00:00Z",
+                      "students": [
+                        {
+                          "student_id": "SYN-003",
+                          "student_name": "Synthetic Student Gamma"
+                        },
+                        {
+                          "student_id": "SYN-001",
+                          "student_name": "Synthetic Student Alpha"
+                        },
+                        {
+                          "student_id": "SYN-006",
+                          "student_name": "Synthetic Student Zeta"
+                        },
+                        {
+                          "student_id": "SYN-002",
+                          "student_name": "Synthetic Student Beta"
+                        },
+                        {
+                          "student_id": "SYN-005",
+                          "student_name": "Synthetic Student Epsilon"
+                        },
+                        {
+                          "student_id": "SYN-004",
+                          "student_name": "Synthetic Student Delta"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "$ref": "#/components/responses/Error400"
+          },
+          "401": {
+            "$ref": "#/components/responses/Error401"
+          },
+          "403": {
+            "$ref": "#/components/responses/Error403"
+          },
+          "404": {
+            "$ref": "#/components/responses/Error404"
+          },
+          "409": {
+            "$ref": "#/components/responses/Error409"
+          },
+          "412": {
+            "$ref": "#/components/responses/Error412"
+          },
+          "422": {
+            "$ref": "#/components/responses/Error422"
+          },
+          "429": {
+            "$ref": "#/components/responses/Error429"
+          },
+          "503": {
+            "$ref": "#/components/responses/Error503"
+          }
+        }
+      }
+    },
+    "/modules/{module_id}/rosters/current": {
+      "get": {
+        "operationId": "getCurrentOfficialRoster",
+        "summary": "Discover the current official immutable roster for an authorized module",
+        "description": "Requires students.roster.read on the selected module, checked server-side before lookup. Students determines official provenance and the current published version from trusted records, never from client flags or enrollment guesses. 200 returns the immutable snapshot in official order; 404 if the authorized module has no valid official snapshot; 401 invalid/revoked credentials; 403 unauthorized module; 503 unavailable authority. No fallback to an arbitrary or stale snapshot. Discovery does not mutate or freeze existing sessions. Required action: students.roster.read; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
+        "x-authorization": {
+          "allowed_roles": [
+            "teacher",
+            "admin",
+            "worker"
+          ],
+          "module_scope_required": true,
+          "required_permission": "students.roster.read",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
+        },
+        "parameters": [
+          {
+            "name": "X-Correlation-ID",
+            "in": "header",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          },
+          {
+            "name": "module_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Discover the current official immutable roster for an authorized module",
+            "headers": {
+              "X-Correlation-ID": {
+                "required": true,
+                "schema": {
+                  "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                },
+                "description": "Echo validated correlation ID; generate one if request header invalid."
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "properties": {
+                    "module_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "snapshot_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "roster_version": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "source_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                    },
+                    "captured_at": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Timestamp"
+                    },
+                    "students": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "properties": {
+                          "student_id": {
+                            "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+                          },
+                          "student_name": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 200,
+                            "pattern": "\\S"
+                          }
+                        },
+                        "required": [
+                          "student_id",
+                          "student_name"
+                        ],
+                        "additionalProperties": false
+                      },
+                      "minItems": 1,
+                      "maxItems": 1000
+                    },
+                    "official": {
+                      "const": true
+                    },
+                    "current": {
+                      "const": true
+                    }
+                  },
+                  "required": [
+                    "module_id",
+                    "snapshot_id",
+                    "roster_version",
+                    "source_id",
+                    "captured_at",
+                    "students",
+                    "official",
+                    "current"
+                  ],
+                  "additionalProperties": false
+                },
+                "examples": {
+                  "r1-students-getCurrentOfficialRoster-200-response": {
+                    "value": {
+                      "module_id": "synthetic-module",
+                      "snapshot_id": "synthetic-roster",
+                      "roster_version": 1,
+                      "source_id": "synthetic-administration",
+                      "captured_at": "2026-01-01T09:00:00Z",
+                      "students": [
+                        {
+                          "student_id": "SYN-003",
+                          "student_name": "Synthetic Student Gamma"
+                        },
+                        {
+                          "student_id": "SYN-001",
+                          "student_name": "Synthetic Student Alpha"
+                        },
+                        {
+                          "student_id": "SYN-006",
+                          "student_name": "Synthetic Student Zeta"
+                        },
+                        {
+                          "student_id": "SYN-002",
+                          "student_name": "Synthetic Student Beta"
+                        },
+                        {
+                          "student_id": "SYN-005",
+                          "student_name": "Synthetic Student Epsilon"
+                        },
+                        {
+                          "student_id": "SYN-004",
+                          "student_name": "Synthetic Student Delta"
+                        }
+                      ],
+                      "official": true,
+                      "current": true
+                    }
+                  }
                 }
               }
             }
@@ -1019,7 +1410,7 @@
     },
     "responses": {
       "Error400": {
-        "description": "Malformed request",
+        "description": "Malformed request, missing/malformed correlation ID or request header/body correlation mismatch. validation_error; generate a safe response correlation ID if the header is invalid.",
         "headers": {
           "X-Correlation-ID": {
             "required": true,

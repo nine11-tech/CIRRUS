@@ -21,14 +21,16 @@
       "get": {
         "operationId": "getCurrentIdentity",
         "summary": "Read current scoped Keystone identity",
-        "description": "Read current scoped Keystone identity",
+        "description": "Read current scoped Keystone identity Required action: auth.self.read; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin",
             "worker"
           ],
-          "module_scope_required": false
+          "module_scope_required": false,
+          "required_permission": "auth.self.read",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -92,6 +94,20 @@
                     "module_ids"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-1": {
+                    "value": {
+                      "subject_id": "synthetic-reviewer",
+                      "project_id": "synthetic-project",
+                      "roles": [
+                        "teacher"
+                      ],
+                      "module_ids": [
+                        "synthetic-module"
+                      ]
+                    }
+                  }
                 }
               }
             }
@@ -130,14 +146,16 @@
       "post": {
         "operationId": "checkModuleAccess",
         "summary": "Check caller permission without issuing identity",
-        "description": "Check caller permission without issuing identity",
+        "description": "Check caller permission without issuing identity Required action: auth.access-check; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects. An access-check is advisory for UI controls; resource services must recheck current authorization on every operation, especially CSV downloads after revocation.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin",
             "worker"
           ],
-          "module_scope_required": false
+          "module_scope_required": false,
+          "required_permission": "auth.access-check",
+          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
         "parameters": [
           {
@@ -182,6 +200,13 @@
                     "allowed"
                   ],
                   "additionalProperties": false
+                },
+                "examples": {
+                  "http-9": {
+                    "value": {
+                      "allowed": true
+                    }
+                  }
                 }
               }
             }
@@ -227,13 +252,25 @@
                   "action": {
                     "type": "string",
                     "enum": [
-                      "attendance.read",
-                      "attendance.review",
+                      "attendance.create",
+                      "attendance.export",
                       "attendance.finalize",
-                      "students.manage",
+                      "attendance.read",
+                      "attendance.reconcile",
+                      "attendance.review",
+                      "attendance.upload",
+                      "auth.access-check",
+                      "notifications.deliver",
+                      "notifications.read",
                       "recognition.process",
-                      "notifications.deliver"
+                      "recognition.read",
+                      "students.manage",
+                      "students.read",
+                      "students.roster.read"
                     ]
+                  },
+                  "correlation_id": {
+                    "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
                   }
                 },
                 "required": [
@@ -241,6 +278,14 @@
                   "action"
                 ],
                 "additionalProperties": false
+              },
+              "examples": {
+                "synthetic": {
+                  "value": {
+                    "module_id": "synthetic-module",
+                    "action": "attendance.review"
+                  }
+                }
               }
             }
           }
@@ -263,7 +308,7 @@
     },
     "responses": {
       "Error400": {
-        "description": "Malformed request",
+        "description": "Malformed request, missing/malformed correlation ID or request header/body correlation mismatch. validation_error; generate a safe response correlation ID if the header is invalid.",
         "headers": {
           "X-Correlation-ID": {
             "required": true,

@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "issue": "S01-04",
+  "runner_sha256": "3cc5e2fa6a1778ed1c921b50a44bd29f29649d9fe70cdff0cb1988c36c09c0c4",
+  "dependency_lock_sha256": "92b50990e29198d14b0f0c4a1a8fde4be4727799aa41933ddf7ec05555a958c6",
+  "model_lock_sha256": "5404fd19eb9f551095117288db75addc52d9cc9686655f64b35ba94780d19b73",
+  "observed_at_utc": "2026-11-20T18:35:35.516671+00:00",
+  "host": {
+    "os": "linux",
+    "architecture": "aarch64",
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "logical_cpus": 8,
+    "python": "3.12.3"
+  },
+  "runtime": {
+    "numpy": "2.2.6",
+    "opencv-python-headless": "4.12.0.88"
+  },
+  "opencv_threads": 1,
+  "target": "CPU",
+  "warmup_per_stage": 3,
+  "cold_model_load": {
+    "cpu_ms": 270.33719999999994,
+    "wall_ms": 273.23058700130787
+  },
+  "fixture": {
+    "generator": "synthetic_bgr-v1",
+    "scene_sha256": "708cd47a9f2420ca29c22ea61b9b83a762897f1983b779f92abc4cafafe3b4a0",
+    "crop_sha256": "e15fc6d0c567e30fc6c26b3e8e295465d6f24151c7dcae5f98d96dd147b8b50d",
+    "provenance": "integer-generated synthetic image; no real person"
+  },
+  "models": [
+    {
+      "id": "sface-fp32",
+      "role": "recognizer",
+      "repository": "opencv/face_recognition_sface",
+      "revision": "3d7082438a6e4551e840c9b2bb60b71e8da4b524",
+      "filename": "face_recognition_sface_2021dec.onnx",
+      "sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+      "size_bytes": 38696353,
+      "license": "Apache-2.0",
+      "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "license_size_bytes": 11358
+    },
+    {
+      "id": "yunet-fp32",
+      "role": "detector",
+      "repository": "opencv/face_detection_yunet",
+      "revision": "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310",
+      "filename": "face_detection_yunet_2023mar.onnx",
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "size_bytes": 232589,
+      "license": "MIT",
+      "license_sha256": "c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958",
+      "license_size_bytes": 1085
+    }
+  ],
+  "detected_faces": 0,
+  "recognition_input": "Prepared synthetic crop; independent of detector output",
+  "recognition_output": {
+    "dimensions": 128,
+    "all_finite": true,
+    "persisted": false
+  },
+  "stages": {
+    "detection_320x320": {
+      "cpu": {
+        "samples": 20,
+        "mean_ms": 5.498594999999973,
+        "p50_ms": 5.292249999999998,
+        "p95_ms": 5.934800000000129
+      },
+      "wall": {
+        "samples": 20,
+        "mean_ms": 5.547963500430342,
+        "p50_ms": 5.33199149867869,
+        "p95_ms": 5.972926002868917
+      }
+    },
+    "recognition_prepared_112x112": {
+      "cpu": {
+        "samples": 20,
+        "mean_ms": 23.95189999999999,
+        "p50_ms": 23.924400000000066,
+        "p95_ms": 24.348999999999954
+      },
+      "wall": {
+        "samples": 20,
+        "mean_ms": 24.17453900015971,
+        "p50_ms": 24.08927050055354,
+        "p95_ms": 24.822995001159143
+      }
+    }
+  },
+  "peak_process_rss_kib": 162616,
+  "peak_scope": "Whole fresh process including imports, model load, warmup and both stages",
+  "limitations": [
+    "No recognition accuracy, matching threshold or bias measured",
+    "No real faces, enrollment, identity matching, Swift, Kafka or attendance",
+    "Only this host/runtime was executed; no cross-CPU or deployment claim"
+  ]
+}
