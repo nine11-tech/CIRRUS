@@ -49,6 +49,11 @@ The first `make up-*` generates the password into `.local/compose/dev/postgres-p
 (ignored by Git, directory mode 0700). It is never committed.
 - It is created in one atomic step, so two starts at the same time get the same password.
 - `make down` never creates one.
+- The runner reads the permissions back. If the directory is not private (0700, owned by
+  you) or the file can be written by others, it stops before starting anything. This
+  happens on filesystems that ignore Linux permissions, such as a Windows drive under WSL
+  (`/mnt/c/...`). Clone the repository inside the Linux filesystem (for example `~/`), or
+  set `CIRRUS_LOCAL_DIR` to a directory there.
 - If the file is missing but the database volume still exists, `make up-*` stops. A new
   password would not match the database. Restore the file, or delete the volume.
 
@@ -60,6 +65,7 @@ The first `make up-*` generates the password into `.local/compose/dev/postgres-p
 - It compares the output of the checks in [`smoke/`](smoke/) with the fixtures in
   [`tests/fixtures/compose/`](../../tests/fixtures/compose/). The output contains only
   values that are the same on every fresh stack: no timestamps, IDs or random values.
+- A check fails if its command exits non-zero, even when the output matches.
 - If a check fails or the profile does not become healthy, it prints the last logs of
   its own project only.
 - On exit, including Ctrl-C, it removes that project with its volumes and its password,

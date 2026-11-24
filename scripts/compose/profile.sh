@@ -84,14 +84,30 @@ project_resources() {
 
 # Create the database password once, atomically: concurrent starts either create the same
 # file or find it already there. The file is world-readable so the postgres user inside the
-# container can read the bind-mounted secret; its directory is private (0700).
+# container can read the bind-mounted secret; its directory must be private (0700).
+# Some filesystems ignore chmod (for example a Windows drive under WSL, /mnt/c), so the
+# permissions are read back, and the runner stops if the password could not stay private.
 ensure_secret() {
   (umask 077 && mkdir -p "$CIRRUS_SECRETS_DIR")
   chmod 700 "$CIRRUS_SECRETS_DIR"
   python3 - "$CIRRUS_SECRETS_DIR/postgres-password" <<'PY'
-import os, secrets, sys, tempfile
+import os, secrets, stat, sys, tempfile
 path = sys.argv[1]
-fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
+directory = os.path.dirname(path)
+
+def private(target, mask, wanted):
+    info = os.stat(target)
+    mode = stat.S_IMODE(info.st_mode)
+    if mode & mask or info.st_uid != os.geteuid():
+        sys.exit(
+            f"FAIL: {target} has mode {mode:04o} (owner uid {info.st_uid}), but must be {wanted} "
+            f"and owned by you, so the database password stays private. This filesystem does "
+            f"not keep Linux permissions (for example a Windows drive under WSL, /mnt/c). "
+            f"Clone the repository inside the Linux filesystem (for example ~/), or set "
+            f"CIRRUS_LOCAL_DIR to a directory there.")
+
+private(directory, 0o077, "0700")
+fd, tmp = tempfile.mkstemp(dir=directory)
 try:
     with os.fdopen(fd, 'w') as f:
         f.write(secrets.token_urlsafe(32) + '\n')
@@ -101,6 +117,7 @@ except FileExistsError:
     pass
 finally:
     os.unlink(tmp)
+private(path, 0o022, "0644 or stricter")
 PY
 }
 
@@ -134,7 +151,14 @@ if total > budget:
 # Run one smoke service and compare its output with the fixture.
 run_check() {
   local service="$1" fixture="$2" output="$3"
-  "${compose[@]}" run --rm --no-deps -T "$service" > "$output"
+  local rc=0
+  # Checked explicitly: when the caller uses `run_check ... || status=1`, bash ignores
+  # `set -e` inside this function, and output that matches would otherwise hide a failure.
+  "${compose[@]}" run --rm --no-deps -T "$service" > "$output" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    echo "FAIL: $service exited with status $rc; output not compared" >&2
+    return 1
+  fi
   if diff -u "$fixture" "$output"; then
     echo "PASS: $service output matches $fixture"
   else

@@ -61,6 +61,7 @@ FAKE_DOCKER = textwrap.dedent('''\
         elif 'run' in args:
             check = args[-1].removeprefix('smoke-').replace('-', '_')
             print(env('FAKE_OUTPUT_' + check.upper(), ''), end='')
+            sys.exit(int(env('FAKE_RUN_STATUS', '0')))
         elif 'logs' in args:
             print('fake log line')
     ''')
@@ -156,6 +157,16 @@ class SmokeTests(RunnerTestCase):
         self.assertFalse(any(' run --rm' in c for c in calls), calls)
         self.assertTrue(any(' down ' in f'{c} ' for c in calls), calls)
         self.assertEqual(self.leftovers(), [])
+
+    def test_failing_check_command_fails_even_when_output_matches(self):
+        for profile in ('data', 'events', 'full'):
+            self.log.unlink(missing_ok=True)
+            result, calls = self.run_script('smoke', profile, FAKE_RUN_STATUS='17')
+            self.assertEqual(result.returncode, 1, profile)
+            self.assertIn('exited with status 17', result.stderr)
+            self.assertNotIn('PASS', result.stdout)
+            self.assertTrue(any(' down ' in f'{c} ' for c in calls), calls)
+            self.assertEqual(self.leftovers(), [])
 
     def test_failed_cleanup_is_reported_and_keeps_recovery_information(self):
         result, _ = self.run_script('smoke', 'data', FAKE_DOWN_FAIL='1')
@@ -298,6 +309,39 @@ class DevStackTests(RunnerTestCase):
         result, _ = self.run_script('check-kafka-host', outputs={'kafka-host': ''})
         self.assertEqual(result.returncode, 1)
         self.assertIn('FAIL: smoke-kafka-host output differs', result.stderr)
+
+    def test_kafka_host_check_fails_when_the_command_fails(self):
+        result, _ = self.run_script('check-kafka-host', FAKE_RUN_STATUS='17')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('smoke-kafka-host exited with status 17', result.stderr)
+        self.assertNotIn('PASS', result.stdout)
+
+    def ignore_chmod(self):
+        """Simulate a filesystem that ignores permissions: every chmod leaves 0777."""
+        fake = self.tmp / 'bin/chmod'
+        fake.write_text('#!/bin/sh\nfor last; do :; done\nexec /bin/chmod 777 "$last"\n')
+        fake.chmod(0o755)
+
+    def test_password_directory_that_cannot_be_private_is_refused(self):
+        self.ignore_chmod()
+        for args in (('up', 'data'), ('smoke', 'data')):
+            self.log.unlink(missing_ok=True)
+            result, calls = self.run_script(*args)
+            self.assertEqual(result.returncode, 1, args)
+            self.assertIn('has mode 0777', result.stderr)
+            self.assertIn('CIRRUS_LOCAL_DIR', result.stderr)
+            self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
+            self.assertEqual(list(self.local.rglob('postgres-password')), [])
+
+    def test_password_file_writable_by_others_is_refused(self):
+        secret = self.local / 'dev/postgres-password'
+        secret.parent.mkdir(parents=True, mode=0o700)
+        secret.write_text('kept\n')
+        secret.chmod(0o666)
+        result, calls = self.run_script('up', 'data')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('postgres-password has mode 0666', result.stderr)
+        self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
 
     def test_kafka_host_check_needs_running_kafka(self):
         result, calls = self.run_script('check-kafka-host', FAKE_KAFKA_RUNNING='')
