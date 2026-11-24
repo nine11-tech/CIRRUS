@@ -54,6 +54,15 @@ Si une base persistante a déjà reçu cette migration, conserver son historique
 et préparer une migration additive pour élargir la colonne, remplacer le CHECK
 et supprimer le défaut ; ne pas réappliquer ni réécrire silencieusement `001`.
 
+Le correctif de concurrence R4 modifie aussi les corps de `guard_session` et
+`check_finalization` dans cette proposition initiale. Il n'ajoute aucune colonne
+et ne change pas les signatures des fonctions. Pour une base persistante ayant
+déjà appliqué l'ancien SQL, il faudrait une migration additive transactionnelle
+remplaçant ces deux fonctions, après arrêt/drainage des transactions existantes.
+Une ancienne finalisation n'a pas écrit la barrière parent ; le correctif ne
+protège pas rétroactivement un snapshot déjà ouvert avant ce déploiement.
+Aucune migration de production ni intervention sur une telle base n'est exécutée ici.
+
 ## Test local sûr
 
 Prérequis : environnement Linux/WSL du dépôt, utilisateur non root, Python 3.12+,
@@ -86,6 +95,30 @@ ce cluster. Les migrations sont appliquées puis chaque test charge les fixtures
 dans une transaction qui est annulée. Les contre-exemples exigent un SQLSTATE
 précis ; une erreur imprévue échoue au test.
 
+Les huit tests de `PostgreSQLConcurrencyTests` utilisent chacun un autre cluster
+jetable, dans lequel les fixtures synthétiques peuvent être commitées. Deux
+connexions `psql` persistantes pilotent les transactions et une troisième vérifie
+les lignes réellement persistées ou observe le blocage du verrou. Chaque connexion
+a son propre PID serveur. Les tests fixent explicitement l'isolation, un
+`lock_timeout` de 5 s et un `statement_timeout` de 10 s. L'observation d'un verrou
+est bornée à 4 s ; le protocole de coordination attend au plus 15 s. Aucun délai
+arbitraire ne décide de l'ordre des commits. Un timeout ou une perte de connexion
+est un échec du test, jamais un substitut à `40001` ou `23514`.
+
+```sh
+CIRRUS_POSTGRES_TESTS=1 PYTHONPATH=tests python3 -B -m unittest test_postgresql_schema.PostgreSQLConcurrencyTests -v
+```
+
+Après la finalisation commise par B, l'insertion de A échoue avec `40001` sous
+REPEATABLE READ ou `23514` sous READ COMMITTED. Le test vérifie que A est en état
+transactionnel avorté (`25P02`), tente son COMMIT, puis vérifie l'absence de résultat
+tardif depuis une lecture indépendante. Ne pas masquer `40001` ni réessayer
+l'insertion dans le même contexte ; une nouvelle transaction doit relire l'état.
+Dans l'ordre inverse, le traitement accepte atomiquement un nouveau résultat
+courant et avance la révision ; la finalisation qui attendait ce verrou échoue
+plutôt que d'utiliser une revue périmée. La revue, les décisions humaines et les
+contraintes uniques restent obligatoires.
+
 Enfin, seul ce cluster est arrêté et son répertoire temporaire est supprimé. Si
 l'arrêt échoue, le répertoire est conservé. Aucun service système, cluster existant,
 base utilisateur, daemon Docker ou accès cloud n'est modifié. Si un outil manque
@@ -106,10 +139,13 @@ sans remplacer PostgreSQL par SQLite ni déclarer le test réussi.
 - Résolutions complètes et exclusion explicite ; échec/incomplet/zéro visage.
 - Revue périmée, immutabilité après finalisation, acteurs/chronologie/corrélation.
 - Métadonnées d'audit et absence de colonnes binaires, vecteurs ou payload générique.
+- Résultats tardifs avec snapshots READ COMMITTED / REPEATABLE READ ; ordre inverse
+  coordonné, deux finalisations concurrentes, écriture physique sans changement de
+  révision métier, rollback atomique et résultat valide avant finalisation.
 
 Cette liste décrit les tests écrits ; les résultats effectivement obtenus doivent
 être distingués ci-dessous. Les permissions Keystone, l'authenticité REST,
-l'exhaustivité réelle des signalements, la concurrence, l'idempotence distribuée,
+l'exhaustivité réelle des signalements, tous les ordonnancements concurrents, l'idempotence distribuée,
 la rétention et le déploiement ne sont pas testés par cette suite.
 
 ## État de validation local

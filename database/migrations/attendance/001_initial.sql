@@ -182,8 +182,9 @@ CREATE CONSTRAINT TRIGGER complete_roster AFTER INSERT ON attendance.roster_snap
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
     EXECUTE FUNCTION attendance.check_complete_roster();
 
--- All attendance writes take the same parent lock, serializing finalization
--- against late results and child inserts. No security-definer or remote writes.
+-- All attendance writes take the same parent lock. Finalization also WRITES
+-- that row, so an old REPEATABLE READ snapshot cannot pass this lock afterwards.
+-- No security-definer or remote writes.
 CREATE FUNCTION attendance.guard_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE sid attendance.identifier;
 BEGIN
@@ -230,6 +231,12 @@ BEGIN
         SELECT 1 FROM attendance.finalizations WHERE session_id = OLD.session_id
     ) THEN
         RAISE EXCEPTION 'Session cannot be removed or changed after finalization' USING ERRCODE = '23514';
+    END IF;
+    -- A value-preserving UPDATE still creates a PostgreSQL row version. Permit
+    -- that concurrency fence before finalization, without changing the business
+    -- revision (which must continue to match the human review).
+    IF NEW IS NOT DISTINCT FROM OLD THEN
+        RETURN NEW;
     END IF;
     IF (NEW.session_id, NEW.snapshot_id, NEW.created_by, NEW.created_at, NEW.correlation_id)
         IS DISTINCT FROM (OLD.session_id, OLD.snapshot_id, OLD.created_by, OLD.created_at, OLD.correlation_id)
@@ -286,6 +293,13 @@ BEGIN
     PERFORM attendance.assert_review(NEW.review_id);
     IF NEW.finalized_at < (SELECT reviewed_at FROM attendance.reviews WHERE review_id = NEW.review_id) THEN
         RAISE EXCEPTION 'Finalization predates review' USING ERRCODE = '23514';
+    END IF;
+    -- SELECT FOR UPDATE alone does not invalidate an older RR snapshot. A real
+    -- UPDATE makes a later lock from that snapshot fail with SQLSTATE 40001.
+    -- This write and the finalization INSERT commit or roll back together. Keep
+    -- duplicate finalizations governed by the existing UNIQUE constraints.
+    IF NOT EXISTS (SELECT 1 FROM attendance.finalizations WHERE session_id = NEW.session_id) THEN
+        UPDATE attendance.sessions SET revision = revision WHERE session_id = NEW.session_id;
     END IF;
     RETURN NEW;
 END;

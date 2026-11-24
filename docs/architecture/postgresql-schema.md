@@ -244,7 +244,48 @@ prennent le verrou de la séance pour sérialiser les insertions avec finalisati
 Une séance finalisée refuse les écritures ordinaires, résultats tardifs compris.
 Le SQL n'implémente pas de parcours de correction après finalisation ni d'effacement
 administratif ; ces parcours exigent des décisions ultérieures approuvées.
-Les tests présents ne constituent pas un essai de charge ou de concurrence.
+
+### Barrière de finalisation et snapshots concurrents
+
+Le seul `SELECT ... FOR UPDATE` était insuffisant : une transaction REPEATABLE
+READ ayant lu une séance revue avant sa finalisation pouvait ensuite verrouiller
+la ligne inchangée et ne pas voir la finalisation dans son ancien snapshot.
+Elle pouvait ainsi insérer puis valider un résultat tardif, contrairement à BR-12.
+
+Après les contrôles humains et chronologiques, la première finalisation effectue
+`UPDATE attendance.sessions SET revision = revision` sur la ligne déjà verrouillée.
+PostgreSQL crée réellement une nouvelle version de ligne, même sans modification
+de valeur. `guard_session` accepte uniquement cette absence de changement avant
+finalisation ; toute modification logique conserve les contrôles existants de
+liaison fixe et de révision strictement croissante. Après finalisation, même une
+mise à jour sans changement reste refusée. Aucune colonne, révision métier ou
+copie d'état finalisé n'est ajoutée : la revue reste valide, y compris lorsqu'elle
+est créée et finalisée dans la même transaction. Les finalisations en double
+restent soumises aux contraintes uniques existantes.
+
+L'écriture parent et l'insertion de finalisation sont atomiques. Si la transaction
+échoue ou est annulée, aucune barrière ni finalisation ne subsiste. Une ancienne
+transaction REPEATABLE READ ne peut plus verrouiller cette version après commit :
+elle échoue avec `40001`. En READ COMMITTED, le contrôle voit la finalisation et
+rejette le résultat avec `23514`. Le comportement de snapshot et de verrouillage
+est décrit dans la [documentation PostgreSQL 18](https://www.postgresql.org/docs/18/transaction-iso.html#XACT-REPEATABLE-READ).
+Une erreur de sérialisation exige d'abandonner la transaction ; ne jamais rejouer
+l'insertion seule sans relire l'état de finalisation dans une nouvelle transaction.
+
+L'ordre de verrouillage reste celui de la séance parent ; l'UPDATE reprend un
+verrou déjà détenu et n'introduit ni nouvelle table de garde ni récursion entre
+triggers. Les fonctions restent exécutées avec les droits de l'appelant ; aucun
+GRANT ni SECURITY DEFINER n'est ajouté. Si le traitement d'un nouveau résultat
+courant détient le verrou en premier, il met à jour résultat courant et révision
+dans sa transaction, comme exigé ci-dessous. Après son commit, une finalisation
+en attente ne peut plus utiliser l'ancienne revue : `23514` en READ COMMITTED,
+`40001` avec un ancien snapshot REPEATABLE READ.
+
+Huit tests réels utilisent des connexions indépendantes et vérifient les deux
+ordres, les deux isolations, l'unicité, la révision de revue et l'annulation. Les
+attentes sont coordonnées par `pg_blocking_pids`, avec délais bornés. Ces tests
+ne constituent ni un essai de charge ni une preuve de tous les ordonnancements
+ou de l'absence générale de deadlocks entre transactions multi-séances.
 
 Trois vues évitent de dupliquer les statuts :
 
@@ -299,6 +340,10 @@ de lire le README, la politique consommateur, le validateur et ses tests.
 Le [rapport de validation](../sprints/S01-09-schema-validation.md) distingue les
 vérifications exécutées des limites d'intégration. Aucun contrat S01-08 n'est
 modifié ; aucune exécution de ses services n'est revendiquée.
+
+La correction de concurrence prépare aussi la fusion non commitée de S01-02
+présente dans `dev` à `2f65efc498c8ad94cec05f1154488b52e57779d2`. Les règles
+importées, leur adaptateur synthétique et leurs critères ne sont pas réécrits.
 
 ## Décisions nécessitant approbation
 

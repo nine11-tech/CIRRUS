@@ -21,11 +21,15 @@ def validate():
         if any(dep not in ids for dep in issue['deps']):
             errors.append('Unknown dependency: ' + issue['id'])
     for path in ROOT.rglob('*.md'):
+        if {'.git', '.local', '.venv'}.intersection(path.relative_to(ROOT).parts):
+            continue
         for target in re.findall(r'\[[^\]]*\]\(([^)]+)\)', path.read_text()):
             if '://' not in target and not target.startswith('#'):
                 if not (path.parent / target.split('#')[0]).exists():
                     errors.append(f'{path.relative_to(ROOT)}: broken link {target}')
     for path in ROOT.rglob('*.sh'):
+        if {'.git', '.local', '.venv'}.intersection(path.relative_to(ROOT).parts):
+            continue
         if subprocess.run(['bash', '-n', str(path)], check=False).returncode:
             errors.append('Invalid shell: ' + str(path))
     config = dict(line.split('=', 1) for line in (ROOT / '.env.example').read_text().splitlines()

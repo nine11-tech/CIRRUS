@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -269,6 +270,142 @@ class PostgreSQLSchemaTests(unittest.TestCase):
             WHERE table_schema IN ('students','attendance') AND
             (udt_name IN ('bytea','oid','json','jsonb','vector','_float4','_float8')
              OR column_name ~ '(embedding|photo_bytes|image_bytes|payload)');""").strip(), '0')
+
+
+@unittest.skipUnless(os.environ.get('CIRRUS_POSTGRES_TESTS') == '1',
+                     'PostgreSQL integration opt-in: make test-postgresql (own temporary cluster)')
+class PostgreSQLConcurrencyTests(unittest.TestCase):
+    """Committed synthetic fixtures in a new, exclusively owned cluster per test."""
+    def setUp(self):
+        self.cluster = postgresql.TemporaryPostgres()
+        self.cluster.__enter__()
+        self.addCleanup(self.cluster.__exit__, None, None, None)
+        self.cluster.sql('BEGIN;\n' + (FIXTURES / 'base.sql').read_text()
+                         + (FIXTURES / 'review.sql').read_text()
+                         + '\nSET CONSTRAINTS ALL IMMEDIATE; COMMIT;')
+        self.a = self.cluster.session()
+        self.addCleanup(self.a.close)
+        self.b = self.cluster.session()
+        self.addCleanup(self.b.close)
+        self._observer = None
+        self.assertNotEqual(self.a.pid, self.b.pid)
+
+    @property
+    def observer(self):
+        # In the late-result cases this connection is opened only AFTER A's COMMIT.
+        if self._observer is None:
+            self._observer = self.cluster.session()
+            self.addCleanup(self._observer.close)
+            self.assertEqual(len({self.a.pid, self.b.pid, self._observer.pid}), 3)
+        return self._observer
+
+    def assert_state(self, session, statement, expected):
+        with self.assertRaises(postgresql.PostgresError) as caught:
+            session.execute(statement)
+        self.assertEqual(caught.exception.sqlstate, expected, str(caught.exception))
+
+    def wait_for_session_lock(self, holder, waiter):
+        deadline = time.monotonic() + 4
+        while time.monotonic() < deadline:
+            blocked = self.observer.execute(
+                f'SELECT {holder.pid} = ANY(pg_blocking_pids({waiter.pid}));')
+            if blocked == 't':
+                return
+            time.sleep(0.01)
+        self.fail('Expected parent-row lock contention was not observed')
+
+    def late_result_after_finalization(self, isolation, expected):
+        self.a.execute(f'BEGIN ISOLATION LEVEL {isolation};')
+        self.assertEqual(self.a.execute("SELECT state FROM attendance.session_states;"), 'reviewed')
+        self.b.execute('BEGIN ISOLATION LEVEL READ COMMITTED;')
+        self.b.execute(FINALIZE)
+        self.b.execute('COMMIT;')
+        state = None
+        try:
+            self.a.execute(VERSIONED_RESULT.format(version="'1.12345678.123456'"))
+        except postgresql.PostgresError as error:
+            state = error.sqlstate
+            self.assert_state(self.a, 'SELECT 1;', '25P02')
+        # An aborted transaction cannot turn COMMIT into a retry of the insertion.
+        self.a.execute('COMMIT;')
+        persisted = self.observer.execute("SELECT count(*) FROM attendance.recognition_results WHERE result_id='versioned-result';")
+        self.assertEqual(self.observer.execute('SELECT count(*) FROM attendance.finalizations;'), '1')
+        self.assertEqual((state, persisted), (expected, '0'),
+                         f'{isolation}: late insert SQLSTATE={state}, fresh-connection count={persisted}')
+
+    def test_repeatable_read_snapshot_cannot_commit_late_result(self):
+        self.late_result_after_finalization('REPEATABLE READ', '40001')
+
+    def test_read_committed_cannot_commit_late_result(self):
+        self.late_result_after_finalization('READ COMMITTED', '23514')
+
+    def test_recognition_before_finalization_remains_valid(self):
+        self.a.execute('BEGIN ISOLATION LEVEL REPEATABLE READ;')
+        self.a.execute(VERSIONED_RESULT.format(version="'1.12345678.123456'"))
+        self.a.execute('COMMIT;')
+        self.assertEqual(self.observer.execute("SELECT schema_version FROM attendance.recognition_results WHERE result_id='versioned-result';"), '1.12345678.123456')
+        self.assertEqual(self.observer.execute('SELECT count(*) FROM attendance.finalizations;'), '0')
+
+    def processing_before_finalization(self, isolation, expected):
+        self.a.execute('BEGIN ISOLATION LEVEL READ COMMITTED;')
+        self.a.execute(VERSIONED_RESULT.format(version="'1.0.0'"))
+        # Accepting a new CURRENT result atomically advances the business revision.
+        self.a.execute("UPDATE attendance.sessions SET current_result_id='versioned-result', revision=4;")
+        self.b.execute(f'BEGIN ISOLATION LEVEL {isolation};')
+        self.assertEqual(self.b.execute('SELECT state FROM attendance.session_states;'), 'reviewed')
+        self.b.send(FINALIZE)
+        self.wait_for_session_lock(self.a, self.b)
+        self.a.execute('COMMIT;')
+        with self.assertRaises(postgresql.PostgresError) as caught:
+            self.b.receive()
+        self.assertEqual(caught.exception.sqlstate, expected, str(caught.exception))
+        self.b.execute('COMMIT;')
+        self.assertEqual(self.observer.execute('SELECT count(*) FROM attendance.finalizations;'), '0')
+        self.assertEqual(self.observer.execute('SELECT state FROM attendance.session_states;'), 'review_required')
+        self.assertEqual(self.observer.execute('SELECT current_result_id FROM attendance.sessions;'), 'versioned-result')
+
+    def test_processing_first_invalidates_waiting_read_committed_finalizer(self):
+        self.processing_before_finalization('READ COMMITTED', '23514')
+
+    def test_processing_first_invalidates_waiting_repeatable_read_finalizer(self):
+        self.processing_before_finalization('REPEATABLE READ', '40001')
+
+    def test_concurrent_finalizations_keep_exactly_one_human_review(self):
+        self.a.execute('BEGIN ISOLATION LEVEL READ COMMITTED;')
+        self.a.execute(FINALIZE)
+        self.b.execute('BEGIN ISOLATION LEVEL READ COMMITTED;')
+        self.b.send(FINALIZE.replace("'synthetic-final'", "'synthetic-final-2'"))
+        self.wait_for_session_lock(self.a, self.b)
+        self.a.execute('COMMIT;')
+        with self.assertRaises(postgresql.PostgresError) as caught:
+            self.b.receive()
+        self.assertEqual(caught.exception.sqlstate, '23505', str(caught.exception))
+        self.b.execute('COMMIT;')
+        self.assertEqual(self.observer.execute('SELECT count(*) FROM attendance.finalizations;'), '1')
+        self.assertEqual(self.observer.execute('SELECT count(*) FROM attendance.final_decisions;'), '6')
+
+    def test_finalization_writes_parent_without_invalidating_review(self):
+        before = self.observer.execute('SELECT xmin::text FROM attendance.sessions;')
+        self.a.execute('BEGIN ISOLATION LEVEL READ COMMITTED;')
+        self.a.execute(FINALIZE)
+        self.a.execute('COMMIT;')
+        self.assertNotEqual(self.observer.execute('SELECT xmin::text FROM attendance.sessions;'), before)
+        self.assertEqual(self.observer.execute('SELECT revision FROM attendance.sessions;'), '3')
+        self.assertEqual(self.observer.execute('SELECT session_revision FROM attendance.reviews;'), '3')
+        self.assertEqual(self.observer.execute('SELECT state FROM attendance.session_states;'), 'finalized')
+        self.assert_state(self.b, 'UPDATE attendance.sessions SET revision=revision;', '23514')
+
+    def test_rolled_back_finalization_leaves_no_fence_or_final_state(self):
+        before = self.observer.execute('SELECT xmin::text FROM attendance.sessions;')
+        self.a.execute('BEGIN ISOLATION LEVEL READ COMMITTED;')
+        self.a.execute(FINALIZE)
+        self.a.execute('ROLLBACK;')
+        self.assertEqual(self.observer.execute('SELECT xmin::text FROM attendance.sessions;'), before)
+        self.assertEqual(self.observer.execute('SELECT state FROM attendance.session_states;'), 'reviewed')
+        self.b.execute('BEGIN ISOLATION LEVEL REPEATABLE READ;')
+        self.b.execute(VERSIONED_RESULT.format(version="'1.0.0'"))
+        self.b.execute('COMMIT;')
+        self.assertEqual(self.observer.execute("SELECT count(*) FROM attendance.recognition_results WHERE result_id='versioned-result';"), '1')
 
 
 if __name__ == '__main__':

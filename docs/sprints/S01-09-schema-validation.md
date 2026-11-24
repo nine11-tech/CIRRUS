@@ -430,3 +430,190 @@ résolution de conflit n'a été appliquée. Aucun commit, push, rebase, nouvell
 commentaire ou revue GitHub n'a été effectué. Provisionnement, Kubernetes,
 outbox et idempotence restent hors périmètre, comme l'intégration réelle des
 services Kafka/Keystone/Swift et les futurs essais sur le PC puissant désigné.
+
+## 10. Course de finalisation R4 et fusion préparée — 24 novembre 2026
+
+### Révisions et reproduction avant correctif
+
+Départ vérifié : `feat/S01-09-postgresql-schema`, HEAD
+`ba83e7387dd2026ffa5ded3102bfe69b3ecd246c`, arbre propre, aucune fusion ni rebase.
+`git fetch origin dev` a confirmé
+`2f65efc498c8ad94cec05f1154488b52e57779d2`.
+
+Le premier essai a utilisé le SQL de départ inchangé sur PostgreSQL 18.6.
+A ouvre REPEATABLE READ et lit la séance revue non finalisée ; B insère la
+finalisation humaine et COMMIT ; A insère un résultat tardif et COMMIT. Une
+lecture indépendante retrouve **1 résultat tardif**, sans erreur SQL : le bug
+est reproduit. Le test READ COMMITTED refuse déjà ce résultat avec `23514`.
+Le même SQL historique, extrait du SHA de départ dans une copie temporaire, a
+aussi reproduit la ligne interdite sur PostgreSQL 18.7. Le nouveau test RR
+échoue contre ce SQL avec `(SQLSTATE=None, count=1)` : échec attendu prouvant
+qu'il détecte le défaut initial, distinct d'un échec de connexion ou de préparation.
+
+### Correction minimale et tests à connexions indépendantes
+
+La première finalisation, après validation de la revue et de la chronologie,
+exécute `UPDATE attendance.sessions SET revision = revision` sur la ligne déjà
+verrouillée. `guard_session` autorise cette écriture sans changement de valeur
+avant finalisation, tout en conservant les contrôles sur les changements réels
+et l'immuabilité après finalisation. Une nouvelle version physique de ligne est
+créée ; un test vérifie le changement de `xmin` et la conservation des révisions
+métier et de revue à 3. Les contraintes uniques continuent de rejeter les doublons.
+La barrière et l'insertion sont dans la même transaction ; un rollback ne laisse
+ni finalisation ni version parent visible. Aucun champ d'état redondant, nouvelle
+table, privilège ou récursion de trigger n'est ajouté.
+
+Les huit méthodes de `PostgreSQLConcurrencyTests` utilisent de vrais processus
+`psql` persistants avec PID serveur distinct. Pour les résultats tardifs, la
+troisième connexion est ouverte après le COMMIT tenté par A. Pour l'ordre inverse,
+`pg_blocking_pids` prouve que B attend le verrou de A avant de libérer A.
+Les limites sont 5 s pour le verrou, 10 s pour une instruction, 4 s pour observer
+le blocage et 15 s pour le marqueur de coordination. Les timeouts, fermetures de
+connexion et SQLSTATE inattendus échouent au test.
+
+| Scénario | Résultat corrigé, sur 18.6 et 18.7 |
+| --- | --- |
+| A ancien snapshot RR, B finalise puis COMMIT, A insère puis tente COMMIT | `40001`, transaction A avortée (`25P02`), 0 résultat tardif depuis une nouvelle connexion. |
+| Même séquence READ COMMITTED | `23514`, transaction avortée, 0 résultat tardif. |
+| Reconnaissance valide avant finalisation | Insertion et COMMIT acceptés ; version longue préservée. |
+| Traitement du nouveau résultat courant d'abord, finaliseur RC bloqué | Après COMMIT du résultat et de la révision, ancienne revue refusée avec `23514`, aucune finalisation. |
+| Même ordre inverse avec ancien snapshot RR du finaliseur | `40001`, aucune finalisation périmée. |
+| Deux finalisations RC concurrentes | Attente observée, une seule finalisation et six décisions humaines ; seconde insertion refusée avec `23505`. |
+| Barrière physique sans changement métier | `xmin` change, révisions séance/revue inchangées ; modification après finalisation refusée. |
+| Finalisation annulée | `xmin` d'origine visible, séance encore revue et nouvelle reconnaissance autorisée. |
+
+Un `40001` est un refus sûr, pas une réussite à masquer. L'appelant doit abandonner
+la transaction ; un éventuel nouvel essai repart d'un nouvel état et ne rejoue pas
+l'insertion seule. Les règles humaines S01-02, les 17 tables, les FK locales,
+les snapshots immuables, l'audit et les versions Kafka `1.x.y` en `text` restent
+validés par les tests préexistants.
+
+### Intégration réelle de dev sans commit
+
+Commande exécutée : `git merge --no-commit --no-ff origin/dev`.
+Deux fichiers ont présenté des conflits, inspectés à leurs trois étapes Git :
+
+- **Makefile** : union de `.PHONY`, conservation de `test-postgresql` et de sa
+  recette, ajout de `pins`, `sample-repro` et `validate: lint pins` provenant de dev ;
+  setup, preflight, lint, test et clean conservés. Ce dev ne contient pas encore
+  les cibles Compose ou de validation des contrats S01-08 ; aucune n'est inventée.
+- **services/attendance/README.md** : conservation complète des références aux
+  règles S01-02 et de leur statut, ainsi que des références SQL/ERD S01-09.
+
+Les autres apports de dev sont conservés sans réécriture. Les corrections Kafka
+de S01-09 ne sont pas annulées. Aucun chemin non fusionné ni marqueur de conflit
+ne reste. HEAD reste le SHA de départ ; MERGE_HEAD vaut le SHA dev ci-dessus.
+Le résultat est préparé pour le commit manuel de R3 ; aucun commit, rebase, push,
+commentaire ou revue GitHub n'a été effectué.
+
+### Commandes et résultats exécutés sur le résultat intégré
+
+Ubuntu WSL x86_64, Python 3.14.4. Outils natifs PostgreSQL
+**18.6 (Ubuntu 18.6-0ubuntu0.26.04.1)** dans `/usr/lib/postgresql/18/bin` :
+
+```sh
+PATH=/usr/lib/postgresql/18/bin:/usr/local/bin:/usr/bin:/bin make validate test test-postgresql
+PYTHONPATH=tests python3 -B -m unittest test_attendance_acceptance test_foundation -v
+```
+
+Le second environnement utilise exactement
+`postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a`,
+**18.7 (Debian 18.7-1.pgdg13+5)**, dans un conteneur jetable sans réseau ni port
+publié, limité à 512 Mio. Le dépôt est monté en lecture seule. Des wrappers de
+transport temporaires `docker exec` pour `pg_config`, `initdb`, `pg_ctl` et `psql`
+permettent d'exécuter le véritable `make test-postgresql`, sans mock SQL, contre
+les binaires 18.7 et ses propres clusters temporaires. Ces wrappers ne sont pas
+un backend Docker permanent ajouté au dépôt. Le conteneur, son volume anonyme et
+son répertoire privé sont supprimés ; aucune ressource préexistante n'est supprimée.
+
+| Commande / environnement | Découverts | Réussis | Ignorés | Échecs / erreurs |
+| --- | ---: | ---: | ---: | ---: |
+| `make validate`, intégré | sans objet | PASS | sans objet | 0 |
+| `make test`, intégré | 238 | 203 | 35, intégration PostgreSQL opt-in | 0 / 0 |
+| `make test-postgresql`, natif 18.6 | 36 | 36 | 0 | 0 / 0 |
+| `make test-postgresql`, image 18.7 exacte | 36 | 36 | 0 | 0 / 0 |
+| Suite ciblée `PostgreSQLConcurrencyTests`, image 18.7 | 8 | 8 | 0 | 0 / 0 |
+| S01-02 ciblé + Foundation | 40 | 40 (37 + 3) | 0 | 0 / 0 |
+| `git diff --check`, `git diff --cached --check` | sans objet | PASS | sans objet | 0 |
+
+Les suites 36 incluent 35 tests PostgreSQL réels et un contrôle statique. Les
+comptes ci-dessus ne s'additionnent pas : les suites ciblées recouvrent des tests
+de la découverte complète. Les 35 skips de `make test` ne constituent pas une
+preuve SQL ; la commande dédiée les a tous exécutés séparément sur les deux versions.
+Les échecs de reproduction de l'ancien SQL sont attendus et ne sont pas des
+échecs de la révision corrigée. Aucune ancienne CI n'est utilisée comme preuve.
+
+### Portée et compatibilité de migration
+
+Modifications propres : migration Attendance, harnais PostgreSQL, tests SQL,
+architecture SQL, runbook, présent rapport et les deux résolutions de conflit.
+Students, le manifeste de migrations et les fixtures SQL sont inchangés.
+La fusion apporte aussi les fichiers versionnés de dev ; ils restent inclus dans
+l'index pour le commit manuel de fusion.
+
+Cette correction concerne la proposition initiale pour bases neuves. Si l'ancien
+`001` a été appliqué sur une base persistante, préserver son historique et prévoir
+une migration additive remplaçant les deux fonctions, avec drainage des transactions
+existantes ; aucune intervention de ce type n'est exécutée ici. Les tests ne
+certifient ni tous les ordonnancements multi-séances, ni un déploiement, des rôles
+de production, la charge, la HA ou arm64. Keystone reste propriétaire des droits.
+
+### Inventaire du résultat indexé
+
+51 chemins : 8 fichiers retouchés pour S01-09 ou la résolution des conflits,
+et 43 autres chemins apportés sans réécriture par la fusion de dev.
+`A` désigne un ajout par rapport au HEAD initial ; `M`, une modification.
+
+```text
+M	Makefile
+M	README.md
+M	database/migrations/attendance/001_initial.sql
+M	docs/architecture/postgresql-schema.md
+A	docs/decisions/0003-recognition-feasibility.md
+A	docs/domain/attendance-rules.md
+A	docs/evidence/sprint-1/S01-03.md
+A	docs/evidence/sprint-1/S01-04-aarch64-review.json
+A	docs/evidence/sprint-1/S01-04-aarch64.json
+A	docs/evidence/sprint-1/S01-04.md
+A	docs/evidence/sprint-1/S01-06.md
+M	docs/operations/postgresql.md
+A	docs/reviews/sprint-1-r4-pr.md
+A	docs/security/privacy-register.json
+M	docs/security/privacy.md
+A	docs/security/threat-model.md
+M	docs/source/traceability.md
+M	docs/sprints/README.md
+A	docs/sprints/S01-01-scope-and-work-packages.md
+M	docs/sprints/S01-09-schema-validation.md
+A	infrastructure/docker/reproducibility-sample/Dockerfile
+A	infrastructure/docker/reproducibility-sample/README.md
+A	infrastructure/docker/reproducibility-sample/app.py
+A	infrastructure/versions.toml
+A	scripts/build/reproducible-sample.sh
+A	scripts/checks/pins.py
+M	scripts/checks/postgresql.py
+M	scripts/checks/validate.py
+A	scripts/checks/verify_s01_01_acceptance.py
+M	services/attendance/README.md
+M	services/recognition/README.md
+A	services/recognition/experiments/README.md
+A	services/recognition/experiments/feasibility.py
+A	services/recognition/experiments/models.lock.json
+A	services/recognition/experiments/privacy_adapter.py
+A	services/recognition/experiments/requirements.lock
+A	tests/acceptance/S01-02-attendance.feature
+A	tests/attendance_adapter.py
+A	tests/fixtures/attendance/expected-reviewed.csv
+A	tests/fixtures/attendance/official-roster.json
+A	tests/fixtures/attendance/recognition-cases.json
+A	tests/fixtures/attendance/review-decisions.json
+A	tests/fixtures/privacy/scenarios.json
+A	tests/test_attendance_acceptance.py
+M	tests/test_foundation.py
+A	tests/test_model_feasibility.py
+A	tests/test_pins.py
+M	tests/test_postgresql_schema.py
+A	tests/test_privacy_experiment.py
+A	tests/test_reproducible_sample.py
+A	tests/test_s01_01_acceptance.py
+```
