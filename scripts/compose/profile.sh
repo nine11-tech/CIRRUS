@@ -74,12 +74,14 @@ fi
 CHECKOUT_ID="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:8])' "$ROOT")"
 DEV_PROJECT="cirrus-$CHECKOUT_ID"
 
-# Everything Compose labels with this project: containers, volumes and networks.
+# Everything Compose labels with this project: containers, volumes and networks. Returns
+# non-zero if any lookup fails, so callers never mistake "could not list" for "nothing there".
 project_resources() {
-  local filter="label=com.docker.compose.project=$1"
-  docker ps -aq --filter "$filter"
-  docker volume ls -q --filter "$filter"
-  docker network ls -q --filter "$filter"
+  local filter="label=com.docker.compose.project=$1" containers volumes networks
+  containers="$(docker ps -aq --filter "$filter")" || return 1
+  volumes="$(docker volume ls -q --filter "$filter")" || return 1
+  networks="$(docker network ls -q --filter "$filter")" || return 1
+  printf '%s\n' "$containers" "$volumes" "$networks" | sed '/^$/d'
 }
 
 # Create the database password once, atomically: concurrent starts either create the same
@@ -96,7 +98,10 @@ path = sys.argv[1]
 directory = os.path.dirname(path)
 
 def private(target, mask, wanted):
-    info = os.stat(target)
+    try:
+        info = os.stat(target)
+    except OSError as error:
+        sys.exit(f"FAIL: cannot read the permissions of {target}: {error.strerror}")
     mode = stat.S_IMODE(info.st_mode)
     if mode & mask or info.st_uid != os.geteuid():
         sys.exit(
@@ -107,29 +112,33 @@ def private(target, mask, wanted):
             f"CIRRUS_LOCAL_DIR to a directory there.")
 
 private(directory, 0o077, "0700")
-fd, tmp = tempfile.mkstemp(dir=directory)
-try:
-    with os.fdopen(fd, 'w') as f:
-        f.write(secrets.token_urlsafe(32) + '\n')
-    os.chmod(tmp, 0o644)
-    os.link(tmp, path)
-except FileExistsError:
-    pass
-finally:
-    os.unlink(tmp)
+if not os.path.lexists(path):
+    fd, tmp = tempfile.mkstemp(dir=directory)
+    try:
+        with os.fdopen(fd, 'w') as f:
+            f.write(secrets.token_urlsafe(32) + '\n')
+        os.chmod(tmp, 0o644)
+        os.link(tmp, path)
+    except FileExistsError:
+        pass
+    finally:
+        os.unlink(tmp)
 private(path, 0o022, "0644 or stricter")
 PY
 }
 
-# Sum the memory limits of the profile's services plus the largest smoke container (the
-# smoke checks run one at a time). Every service must declare a positive limit.
+# Sum the memory limits of the services that will be running (the profile's, plus any
+# already running in this project from an earlier `up`) and the largest smoke container
+# (the smoke checks run one at a time). Every service must declare a positive limit.
+# Arguments: names of services already running.
 check_budget() {
-  "${compose[@]}" --profile "$profile" --profile smoke config --format json \
+  "${compose[@]}" --profile full --profile smoke config --format json \
     | python3 -c '
 import json, re, sys
 budget = int(sys.argv[1]) * 2**20
+profile, running = sys.argv[2], set(sys.argv[3:])
 units = {"": 1, "b": 1, "k": 2**10, "m": 2**20, "g": 2**30}
-services, smokes = 0, [0]
+services, smokes, extra = 0, [0], []
 for name, service in sorted(json.load(sys.stdin)["services"].items()):
     match = re.fullmatch(r"([0-9]+)([bkmg]?)", str(service.get("mem_limit", "")).lower())
     if not match:
@@ -139,13 +148,18 @@ for name, service in sorted(json.load(sys.stdin)["services"].items()):
         sys.exit(f"FAIL: service {name} has memory limit 0, which Docker treats as unlimited")
     if name.startswith("smoke-"):
         smokes.append(size)
-    else:
+    elif profile in service.get("profiles", []):
         services += size
+    elif name in running:
+        services += size
+        extra.append(name)
 total = services + max(smokes)
-print(f"memory limit: {total // 2**20} MiB of {budget // 2**20} MiB budget")
+names = ", ".join(extra)
+also = f" (includes already running: {names}; make down to stop them)" if extra else ""
+print(f"memory limit: {total // 2**20} MiB of {budget // 2**20} MiB budget{also}")
 if total > budget:
     sys.exit(f"FAIL: profile needs {total // 2**20} MiB, over the {budget // 2**20} MiB budget")
-' "$BUDGET_MIB"
+' "$BUDGET_MIB" "$profile" "$@"
 }
 
 # Run one smoke service and compare its output with the fixture.
@@ -169,7 +183,13 @@ run_check() {
 
 case "$action" in
   up | down | check-kafka-host)
-    export CIRRUS_SECRETS_DIR="$LOCAL/dev"
+    # The default directory is inside this checkout. A shared CIRRUS_LOCAL_DIR gets one
+    # directory per checkout, so two clones never use the same password file.
+    if [ -n "${CIRRUS_LOCAL_DIR:-}" ]; then
+      export CIRRUS_SECRETS_DIR="$LOCAL/$DEV_PROJECT/dev"
+    else
+      export CIRRUS_SECRETS_DIR="$LOCAL/dev"
+    fi
     compose=(docker compose -p "$DEV_PROJECT" -f "$DIR/compose.yaml" -f "$DIR/compose.ports.yaml")
     volume="${DEV_PROJECT}_postgres-data"
 
@@ -191,12 +211,25 @@ case "$action" in
     fi
 
     # A new password must never be paired with an existing database: it would not match.
-    if [ ! -s "$CIRRUS_SECRETS_DIR/postgres-password" ] \
-      && docker volume inspect "$volume" >/dev/null 2>&1; then
-      fail "volume $volume exists but $CIRRUS_SECRETS_DIR/postgres-password is missing. Restore the file, or delete the database with: docker volume rm $volume"
+    # "No such volume" is the only answer that allows creating one; any other error stops.
+    if [ ! -s "$CIRRUS_SECRETS_DIR/postgres-password" ]; then
+      if inspect="$(docker volume inspect "$volume" 2>&1 >/dev/null)"; then
+        hint="Restore the file"
+        if [ -n "${CIRRUS_LOCAL_DIR:-}" ] && [ -s "$LOCAL/dev/postgres-password" ]; then
+          hint="If the older shared file $LOCAL/dev/postgres-password belongs to this checkout, copy it there"
+        fi
+        fail "volume $volume exists but $CIRRUS_SECRETS_DIR/postgres-password is missing. $hint, or delete the database with: docker volume rm $volume"
+      fi
+      case "$inspect" in
+        *'no such volume'*) ;;
+        *) fail "cannot check whether volume $volume exists: $inspect" ;;
+      esac
     fi
+    running="$("${compose[@]}" --profile full ps --services --status running)" \
+      || fail "cannot list the running services of $DEV_PROJECT"
     ensure_secret
-    check_budget
+    # shellcheck disable=SC2086 # one service name per word
+    check_budget $running
     "${compose[@]}" --profile "$profile" up --detach --wait --wait-timeout "$WAIT"
     "${compose[@]}" --profile "$profile" ps
     echo "project: $DEV_PROJECT (database volume: $volume)"
@@ -205,7 +238,9 @@ case "$action" in
   smoke)
     # A throwaway project: never reuse or remove a stack this script did not create.
     project="cirrus-smoke-$CHECKOUT_ID-$$-$RANDOM"
-    if [ -n "$(project_resources "$project")" ]; then
+    existing="$(project_resources "$project")" \
+      || fail "cannot list Docker containers, volumes or networks; not starting $project"
+    if [ -n "$existing" ]; then
       fail "project $project already has containers, volumes or networks; refusing to touch it"
     fi
     (umask 077 && mkdir -p "$LOCAL")
@@ -217,12 +252,18 @@ case "$action" in
     cleanup() {
       local status=$?
       trap - EXIT INT TERM
-      if ! "${compose[@]}" --profile full --profile smoke down --volumes --remove-orphans \
-          > "$out/cleanup.log" 2>&1 \
-        || [ -n "$(project_resources "$project")" ]; then
+      local failed=0 left
+      "${compose[@]}" --profile full --profile smoke down --volumes --remove-orphans \
+        > "$out/cleanup.log" 2>&1 || failed=1
+      # Removal counts as done only if a successful lookup finds nothing left.
+      if ! left="$(project_resources "$project" 2>> "$out/cleanup.log")"; then
+        failed=1
+        left="(unknown: listing Docker containers, volumes or networks failed)"
+      fi
+      if [ "$failed" -eq 1 ] || [ -n "$left" ]; then
         cat "$out/cleanup.log" >&2
-        echo "FAIL: could not remove smoke project $project. Left in place:" >&2
-        project_resources "$project" | sed 's/^/  /' >&2 || true
+        echo "FAIL: could not remove smoke project $project, or could not confirm it. Left in place:" >&2
+        printf '%s\n' "${left:-(none listed)}" | sed 's/^/  /' >&2
         echo "Remove it with: CIRRUS_SECRETS_DIR=$CIRRUS_SECRETS_DIR ${compose[*]} --profile full --profile smoke down --volumes" >&2
         echo "(password kept in $CIRRUS_SECRETS_DIR, log in $out/cleanup.log)" >&2
         exit 1

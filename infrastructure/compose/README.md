@@ -46,7 +46,9 @@ Containers on the stack network use `postgres:5432` and `kafka:19092`.
 ## Database password
 
 The first `make up-*` generates the password into `.local/compose/dev/postgres-password`
-(ignored by Git, directory mode 0700). It is never committed.
+(ignored by Git, directory mode 0700). It is never committed. With `CIRRUS_LOCAL_DIR` set,
+it goes to `$CIRRUS_LOCAL_DIR/cirrus-<id>/dev/` instead, so clones that share that
+directory still get one password each.
 - It is created in one atomic step, so two starts at the same time get the same password.
 - `make down` never creates one.
 - The runner reads the permissions back. If the directory is not private (0700, owned by
@@ -55,13 +57,15 @@ The first `make up-*` generates the password into `.local/compose/dev/postgres-p
   (`/mnt/c/...`). Clone the repository inside the Linux filesystem (for example `~/`), or
   set `CIRRUS_LOCAL_DIR` to a directory there.
 - If the file is missing but the database volume still exists, `make up-*` stops. A new
-  password would not match the database. Restore the file, or delete the volume.
+  password would not match the database. Restore the file, or delete the volume. If
+  Docker cannot say whether the volume exists, it also stops.
 
 ## Smoke tests
 
 `make smoke-<profile>` starts a separate throwaway project
 (`cirrus-smoke-<id>-<pid>-<random>`) with no host ports and its own password.
 - Before starting, it checks that no container, volume or network already uses that name.
+  If Docker cannot list them, it does not start.
 - It compares the output of the checks in [`smoke/`](smoke/) with the fixtures in
   [`tests/fixtures/compose/`](../../tests/fixtures/compose/). The output contains only
   values that are the same on every fresh stack: no timestamps, IDs or random values.
@@ -69,7 +73,7 @@ The first `make up-*` generates the password into `.local/compose/dev/postgres-p
 - If a check fails or the profile does not become healthy, it prints the last logs of
   its own project only.
 - On exit, including Ctrl-C, it removes that project with its volumes and its password,
-  then verifies nothing is left. If removal fails, it fails too: it lists what is left,
+  then verifies nothing is left. If removal fails, or Docker cannot list what is left, it fails too: it lists what is left,
   prints the command to remove it, and keeps the password and log for that command.
 
 `make check-kafka-host` (with `make up-events` or `make up-full` running) produces and
@@ -91,6 +95,9 @@ half is left for the OS, the editor and the browser.
   `mem_limit`. A limit of `0` is refused because Docker treats it as unlimited.
 - `make up-*` and `make smoke-*` add up the profile's limits plus the largest one-shot
   container, and refuse to start over the budget.
+- `make up-*` also counts services an earlier `make up-*` left running in this checkout's
+  project (for example PostgreSQL after `make up-data`, then `make up-events`). Run
+  `make down` first to switch profiles without keeping them.
 - `CIRRUS_PROFILE_BUDGET_MIB` can only lower the budget (1 to 4096).
 
 | Profile | Limits counted |

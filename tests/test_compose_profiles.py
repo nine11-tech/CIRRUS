@@ -38,10 +38,15 @@ FAKE_DOCKER = textwrap.dedent('''\
     if args[:1] == ['version']:
         print(env('FAKE_SERVER_VERSION', '29.5.2'))
     elif args[:1] == ['ps'] or args[:2] in (['volume', 'ls'], ['network', 'ls']):
+        if env('FAKE_LIST_FAIL') == ('after' if downs else 'before'):
+            sys.exit(17)
         # Leftovers appear only after the script has run `down`.
         print(env('FAKE_EXISTING', '') or (env('FAKE_LEFTOVER', '') if downs else ''))
     elif args[:2] == ['volume', 'inspect']:
-        sys.exit(0 if env('FAKE_VOLUME_EXISTS') else 1)
+        if env('FAKE_VOLUME_EXISTS'):
+            sys.exit(0)
+        print(env('FAKE_INSPECT_ERROR', f'get {args[2]}: no such volume'), file=sys.stderr)
+        sys.exit(1)
     elif args[:1] == ['compose']:
         profiles = [args[i + 1] for i, a in enumerate(args) if a == '--profile']
         if 'config' in args:
@@ -49,13 +54,19 @@ FAKE_DOCKER = textwrap.dedent('''\
             services = {}
             for name, (svc_profiles, limit) in limits.items():
                 if set(svc_profiles) & set(profiles):
-                    services[name] = {'mem_limit': limit} if limit is not None else {}
+                    services[name] = {'profiles': svc_profiles}
+                    if limit is not None:
+                        services[name]['mem_limit'] = limit
             print(json.dumps({'services': services}))
         elif 'up' in args:
             time.sleep(float(env('FAKE_UP_SLEEP', '0')))
             sys.exit(1 if env('FAKE_UP_FAIL') else 0)
         elif 'down' in args:
             sys.exit(1 if env('FAKE_DOWN_FAIL') else 0)
+        elif 'ps' in args and '--services' in args:
+            if env('FAKE_RUNNING_FAIL'):
+                sys.exit(17)
+            print(env('FAKE_RUNNING_SERVICES', ''))
         elif 'ps' in args and '--status' in args:
             print(env('FAKE_KAFKA_RUNNING', 'abc123'))
         elif 'run' in args:
@@ -183,6 +194,21 @@ class SmokeTests(RunnerTestCase):
         self.assertIn('could not remove smoke project', result.stderr)
         self.assertIn('volume-123', result.stderr)
 
+    def test_failed_inventory_before_start_is_not_treated_as_empty(self):
+        result, calls = self.run_script('smoke', 'data', FAKE_LIST_FAIL='before')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('cannot list Docker containers, volumes or networks', result.stderr)
+        self.assertFalse(any(c.startswith('compose') for c in calls), calls)
+
+    def test_failed_inventory_after_cleanup_keeps_recovery_information(self):
+        result, _ = self.run_script('smoke', 'data', FAKE_LIST_FAIL='after')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('could not confirm', result.stderr)
+        self.assertIn('listing Docker containers, volumes or networks failed', result.stderr)
+        self.assertIn('Remove it with: CIRRUS_SECRETS_DIR=', result.stderr)
+        (secret_dir,) = self.leftovers()
+        self.assertTrue((self.local / secret_dir / 'postgres-password').exists())
+
     def test_interrupt_cleans_up_own_project(self):
         process = subprocess.Popen(['bash', str(SCRIPT), 'smoke', 'data'], cwd=ROOT,
                                    env=self.env(FAKE_UP_SLEEP='30'),
@@ -236,6 +262,25 @@ class BudgetAndEngineTests(RunnerTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('over the 4096 MiB budget', result.stderr)
 
+    def test_services_left_running_by_another_profile_are_counted(self):
+        # make up-data, then make up-events: PostgreSQL keeps running next to Kafka.
+        result, calls = self.run_script('up', 'events', FAKE_RUNNING_SERVICES='postgres',
+                                        CIRRUS_PROFILE_BUDGET_MIB='1500')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('1920 MiB', result.stderr)
+        self.assertIn('already running: postgres', result.stdout)
+        self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
+
+        result, _ = self.run_script('up', 'events', CIRRUS_PROFILE_BUDGET_MIB='1500')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('1408 MiB', result.stdout)
+
+        self.log.unlink()
+        result, calls = self.run_script('up', 'events', FAKE_RUNNING_FAIL='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('cannot list the running services', result.stderr)
+        self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
+
     def test_old_or_unreachable_docker_engine_is_refused(self):
         for version, message in (('27.5.1', 'too old'), ('', 'cannot read')):
             result, calls = self.run_script('up', 'data', FAKE_SERVER_VERSION=version)
@@ -254,7 +299,7 @@ class DevStackTests(RunnerTestCase):
         self.assertEqual(len(ups), 1)
         self.assertIn('compose.ports.yaml', ups[0])
         self.assertIn('--profile data', ups[0])
-        secret = self.local / 'dev/postgres-password'
+        secret = self.local / DEV_PROJECT / 'dev/postgres-password'
         self.assertGreaterEqual(len(secret.read_text().strip()), 32)
         self.assertEqual(secret.parent.stat().st_mode & 0o777, 0o700)
 
@@ -273,11 +318,11 @@ class DevStackTests(RunnerTestCase):
     def test_down_never_creates_a_password(self):
         result, _ = self.run_script('down')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.local / 'dev/postgres-password').exists())
+        self.assertFalse((self.local / DEV_PROJECT / 'dev/postgres-password').exists())
 
     def test_existing_password_is_kept(self):
         self.run_script('up', 'data')
-        secret = self.local / 'dev/postgres-password'
+        secret = self.local / DEV_PROJECT / 'dev/postgres-password'
         first = secret.read_text()
         self.run_script('up', 'data', FAKE_VOLUME_EXISTS='1')
         self.assertEqual(secret.read_text(), first)
@@ -286,8 +331,41 @@ class DevStackTests(RunnerTestCase):
         result, calls = self.run_script('up', 'data', FAKE_VOLUME_EXISTS='1')
         self.assertEqual(result.returncode, 1)
         self.assertIn(f'volume {DEV_PROJECT}_postgres-data exists', result.stderr)
-        self.assertFalse((self.local / 'dev/postgres-password').exists())
+        self.assertFalse((self.local / DEV_PROJECT / 'dev/postgres-password').exists())
         self.assertFalse(any(' up ' in c for c in calls), calls)
+
+    def test_failed_volume_check_never_creates_a_password(self):
+        result, calls = self.run_script('up', 'data', FAKE_INSPECT_ERROR='permission denied')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('cannot check whether volume', result.stderr)
+        self.assertFalse((self.local / DEV_PROJECT / 'dev/postgres-password').exists())
+        self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
+
+    def test_shared_local_dir_gives_each_checkout_its_own_password(self):
+        other = self.tmp / 'other-clone'
+        (other / 'scripts/compose').mkdir(parents=True)
+        shutil.copy(SCRIPT, other / 'scripts/compose/profile.sh')
+        other_project = 'cirrus-' + hashlib.sha256(str(other).encode()).hexdigest()[:8]
+        result, _ = self.run_script('up', 'data')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        result = subprocess.run(['bash', str(other / 'scripts/compose/profile.sh'), 'up', 'data'],
+                                cwd=other, env=self.env(), capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        mine = self.local / DEV_PROJECT / 'dev/postgres-password'
+        theirs = self.local / other_project / 'dev/postgres-password'
+        self.assertNotEqual(mine.read_text(), theirs.read_text())
+        self.assertFalse((self.local / 'dev').exists())
+
+    def test_older_shared_password_is_pointed_to_not_replaced(self):
+        legacy = self.local / 'dev/postgres-password'
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text('older\n')
+        result, calls = self.run_script('up', 'data', FAKE_VOLUME_EXISTS='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'older shared file {legacy}', result.stderr)
+        self.assertFalse((self.local / DEV_PROJECT / 'dev/postgres-password').exists())
+        self.assertEqual(legacy.read_text(), 'older\n')
+        self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
 
     def test_concurrent_starts_share_one_password(self):
         processes = [subprocess.Popen(['bash', str(SCRIPT), 'up', 'data'], cwd=ROOT,
@@ -296,7 +374,7 @@ class DevStackTests(RunnerTestCase):
         for process in processes:
             _, stderr = process.communicate(timeout=60)
             self.assertEqual(process.returncode, 0, stderr)
-        files = list((self.local / 'dev').iterdir())
+        files = list((self.local / DEV_PROJECT / 'dev').iterdir())
         self.assertEqual([f.name for f in files], ['postgres-password'])
 
     def test_kafka_host_check_compares_output(self):
@@ -334,7 +412,7 @@ class DevStackTests(RunnerTestCase):
             self.assertEqual(list(self.local.rglob('postgres-password')), [])
 
     def test_password_file_writable_by_others_is_refused(self):
-        secret = self.local / 'dev/postgres-password'
+        secret = self.local / DEV_PROJECT / 'dev/postgres-password'
         secret.parent.mkdir(parents=True, mode=0o700)
         secret.write_text('kept\n')
         secret.chmod(0o666)
