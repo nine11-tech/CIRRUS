@@ -1,50 +1,68 @@
 """S01-14: Compose role profiles and the profile runner.
 
 The runner tests use a fake `docker` on PATH that records every call, so no Docker
-daemon is needed. The real stacks are exercised by `make smoke-<profile>`.
+daemon is needed. The real stacks are exercised by `make smoke-<profile>` and in CI.
 """
+import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import textwrap
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/compose/profile.sh'
 COMPOSE = ROOT / 'infrastructure/compose/compose.yaml'
 PORTS = ROOT / 'infrastructure/compose/compose.ports.yaml'
-FIXTURES = ROOT / 'tests/fixtures/compose'
-LISTENER = ROOT / 'scripts/compose/host-listener.sh'
 WORKFLOW = ROOT / '.github/workflows/foundation.yml'
-SMOKE_PROJECT = re.compile(r'cirrus-smoke-\d+-\d+')
+FIXTURES = ROOT / 'tests/fixtures/compose'
+CHECKOUT_ID = hashlib.sha256(str(ROOT).encode()).hexdigest()[:8]
+DEV_PROJECT = f'cirrus-{CHECKOUT_ID}'
+SMOKE_PROJECT = re.compile(rf'cirrus-smoke-{CHECKOUT_ID}-\d+-\d+')
 
 FAKE_DOCKER = textwrap.dedent('''\
     #!/usr/bin/env python3
-    import json, os, sys
+    import json, os, sys, time
     args = sys.argv[1:]
-    with open(os.environ['FAKE_LOG'], 'a') as log:
+    env = os.environ.get
+    log_path = env('FAKE_LOG')
+    with open(log_path, 'a') as log:
         log.write(' '.join(args) + '\\n')
-    if args[:1] == ['ps']:
-        print(os.environ.get('FAKE_EXISTING', ''))
+    downs = sum(' down ' in f' {line} ' for line in open(log_path))
+    if args[:1] == ['version']:
+        print(env('FAKE_SERVER_VERSION', '29.5.2'))
+    elif args[:1] == ['ps'] or args[:2] in (['volume', 'ls'], ['network', 'ls']):
+        # Leftovers appear only after the script has run `down`.
+        print(env('FAKE_EXISTING', '') or (env('FAKE_LEFTOVER', '') if downs else ''))
+    elif args[:2] == ['volume', 'inspect']:
+        sys.exit(0 if env('FAKE_VOLUME_EXISTS') else 1)
     elif args[:1] == ['compose']:
         profiles = [args[i + 1] for i, a in enumerate(args) if a == '--profile']
         if 'config' in args:
-            limits = json.loads(os.environ['FAKE_LIMITS'])
+            limits = json.loads(env('FAKE_LIMITS'))
             services = {}
             for name, (svc_profiles, limit) in limits.items():
                 if set(svc_profiles) & set(profiles):
-                    services[name] = {'mem_limit': limit} if limit else {}
+                    services[name] = {'mem_limit': limit} if limit is not None else {}
             print(json.dumps({'services': services}))
+        elif 'up' in args:
+            time.sleep(float(env('FAKE_UP_SLEEP', '0')))
+            sys.exit(1 if env('FAKE_UP_FAIL') else 0)
+        elif 'down' in args:
+            sys.exit(1 if env('FAKE_DOWN_FAIL') else 0)
+        elif 'ps' in args and '--status' in args:
+            print(env('FAKE_KAFKA_RUNNING', 'abc123'))
         elif 'run' in args:
-            check = args[-1].removeprefix('smoke-')
-            print(os.environ.get('FAKE_OUTPUT_' + check.upper(), ''), end='')
-    elif args[:1] == ['run']:
-        env = dict(a.split('=', 1) for a in args if a.startswith('MESSAGE='))
-        print(os.environ.get('FAKE_RECEIVED', env.get('MESSAGE', '')))
+            check = args[-1].removeprefix('smoke-').replace('-', '_')
+            print(env('FAKE_OUTPUT_' + check.upper(), ''), end='')
+        elif 'logs' in args:
+            print('fake log line')
     ''')
 
 LIMITS = {
@@ -52,129 +70,247 @@ LIMITS = {
     'kafka': (['events', 'full'], '1073741824'),
     'smoke-data': (['smoke'], '268435456'),
     'smoke-events': (['smoke'], '402653184'),
+    'smoke-kafka-host': (['smoke'], '402653184'),
 }
 
 
-class ProfileRunnerTests(unittest.TestCase):
-    def run_script(self, *args, limits=LIMITS, outputs=None, **extra_env):
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp)
-        fake = tmp / 'bin/docker'
+class RunnerTestCase(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.tmp)
+        fake = self.tmp / 'bin/docker'
         fake.parent.mkdir()
         fake.write_text(FAKE_DOCKER)
         fake.chmod(0o755)
-        log = tmp / 'calls.log'
+        self.log = self.tmp / 'calls.log'
+        self.local = self.tmp / 'local'
+        self.path = f'{fake.parent}{os.pathsep}{os.environ["PATH"]}'
+
+    def env(self, limits=LIMITS, outputs=None, **extra):
         if outputs is None:
-            outputs = {c: (FIXTURES / f'{c}.expected').read_text() for c in ('data', 'events')}
-        env = dict(os.environ, PATH=f'{fake.parent}{os.pathsep}{os.environ["PATH"]}',
-                   FAKE_LOG=str(log), FAKE_LIMITS=json.dumps(limits),
-                   CIRRUS_LOCAL_DIR=str(tmp / 'local'), **extra_env)
-        env.update({'FAKE_OUTPUT_' + k.upper(): v for k, v in outputs.items()})
-        result = subprocess.run(['bash', str(SCRIPT), *args], cwd=ROOT, env=env,
+            outputs = {c: (FIXTURES / f'{c}.expected').read_text()
+                       for c in ('data', 'events', 'kafka-host')}
+        env = dict(os.environ, PATH=self.path, FAKE_LOG=str(self.log),
+                   FAKE_LIMITS=json.dumps(limits), CIRRUS_LOCAL_DIR=str(self.local), **extra)
+        env.update({'FAKE_OUTPUT_' + k.replace('-', '_').upper(): v for k, v in outputs.items()})
+        return env
+
+    def run_script(self, *args, **kwargs):
+        result = subprocess.run(['bash', str(SCRIPT), *args], cwd=ROOT, env=self.env(**kwargs),
                                 capture_output=True, text=True)
-        calls = log.read_text().splitlines() if log.exists() else []
-        return result, calls, tmp / 'local'
+        return result, self.calls()
+
+    def calls(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
 
     def projects(self, calls):
         return {c.split(' -p ')[1].split()[0] for c in calls if c.startswith('compose -p ')}
 
+    def leftovers(self):
+        return sorted(p.name for p in self.local.iterdir()) if self.local.exists() else []
+
+
+class SmokeTests(RunnerTestCase):
     def test_smoke_uses_only_its_own_throwaway_project(self):
-        result, calls, local = self.run_script('smoke', 'full')
+        result, calls = self.run_script('smoke', 'full')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('PASS: data smoke output', result.stdout)
-        self.assertIn('PASS: events smoke output', result.stdout)
+        self.assertIn('PASS: smoke-data output', result.stdout)
+        self.assertIn('PASS: smoke-events output', result.stdout)
         (project,) = self.projects(calls)
         self.assertRegex(project, SMOKE_PROJECT)
+        # Before starting, it checks containers, volumes and networks with that name.
+        for kind in ('ps -aq', 'volume ls', 'network ls'):
+            self.assertTrue(any(c.startswith(kind) and project in c for c in calls), kind)
         downs = [c for c in calls if ' down ' in f'{c} ']
         self.assertEqual(len(downs), 1, calls)
         self.assertIn('--volumes', downs[0])
-        # Smoke stacks never publish host ports and leave no secret behind.
         self.assertFalse(any('compose.ports.yaml' in c for c in calls), calls)
-        self.assertEqual(list(local.iterdir()) if local.exists() else [], [])
+        self.assertEqual(self.leftovers(), [])
 
-    def test_smoke_output_drift_fails_and_still_cleans_up(self):
+    def test_each_profile_runs_only_its_checks(self):
+        for profile, expected in (('data', ['smoke-data']), ('events', ['smoke-events'])):
+            self.log.unlink(missing_ok=True)
+            result, calls = self.run_script('smoke', profile)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            ran = [c.split()[-1] for c in calls if ' run --rm' in c]
+            self.assertEqual(ran, expected)
+            self.assertTrue(any(f'--profile {profile} up' in c for c in calls), calls)
+
+    def test_output_drift_fails_shows_own_logs_and_still_cleans_up(self):
         outputs = {'data': (FIXTURES / 'data.expected').read_text().replace('180007', '180006')}
-        result, calls, local = self.run_script('smoke', 'data', outputs=outputs)
+        result, calls = self.run_script('smoke', 'data', outputs=outputs)
         self.assertEqual(result.returncode, 1)
-        self.assertIn('FAIL: data smoke output differs', result.stderr)
+        self.assertIn('FAIL: smoke-data output differs', result.stderr)
         self.assertIn('+server_version_num=180006', result.stdout)
+        (project,) = self.projects(calls)
+        self.assertTrue(any(c.startswith(f'compose -p {project}') and ' logs ' in c
+                            for c in calls), calls)
         self.assertTrue(any(' down ' in f'{c} ' and '--volumes' in c for c in calls), calls)
-        self.assertEqual(list(local.iterdir()) if local.exists() else [], [])
+        self.assertEqual(self.leftovers(), [])
 
-    def test_existing_project_is_refused_without_changes(self):
-        result, calls, _ = self.run_script('smoke', 'data', FAKE_EXISTING='abc123')
+    def test_unhealthy_profile_fails_with_logs_and_cleans_up(self):
+        result, calls = self.run_script('smoke', 'events', FAKE_UP_FAIL='1')
         self.assertEqual(result.returncode, 1)
-        self.assertIn('already exists', result.stderr)
+        self.assertIn('did not become healthy', result.stderr)
+        self.assertIn('fake log line', result.stderr)
+        self.assertFalse(any(' run --rm' in c for c in calls), calls)
+        self.assertTrue(any(' down ' in f'{c} ' for c in calls), calls)
+        self.assertEqual(self.leftovers(), [])
+
+    def test_failed_cleanup_is_reported_and_keeps_recovery_information(self):
+        result, _ = self.run_script('smoke', 'data', FAKE_DOWN_FAIL='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('FAIL: could not remove smoke project', result.stderr)
+        self.assertIn('Remove it with: CIRRUS_SECRETS_DIR=', result.stderr)
+        # The password stays, so the leftover stack can still be inspected or removed.
+        (secret_dir,) = self.leftovers()
+        self.assertTrue((self.local / secret_dir / 'postgres-password').exists())
+
+    def test_resources_left_after_cleanup_are_reported(self):
+        result, _ = self.run_script('smoke', 'data', FAKE_LEFTOVER='volume-123')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('could not remove smoke project', result.stderr)
+        self.assertIn('volume-123', result.stderr)
+
+    def test_interrupt_cleans_up_own_project(self):
+        process = subprocess.Popen(['bash', str(SCRIPT), 'smoke', 'data'], cwd=ROOT,
+                                   env=self.env(FAKE_UP_SLEEP='30'),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                   start_new_session=True)
+        deadline = time.time() + 20
+        while not any(' up ' in c for c in self.calls()) and time.time() < deadline:
+            time.sleep(0.1)
+        os.killpg(process.pid, signal.SIGINT)  # Ctrl-C reaches the whole process group
+        _, stderr = process.communicate(timeout=60)
+        self.assertNotEqual(process.returncode, 0)
+        calls = self.calls()
+        (project,) = self.projects(calls)
+        self.assertTrue(any(c.startswith(f'compose -p {project}') and ' down ' in f'{c} '
+                            for c in calls), (calls, stderr))
+        self.assertEqual(self.leftovers(), [])
+
+    def test_existing_resources_are_refused_without_changes(self):
+        result, calls = self.run_script('smoke', 'data', FAKE_EXISTING='net-abc')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('already has containers, volumes or networks', result.stderr)
         self.assertFalse(any(c.startswith('compose') for c in calls), calls)
 
+
+class BudgetAndEngineTests(RunnerTestCase):
     def test_profile_over_budget_fails_before_starting(self):
-        result, calls, _ = self.run_script('smoke', 'full', CIRRUS_PROFILE_BUDGET_MIB='1024')
+        result, calls = self.run_script('smoke', 'full', CIRRUS_PROFILE_BUDGET_MIB='1024')
         self.assertEqual(result.returncode, 1)
         self.assertIn('over the 1024 MiB budget', result.stderr)
         self.assertFalse(any(' up ' in c for c in calls), calls)
 
-    def test_service_without_memory_limit_fails(self):
-        limits = dict(LIMITS, postgres=(['data', 'full'], None))
-        result, calls, _ = self.run_script('up', 'data', limits=limits)
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('service postgres has no memory limit', result.stderr)
-        self.assertFalse(any(' up ' in c for c in calls), calls)
+    def test_budget_cannot_be_raised_or_malformed(self):
+        for value in ('8192', '0', 'abc', '4g', '-1'):
+            result, calls = self.run_script('up', 'data', CIRRUS_PROFILE_BUDGET_MIB=value)
+            self.assertEqual(result.returncode, 1, value)
+            self.assertIn('CIRRUS_PROFILE_BUDGET_MIB must be', result.stderr, value)
+            self.assertEqual(calls, [], value)
 
-    def test_up_and_down_use_dev_project_with_ports_and_keep_volumes(self):
-        result, calls, local = self.run_script('up', 'data')
+    def test_missing_or_zero_memory_limit_fails(self):
+        for limit, message in ((None, 'has no valid memory limit'),
+                               ('0', 'has memory limit 0'), ('lots', 'has no valid memory limit')):
+            limits = dict(LIMITS, postgres=(['data', 'full'], limit))
+            result, calls = self.run_script('up', 'data', limits=limits)
+            self.assertEqual(result.returncode, 1, limit)
+            self.assertIn(f'service postgres {message}', result.stderr)
+            self.assertFalse(any(' up ' in c for c in calls), calls)
+
+    def test_host_check_container_is_counted(self):
+        limits = dict(LIMITS, **{'smoke-kafka-host': (['smoke'], '3758096384')})
+        result, _ = self.run_script('smoke', 'events', limits=limits)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('over the 4096 MiB budget', result.stderr)
+
+    def test_old_or_unreachable_docker_engine_is_refused(self):
+        for version, message in (('27.5.1', 'too old'), ('', 'cannot read')):
+            result, calls = self.run_script('up', 'data', FAKE_SERVER_VERSION=version)
+            self.assertEqual(result.returncode, 1, version)
+            self.assertIn(message, result.stderr)
+            self.assertFalse(any(c.startswith('compose') for c in calls), calls)
+
+
+class DevStackTests(RunnerTestCase):
+    def test_up_and_down_use_this_checkouts_project_and_keep_the_database(self):
+        result, calls = self.run_script('up', 'data')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.projects(calls), {'cirrus'})
+        self.assertEqual(self.projects(calls), {DEV_PROJECT})
+        self.assertIn(f'{DEV_PROJECT}_postgres-data', result.stdout)
         ups = [c for c in calls if ' up ' in c]
         self.assertEqual(len(ups), 1)
         self.assertIn('compose.ports.yaml', ups[0])
         self.assertIn('--profile data', ups[0])
-        secret = local / 'dev/postgres-password'
+        secret = self.local / 'dev/postgres-password'
         self.assertGreaterEqual(len(secret.read_text().strip()), 32)
         self.assertEqual(secret.parent.stat().st_mode & 0o777, 0o700)
 
-        result, calls, _ = self.run_script('down')
+        self.log.unlink()
+        result, calls = self.run_script('down')
         self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.projects(calls), {DEV_PROJECT})
+        # Anonymous volumes (Kafka's) go with the containers; the named volume stays.
+        removes = [c for c in calls if ' rm ' in c]
+        self.assertEqual(len(removes), 1)
+        self.assertIn('--volumes', removes[0])
         downs = [c for c in calls if ' down' in c]
         self.assertEqual(len(downs), 1)
         self.assertNotIn('--volumes', downs[0])
-        self.assertNotIn(' -v', downs[0])
+
+    def test_down_never_creates_a_password(self):
+        result, _ = self.run_script('down')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse((self.local / 'dev/postgres-password').exists())
+
+    def test_existing_password_is_kept(self):
+        self.run_script('up', 'data')
+        secret = self.local / 'dev/postgres-password'
+        first = secret.read_text()
+        self.run_script('up', 'data', FAKE_VOLUME_EXISTS='1')
+        self.assertEqual(secret.read_text(), first)
+
+    def test_missing_password_with_existing_database_is_refused(self):
+        result, calls = self.run_script('up', 'data', FAKE_VOLUME_EXISTS='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn(f'volume {DEV_PROJECT}_postgres-data exists', result.stderr)
+        self.assertFalse((self.local / 'dev/postgres-password').exists())
+        self.assertFalse(any(' up ' in c for c in calls), calls)
+
+    def test_concurrent_starts_share_one_password(self):
+        processes = [subprocess.Popen(['bash', str(SCRIPT), 'up', 'data'], cwd=ROOT,
+                                      env=self.env(), stdout=subprocess.DEVNULL,
+                                      stderr=subprocess.PIPE, text=True) for _ in range(4)]
+        for process in processes:
+            _, stderr = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, stderr)
+        files = list((self.local / 'dev').iterdir())
+        self.assertEqual([f.name for f in files], ['postgres-password'])
+
+    def test_kafka_host_check_compares_output(self):
+        result, calls = self.run_script('check-kafka-host')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('PASS: smoke-kafka-host output', result.stdout)
+        self.assertTrue(any(c.startswith(f'compose -p {DEV_PROJECT}') and
+                            c.endswith('run --rm --no-deps -T smoke-kafka-host') for c in calls))
+
+        result, _ = self.run_script('check-kafka-host', outputs={'kafka-host': ''})
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('FAIL: smoke-kafka-host output differs', result.stderr)
+
+    def test_kafka_host_check_needs_running_kafka(self):
+        result, calls = self.run_script('check-kafka-host', FAKE_KAFKA_RUNNING='')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('make up-events', result.stderr)
+        self.assertFalse(any(' run --rm' in c for c in calls), calls)
 
     def test_unknown_profile_or_action_is_rejected(self):
-        for args in (('up', 'all'), ('smoke',), ('start', 'data'), ('down', 'data')):
-            result, calls, _ = self.run_script(*args)
+        for args in (('up', 'all'), ('smoke',), ('start', 'data'), ('down', 'data'),
+                     ('check-kafka-host', 'events')):
+            result, calls = self.run_script(*args)
             self.assertEqual(result.returncode, 2, args)
             self.assertEqual(calls, [], args)
-
-
-class HostListenerTests(unittest.TestCase):
-    def run_listener(self, **extra_env):
-        tmp = Path(tempfile.mkdtemp())
-        self.addCleanup(shutil.rmtree, tmp)
-        fake = tmp / 'bin/docker'
-        fake.parent.mkdir()
-        fake.write_text(FAKE_DOCKER)
-        fake.chmod(0o755)
-        log = tmp / 'calls.log'
-        env = dict(os.environ, PATH=f'{fake.parent}{os.pathsep}{os.environ["PATH"]}',
-                   FAKE_LOG=str(log), **extra_env)
-        result = subprocess.run(['bash', str(LISTENER)], cwd=ROOT, env=env,
-                                capture_output=True, text=True)
-        return result, log.read_text().splitlines()
-
-    def test_client_uses_host_network_and_pinned_image(self):
-        result, calls = self.run_listener()
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('PASS', result.stdout)
-        call = '\n'.join(calls)  # one docker run; its sh -c script spans several lines
-        self.assertEqual(call.count('run --rm'), 1)
-        self.assertIn('--network host', call)
-        self.assertIn('SERVER=localhost:9092', call)
-        self.assertRegex(call, r'apache/kafka:[0-9.]+@sha256:[0-9a-f]{64}')
-
-    def test_wrong_message_fails(self):
-        result, _ = self.run_listener(FAKE_RECEIVED='')
-        self.assertEqual(result.returncode, 1)
-        self.assertIn('FAIL: sent', result.stderr)
 
 
 class ComposeFileTests(unittest.TestCase):
@@ -186,10 +322,10 @@ class ComposeFileTests(unittest.TestCase):
     def test_every_service_has_profile_memory_limit_and_no_new_privileges(self):
         services = self.services(COMPOSE.read_text())
         self.assertEqual({name for name, _ in services},
-                         {'postgres', 'kafka', 'smoke-data', 'smoke-events'})
+                         {'postgres', 'kafka', 'smoke-data', 'smoke-events', 'smoke-kafka-host'})
         for name, body in services:
             self.assertRegex(body, r'\n?    profiles: \[', name)
-            self.assertRegex(body, r'    mem_limit: \d+[mg]\n', name)
+            self.assertRegex(body, r'    mem_limit: [1-9]\d*[mg]\n', name)
             self.assertIn('no-new-privileges:true', body, name)
 
     def test_smoke_services_are_never_started_by_up(self):
@@ -199,6 +335,9 @@ class ComposeFileTests(unittest.TestCase):
             else:
                 self.assertNotIn('smoke', body.split('\n')[0])
 
+    def test_project_name_comes_from_the_runner(self):
+        self.assertNotRegex(COMPOSE.read_text(), r'(?m)^name:')
+
     def test_ports_only_in_ports_file_and_only_on_loopback(self):
         self.assertNotRegex(COMPOSE.read_text(), r'(?m)^\s+ports:')
         ports = re.findall(r'(?m)^\s+- (.+:\d+)$', PORTS.read_text())
@@ -206,17 +345,27 @@ class ComposeFileTests(unittest.TestCase):
         for port in ports:
             self.assertTrue(port.startswith('127.0.0.1:'), port)
 
+    def test_kafka_host_port_is_one_setting_everywhere(self):
+        port = '${CIRRUS_KAFKA_PORT:-9092}'
+        text = COMPOSE.read_text()
+        self.assertIn(f'HOST://localhost:{port}', text)
+        self.assertIn(f'SERVER: localhost:{port}', text)
+        self.assertIn(f'127.0.0.1:{port}:9092', PORTS.read_text())
+        self.assertEqual(text.count('localhost:9092'), 0)
+
     def test_secret_comes_from_generated_file_not_from_the_repository(self):
         text = COMPOSE.read_text()
         self.assertIn('POSTGRES_PASSWORD_FILE: /run/secrets/postgres-password', text)
         self.assertNotRegex(text, r'POSTGRES_PASSWORD:')
         self.assertIn('${CIRRUS_SECRETS_DIR:?', text)
 
-    def test_ci_runs_smoke_and_host_listener_check(self):
+    def test_ci_runs_each_profile_and_a_non_default_kafka_port(self):
         job = WORKFLOW.read_text().split('\n  compose-smoke:\n', 1)[1]
-        for command in ('make smoke-full', 'make up-events', 'make check-kafka-host', 'make down'):
+        self.assertIn('run: make smoke-data smoke-events smoke-full', job)
+        for command in ('make up-events', 'make check-kafka-host', 'make down'):
             self.assertIn(f'run: {command}', job)
         self.assertIn('if: always()', job)
+        self.assertRegex(job, r'CIRRUS_KAFKA_PORT: "(?!9092")\d+"')
 
     def test_fixtures_have_no_volatile_values(self):
         for path in FIXTURES.glob('*.expected'):

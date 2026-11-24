@@ -21,6 +21,6 @@ down:
 smoke-data smoke-events smoke-full:
 	bash scripts/compose/profile.sh smoke $(@:smoke-%=%)
 check-kafka-host:
-	bash scripts/compose/host-listener.sh
+	bash scripts/compose/profile.sh check-kafka-host
 clean:
 	find scripts tests -type d -name __pycache__ -exec rm -rf {} +
