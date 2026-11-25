@@ -7,6 +7,13 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 
 
+def excluded_path(path):
+    relative = path.relative_to(ROOT)
+    return relative.is_relative_to('apps/web/node_modules') or bool(
+        {'.git', '.local', '.venv'}.intersection(relative.parts)
+    )
+
+
 def validate():
     errors = []
     html = (ROOT / 'roadmap.html').read_text()
@@ -21,14 +28,14 @@ def validate():
         if any(dep not in ids for dep in issue['deps']):
             errors.append('Unknown dependency: ' + issue['id'])
     for path in ROOT.rglob('*.md'):
-        if {'.git', '.local', '.venv'}.intersection(path.relative_to(ROOT).parts):
+        if excluded_path(path):
             continue
         for target in re.findall(r'\[[^\]]*\]\(([^)]+)\)', path.read_text()):
             if '://' not in target and not target.startswith('#'):
                 if not (path.parent / target.split('#')[0]).exists():
                     errors.append(f'{path.relative_to(ROOT)}: broken link {target}')
     for path in ROOT.rglob('*.sh'):
-        if {'.git', '.local', '.venv'}.intersection(path.relative_to(ROOT).parts):
+        if excluded_path(path):
             continue
         if subprocess.run(['bash', '-n', str(path)], check=False).returncode:
             errors.append('Invalid shell: ' + str(path))

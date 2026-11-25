@@ -1,0 +1,189 @@
+import { useEffect, useState } from "react";
+import type { DemoApiResponse, SimulatedIdentity } from "../../api/types.js";
+import type { SessionRoster } from "../../api/demo-contract.js";
+import type { StoredRecognitionCaseName } from "../../mocks/fixtures.js";
+import type { ReplayScreen } from "./replay-state.js";
+
+type IdentitiesRequest = () => Promise<DemoApiResponse<readonly SimulatedIdentity[]>>;
+
+export function SignInStep({ loadIdentities, busy, onSignIn }: {
+  loadIdentities: IdentitiesRequest;
+  busy: boolean;
+  onSignIn: (identityId: string) => void;
+}) {
+  const [load, setLoad] = useState(0);
+  const [result, setResult] = useState<Awaited<ReturnType<IdentitiesRequest>> | null>(null);
+  const [identityId, setIdentityId] = useState("");
+
+  useEffect(() => {
+    let active = true;
+    void loadIdentities().then((response) => {
+      if (active) setResult(response);
+    });
+    return () => { active = false; };
+  }, [loadIdentities, load]);
+
+  const teachers = result?.ok ? result.data.filter(({ demoRole }) => demoRole === "teacher") : [];
+  return (
+    <>
+      <p>Choose a synthetic teacher identity to begin. No real student or biometric data is used.</p>
+      {result === null && <p role="status">Loading synthetic identities…</p>}
+      {result?.ok === false && (
+        <div>
+          <p role="alert">{result.error.message}</p>
+          <button type="button" onClick={() => { setResult(null); setLoad(load + 1); }}>
+            Retry loading identities
+          </button>
+        </div>
+      )}
+      {result?.ok === true && teachers.length === 0 && <p role="status">No synthetic teacher identities are available.</p>}
+      {teachers.length > 0 && (
+        <form className="demo-form" onSubmit={(event) => {
+          event.preventDefault();
+          if (identityId) onSignIn(identityId);
+        }}>
+          <label htmlFor="teacher-identity">Teacher identity</label>
+          <select id="teacher-identity" value={identityId} disabled={busy}
+            onChange={(event) => setIdentityId(event.target.value)} required>
+            <option value="">Choose an identity</option>
+            {teachers.map(({ id, displayName }) => <option key={id} value={id}>{displayName}</option>)}
+          </select>
+          <div className="demo-actions"><button disabled={busy || !identityId}>Sign in</button></div>
+        </form>
+      )}
+    </>
+  );
+}
+
+export function ModuleStep({ screen, busy, onReload, onModule, onSession }: {
+  screen: Extract<ReplayScreen, { step: "modules" }>;
+  busy: boolean;
+  onReload: () => void;
+  onModule: (id: string) => void;
+  onSession: (id: string) => void;
+}) {
+  const [moduleId, setModuleId] = useState(screen.selection?.moduleId ?? "");
+  const sessions = screen.selection?.moduleId === moduleId ? screen.selection.sessions : undefined;
+  const [sessionId, setSessionId] = useState("");
+  if (!screen.listing) {
+    return busy
+      ? <p>Loading authorized modules…</p>
+      : <button type="button" onClick={onReload}>Retry loading modules</button>;
+  }
+  const { modules, projects } = screen.listing;
+  if (modules.length === 0) {
+    return <p role="status">No modules are assigned to this synthetic identity.</p>;
+  }
+
+  return (
+    <>
+      <form className="demo-form" onSubmit={(event) => {
+        event.preventDefault();
+        if (moduleId) onModule(moduleId);
+      }}>
+        <label htmlFor="demo-module">Module</label>
+        <select id="demo-module" value={moduleId} disabled={busy} required onChange={(event) => {
+          setModuleId(event.target.value);
+          setSessionId("");
+        }}>
+          <option value="">Choose a permitted module</option>
+          {modules.map(({ id, name, projectId }) => (
+            <option key={id} value={id}>
+              {projects.find(({ id }) => id === projectId)?.name ?? projectId} · {name}
+            </option>
+          ))}
+        </select>
+        <div className="demo-actions"><button disabled={busy || !moduleId}>Load sessions</button></div>
+      </form>
+      {sessions?.length === 0 && <p role="status">No attendance sessions are available for this module.</p>}
+      {sessions && sessions.length > 0 && (
+        <form className="demo-form" onSubmit={(event) => {
+          event.preventDefault();
+          if (sessionId) onSession(sessionId);
+        }}>
+          <label htmlFor="demo-session">Attendance session</label>
+          <select id="demo-session" value={sessionId} disabled={busy} required
+            onChange={(event) => setSessionId(event.target.value)}>
+            <option value="">Choose an attendance session</option>
+            {sessions.map((session) => (
+              <option value={session.sessionId} key={session.sessionId}>{session.sessionId}</option>
+            ))}
+          </select>
+          <div className="demo-actions"><button disabled={busy || !sessionId}>Open official roster</button></div>
+        </form>
+      )}
+    </>
+  );
+}
+
+export function RosterStep({ context, canViewFinal, busy, onContinue, onBack }: {
+  context: SessionRoster;
+  canViewFinal: boolean;
+  busy: boolean;
+  onContinue: () => void;
+  onBack: () => void;
+}) {
+  const { session, roster } = context;
+  const finalized = session.state === "finalized";
+  return (
+    <>
+      <p>{session.sessionId} · {roster.id} v{roster.version} · {roster.students.length} students</p>
+      <table className="demo-table">
+        <caption>Official roster in snapshot order</caption>
+        <thead><tr><th scope="col">Student ID</th><th scope="col">Official name</th></tr></thead>
+        <tbody>
+          {roster.students.map(({ id, name }) => (
+            <tr key={id}><th scope="row">{id}</th><td>{name}</td></tr>
+          ))}
+        </tbody>
+      </table>
+      {finalized && !canViewFinal && <p>Attendance is already finalized. Reset the demo to start a new replay.</p>}
+      <div className="demo-actions">
+        <button type="button" disabled={busy || (finalized && !canViewFinal)} onClick={onContinue}>
+          {finalized ? "View finalized attendance" : "Continue to sample"}
+        </button>
+        <button type="button" className="demo-secondary" disabled={busy} onClick={onBack}>Back to modules</button>
+      </div>
+    </>
+  );
+}
+
+const sampleChoices: ReadonlyArray<readonly [StoredRecognitionCaseName, string]> = [
+  ["reviewed-example", "Mixed detections"], ["failed", "Failed recognition"],
+  ["incomplete", "Incomplete recognition"], ["no-faces", "Completed with zero faces"],
+  ["low-confidence", "Low-confidence detection"], ["outside-roster", "Outside-roster detection"],
+];
+
+export function SampleStep({ initialCase, busy, onSubmit, onBack }: {
+  initialCase?: StoredRecognitionCaseName;
+  busy: boolean;
+  onSubmit: (caseName: StoredRecognitionCaseName) => void;
+  onBack: () => void;
+}) {
+  const [selection, setSelection] = useState<string>(initialCase ?? "");
+  const selected = sampleChoices.find(([caseName]) => caseName === selection);
+  return (
+    <>
+      <p>Choose a stored synthetic sample. This demonstration uses sample identifiers.</p>
+      <form className="demo-form" onSubmit={(event) => {
+        event.preventDefault();
+        if (selected) onSubmit(selected[0]);
+      }}>
+        <label htmlFor="synthetic-sample">Synthetic sample</label>
+        <select id="synthetic-sample" value={selection} required disabled={busy}
+          onChange={(event) => setSelection(event.target.value)}>
+          <option value="">Choose a synthetic sample</option>
+          {sampleChoices.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+        <div className="demo-actions">
+          <button disabled={busy || !selected}>Submit synthetic sample</button>
+          <button type="button" className="demo-secondary" disabled={busy} onClick={onBack}>Back to roster</button>
+        </div>
+      </form>
+      <details className="demo-alternative">
+        <summary>Non-biometric attendance information</summary>
+        <p>Use your institution’s approved non-biometric attendance process. Contact your attendance coordinator for the applicable procedure.</p>
+      </details>
+    </>
+  );
+}

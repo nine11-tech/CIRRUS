@@ -1,0 +1,149 @@
+import { readFile } from "node:fs/promises";
+import { expect, test } from "@playwright/test";
+import type { Page } from "@playwright/test";
+import { array, choice, object, text } from "../src/api/demo-contract.js";
+
+const fixtures = new URL("../../../tests/fixtures/attendance/", import.meta.url);
+
+async function openRoster(page: Page) {
+  await page.getByLabel("Teacher identity").selectOption("synthetic-reviewer");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Authorized module selection" })).toBeFocused();
+  await page.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
+  await page.getByRole("button", { name: "Load sessions" }).click();
+  await page.getByLabel("Attendance session").selectOption("synthetic-session");
+  await page.getByRole("button", { name: "Open official roster" }).click();
+  await expect(page.getByRole("heading", { name: "Session and official roster" })).toBeFocused();
+  await expect(page.getByRole("table", { name: "Official roster in snapshot order" }).getByRole("row")).toHaveCount(7);
+}
+
+async function runSample(page: Page, caseName: string) {
+  await page.getByLabel("Synthetic sample", { exact: true }).selectOption(caseName);
+  await page.getByRole("button", { name: "Submit synthetic sample" }).click();
+  await expect(page.getByText("Queued", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Advance demo processing" }).click();
+  await expect(page.getByText("Processing", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Advance demo processing" }).click();
+}
+
+test("teacher reviews all official rows, confirms finalization, and downloads the golden CSV", async ({ page }) => {
+  const scripted = object(
+    JSON.parse(await readFile(new URL("review-decisions.json", fixtures), "utf8")),
+    "review fixture",
+  );
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Skip to main content" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+  await openRoster(page);
+  await page.getByRole("button", { name: "Continue to sample" }).click();
+  await page.getByText("Non-biometric attendance information", { exact: true }).click();
+  await expect(page.getByText(/Use your institution’s approved non-biometric/)).toBeVisible();
+  await runSample(page, "reviewed-example");
+  await page.getByRole("button", { name: "Open human review" }).click();
+  await expect(page.getByRole("heading", { name: "Human attendance review" })).toBeFocused();
+
+  for (const { id, selection, reason } of array(scripted.resolutions, "resolutions", (value) => {
+    const entry = object(value, "resolution");
+    return {
+      id: text(entry.detection_id, "detection_id"),
+      selection: entry.student_id === null ? "excluded" : `student:${text(entry.student_id, "student_id")}`,
+      reason: text(entry.reason, "reason"),
+    };
+  })) {
+    await page.getByLabel(`Resolution for ${id}`).selectOption(selection);
+    await page.getByLabel(`Reason for ${id}`, { exact: true }).fill(reason);
+  }
+  let unconfirmed = "";
+  for (const { id, status, reason } of array(scripted.decisions, "decisions", (value) => {
+    const entry = object(value, "decision");
+    return {
+      id: text(entry.student_id, "student_id"),
+      status: choice(entry.status, "status", "P", "A"),
+      reason: text(entry.reason, "reason"),
+    };
+  })) {
+    await page.locator(`#decision-${id}-status`).selectOption(status);
+    await page.locator(`#decision-${id}-reason`).fill(reason);
+    if (status === "A") {
+      if (!unconfirmed) unconfirmed = id;
+      else await page.locator(`#decision-${id}-confirm`).check();
+    }
+  }
+  await page.getByLabel("Session review reason").fill(text(scripted.reason, "reason"));
+  await page.getByRole("button", { name: "Review final decisions" }).click();
+  const summary = page.getByRole("alert", { name: "Complete the review" });
+  await expect(summary).toBeFocused();
+  await summary.getByRole("link", { name: /Confirm the absence/ }).click();
+  await expect(page.locator(`#decision-${unconfirmed}-confirm`)).toBeFocused();
+  await page.keyboard.press("Space");
+
+  await page.getByRole("button", { name: "Review final decisions" }).click();
+  await expect(page.getByText("4 Present (P) · 2 Absent (A)")).toBeVisible();
+  const opener = page.getByRole("button", { name: "Finalize attendance", exact: true });
+  await opener.click();
+  const dialog = page.getByRole("dialog", { name: "Confirm attendance finalization" });
+  await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect(opener).toBeFocused();
+
+  await page.getByRole("button", { name: "Back to review" }).click();
+  await expect(page.getByLabel("Session review reason")).toHaveValue(text(scripted.reason, "reason"));
+  await expect(page.locator(`#decision-${unconfirmed}-confirm`)).toBeChecked();
+  await page.getByRole("button", { name: "Review final decisions" }).click();
+  await opener.click();
+  await dialog.getByRole("button", { name: "Confirm finalization" }).click();
+  await expect(page.getByRole("heading", { name: "Authorized CSV export" })).toBeFocused();
+  const table = page.getByRole("table", { name: "Finalized attendance in official roster order" });
+  await expect(table.getByRole("rowheader")).toHaveText([
+    "SYN-003", "SYN-001", "SYN-006", "SYN-002", "SYN-005", "SYN-004",
+  ]);
+  const downloadPromise = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download finalized attendance CSV" }).click();
+  const download = await downloadPromise;
+  expect(download.suggestedFilename()).toBe("attendance.csv");
+  const downloadPath = await download.path();
+  if (!downloadPath) throw new Error("The browser download has no local file.");
+  expect(await readFile(downloadPath)).toEqual(await readFile(new URL("expected-reviewed.csv", fixtures)));
+
+  await page.getByRole("button", { name: "Reset demo" }).click();
+  await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeFocused();
+});
+
+test("recovers from failed and incomplete recognition and offers manual review at phone width", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await openRoster(page);
+  await page.getByRole("button", { name: "Continue to sample" }).click();
+
+  await runSample(page, "failed");
+  await expect(page.getByRole("alert")).toContainText("Recognition failed.");
+  await expect(page.getByRole("button", { name: "Open human review" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Return to sample selection" }).click();
+  await expect(page.getByLabel("Synthetic sample", { exact: true })).toHaveValue("failed");
+
+  await runSample(page, "incomplete");
+  await expect(page.getByRole("alert")).toContainText("Recognition is incomplete.");
+  await page.getByRole("button", { name: "Return to sample selection" }).click();
+  await runSample(page, "no-faces");
+  await page.getByRole("button", { name: "Open human review" }).click();
+  await expect(page.getByLabel("Manual verification reason")).toBeVisible();
+  await expect(page.getByRole("checkbox")).toHaveCount(0);
+  await page.getByRole("button", { name: "Review final decisions" }).click();
+  await expect(page.getByRole("alert", { name: "Complete the review" }))
+    .toContainText("Enter the session’s manual verification reason.");
+  expect(await page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"))
+    .toBe(true);
+});
+
+test("an unassigned teacher can recover by signing out and selecting a permitted identity", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("Teacher identity").selectOption("synthetic-unassigned");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await expect(page.getByText("No modules are assigned to this synthetic identity.")).toBeVisible();
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await openRoster(page);
+});
