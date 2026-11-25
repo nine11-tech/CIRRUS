@@ -155,6 +155,8 @@ def validate_profile(profile):
             raise ValueError(f"{key} must be a boolean")
     for key in ("vcpu_count", "memory_total_mib", "memory_available_mib", "guest_root_free_gib"):
         _number(profile, key)
+    if profile["memory_available_mib"] > profile["memory_total_mib"]:
+        raise ValueError("memory_available_mib cannot exceed memory_total_mib")
     _number(profile, "data_path_free_gib", allow_none=not profile["data_path_exists"])
     if profile["data_path_exists"] and profile.get("data_path_free_gib") is None:
         raise ValueError("data_path_free_gib is required when data_path_exists is true")
@@ -203,6 +205,8 @@ def evaluate(profile, budget):
     minimum_percent = budget["minimum_available_memory_percent"]
     checks = [
         ("linux", profile["os"] == "Linux", "DevStack requires the selected Linux baseline"),
+        ("wsl", not profile.get("wsl", False),
+         "the designated DevStack host must be a Linux VM or bare-metal host, not WSL"),
         ("systemd", profile["systemd_runtime"], "systemd runtime is required"),
         ("vcpu_budget", profile["vcpu_count"] >= budget["minimum_vcpus"],
          f"requires at least {budget['minimum_vcpus']} vCPUs"),

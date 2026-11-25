@@ -1,4 +1,6 @@
 {
+  "evidence_provenance": "MANUALLY CURATED SUMMARY OF AN EARLIER RUN; NOT EXACT OUTPUT FROM THE CURRENT PROBE",
+  "regeneration_status": "Replace with exact final-head probe output when the OpenStack VM is available",
   "schema_version": 2,
   "issue": "S01-05",
   "status": "READY",

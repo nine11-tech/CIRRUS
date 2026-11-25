@@ -10,11 +10,27 @@ Run the local host probe from the repository root:
 python3 scripts/checks/preflight.py
 ```
 
+The designated deployment target is an Ubuntu VM or bare-metal Linux host with systemd and KVM;
+WSL is not supported for this gate. On a fresh host, create the configured data directory before
+running the probe so its filesystem can be measured:
+
+```sh
+sudo install -d -o "$USER" -g "$USER" /opt/stack/data
+```
+
 For a thin-provisioned VM, supply free space from the physical backing disk. Guest free space alone
 can be much larger than the real capacity available on the laptop:
 
 ```sh
 python3 scripts/checks/preflight.py --physical-free-gib 114 --enforce --output .local/host-readiness.json
+```
+
+For a bare-metal host, select physical storage explicitly; no separate physical-backing value is
+required:
+
+```sh
+python3 scripts/checks/preflight.py --storage-backing-type physical --enforce \
+  --output .local/host-readiness.json
 ```
 
 The probe blocks Linux hosts that miss the configured vCPU, RAM, current or planned RAM-headroom,

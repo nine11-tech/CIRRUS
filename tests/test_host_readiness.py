@@ -64,6 +64,19 @@ class HostReadinessTests(unittest.TestCase):
         result = probe.evaluate(copy.deepcopy(CAPABLE), budget)
         self.assertIn("planned_ram_headroom", blocked(result))
 
+    def test_available_memory_cannot_exceed_total_memory(self):
+        profile = copy.deepcopy(CAPABLE)
+        profile["memory_available_mib"] = profile["memory_total_mib"] + 1
+        with self.assertRaisesRegex(ValueError, "cannot exceed"):
+            probe.evaluate(profile, BUDGET)
+
+    def test_wsl_profile_is_not_a_supported_designated_host(self):
+        profile = copy.deepcopy(CAPABLE)
+        profile["wsl"] = True
+        result = probe.evaluate(profile, BUDGET)
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertIn("wsl", blocked(result))
+
     def test_kvm_device_and_flags_are_insufficient_without_successful_probe(self):
         profile = copy.deepcopy(CAPABLE)
         profile["kvm_usable"] = False
