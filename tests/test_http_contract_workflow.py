@@ -17,10 +17,12 @@ class HttpWorkflowTests(unittest.TestCase):
         self.result = deepcopy(next(e['body'] for e in self.http if e['path'] == '/results/{result_id}' and e['status'] == '200'))
         self.review = deepcopy(next(e['body'] for e in self.http if e['path'].endswith('/reviews') and e['direction'] == 'request'))
         self.event = checks.load(checks.FIXTURES / 'kafka/valid/recognition.completed.json')
-        self.event['payload']['result_id'] = self.result['result_id']
         self.finalization_reason = next(e['body']['reason'] for e in self.http if e['id'] == 'http-144')
         self.job = deepcopy(next(e['body'] for e in self.http if e['id'] == 'job-completed'))
         self.photo_event = checks.load(checks.FIXTURES / 'kafka/valid/photo.stored.json')
+
+    def example(self, fixture_id):
+        return next(e for e in self.http if e['id'] == fixture_id)
 
     def failure(self, status, callback, *args, **kwargs):
         with self.assertRaises(HttpFailure) as error:
@@ -32,19 +34,93 @@ class HttpWorkflowTests(unittest.TestCase):
         e['body'] = deepcopy(body)
         checks.validate_http(e)
 
-    def start(self):
+    def begin_upload(self):
         roster = self.flow.discover(self.actor)
         self.wire('students', '/modules/{module_id}/rosters/current', roster)
         selection = {k: roster[k] for k in ('module_id', 'snapshot_id', 'roster_version')}
         self.wire('attendance', '/sessions', selection, method='post', direction='request', status='201')
         self.flow.create(self.actor, selection)
-        self.flow.upload(self.actor, 'synthetic-upload')
+        session = self.example('http-99')
+        checks.validate_http(session)
+        self.assertEqual({k: session['body'][k] for k in selection}, selection)
+        self.assertEqual(session['body']['session_id'], self.flow.session.session_id)
+
+        request, response = self.example('http-113'), self.example('http-114')
+        checks.validate_http(request)
+        checks.validate_http(response)
+        parameters = request['request_parameters']
+        self.assertEqual(response['request_parameters'], parameters)
+        receipt = self.flow.upload(self.actor, parameters['Idempotency-Key'], request['body']['file'])
+        self.assertEqual(receipt['session_id'], session['body']['session_id'])
+        self.assertEqual(parameters['session_id'], receipt['session_id'])
+        self.assertEqual(receipt['correlation_id'], parameters['X-Correlation-ID'],
+                         'Original upload trace mismatch between POST request and 201 receipt')
+
+        listing = self.example('r1-attendance-listSessionPhotos-200-response')
+        checks.validate_http(listing)
+        listed, = listing['body']['items']
+        self.assertEqual(receipt['photo_id'], listed['photo_id'],
+                         'Upload photo binding mismatch between POST 201 and GET photo list')
+        self.assertEqual(receipt['session_id'], listing['request_parameters']['session_id'])
+        stored = dict(receipt, snapshot_id=selection['snapshot_id'], roster_version=selection['roster_version'])
+        self.assertEqual(listed, stored)
+        self.assertEqual(self.flow.photos(self.actor), listing['body'])
+        return receipt
+
+    def start(self):
+        receipt = self.begin_upload()
+        self.assertEqual(self.photo_event['correlation_id'], receipt['correlation_id'])
+        job_request = self.example('http-76')
+        checks.validate_http(job_request)
+        self.assertEqual(job_request['request_parameters']['X-Correlation-ID'], receipt['correlation_id'])
+        self.assertEqual(job_request['body'], self.photo_event['payload'])
+        checks.validate_http(self.example('http-77'))
         self.flow.deliver_photo(self.photo_event)
+        discovery = self.example('job-discovered')
+        checks.validate_http(discovery)
+        self.assertEqual(discovery['request_parameters']['session_id'], receipt['session_id'])
+        self.assertEqual(discovery['request_parameters']['photo_id'], receipt['photo_id'])
+        self.assertEqual(self.flow.jobs(self.actor, receipt['session_id'], receipt['photo_id']), discovery['body'])
+        queued = self.example('http-84')
+        checks.validate_http(queued)
+        self.assertEqual(queued['request_parameters']['job_id'], self.flow.poll(self.actor)['job_id'])
+        self.assertEqual(queued['body'], self.flow.poll(self.actor))
+        return receipt
 
     def completed(self):
         self.start()
         self.flow.receive(self.event, self.result, self.job)
         self.review['expected_revision'] = self.flow.revision
+
+    def review_from_reconciliation(self):
+        publication = self.example('http-129')
+        published = publication['body']
+        session_id, result_id = self.result['session_id'], self.result['result_id']
+        self.assertEqual(publication['request_parameters']['session_id'], session_id)
+        self.assertEqual(published['session_id'], session_id)
+        self.assertEqual(published['recognition_result_id'], result_id)
+        for field in ('snapshot_id', 'roster_version'):
+            self.assertEqual(published[field], self.result[field])
+        self.assertEqual(published['revision'], self.flow.revision)
+        flags = published['flagged_detection_ids']
+        recorded = self.flow.recorded_flags[session_id, result_id]
+        self.assertEqual(set(flags), recorded, 'Published flag list does not match recorded flags')
+        self.assertEqual(len(flags), len(recorded), 'Duplicate published flag identifiers')
+        checks.validate_http(publication)
+
+        # Human choices come from the review fixture. The published rows and
+        # flags determine which choices the client actually submits.
+        decisions = {d['student_id']: d for d in self.review['decisions']}
+        resolutions = {r['detection_id']: r for r in self.review['resolutions']}
+        return {
+            'expected_revision': published['revision'],
+            'snapshot_id': published['snapshot_id'],
+            'roster_version': published['roster_version'],
+            'recognition_result_id': published['recognition_result_id'],
+            'decisions': [deepcopy(decisions[row['student_id']]) for row in published['rows']],
+            'resolutions': [deepcopy(resolutions[flag]) for flag in flags],
+            'reason': self.review['reason'],
+        }
 
     def test_catalog_creation_requires_trusted_administrative_project(self):
         grant = dict(role='admin', project=self.flow.admin_project,
@@ -101,8 +177,8 @@ class HttpWorkflowTests(unittest.TestCase):
             'detection_id': 'face-unflagged', 'assessment': 'reliable', 'candidates': ['SYN-003'],
         })
         self.flow.receive(self.event, self.result, self.job)
-        self.review['expected_revision'] = self.flow.revision
-        self.flow.recorded_flags['other-result'] = {'face-previous'}
+        self.review = self.review_from_reconciliation()
+        self.flow.recorded_flags[self.result['session_id'], 'other-result'] = {'face-previous'}
         for detection_id in ('face-unflagged', 'face-previous', 'face-missing'):
             changed = deepcopy(self.review)
             changed['resolutions'].append(dict(detection_id=detection_id, student_id='SYN-003', reason='Synthetic correction'))
@@ -111,8 +187,12 @@ class HttpWorkflowTests(unittest.TestCase):
                     self.failure(409, self.flow.save, self.actor, changed, complete=complete)
                     self.assertIsNone(self.flow.saved)
         missing = dict(self.review, resolutions=self.review['resolutions'][:-1])
-        with self.assertRaises(AcceptanceError):
+        with self.assertRaisesRegex(AcceptanceError, 'Unresolved recognition flags'):
             self.flow.save(self.actor, missing, complete=True)
+        draft = self.flow.save(self.actor, missing)
+        self.failure(409, self.flow.finalize, self.actor, draft['review_id'], draft['revision'],
+                     reason=self.finalization_reason)
+        self.review['expected_revision'] = draft['revision']
         decision = next(d for d in self.review['decisions'] if d['student_id'] == 'SYN-003')
         decision.update(status='A', reason='Synthetic manual absence overrides proposal')
         saved = self.flow.save(self.actor, self.review, complete=True)
@@ -140,8 +220,7 @@ class HttpWorkflowTests(unittest.TestCase):
         self.assertEqual(self.flow.session.audit[0]['who'], saved['reviewer_id'])
 
     def test_photo_event_mismatches_rejected_before_job_or_receipt(self):
-        self.flow.create(self.actor, self.flow.discover(self.actor))
-        self.flow.upload(self.actor, 'synthetic-upload')
+        self.begin_upload()
         for field in ('photo_id', 'session_id', 'module_id', 'snapshot_id', 'roster_version', 'correlation_id'):
             event = deepcopy(self.photo_event)
             fields = event if field == 'correlation_id' else event['payload']
@@ -186,15 +265,15 @@ class HttpWorkflowTests(unittest.TestCase):
         self.failure(401, self.flow.discover, {'role': 'admin', 'module_id': 'synthetic-module'})
 
     def test_upload_async_discovery_refresh_and_stable_retries(self):
-        roster = self.flow.discover(self.actor)
-        self.flow.create(self.actor, roster)
-        first = self.flow.upload(self.actor, 'synthetic-upload')
+        first = self.begin_upload()
+        request = self.example('http-113')
+        key = request['request_parameters']['Idempotency-Key']
         self.assertIsNone(self.flow.job)
         self.wire('attendance', '/sessions/{session_id}/photos', self.flow.photos(self.actor))
         self.wire('recognition', '/jobs', self.flow.jobs(self.actor))
         self.assertEqual(self.flow.jobs(self.actor)['items'], [])
-        self.assertEqual(first, self.flow.upload(self.actor, 'synthetic-upload'))
-        self.failure(409, self.flow.upload, self.actor, 'synthetic-upload', 'DIFFERENT-SYNTHETIC-CONTENT')
+        self.assertEqual(first, self.flow.upload(self.actor, key, request['body']['file']))
+        self.failure(409, self.flow.upload, self.actor, key, 'DIFFERENT-SYNTHETIC-CONTENT')
         self.flow.deliver_photo(self.photo_event)
         job_id = self.flow.poll(self.actor)['job_id']
         self.flow.deliver_photo(deepcopy(self.photo_event))
@@ -215,12 +294,68 @@ class HttpWorkflowTests(unittest.TestCase):
         self.assertEqual(self.flow.jobs(self.actor, photo['session_id'], photo['photo_id'])['items'][0]['job_id'], job_id)
 
     def test_completed_result_binds_photo_job_result_and_upload_correlation(self):
+        receipt = self.start()
+        terminal = self.example('job-completed')
+        result = self.example('http-91')
+        checks.validate_http(terminal)
+        checks.validate_http(result)
+        self.assertEqual(terminal['request_parameters']['job_id'], self.flow.poll(self.actor)['job_id'])
+        self.assertEqual(result['request_parameters']['result_id'], terminal['body']['result_id'])
+        self.flow.receive(self.event, self.result, self.job)
+        for body in (self.flow.poll(self.actor), self.flow.result):
+            self.assertEqual(body['photo_id'], receipt['photo_id'])
+            self.assertEqual(body['correlation_id'], receipt['correlation_id'])
+
+    def test_downstream_reads_can_have_independent_http_correlation_ids(self):
+        reads = ('r1-attendance-listSessionPhotos-200-response', 'job-discovered',
+                 'http-84', 'job-completed', 'http-91')
+        for index, fixture_id in enumerate(reads):
+            read = self.example(fixture_id)
+            request_id = f'synthetic-read-{index}'
+            read['request_parameters']['X-Correlation-ID'] = request_id
+            read['response_headers']['X-Correlation-ID'] = request_id
+        self.test_completed_result_binds_photo_job_result_and_upload_correlation()
+
+    def test_published_reconciliation_drives_complete_review(self):
         self.completed()
-        self.wire('recognition', '/jobs/{job_id}', self.flow.poll(self.actor))
-        self.wire('recognition', '/results/{result_id}', self.flow.result)
-        self.assertEqual(self.flow.job['result_id'], self.flow.result['result_id'])
-        self.assertEqual(self.flow.job['photo_id'], self.flow.photo['photo_id'])
-        self.assertEqual(self.flow.result['correlation_id'], self.photo_event['correlation_id'])
+        review = self.review_from_reconciliation()
+        self.wire('attendance', '/sessions/{session_id}/reviews', review,
+                  method='post', direction='request', status='201')
+        saved = self.flow.save(self.actor, review, complete=True)
+        self.assertEqual(saved['state'], 'reviewed')
+        self.assertEqual(saved['resolutions'], review['resolutions'])
+        self.flow.finalize(self.actor, saved['review_id'], saved['revision'], reason=self.finalization_reason)
+        expected = (checks.ROOT / 'tests/fixtures/attendance/expected-reviewed.csv').read_text()
+        self.assertEqual(self.flow.export(self.actor), expected)
+
+    def test_upload_receipt_rejects_individually_mutated_photo_and_trace(self):
+        for field, value, reason in (
+            ('photo_id', 'synthetic-wrong-upload-photo', 'Upload photo binding mismatch'),
+            ('correlation_id', 'synthetic-wrong-upload-trace', 'Original upload trace mismatch'),
+        ):
+            with self.subTest(field=field):
+                self.setUp()
+                self.example('http-114')['body'][field] = value
+                with self.assertRaisesRegex(AssertionError, reason):
+                    self.begin_upload()
+
+    def test_reconciliation_rejects_missing_unexpected_wrong_result_and_duplicate_flags(self):
+        self.completed()
+        self.flow.recorded_flags[self.result['session_id'], 'other-result'] = {'face-previous'}
+        self.flow.recorded_flags['other-session', 'other-result'] = {'face-other-session'}
+        published = self.example('http-129')['body']
+        original = published['flagged_detection_ids']
+        for flags, reason in (
+            ([flag for flag in original if flag != 'face-unknown'], 'Published flag list does not match recorded flags'),
+            (original + ['face-unexpected'], 'Published flag list does not match recorded flags'),
+            (original + ['face-previous'], 'Published flag list does not match recorded flags'),
+            (original + ['face-other-session'], 'Published flag list does not match recorded flags'),
+            (original + ['face-unknown'], 'Duplicate published flag identifiers'),
+        ):
+            with self.subTest(flags=flags):
+                published['flagged_detection_ids'] = flags
+                with self.assertRaisesRegex(AssertionError, reason):
+                    self.review_from_reconciliation()
 
     def test_failed_and_incomplete_are_valid_terminal_results_but_block_review(self):
         for outcome in ('failed', 'incomplete'):

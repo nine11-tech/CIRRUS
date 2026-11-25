@@ -241,6 +241,11 @@ introduced. Failed/incomplete outcomes stay blocked pending valid completed
 evidence and human review under S01-02; team decisions about manual fallback and
 photo grouping remain open.
 
+The offline workflow tests follow the POST 201 receipt through photo discovery,
+`photo.stored`, job creation and polling, and the independently checked
+terminal job, result and completion event. Each read validates its own HTTP
+correlation headers. The photo, job and result bodies retain the upload trace.
+
 ### Saved work and revision transitions
 
 PUT `/sessions/{session_id}/review-draft` saves partial reasoned decisions and
@@ -251,6 +256,10 @@ resolution must refer to a recorded flag for the exact result
 `flagged_detection_ids` from the current reconciliation. A detection without a
 recorded flag cannot receive a resolution. Manual confirmations and overrides
 remain available through reasoned P/A decisions for individual roster students.
+The published flag IDs must enumerate exactly the flags recorded for the
+current session and recognition result, once each. The offline workflow
+builds a complete submission from the published roster rows and flag IDs
+using synthetic human decisions and resolutions.
 An omitted student/flag remains unresolved; saving never fills it with A.
 The server assigns a new saved draft ID, records actor/time, advances the session
 revision and returns the current revision. `expected_revision` always refers to

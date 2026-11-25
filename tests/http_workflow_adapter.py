@@ -109,9 +109,11 @@ class Workflow:
             if self.receipts[key][0] != placeholder:
                 raise HttpFailure(409)
             return deepcopy(self.receipts[key][1])
-        self.photo = deepcopy(next(e['body']['items'][0] for e in self.examples if e['id'] == 'r1-attendance-listSessionPhotos-200-response'))
-        self.receipts[key] = (placeholder, deepcopy(self.photo))
-        return deepcopy(self.photo)
+        receipt = next(e['body'] for e in self.examples if e['id'] == 'http-114')
+        self.photo = dict(receipt, snapshot_id=self.session.roster['snapshot_id'],
+                          roster_version=self.session.roster['version'])
+        self.receipts[key] = (placeholder, deepcopy(receipt))
+        return deepcopy(receipt)
 
     def photos(self, credential):
         self.require(credential, 'attendance.read')
@@ -130,7 +132,7 @@ class Workflow:
                 or event['correlation_id'] != self.photo['correlation_id']):
             raise HttpFailure(409)
         if self.job is None:
-            job = next(e['body']['items'][0] for e in self.examples if e['id'] == 'job-discovered')
+            job = next(e['body'] for e in self.examples if e['id'] == 'http-77')
             if any(job[k] != self.photo[k] for k in (*bindings, 'correlation_id')):
                 raise HttpFailure(409)
             self.job = deepcopy(job)
@@ -165,7 +167,7 @@ class Workflow:
         local['event_id'] = result['result_id']
         self.session.receive(local)
         self.completions[event['event_id']] = receipt
-        self.recorded_flags[result['result_id']] = set(self.session.draft()['flags'])
+        self.recorded_flags[result['session_id'], result['result_id']] = set(self.session.draft()['flags'])
         self.job, self.result = deepcopy(job), deepcopy(result)
         self.revision += 1
 
@@ -194,7 +196,7 @@ class Workflow:
         self.checks.unique_ids(request['decisions'], 'student_id')
         self.checks.unique_ids(request['resolutions'], 'detection_id')
         ids = set(self.session.ids)
-        flag_ids = self.recorded_flags[self.result['result_id']]
+        flag_ids = self.recorded_flags[self.result['session_id'], self.result['result_id']]
         if any(d['student_id'] not in ids for d in request['decisions']):
             raise HttpFailure(409)
         if any(r['detection_id'] not in flag_ids or r['student_id'] is not None and r['student_id'] not in ids for r in request['resolutions']):
