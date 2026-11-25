@@ -12,4 +12,13 @@ Linux amd64 Ubuntu 24.04 is the candidate isolated integration host. Other devel
 No full installation or verified alternative exists in this repository yet.
 
 Health now means foundation validation. API/database/cluster health checks will be implemented alongside real components.
+## CI quality gate (S01-11)
+`make ci` runs the same gate as the Foundation workflow; any failure fails it, and a check that cannot run fails too:
+- locks: every dependency manifest (`requirements*.in`/`.txt`, `pyproject.toml`, `package.json`, `go.mod`) that declares dependencies has a lockfile next to it, and Python locks pin exact versions with hashes;
+- lint: ruff and shellcheck from digest-pinned images in `infrastructure/versions.toml`, with no network and a read-only mount (Docker required);
+- secrets: the clean-clone audit over the working tree, including uncommitted files, and the whole history. A reviewed false positive can be listed in [`docs/security/secret-scan-allowlist.json`](../security/secret-scan-allowlist.json) by its fingerprint, with a reason; any change to that line is scanned again;
+- tests: `python3 -m unittest discover -s tests`.
+
+`make ci-fixtures` proves the gate: it must pass a synthetic project and fail each deliberately invalid copy on the right check ([fixtures](../../tests/fixtures/ci/)).
+
 make clean removes Python caches only. .env and local credentials remain ignored. Inspect git diff before every commit.

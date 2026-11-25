@@ -1,0 +1,41 @@
+{
+  "description": "S01-11 invalid fixtures. Each case starts from a copy of passing/, applies its file changes (null deletes a file) and must fail exactly the checks in expect_fail. {{FAKE_GITHUB_TOKEN}} is replaced at run time by a random token-shaped string, so no token-shaped text is ever committed. Files in remove_after_commit are deleted in a second commit, so the value exists only in history.",
+  "cases": [
+    {
+      "name": "failing-test",
+      "expect_fail": ["tests"],
+      "files": {"app/greet.py": "\"\"\"Synthetic code for the CI gate fixture.\"\"\"\n\n\ndef greet(name):\n    return f\"Hi, {name}!\"\n"}
+    },
+    {
+      "name": "python-lint-error",
+      "expect_fail": ["lint"],
+      "files": {"app/unused.py": "import os\n"}
+    },
+    {
+      "name": "shell-lint-error",
+      "expect_fail": ["lint"],
+      "files": {"scripts/list.sh": "#!/usr/bin/env bash\nls $1\n"}
+    },
+    {
+      "name": "secret-in-working-tree",
+      "expect_fail": ["secrets"],
+      "files": {"config/app.ini": "[github]\napi_url = https://api.github.com\nauth = {{FAKE_GITHUB_TOKEN}}\n"}
+    },
+    {
+      "name": "secret-only-in-history",
+      "expect_fail": ["secrets"],
+      "files": {"config/app.ini": "[github]\nauth = {{FAKE_GITHUB_TOKEN}}\n"},
+      "remove_after_commit": ["config/app.ini"]
+    },
+    {
+      "name": "missing-lockfile",
+      "expect_fail": ["locks"],
+      "files": {"requirements.lock": null}
+    },
+    {
+      "name": "unhashed-lock",
+      "expect_fail": ["locks"],
+      "files": {"requirements.lock": "idna==3.10\n"}
+    }
+  ]
+}

@@ -20,6 +20,7 @@ make preflight
 make setup
 make validate
 make test
+make ci        # S01-11 gate: locks, lint, secrets, tests (needs Docker for lint)
 ```
 No full infrastructure is installed. Create issue-linked branches from dev, validate locally and request peer review into dev.
 Promote validated integration checkpoints to main. See [contribution rules](CONTRIBUTING.md) for the team workflow.

@@ -1,4 +1,4 @@
-.PHONY: setup preflight lint pins test validate sample-repro clean
+.PHONY: setup preflight lint pins test validate ci ci-fixtures sample-repro clean
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -11,6 +11,10 @@ validate: lint pins
 	python3 scripts/checks/validate.py
 test:
 	python3 -m unittest discover -s tests -v
+ci:
+	python3 scripts/checks/ci_gate.py
+ci-fixtures:
+	python3 scripts/checks/ci_fixtures.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 clean:
