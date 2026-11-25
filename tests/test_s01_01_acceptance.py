@@ -116,6 +116,56 @@ class AcceptanceTests(unittest.TestCase):
     def test_positive_A01_through_A05(self):
         self.assert_all_pass(self.data)
 
+    def report_with_r5_handoff(self, attribution):
+        report = self.data.report
+        package = verifier.packages(verifier.sections(report)[2])['R5']
+        revised = package.replace(
+            'Detailed handoffs: PENDING CONFIRMATION; synthetic example only.',
+            attribution, 1)
+        self.assertNotEqual(revised, package)
+        return report.replace(package, revised, 1)
+
+    def test_pending_handoff_accepted(self):
+        report = self.report_with_r5_handoff('Detailed handoffs: PENDING CONFIRMATION.')
+        self.assert_all_pass(replace(self.data, report=report))
+
+    def test_confirmed_handoff_with_evidence_accepted(self):
+        for target in ('https://example.invalid/review', 'fixture.md#target'):
+            with self.subTest(target=target):
+                report = self.report_with_r5_handoff(
+                    f'Detailed handoffs: CONFIRMED by [Synthetic review]({target}).')
+                self.assert_all_pass(replace(self.data, report=report))
+
+    def test_bare_handoff_confirmation_rejected(self):
+        report = self.report_with_r5_handoff('Detailed handoffs: CONFIRMED.')
+        self.rejected('A01', 'package_attribution:R5', report)
+
+    def test_empty_handoff_evidence_rejected(self):
+        for evidence in ('[Synthetic review]()', '[Synthetic review]( )',
+                         '[](https://example.invalid/review)',
+                         '[ ](https://example.invalid/review)'):
+            with self.subTest(evidence=evidence):
+                report = self.report_with_r5_handoff(
+                    f'Detailed handoffs: CONFIRMED by {evidence}.')
+                self.rejected('A01', 'package_attribution:R5', report)
+
+    def test_malformed_handoff_evidence_rejected(self):
+        for evidence in ('[Synthetic review](https://)',
+                         '[Synthetic review](https://:443)',
+                         '[Synthetic review](https://example.invalid:bad)',
+                         '[Synthetic review](https://example.invalid/review'):
+            with self.subTest(evidence=evidence):
+                report = self.report_with_r5_handoff(
+                    f'Detailed handoffs: CONFIRMED by {evidence}.')
+                self.rejected('A01', 'package_attribution:R5', report)
+
+    def test_unrelated_link_does_not_supply_handoff_attribution(self):
+        for status in ('Detailed handoffs: CONFIRMED.', 'Handoffs confirmed.'):
+            with self.subTest(status=status):
+                report = self.report_with_r5_handoff(
+                    status + '\n\n[Unrelated reference](https://example.invalid/other).')
+                self.rejected('A01', 'package_attribution:R5', report)
+
     def test_valid_question_and_risk_growth(self):
         rows = self.log_rows() + [
             ['S01-01-Q06', 'Question: synthetic follow-up?', 'R5',
