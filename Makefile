@@ -9,6 +9,7 @@ pins:
 	python3 -B scripts/checks/pins.py
 validate: lint pins
 	python3 scripts/checks/validate.py
+	python3 scripts/checks/contracts.py
 test:
 	python3 -m unittest discover -s tests -v
 sample-repro:

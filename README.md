@@ -16,12 +16,17 @@ Each teammate develops and tests owned issues independently on their PC. The ful
 
 Start in a Linux environment with Python 3.12+, Bash, Git and GNU Make:
 ```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install --require-hashes -r tests/contracts/requirements.lock
 make preflight
 make setup
 make validate
 make test
 ```
 No full infrastructure is installed. Create issue-linked branches from dev, validate locally and request peer review into dev.
+S01-08 adds [draft HTTP/Kafka contracts and offline synthetic checks](contracts/README.md);
+R1/R4/R5 confirmation remains pending. Validation tools are locked separately from future service runtimes.
 Promote validated integration checkpoints to main. See [contribution rules](CONTRIBUTING.md) for the team workflow.
 Use make clean for Python cache cleanup. Dependency locks and immutable cloud/model versions must precede implementation.
 
