@@ -7,6 +7,8 @@
 #                                 then remove that copy and only that copy
 #   profile.sh check-kafka-host   produce and consume through localhost:<CIRRUS_KAFKA_PORT>
 #                                 against the running development stack
+#   profile.sh info               print this checkout's project, database volume and password
+#                                 directory as shell assignments (used by the README migration)
 #
 # Profiles: data, events, full. See infrastructure/compose/README.md.
 set -euo pipefail
@@ -20,9 +22,10 @@ LOCAL="${CIRRUS_LOCAL_DIR:-$ROOT/.local/compose}"
 # Containers may use at most half of the 8 GB development machine; the rest is for the OS,
 # editor, browser and the developer's own tools. The override may only lower the cap.
 MAX_BUDGET_MIB=4096
-BUDGET_MIB="${CIRRUS_PROFILE_BUDGET_MIB:-$MAX_BUDGET_MIB}"
+# "-" not ":-": a variable that is set but empty is refused below, not replaced by the default.
+BUDGET_MIB="${CIRRUS_PROFILE_BUDGET_MIB-$MAX_BUDGET_MIB}"
 # Seconds to wait for the profile to become healthy; raise it for slow (emulated) hosts.
-WAIT="${CIRRUS_WAIT_TIMEOUT:-300}"
+WAIT="${CIRRUS_WAIT_TIMEOUT-300}"
 # Docker Engine 28 stopped other machines on the local network from reaching ports
 # published on 127.0.0.1; older engines do not keep loopback ports private.
 MIN_DOCKER_MAJOR=28
@@ -33,7 +36,7 @@ fail() {
 }
 
 usage() {
-  echo "usage: $0 up <data|events|full> | down | smoke <data|events|full> | check-kafka-host" >&2
+  echo "usage: $0 up <data|events|full> | down | smoke <data|events|full> | check-kafka-host | info" >&2
   exit 2
 }
 
@@ -43,7 +46,7 @@ case "$action" in
   up | smoke)
     case "$profile" in data | events | full) ;; *) usage ;; esac
     [ $# -eq 2 ] || usage ;;
-  down | check-kafka-host) [ $# -eq 1 ] || usage ;;
+  down | check-kafka-host | info) [ $# -eq 1 ] || usage ;;
   *) usage ;;
 esac
 
@@ -64,24 +67,39 @@ in_range "$BUDGET_MIB" 1 "$MAX_BUDGET_MIB" \
 in_range "$WAIT" 1 86400 \
   || fail "CIRRUS_WAIT_TIMEOUT must be a whole number of seconds from 1 to 86400, got '$WAIT'"
 
-# 1b: one `up` at a time per checkout. Two parallel starts would each check the budget
-# before the other's containers exist. The lock is held by the re-executed script and
-# released when it exits. Python's flock is used because macOS has no flock(1).
+# One project per checkout, so two clones on one machine never share a stack.
+CHECKOUT_ID="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:8])' "$ROOT")"
+DEV_PROJECT="cirrus-$CHECKOUT_ID"
+
+# 1b: one `up` at a time per Compose project. Two parallel starts would each check the budget
+# before the other's containers exist. The lock belongs to the project, not to
+# CIRRUS_LOCAL_DIR, so two different secret directories still share it. It lives in a private
+# per-user directory under the system temporary directory, is held by the re-executed script
+# and released when it exits. Python's flock is used because macOS has no flock(1).
 if [ "$action" = up ] && [ "${CIRRUS_UP_LOCK_HELD:-}" != "$ROOT" ]; then
-  (umask 077 && mkdir -p "$LOCAL")
   exec python3 -c '
-import fcntl, os, sys
-lock, root, script = sys.argv[1:4]
-fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+import fcntl, os, stat, sys, tempfile
+project, root, script = sys.argv[1:4]
+directory = os.path.join(tempfile.gettempdir(), f"cirrus-compose-{os.geteuid()}")
+try:
+    os.mkdir(directory, 0o700)
+except FileExistsError:
+    pass
+info = os.lstat(directory)
+if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
+        or stat.S_IMODE(info.st_mode) & 0o077):
+    sys.exit(f"FAIL: lock directory {directory} must be a directory owned by you with mode 0700")
+fd = os.open(os.path.join(directory, f"{project}.up.lock"),
+             os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
 try:
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
-    print("waiting for another make up-* in this checkout to finish...", file=sys.stderr, flush=True)
+    print(f"waiting for another make up-* of {project} to finish...", file=sys.stderr, flush=True)
     fcntl.flock(fd, fcntl.LOCK_EX)
 os.set_inheritable(fd, True)
 os.environ["CIRRUS_UP_LOCK_HELD"] = root
 os.execvp("bash", ["bash", script, *sys.argv[4:]])
-' "$LOCAL/up.lock" "$ROOT" "$ROOT/scripts/compose/profile.sh" "$@"
+' "$DEV_PROJECT" "$ROOT" "$ROOT/scripts/compose/profile.sh" "$@"
 fi
 
 server="$(docker version --format '{{.Server.Version}}' 2>/dev/null)" \
@@ -91,9 +109,6 @@ if [ "${server%%.*}" -lt "$MIN_DOCKER_MAJOR" ]; then
   fail "Docker Engine $server is too old; $MIN_DOCKER_MAJOR.0 or newer is required to keep 127.0.0.1 ports private"
 fi
 
-# One project per checkout, so two clones on one machine never share a stack.
-CHECKOUT_ID="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:8])' "$ROOT")"
-DEV_PROJECT="cirrus-$CHECKOUT_ID"
 # The single project name used by the first version of this tool (before per-checkout names).
 LEGACY_PROJECT=cirrus
 LEGACY_VOLUME="${LEGACY_PROJECT}_postgres-data"
@@ -165,8 +180,10 @@ try:
         lines = f.read().splitlines()
 except (OSError, UnicodeError) as error:
     sys.exit(f"FAIL: cannot read {path}: {error}")
-if len(lines) != 1 or not lines[0].strip() or lines[0] != lines[0].strip():
-    sys.exit(f"FAIL: {path} must hold exactly one password line, without spaces around it. "
+if (len(lines) != 1 or not lines[0].strip() or lines[0] != lines[0].strip()
+        or any(ord(c) < 32 or ord(c) == 127 for c in lines[0])):
+    sys.exit(f"FAIL: {path} must hold exactly one password line, without spaces around it "
+             f"or control characters (such as NUL). "
              f"Nothing was changed. Restore the file, or, if the database holds nothing you need, "
              f"delete the file and the database volume.")
 PY
@@ -227,7 +244,7 @@ run_check() {
 }
 
 case "$action" in
-  up | down | check-kafka-host)
+  up | down | check-kafka-host | info)
     # The default directory is inside this checkout. A shared CIRRUS_LOCAL_DIR gets one
     # directory per checkout, so two clones never use the same password file.
     if [ -n "${CIRRUS_LOCAL_DIR:-}" ]; then
@@ -237,6 +254,14 @@ case "$action" in
     fi
     compose=(docker compose -p "$DEV_PROJECT" -f "$DIR/compose.yaml" -f "$DIR/compose.ports.yaml")
     volume="${DEV_PROJECT}_postgres-data"
+
+    if [ "$action" = info ]; then
+      # Read-only. Quoted for the shell, so the README can load it with eval.
+      if volume_exists "$volume"; then exists=yes; else exists=no; fi
+      printf 'project=%q\nvolume=%q\nvolume_exists=%s\nsecrets_dir=%q\nlegacy_password=%q\n' \
+        "$DEV_PROJECT" "$volume" "$exists" "$CIRRUS_SECRETS_DIR" "$LOCAL/dev/postgres-password"
+      exit 0
+    fi
 
     if [ "$action" = down ]; then
       # Remove the containers with their anonymous volumes (the Kafka image declares some),
@@ -309,6 +334,7 @@ case "$action" in
     } > "$recovery"
     echo "smoke project: $project (if interrupted, see $recovery)"
 
+    # shellcheck disable=SC2329 # called by the trap below
     cleanup() {
       local status=$?
       trap - EXIT INT TERM

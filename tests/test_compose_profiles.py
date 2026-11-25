@@ -117,7 +117,8 @@ class RunnerTestCase(unittest.TestCase):
             outputs = {c: (FIXTURES / f'{c}.expected').read_text()
                        for c in ('data', 'events', 'kafka-host')}
         env = dict(os.environ, PATH=self.path, FAKE_LOG=str(self.log),
-                   FAKE_LIMITS=json.dumps(limits), CIRRUS_LOCAL_DIR=str(self.local))
+                   FAKE_LIMITS=json.dumps(limits), CIRRUS_LOCAL_DIR=str(self.local),
+                   TMPDIR=str(self.tmp))
         env.update(extra)
         env.update({'FAKE_OUTPUT_' + k.replace('-', '_').upper(): v for k, v in outputs.items()})
         return env
@@ -319,6 +320,8 @@ class BudgetAndEngineTests(RunnerTestCase):
         cases = [('CIRRUS_PROFILE_BUDGET_MIB', v) for v in
                  ('99999999999999999999', '9223372036854775808', '00004096', '4097', '0', '-1', '1e3')]
         cases += [('CIRRUS_WAIT_TIMEOUT', v) for v in ('99999999999999999999', '0', '86401', '1.5')]
+        # Set but empty is an error too, not a silent fallback to the default.
+        cases += [('CIRRUS_PROFILE_BUDGET_MIB', ''), ('CIRRUS_WAIT_TIMEOUT', '')]
         for name, value in cases:
             self.log.unlink(missing_ok=True)
             result, calls = self.run_script('up', 'data', **{name: value})
@@ -342,6 +345,30 @@ class BudgetAndEngineTests(RunnerTestCase):
         self.assertTrue(any('over the 1500 MiB budget' in err for _, err, _ in results), results)
         ups = [c for c in self.calls() if ' up --detach' in c]
         self.assertEqual(len(ups), 1, ups)
+
+    def test_starts_with_different_local_dirs_are_still_serialized(self):
+        # Same checkout, so the same Compose project, but two CIRRUS_LOCAL_DIR values: the
+        # lock belongs to the project, not to the secrets directory.
+        state = self.tmp / 'running'
+        processes = []
+        for profile, local in (('data', 'one'), ('events', 'two')):
+            env = self.env(FAKE_STATE=str(state), FAKE_UP_SLEEP='1', CIRRUS_PROFILE_BUDGET_MIB='1500',
+                           CIRRUS_LOCAL_DIR=str(self.tmp / local))
+            processes.append(subprocess.Popen(['bash', str(SCRIPT), 'up', profile], cwd=ROOT, env=env,
+                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+        results = [process.communicate(timeout=60) + (process.returncode,) for process in processes]
+        self.assertEqual(sorted(code for _, _, code in results), [0, 1], results)
+        ups = [c for c in self.calls() if ' up --detach' in c]
+        self.assertEqual(len(ups), 1, ups)
+
+    def test_lock_directory_open_to_others_is_refused(self):
+        lock_dir = self.tmp / f'cirrus-compose-{os.geteuid()}'
+        lock_dir.mkdir(mode=0o700)
+        lock_dir.chmod(0o777)
+        result, calls = self.run_script('up', 'data')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn('must be a directory owned by you with mode 0700', result.stderr)
+        self.assertEqual(calls, [])
 
     def test_old_or_unreachable_docker_engine_is_refused(self):
         for version, message in (('27.5.1', 'too old'), ('', 'cannot read')):
@@ -376,6 +403,32 @@ class DevStackTests(RunnerTestCase):
         downs = [c for c in calls if ' down' in c]
         self.assertEqual(len(downs), 1)
         self.assertNotIn('--volumes', downs[0])
+
+    def info(self, **extra):
+        result, calls = self.run_script('info', **extra)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(c.startswith('compose') for c in calls), calls)
+        return dict(line.split('=', 1) for line in result.stdout.splitlines())
+
+    def test_info_names_this_checkouts_volume_and_password_directory(self):
+        info = self.info()
+        self.assertEqual(info['project'], DEV_PROJECT)
+        self.assertEqual(info['volume'], f'{DEV_PROJECT}_postgres-data')
+        self.assertEqual(info['volume_exists'], 'no')
+        self.assertEqual(info['secrets_dir'], str(self.local / DEV_PROJECT / 'dev'))
+        self.assertEqual(info['legacy_password'], str(self.local / 'dev/postgres-password'))
+        self.assertEqual(self.info(FAKE_VOLUME_EXISTS='1')['volume_exists'], 'yes')
+        self.assertFalse(self.local.exists(), 'info must not create anything')
+
+    def test_info_without_local_dir_override_uses_the_checkout(self):
+        env = self.env()
+        del env['CIRRUS_LOCAL_DIR']
+        result = subprocess.run(['bash', str(SCRIPT), 'info'], cwd=ROOT, env=env,
+                                capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        info = dict(line.split('=', 1) for line in result.stdout.splitlines())
+        self.assertEqual(info['secrets_dir'], str(ROOT / '.local/compose/dev'))
+        self.assertEqual(info['legacy_password'], str(ROOT / '.local/compose/dev/postgres-password'))
 
     def test_down_never_creates_a_password(self):
         result, _ = self.run_script('down')
@@ -453,7 +506,7 @@ class DevStackTests(RunnerTestCase):
     def test_empty_or_invalid_password_file_is_refused_unchanged(self):
         secret = self.local / DEV_PROJECT / 'dev/postgres-password'
         secret.parent.mkdir(parents=True, mode=0o700)
-        for content in ('', '\n', 'two\nlines\n', ' padded \n'):
+        for content in ('', '\n', 'two\nlines\n', ' padded \n', '\0\n', 'pass\0word\n', 'pass\x1bword\n'):
             secret.write_text(content)
             for volume in ('', '1'):
                 self.log.unlink(missing_ok=True)
