@@ -22,6 +22,10 @@ import ci_gate  # noqa: E402
 
 GATE = ROOT / 'scripts/checks/ci_gate.py'
 HASHED_LOCK = (ROOT / 'tests/fixtures/ci/passing/requirements.lock').read_text()
+TF_LOCK = (ROOT / 'tests/fixtures/ci/passing/infra/.terraform.lock.hcl').read_text()
+NODE_LOCK = json.dumps({'lockfileVersion': 3, 'packages': {
+    '': {'name': 'web'},
+    'node_modules/vite': {'version': '7.0.0', 'integrity': 'sha512-' + 'A' * 86 + '=='}}})
 FAKE_DOCKER = textwrap.dedent('''\
     #!/usr/bin/env python3
     import os, sys
@@ -100,9 +104,63 @@ class LockTests(GateTestCase):
         problems = self.problems('locks')
         for rel in ('web/package.json', 'api/pyproject.toml', 'cli/go.mod'):
             self.assertTrue(any(p.startswith(rel + ': no lockfile') for p in problems), (rel, problems))
-        self.write({'web/package-lock.json': '{}', 'api/uv.lock': 'version = 1\n',
-                    'cli/go.sum': 'example.com/x v1.0.0 h1:abc=\n'})
+        self.write({'web/package-lock.json': NODE_LOCK, 'api/requirements.lock': HASHED_LOCK,
+                    'cli/go.sum': 'example.com/x v1.0.0 h1:' + 'A' * 43 + '=\n'})
         self.assertEqual(self.problems('locks'), [])
+
+    def test_every_pyproject_dependency_place_needs_a_lock(self):
+        tables = ('[project.optional-dependencies]\ncli = ["idna==3.10"]\n',
+                  '[dependency-groups]\ndev = ["idna==3.10"]\n',
+                  '[tool.poetry.dependencies]\npython = "^3.12"\nidna = "3.10"\n',
+                  '[tool.poetry.group.dev.dependencies]\nidna = "3.10"\n')
+        for table in tables:
+            self.write({'tool/pyproject.toml': '[project]\nname = "tool"\n' + table})
+            self.assertTrue(any(p.startswith('tool/pyproject.toml: no lockfile') for p in self.problems('locks')), table)
+        # Poetry's python version constraint alone is not a dependency.
+        self.write({'tool/pyproject.toml': '[tool.poetry.dependencies]\npython = "^3.12"\n'})
+        self.assertEqual(self.problems('locks'), [])
+
+    def test_lock_needs_checked_entries_not_just_a_name(self):
+        self.write({'requirements.in': 'idna\n', 'requirements.lock': '# nothing yet\n'})
+        self.assertIn('requirements.lock: has no pinned, hashed entries', self.problems('locks'))
+        # Formats the gate cannot validate do not count as a lock.
+        self.write({'requirements.lock': None, 'uv.lock': 'version = 1\n', 'poetry.lock': ''})
+        self.assertIn('requirements.in: no lockfile next to it', self.problems('locks')[0])
+        # The same names pins.py validates: requirements*.lock and *.lock.txt.
+        self.write({'requirements.lock.txt': HASHED_LOCK})
+        self.assertEqual(self.problems('locks'), [])
+
+    def test_node_and_go_locks_are_checked(self):
+        self.write({'web/package.json': '{"dependencies": {"vite": "7.0.0"}}',
+                    'web/package-lock.json': '{}'})
+        self.assertIn('web/package-lock.json: needs lockfileVersion 2 or 3 with a "packages" map',
+                      self.problems('locks'))
+        unhashed = json.loads(NODE_LOCK)
+        del unhashed['packages']['node_modules/vite']['integrity']
+        self.write({'web/package-lock.json': json.dumps(unhashed)})
+        self.assertTrue(any('no version or sha256/384/512 integrity' in p for p in self.problems('locks')))
+        self.write({'web/package-lock.json': NODE_LOCK, 'cli/go.mod': 'module cli\nrequire x v1\n',
+                    'cli/go.sum': ''})
+        self.assertEqual(self.problems('locks'), ['cli/go.sum: is empty'])
+
+    def test_terraform_providers_need_a_hashed_lock(self):
+        main = ('terraform {\n  required_providers {\n    openstack = {\n'
+                '      source  = "terraform-provider-openstack/openstack"\n      version = "= 3.4.0"\n'
+                '    }\n  }\n}\n')
+        self.write({'infra/main.tf': main, 'infra/vars.tf': 'variable "x" {}\n',
+                    'plain/main.tf': 'locals {\n  a = 1\n}\n'})
+        self.assertEqual(self.problems('locks'),
+                         ['infra/*.tf: no lockfile next to it (expected one of .terraform.lock.hcl)'])
+        self.write({'infra/.terraform.lock.hcl': '# empty\n'})
+        self.assertEqual(self.problems('locks'), ['infra/.terraform.lock.hcl: has no provider selections'])
+        self.write({'infra/.terraform.lock.hcl': TF_LOCK.replace('    "zh:', '    "md5:', 1)})
+        self.assertIn('needs a version and h1:/zh: hashes', self.problems('locks')[0])
+        self.write({'infra/.terraform.lock.hcl': TF_LOCK})
+        self.assertEqual(self.problems('locks'), [])
+        # A provider added later must be locked too; the default source is hashicorp/<name>.
+        self.write({'infra/extra.tf': 'terraform {\n  required_providers {\n    random = "3.7.2"\n  }\n}\n'})
+        self.assertEqual(self.problems('locks'), [
+            'infra/.terraform.lock.hcl: does not lock required provider registry.terraform.io/hashicorp/random'])
 
     def test_files_without_dependencies_need_no_lock(self):
         self.write({'docs/requirements.txt': 'The system shall record attendance.\n1. Scope\n',
@@ -235,7 +293,21 @@ class TestRunTests(GateTestCase):
         self.write({'app.py': 'x = 1\n'})
         self.assertEqual(self.problems('tests'), ['no tests directory'])
         self.write({'tests/README.md': 'nothing yet\n'})
-        self.assertIn('unittest exit 5', self.problems('tests')[0])
+        self.assertEqual(self.problems('tests'), ['no test executed (ran 0, skipped 0)'])
+
+
+    def test_class_level_skip_counts_as_no_tests(self):
+        self.write({'tests/test_x.py': 'import unittest\n\nclass T(unittest.TestCase):\n'
+                                       '    @classmethod\n    def setUpClass(cls):\n'
+                                       '        raise unittest.SkipTest("later")\n\n'
+                                       '    def test_x(self):\n        pass\n'})
+        self.assertEqual(self.problems('tests'), ['no test executed (ran 0, skipped 1)'])
+        self.write({'tests/test_x.py': 'import unittest\n\nclass T(unittest.TestCase):\n'
+                                       '    @unittest.skip("later")\n    def test_x(self):\n        pass\n'})
+        self.assertEqual(self.problems('tests'), ['no test executed (ran 1, skipped 1)'])
+        self.write({'tests/test_y.py': 'import unittest\n\nclass U(unittest.TestCase):\n'
+                                       '    def test_y(self):\n        pass\n'})
+        self.assertEqual(self.problems('tests'), [])
 
 
 class GateTests(GateTestCase):

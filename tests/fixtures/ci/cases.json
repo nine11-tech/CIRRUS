@@ -3,39 +3,142 @@
   "cases": [
     {
       "name": "failing-test",
-      "expect_fail": ["tests"],
-      "files": {"app/greet.py": "\"\"\"Synthetic code for the CI gate fixture.\"\"\"\n\n\ndef greet(name):\n    return f\"Hi, {name}!\"\n"}
+      "expect_fail": [
+        "tests"
+      ],
+      "files": {
+        "app/greet.py": "\"\"\"Synthetic code for the CI gate fixture.\"\"\"\n\n\ndef greet(name):\n    return f\"Hi, {name}!\"\n"
+      }
     },
     {
       "name": "python-lint-error",
-      "expect_fail": ["lint"],
-      "files": {"app/unused.py": "import os\n"}
+      "expect_fail": [
+        "lint"
+      ],
+      "files": {
+        "app/unused.py": "import os\n"
+      }
     },
     {
       "name": "shell-lint-error",
-      "expect_fail": ["lint"],
-      "files": {"scripts/list.sh": "#!/usr/bin/env bash\nls $1\n"}
+      "expect_fail": [
+        "lint"
+      ],
+      "files": {
+        "scripts/list.sh": "#!/usr/bin/env bash\nls $1\n"
+      }
     },
     {
       "name": "secret-in-working-tree",
-      "expect_fail": ["secrets"],
-      "files": {"config/app.ini": "[github]\napi_url = https://api.github.com\nauth = {{FAKE_GITHUB_TOKEN}}\n"}
+      "expect_fail": [
+        "secrets"
+      ],
+      "files": {
+        "config/app.ini": "[github]\napi_url = https://api.github.com\nauth = {{FAKE_GITHUB_TOKEN}}\n"
+      }
     },
     {
       "name": "secret-only-in-history",
-      "expect_fail": ["secrets"],
-      "files": {"config/app.ini": "[github]\nauth = {{FAKE_GITHUB_TOKEN}}\n"},
-      "remove_after_commit": ["config/app.ini"]
+      "expect_fail": [
+        "secrets"
+      ],
+      "files": {
+        "config/app.ini": "[github]\nauth = {{FAKE_GITHUB_TOKEN}}\n"
+      },
+      "remove_after_commit": [
+        "config/app.ini"
+      ]
     },
     {
       "name": "missing-lockfile",
-      "expect_fail": ["locks"],
-      "files": {"requirements.lock": null}
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "requirements.lock": null
+      }
     },
     {
       "name": "unhashed-lock",
-      "expect_fail": ["locks"],
-      "files": {"requirements.lock": "idna==3.10\n"}
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "requirements.lock": "idna==3.10\n"
+      }
+    },
+    {
+      "name": "all-tests-skipped",
+      "expect_fail": [
+        "tests"
+      ],
+      "files": {
+        "tests/test_greet.py": "import unittest\n\nfrom app.greet import greet\n\n\nclass GreetTests(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        raise unittest.SkipTest(\"not ready\")\n\n    def test_greets_by_name(self):\n        self.assertEqual(greet(\"CI\"), \"Hello, CI!\")\n"
+      }
+    },
+    {
+      "name": "empty-python-lock",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "requirements.lock": "# nothing locked\n"
+      }
+    },
+    {
+      "name": "unchecked-lock-format",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "requirements.lock": null,
+        "uv.lock": "version = 1\n"
+      }
+    },
+    {
+      "name": "optional-dependencies-without-lock",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "tool/pyproject.toml": "[project]\nname = \"tool\"\nversion = \"0.1.0\"\n\n[project.optional-dependencies]\ncli = [\"idna==3.10\"]\n"
+      }
+    },
+    {
+      "name": "dependency-groups-without-lock",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "tool/pyproject.toml": "[project]\nname = \"tool\"\nversion = \"0.1.0\"\n\n[dependency-groups]\ndev = [\"idna==3.10\"]\n"
+      }
+    },
+    {
+      "name": "terraform-missing-lock",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "infra/.terraform.lock.hcl": null
+      }
+    },
+    {
+      "name": "terraform-empty-lock",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "infra/.terraform.lock.hcl": "# no providers\n"
+      }
+    },
+    {
+      "name": "terraform-provider-not-locked",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "infra/network.tf": "terraform {\n  required_providers {\n    random = {\n      source  = \"hashicorp/random\"\n      version = \"= 3.7.2\"\n    }\n  }\n}\n"
+      }
     }
   ]
 }
