@@ -66,13 +66,22 @@ def response_definition(spec, response):
 def validate_http(example):
     spec = http_spec(example['service'])
     operation = spec['paths'][example['path']][example['method']]
+    is_response = example['direction'] == 'response'
+    parameters = example['request_parameters']
+    invalid_correlation = False
     for parameter in operation['parameters']:
         name = parameter['name']
-        if name not in example['request_parameters']:
+        if name == 'X-Correlation-ID' and is_response and example['status'] == '400':
+            invalid_correlation = (
+                name not in parameters or not validator(parameter['schema']).is_valid(parameters[name])
+            )
+            if invalid_correlation:
+                continue
+        if name not in parameters:
             if parameter.get('required'):
                 raise ValueError(f'Missing required parameter: {name}')
         else:
-            validator(parameter['schema']).validate(example['request_parameters'][name])
+            validator(parameter['schema']).validate(parameters[name])
     if example['direction'] == 'request':
         content = operation['requestBody']['content']
     else:
@@ -84,6 +93,13 @@ def validate_http(example):
             validator(header['schema']).validate(example['response_headers'][name])
     validator(content[example['media_type']]['schema']).validate(example['body'])
     value = example['body']
+    if is_response:
+        response_id = example['response_headers']['X-Correlation-ID']
+        if invalid_correlation:
+            if value['code'] != 'validation_error':
+                raise ValueError('Invalid request correlation requires HTTP 400 validation_error')
+        elif response_id != parameters['X-Correlation-ID']:
+            raise ValueError('Request/response correlation header mismatch')
     if isinstance(value, dict):
         if example['direction'] == 'request' and 'correlation_id' in value:
             if value['correlation_id'] != example['request_parameters']['X-Correlation-ID']:

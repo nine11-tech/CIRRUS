@@ -145,6 +145,13 @@ visible only through authorized enrollment. For notification status, teachers
 must also be the recipient or have explicitly delegated scope. Worker access
 must be restricted to the requested action, not granted by the role name alone.
 
+POST `/students` and POST `/modules` require a verified human admin with
+`students.manage` on the Keystone project configured by the service for
+students administration. These operations authorize against that project before
+looking up the proposed record ID. Module-level grants and identifiers supplied
+by the caller confer no creation rights. Enrollment and roster writes still
+require authorization for the existing target module.
+
 Each service owns its records and PostgreSQL schema/role. Cross-service access
 uses authenticated REST and events, never cross-service database writes. Photos
 are private Swift objects; PostgreSQL retains only structured metadata and
@@ -209,7 +216,10 @@ notification creation are restricted service operations with respectively
    The result exposes its job/photo/session/snapshot/version and upload trace.
    Kafka completion retains job/result/session/snapshot/outcome references;
    Attendance validates the fetched result, unique detection IDs and every
-   binding/outcome/correlation against the job and event **before** any effects.
+   binding/outcome/correlation against the independently fetched terminal job and
+   event **before** any effects. The job must match the registered stored photo
+   and original upload correlation. Recognition checks the photo event against
+   the trusted session/module/snapshot/photo binding before creating the job.
 7. After a refresh, recover the session ID from the application's persisted route,
    read Attendance GET `/sessions/{session_id}`, then GET its `/photos` collection.
    Rediscover jobs by each stored photo ID; no browser-only job ID is needed.
@@ -235,7 +245,12 @@ photo grouping remain open.
 
 PUT `/sessions/{session_id}/review-draft` saves partial reasoned decisions and
 resolutions for the current completed result. Empty arrays are permitted, but
-each supplied entry must be unique and belong to the bound roster/result.
+each supplied decision must be unique and belong to the bound roster. Each
+resolution must refer to a recorded flag for the exact result
+(`recognition_result_id`, `detection_id`), even in a draft. Use the
+`flagged_detection_ids` from the current reconciliation. A detection without a
+recorded flag cannot receive a resolution. Manual confirmations and overrides
+remain available through reasoned P/A decisions for individual roster students.
 An omitted student/flag remains unresolved; saving never fills it with A.
 The server assigns a new saved draft ID, records actor/time, advances the session
 revision and returns the current revision. `expected_revision` always refers to
@@ -246,7 +261,11 @@ The saved-work states are `draft` (partial), `reviewed` (complete, awaiting
 finalization), `stale` (a later valid result/revision invalidated the saved work),
 and `finalized` (read-only). A draft ID is never valid finalization evidence.
 Finishing a draft submits the complete list through POST `/reviews`; this creates
-a new immutable complete `review_id` and advances the session revision. A failed
+a new immutable complete `review_id` and advances the session revision. Both
+review writes require a verified human teacher or admin with `attendance.review`
+on the session module. Finalization requires the same human and module checks
+with `attendance.finalize`. Worker-role callers and service identities cannot
+perform these writes. A failed
 submission must preserve the previously saved work. A stale draft is returned
 with its original result/revision for inspection; it must not be silently rebound
 to a newer result. Reconcile the current evidence and explicitly resubmit.
@@ -265,6 +284,9 @@ and a manual reason for zero faces. Draft persistence must be separate in future
 service/storage work; these contracts neither insert partial rows there nor alter
 its migrations. Aggregate review and finalization reasons, previously absent
 from S01-08 request shapes, are now required to match its audit constraints.
+Persist the finalization reason and verified finalizer separately from the
+review reason and reviewer. The finalization audit records that finalizer and
+the finalization request reason.
 
 ### CSV access after finalization
 
@@ -302,8 +324,9 @@ correlation and idempotency headers, and Kafka identifiers.
 
 ## HTTP errors, concurrency and human review
 
-All responses echo `X-Correlation-ID`; invalid/missing correlation headers produce
-400 and a new safe correlation ID. Error bodies contain only a bounded enumerated
+Every response echoes a valid request `X-Correlation-ID` exactly, including
+errors. A missing or malformed request header produces HTTP 400
+`validation_error` with a new valid ID shared by the response header and body. Error bodies contain only a bounded enumerated
 `code` and the correlation ID, never exception text, secrets or biometric input.
 400: malformed request; 401: invalid identity; 403: denied scope; 404: absent/not
 visible resource; 409: business-state or idempotency conflict; 412: stale expected

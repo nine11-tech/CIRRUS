@@ -983,13 +983,14 @@
       "post": {
         "operationId": "reviewAttendance",
         "summary": "Record explicit individual decisions and identity resolutions",
-        "description": "Server derives reviewer and time from verified identity and server clock. Every roster student exactly once, every A explicit, all flags resolved, each edit audited with before/after/reason. No automatic absence. Full-list and cross-resource constraints are runtime requirements, not JSON Schema guarantees. This endpoint submits a COMPLETE human review, not a draft: all P/A decisions have reasons, all flags have reasoned resolutions; zero faces also requires no_faces_reason. Require the current complete recognition result and exact immutable snapshot. Save atomically as a new immutable review_id and advance session revision. New valid results invalidate prior reviews; invalid results cannot replace the current result. Return 412 on stale expected_revision, 409 on failed/incomplete results or finalized session. Server records aggregate reason, actor and time. Partial work uses PUT /sessions/{session_id}/review-draft. Required action: attendance.review; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
+        "description": "Server derives reviewer and time from verified identity and server clock. Every roster student exactly once, every A explicit, all flags resolved, each edit audited with before/after/reason. No automatic absence. Full-list and cross-resource constraints are runtime requirements, not JSON Schema guarantees. This endpoint submits a COMPLETE human review, not a draft: all P/A decisions have reasons, all flags have reasoned resolutions; zero faces also requires no_faces_reason. Require the current complete recognition result and exact immutable snapshot. Save atomically as a new immutable review_id and advance session revision. New valid results invalidate prior reviews; invalid results cannot replace the current result. Return 412 on stale expected_revision, 409 on failed/incomplete results or finalized session. Server records aggregate reason, actor and time. Partial work uses PUT /sessions/{session_id}/review-draft. Require a verified human teacher or admin with attendance.review on the session module. Service identities and worker-role callers are denied. Each resolution must reference a recorded review flag for this exact result (recognition_result_id, detection_id). Manual P/A confirmations or overrides belong in the reasoned per-student decisions. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin"
           ],
           "module_scope_required": true,
+          "human_only": true,
           "required_permission": "attendance.review",
           "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
@@ -1247,13 +1248,14 @@
       "post": {
         "operationId": "finalizeAttendance",
         "summary": "Finalize only the current authorized complete human review",
-        "description": "409 unless current completed recognition and complete accepted review with no unresolved flags. Persist finalization/audit/outbox atomically. Emit attendance.generated once per finalization; retries reuse event_id. Post-finalization correction workflow deferred. Require attendance.finalize on the resource module, a nonblank reason and a COMPLETE current human review matching the exact current result, snapshot and session revision. Recheck all decisions/resolutions and completed outcome atomically. Reject saved drafts, stale reviews, failed/incomplete results and unresolved detections (409); stale expected_revision is 412. No new result or ordinary edit after finalization. Finalized is terminal in V1. Required action: attendance.finalize; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
+        "description": "409 unless current completed recognition and complete accepted review with no unresolved flags. Persist the finalization request reason separately from the review reason, with finalizer identity from verified Keystone context. Persist finalization/audit/outbox atomically. Emit attendance.generated once per finalization; retries reuse event_id. Post-finalization correction workflow deferred. Require attendance.finalize on the resource module, a nonblank reason and a COMPLETE current human review matching the exact current result, snapshot and session revision. Recheck all decisions/resolutions and completed outcome atomically. Reject saved drafts, stale reviews, failed/incomplete results and unresolved detections (409); stale expected_revision is 412. No new result or ordinary edit after finalization. Finalized is terminal in V1. Only a verified human teacher or admin can finalize. Service identities and worker-role callers are denied. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
             "admin"
           ],
           "module_scope_required": true,
+          "human_only": true,
           "required_permission": "attendance.finalize",
           "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },
@@ -1429,7 +1431,7 @@
                   "value": {
                     "review_id": "synthetic-review",
                     "expected_revision": 3,
-                    "reason": "Synthetic authorized human confirmation"
+                    "reason": "Synthetic approval to finalize attendance"
                   }
                 }
               }
@@ -1683,14 +1685,14 @@
       "put": {
         "operationId": "saveAttendanceReviewDraft",
         "summary": "Save partial reasoned human review without making it finalizable",
-        "description": "Requires attendance.review on the trusted session module and the current completed recognition result. Partial decisions/resolutions are permitted; provided entries must be unique, reasoned and bound to the roster/result. No defaults for missing students or flags. Append a saved draft revision, server-generated review_id/actor/time, and advance the session revision atomically. expected_revision must equal the current session revision (412 otherwise). Failed/incomplete results and finalized sessions return 409. A draft NEVER sets session state reviewed and cannot finalize. Complete submission remains POST /reviews. Draft persistence is separate from the complete immutable reviews in S01-09; no migration is introduced by this contract. Required action: attendance.review; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
+        "description": "Requires attendance.review on the trusted session module and the current completed recognition result. Partial decisions/resolutions are permitted; provided entries must be unique, reasoned and bound to the roster/result. No defaults for missing students or flags. Append a saved draft revision, server-generated review_id/actor/time, and advance the session revision atomically. expected_revision must equal the current session revision (412 otherwise). Failed/incomplete results and finalized sessions return 409. A draft NEVER sets session state reviewed and cannot finalize. Complete submission remains POST /reviews. Draft persistence is separate from the complete immutable reviews in S01-09; no migration is introduced by this contract. Require a verified human teacher or admin with attendance.review on the session module. Service identities and worker-role callers are denied. Each resolution must reference a recorded review flag for this exact result (recognition_result_id, detection_id). Manual P/A confirmations or overrides belong in the reasoned per-student decisions. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "teacher",
-            "admin",
-            "worker"
+            "admin"
           ],
           "module_scope_required": true,
+          "human_only": true,
           "required_permission": "attendance.review",
           "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
         },

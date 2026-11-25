@@ -21,14 +21,16 @@
       "post": {
         "operationId": "createStudent",
         "summary": "Create a student business record, never a login account",
-        "description": "Create a student business record, never a login account Required action: students.manage; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
+        "description": "Create a student business record, never a login account Required action: students.manage; require a verified human admin with this permission on the server-configured students administration Keystone project. Authorize creation before looking up the proposed ID. Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "admin"
           ],
-          "module_scope_required": true,
+          "module_scope_required": false,
+          "project_scope_required": true,
+          "human_only": true,
           "required_permission": "students.manage",
-          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
+          "scope_source": "verified Keystone project scope and server-configured students administration project; request data grants no scope"
         },
         "parameters": [
           {
@@ -384,14 +386,16 @@
       "post": {
         "operationId": "createModule",
         "summary": "Create an academic module",
-        "description": "Create an academic module Required action: students.manage; enforce for the resource module (or authenticated self/service scope where no module exists). Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
+        "description": "Create an academic module Required action: students.manage; require a verified human admin with this permission on the server-configured students administration Keystone project. Authorize creation before looking up the proposed ID. Role labels alone grant no permission. Optional body correlation_id must exactly match X-Correlation-ID if supplied; malformed or inconsistent values return HTTP 400 before any effects.",
         "x-authorization": {
           "allowed_roles": [
             "admin"
           ],
-          "module_scope_required": true,
+          "module_scope_required": false,
+          "project_scope_required": true,
+          "human_only": true,
           "required_permission": "students.manage",
-          "scope_source": "verified Keystone subject and trusted resource binding; supplied IDs select a target, never grant access"
+          "scope_source": "verified Keystone project scope and server-configured students administration project; request data grants no scope"
         },
         "parameters": [
           {

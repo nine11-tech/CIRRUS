@@ -18,6 +18,8 @@ class HttpWorkflowTests(unittest.TestCase):
         self.review = deepcopy(next(e['body'] for e in self.http if e['path'].endswith('/reviews') and e['direction'] == 'request'))
         self.event = checks.load(checks.FIXTURES / 'kafka/valid/recognition.completed.json')
         self.event['payload']['result_id'] = self.result['result_id']
+        self.finalization_reason = next(e['body']['reason'] for e in self.http if e['id'] == 'http-144')
+        self.job = deepcopy(next(e['body'] for e in self.http if e['id'] == 'job-completed'))
         self.photo_event = checks.load(checks.FIXTURES / 'kafka/valid/photo.stored.json')
 
     def failure(self, status, callback, *args, **kwargs):
@@ -41,8 +43,129 @@ class HttpWorkflowTests(unittest.TestCase):
 
     def completed(self):
         self.start()
-        self.flow.receive(self.event, self.result)
+        self.flow.receive(self.event, self.result, self.job)
         self.review['expected_revision'] = self.flow.revision
+
+    def test_catalog_creation_requires_trusted_administrative_project(self):
+        grant = dict(role='admin', project=self.flow.admin_project,
+                     project_permissions=('students.manage',))
+        allowed = self.flow.credential(**grant)
+        denied = [
+            self.flow.credential(**dict(grant, project='different-project')),
+            self.flow.credential(**dict(grant, project=None), permissions=('students.manage',)),
+            self.flow.credential(**dict(grant, project_permissions=())),
+            self.flow.credential(**dict(grant, role='teacher')),
+            self.flow.credential(**dict(grant, human=False)),
+        ]
+        for path in ('/students', '/modules'):
+            body = next(e['body'] for e in self.http if e['path'] == path and e['direction'] == 'request')
+            with self.subTest(path=path):
+                rule = checks.http_spec('students')['paths'][path]['post']['x-authorization']
+                self.assertFalse(rule['module_scope_required'])
+                self.assertTrue(rule['project_scope_required'])
+                for credential in denied:
+                    self.failure(403, self.flow.create_catalog_record, credential, path, body)
+                forged = dict(role='admin', project=self.flow.admin_project)
+                self.failure(401, self.flow.create_catalog_record, forged, path, body)
+                with self.assertRaises(ValidationError):
+                    self.flow.create_catalog_record(allowed, path, dict(body, project_id=self.flow.admin_project))
+                self.assertEqual(self.flow.records[path], {})
+                self.assertEqual(self.flow.create_catalog_record(allowed, path, body), body)
+                self.failure(403, self.flow.create_catalog_record, denied[0], path, body)
+                self.failure(409, self.flow.create_catalog_record, allowed, path, body)
+
+    def test_review_writes_require_human_role_and_current_module_permission(self):
+        self.completed()
+        denied = [
+            self.flow.credential(role='worker'),
+            self.flow.credential(role='admin', human=False),
+            self.flow.credential(permissions=('attendance.read',)),
+            self.flow.credential('synthetic-other-module', role='admin'),
+        ]
+        for complete in (False, True):
+            with self.subTest(complete=complete):
+                for credential in denied:
+                    self.failure(403, self.flow.save, credential, self.review, complete=complete)
+                self.failure(401, self.flow.save, None, self.review, complete=complete)
+                self.assertIsNone(self.flow.saved)
+                self.assertEqual(self.review['expected_revision'], self.flow.revision)
+        draft = self.flow.save(self.actor, self.review)
+        admin = self.flow.credential(role='admin', subject='synthetic-human-admin')
+        self.review['expected_revision'] = draft['revision']
+        reviewed = self.flow.save(admin, self.review, complete=True)
+        self.assertEqual(reviewed['reviewer_id'], 'synthetic-human-admin')
+
+    def test_only_recorded_current_result_flags_resolve_and_manual_decisions_survive(self):
+        self.start()
+        self.result['detections'].append({
+            'detection_id': 'face-unflagged', 'assessment': 'reliable', 'candidates': ['SYN-003'],
+        })
+        self.flow.receive(self.event, self.result, self.job)
+        self.review['expected_revision'] = self.flow.revision
+        self.flow.recorded_flags['other-result'] = {'face-previous'}
+        for detection_id in ('face-unflagged', 'face-previous', 'face-missing'):
+            changed = deepcopy(self.review)
+            changed['resolutions'].append(dict(detection_id=detection_id, student_id='SYN-003', reason='Synthetic correction'))
+            for complete in (False, True):
+                with self.subTest(detection_id=detection_id, complete=complete):
+                    self.failure(409, self.flow.save, self.actor, changed, complete=complete)
+                    self.assertIsNone(self.flow.saved)
+        missing = dict(self.review, resolutions=self.review['resolutions'][:-1])
+        with self.assertRaises(AcceptanceError):
+            self.flow.save(self.actor, missing, complete=True)
+        decision = next(d for d in self.review['decisions'] if d['student_id'] == 'SYN-003')
+        decision.update(status='A', reason='Synthetic manual absence overrides proposal')
+        saved = self.flow.save(self.actor, self.review, complete=True)
+        self.flow.finalize(self.actor, saved['review_id'], saved['revision'], reason=self.finalization_reason)
+        self.assertEqual(self.flow.session.final_rows[0]['status'], 'A')
+        self.assertEqual(next(a for a in self.flow.session.audit if a['subject'] == 'SYN-003')['why'], decision['reason'])
+
+    def test_finalization_uses_distinct_reason_and_authorized_actor(self):
+        self.completed()
+        saved = self.flow.save(self.actor, self.review, complete=True)
+        args = (saved['review_id'], saved['revision'])
+        self.failure(403, self.flow.finalize, self.flow.credential(role='worker'), *args, reason=self.finalization_reason)
+        self.failure(403, self.flow.finalize, self.flow.credential(permissions=('attendance.review',)), *args, reason=self.finalization_reason)
+        finalizer = self.flow.credential(role='admin', subject='synthetic-finalizer')
+        for reason in (None, '', '   ', 'a' * 201):
+            with self.subTest(reason=reason), self.assertRaises(ValidationError):
+                self.flow.finalize(finalizer, *args, reason=reason)
+        self.assertIsNone(self.flow.session.final_rows)
+        self.assertEqual(self.flow.session.audit, [])
+        self.assertNotEqual(saved['reason'], self.finalization_reason)
+        self.flow.finalize(finalizer, *args, reason=self.finalization_reason)
+        self.assertEqual(self.flow.saved['reason'], saved['reason'])
+        self.assertEqual(self.flow.session.audit[-1]['why'], self.finalization_reason)
+        self.assertEqual(self.flow.session.audit[-1]['who'], 'synthetic-finalizer')
+        self.assertEqual(self.flow.session.audit[0]['who'], saved['reviewer_id'])
+
+    def test_photo_event_mismatches_rejected_before_job_or_receipt(self):
+        self.flow.create(self.actor, self.flow.discover(self.actor))
+        self.flow.upload(self.actor, 'synthetic-upload')
+        for field in ('photo_id', 'session_id', 'module_id', 'snapshot_id', 'roster_version', 'correlation_id'):
+            event = deepcopy(self.photo_event)
+            fields = event if field == 'correlation_id' else event['payload']
+            fields[field] = 2 if field == 'roster_version' else 'synthetic-other'
+            with self.subTest(field=field):
+                self.failure(409, self.flow.deliver_photo, event)
+                self.assertIsNone(self.flow.job)
+                self.assertEqual(self.flow.events, {})
+        self.flow.deliver_photo(self.photo_event)
+        self.assertEqual(self.flow.job['photo_id'], self.flow.photo['photo_id'])
+
+    def test_completion_checks_terminal_job_independently_of_result_and_event(self):
+        self.start()
+        for field in ('result_id', 'photo_id', 'status', 'correlation_id'):
+            job = dict(self.job, **{field: 'incomplete' if field == 'status' else 'synthetic-other'})
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, 'mismatch'):
+                self.flow.receive(self.event, self.result, job)
+        # Mutually consistent completion artifacts still cannot change the registered photo.
+        job = dict(self.job, photo_id='synthetic-other')
+        result = dict(self.result, photo_id='synthetic-other')
+        self.failure(409, self.flow.receive, self.event, result, job)
+        self.assertIsNone(self.flow.result)
+        self.assertEqual(self.flow.completions, {})
+        self.flow.receive(self.event, self.result, self.job)
 
     def test_authorized_discovery_binds_exact_official_snapshot(self):
         self.start()
@@ -107,7 +230,7 @@ class HttpWorkflowTests(unittest.TestCase):
                 result = deepcopy(next(e['body'] for e in self.http if e['id'] == 'result-' + outcome))
                 event = deepcopy(self.event)
                 event['payload']['outcome'] = outcome
-                self.flow.receive(event, result)
+                self.flow.receive(event, result, next(e['body'] for e in self.http if e['id'] == 'job-' + outcome))
                 self.wire('recognition', '/jobs/{job_id}', self.flow.poll(self.actor))
                 self.wire('recognition', '/results/{result_id}', result)
                 self.review['expected_revision'] = self.flow.revision
@@ -122,12 +245,12 @@ class HttpWorkflowTests(unittest.TestCase):
         self.wire('attendance', '/sessions/{session_id}/review', self.flow.review(self.actor))
         self.assertEqual(saved['review_id'], self.flow.review(self.actor)['review_id'])
         self.assertEqual(saved['decisions'], self.flow.review(self.actor)['decisions'])
-        self.failure(409, self.flow.finalize, self.actor, saved['review_id'], self.flow.revision)
+        self.failure(409, self.flow.finalize, self.actor, saved['review_id'], self.flow.revision, reason=self.finalization_reason)
         self.failure(412, self.flow.save, self.actor, partial)
         self.review['expected_revision'] = self.flow.review(self.actor)['current_revision']
         reviewed = self.flow.save(self.actor, self.review, complete=True)
         self.assertEqual(self.flow.review(self.actor)['state'], 'reviewed')
-        self.flow.finalize(self.actor, reviewed['review_id'], reviewed['revision'])
+        self.flow.finalize(self.actor, reviewed['review_id'], reviewed['revision'], reason=self.finalization_reason)
         self.assertEqual(self.flow.review(self.actor)['state'], 'finalized')
         csv = self.flow.export(self.actor)
         expected = (checks.ROOT / 'tests/fixtures/attendance/expected-reviewed.csv').read_text()
@@ -145,14 +268,14 @@ class HttpWorkflowTests(unittest.TestCase):
         self.completed()
         saved = self.flow.save(self.actor, self.review, complete=True)
         revision = self.flow.revision
-        self.flow.receive(deepcopy(self.event), deepcopy(self.result))
+        self.flow.receive(deepcopy(self.event), deepcopy(self.result), self.job)
         second = deepcopy(self.event); second['event_id'] = 'synthetic-second-completion-delivery'
-        self.flow.receive(second, deepcopy(self.result))
+        self.flow.receive(second, deepcopy(self.result), self.job)
         self.assertEqual(self.flow.revision, revision)
         self.assertEqual(self.flow.review(self.actor)['review_id'], saved['review_id'])
         changed_event = deepcopy(self.event); changed_event['payload']['outcome'] = 'incomplete'
         changed_result = dict(deepcopy(self.result), outcome='incomplete')
-        self.failure(409, self.flow.receive, changed_event, changed_result)
+        self.failure(409, self.flow.receive, changed_event, changed_result, dict(self.job, status='incomplete'))
         self.assertEqual(self.flow.revision, revision)
         self.assertEqual(self.flow.session.audit, [])
 
@@ -164,21 +287,22 @@ class HttpWorkflowTests(unittest.TestCase):
         # Independent second photo/job supplied by trusted test setup. This is
         # not a transport retry, inference restart or multi-photo merge policy.
         newer.update(job_id='synthetic-next-job', photo_id='synthetic-next-photo')
-        self.flow.job = dict(self.flow.job, job_id=newer['job_id'], photo_id=newer['photo_id'])
+        self.flow.job = dict(self.flow.job, job_id=newer['job_id'], photo_id=newer['photo_id'], result_id=None, status='queued')
         event = deepcopy(self.event)
         event['event_id'] = 'synthetic-new-completion'
         event['payload']['result_id'] = newer['result_id']
         event['payload']['job_id'] = newer['job_id']
-        self.flow.receive(event, newer)
+        job = dict(self.job, job_id=newer['job_id'], photo_id=newer['photo_id'], result_id=newer['result_id'])
+        self.flow.receive(event, newer, job)
         self.assertEqual(self.flow.review(self.actor)['state'], 'stale')
-        self.failure(412, self.flow.finalize, self.actor, saved['review_id'], saved['revision'])
-        self.failure(409, self.flow.finalize, self.actor, saved['review_id'], self.flow.revision)
+        self.failure(412, self.flow.finalize, self.actor, saved['review_id'], saved['revision'], reason=self.finalization_reason)
+        self.failure(409, self.flow.finalize, self.actor, saved['review_id'], self.flow.revision, reason=self.finalization_reason)
 
     def test_csv_rechecks_module_permission_and_credential_revocation_every_time(self):
         self.completed()
         self.failure(409, self.flow.export, self.actor)
         saved = self.flow.save(self.actor, self.review, complete=True)
-        self.flow.finalize(self.actor, saved['review_id'], saved['revision'])
+        self.flow.finalize(self.actor, saved['review_id'], saved['revision'], reason=self.finalization_reason)
         self.assertIn(',A\n', self.flow.export(self.actor))
         other = self.flow.credential('synthetic-other-module')
         self.failure(403, self.flow.export, other)
@@ -195,13 +319,13 @@ class HttpWorkflowTests(unittest.TestCase):
     def test_no_faces_requires_manual_reason_and_every_individual_decision(self):
         self.start()
         self.result['detections'] = []
-        self.flow.receive(self.event, self.result)
+        self.flow.receive(self.event, self.result, self.job)
         self.review.update(expected_revision=self.flow.revision, resolutions=[])
         with self.assertRaises(AcceptanceError):
             self.flow.save(self.actor, self.review, complete=True)
         self.review['no_faces_reason'] = 'Synthetic manual session roll call'
         saved = self.flow.save(self.actor, self.review, complete=True)
-        self.flow.finalize(self.actor, saved['review_id'], saved['revision'])
+        self.flow.finalize(self.actor, saved['review_id'], saved['revision'], reason=self.finalization_reason)
         self.assertIsNotNone(self.flow.session.final_rows)
 
 
@@ -269,7 +393,7 @@ class RecognitionSemanticTests(unittest.TestCase):
         previous = deepcopy(scenario.flow.result)
         bad = deepcopy(previous); bad['detections'].append(deepcopy(bad['detections'][0]))
         with self.assertRaises(ValidationError):
-            scenario.flow.receive(scenario.event, bad)
+            scenario.flow.receive(scenario.event, bad, scenario.job)
         self.assertEqual(scenario.flow.result, previous)
         self.assertEqual(scenario.flow.review(scenario.actor)['review_id'], saved['review_id'])
         self.assertEqual(scenario.flow.session.audit, [])
@@ -288,6 +412,39 @@ class HttpValidationRegressionTests(unittest.TestCase):
             with self.subTest(path=example['path']), self.assertRaises(ValueError):
                 checks.validate_http(changed)
 
+    def test_response_header_echoes_valid_request_on_success_and_errors(self):
+        result = deepcopy(next(e for e in self.http if e['path'] == '/results/{result_id}' and e.get('status') == '200'))
+        result['request_parameters']['X-Correlation-ID'] = 'synthetic-poll'
+        result['response_headers']['X-Correlation-ID'] = 'synthetic-poll'
+        self.assertNotEqual(result['body']['correlation_id'], 'synthetic-poll')
+        checks.validate_http(result)
+        for status in ('200', '400', '403'):
+            example = deepcopy(next(e for e in self.http if e.get('status') == status))
+            checks.validate_http(example)
+            example['response_headers']['X-Correlation-ID'] = 'synthetic-different'
+            if 'code' in example['body']:
+                example['body']['correlation_id'] = 'synthetic-different'
+            with self.subTest(status=status), self.assertRaisesRegex(ValueError, 'header mismatch'):
+                checks.validate_http(example)
+
+    def test_http_400_for_missing_or_invalid_request_correlation(self):
+        for suffix in ('missing', 'invalid'):
+            example = next(e for e in self.http if e['id'] == f'attendance-create-session-400-{suffix}-correlation')
+            checks.validate_http(example)
+            for response_id in (None, 'bad id', 'synthetic-different'):
+                changed = deepcopy(example)
+                if response_id is None:
+                    changed['response_headers'].clear()
+                else:
+                    changed['response_headers']['X-Correlation-ID'] = response_id
+                with self.subTest(suffix=suffix, response_id=response_id), self.assertRaises((ValueError, ValidationError)):
+                    checks.validate_http(changed)
+            for status in ('201', '403'):
+                changed = deepcopy(next(e for e in self.http if e['path'] == '/sessions' and e.get('status') == status))
+                changed['request_parameters'] = deepcopy(example['request_parameters'])
+                with self.subTest(suffix=suffix, status=status), self.assertRaises((ValueError, ValidationError)):
+                    checks.validate_http(changed)
+
     def test_real_jsonschema_validator_rejects_newlines_on_all_id_uses(self):
         schema = {'$ref': 'https://cirrus.invalid/contracts/common/v1.json#/$defs/Id'}
         for value in ('synthetic-id\n', 'synthetic-id\r\n', 'synthetic-id\r', '\nsynthetic-id', 'a' * 65):
@@ -296,6 +453,8 @@ class HttpValidationRegressionTests(unittest.TestCase):
         checks.validator(schema).validate('synthetic-id')
         for example in self.http:
             for name in example['request_parameters']:
+                if name == 'X-Correlation-ID' and example.get('status') == '400':
+                    continue  # Invalid request correlation is intentional on these responses.
                 changed = deepcopy(example); changed['request_parameters'][name] += '\n'
                 with self.subTest(path=example['path'], field=name), self.assertRaises(ValidationError):
                     checks.validate_http(changed)

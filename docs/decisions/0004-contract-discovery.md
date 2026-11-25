@@ -29,7 +29,14 @@ POST `/finalizations` still requires the exact current complete review.
 An implementation will need separate draft persistence under attendance ownership
 in a later approved persistence task. This change adds no migration or weakened
 constraint. S01-09 was inspected read-only at branch
-`feat/S01-09-postgresql-schema`, commit recorded in the S01-08 validation report.
+`feat/S01-09-postgresql-schema` at commit `8431890857cb47a07b10a328369cf4588d979083`.
+
+Student and module creation use a verified human admin grant on the
+server-configured Keystone project for students administration. Review writes
+and finalization require verified human teacher or admin grants for the session
+module. Each resolution points to a recorded S01-09 flag for the exact result
+and detection. Manual P/A changes remain individual decisions. Finalization
+records the verified finalizer and the reason supplied for that action.
 
 Every CSV download requires current authenticated module-scoped
 `attendance.export`, derived from the trusted session snapshot. Revocation denies

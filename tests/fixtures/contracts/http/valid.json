@@ -3120,7 +3120,7 @@
     "body": {
       "review_id": "synthetic-review",
       "expected_revision": 3,
-      "reason": "Synthetic authorized human confirmation"
+      "reason": "Synthetic approval to finalize attendance"
     },
     "request_parameters": {
       "X-Correlation-ID": "synthetic-correlation",
@@ -4802,5 +4802,44 @@
       "X-Correlation-ID": "synthetic-correlation"
     },
     "status": "409"
+  },
+  {
+    "id": "attendance-create-session-400-invalid-correlation",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-generated-correlation"
+    },
+    "request_parameters": {
+      "X-Correlation-ID": "invalid correlation",
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-generated-correlation"
+    },
+    "status": "400"
+  },
+  {
+    "id": "attendance-create-session-400-missing-correlation",
+    "service": "attendance",
+    "path": "/sessions",
+    "method": "post",
+    "direction": "response",
+    "media_type": "application/json",
+    "body": {
+      "code": "validation_error",
+      "correlation_id": "synthetic-generated-correlation"
+    },
+    "request_parameters": {
+      "Idempotency-Key": "synthetic-idempotency"
+    },
+    "response_headers": {
+      "X-Correlation-ID": "synthetic-generated-correlation"
+    },
+    "status": "400"
   }
 ]
