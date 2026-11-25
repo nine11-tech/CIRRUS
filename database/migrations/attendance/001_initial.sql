@@ -182,8 +182,8 @@ CREATE CONSTRAINT TRIGGER complete_roster AFTER INSERT ON attendance.roster_snap
     DEFERRABLE INITIALLY DEFERRED FOR EACH ROW
     EXECUTE FUNCTION attendance.check_complete_roster();
 
--- All attendance writes take the same parent lock. Finalization also WRITES
--- that row, so an old REPEATABLE READ snapshot cannot pass this lock afterwards.
+-- All attendance writes take the same parent lock. Flag inserts, reviews and
+-- finalization also write that row to invalidate older REPEATABLE READ snapshots.
 -- No security-definer or remote writes.
 CREATE FUNCTION attendance.guard_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
 DECLARE sid attendance.identifier;
@@ -204,6 +204,11 @@ BEGIN
         IF EXISTS (SELECT 1 FROM attendance.reviews WHERE result_id = NEW.result_id) THEN
             RAISE EXCEPTION 'Reviewed reconciliation is immutable' USING ERRCODE = '23514';
         END IF;
+    END IF;
+    IF TG_TABLE_NAME IN ('review_flags', 'reviews') THEN
+        -- A lock alone lets a stale snapshot miss the competing child row.
+        -- Write a new parent version without advancing the business revision.
+        UPDATE attendance.sessions SET revision = revision WHERE session_id = sid;
     END IF;
     RETURN NEW;
 END;

@@ -287,6 +287,28 @@ attentes sont coordonnées par `pg_blocking_pids`, avec délais bornés. Ces tes
 ne constituent ni un essai de charge ni une preuve de tous les ordonnancements
 ou de l'absence générale de deadlocks entre transactions multi-séances.
 
+### Signalements et création de revue
+
+Sous REPEATABLE READ, le verrou seul laissait deux transactions valider des
+écritures incompatibles. Une revue pouvait ignorer un signalement ajouté après
+sa lecture et finaliser avec une résolution manquante. Dans l'ordre inverse,
+l'insertion d'un signalement pouvait ignorer une revue déjà validée.
+
+Après les contrôles d'immutabilité, `guard_evidence` exécute également
+`UPDATE attendance.sessions SET revision = revision` pour les insertions dans
+`review_flags` et `reviews`. L'UPDATE reprend le verrou de la même séance et
+crée une version physique sans changer la révision métier de la séance ni celle
+de la revue. Il est validé ou annulé avec l'insertion. Le contrôle différé de
+complétude de la revue et son contrôle immédiat lors de la finalisation restent
+applicables.
+
+Sous REPEATABLE READ, si la transaction concurrente a validé sa nouvelle
+version de la séance après la prise du snapshot, PostgreSQL rejette l'opération
+avec `40001`. Sous READ COMMITTED, un signalement manquant dans les résolutions
+ou un ajout à un résultat déjà revu entraîne `23514`. Une séance finalisée
+possède une résolution pour chaque signalement du résultat retenu, dans la revue
+humaine référencée par la finalisation.
+
 Trois vues évitent de dupliquer les statuts :
 
 - `session_states` distingue `draft`, `review_required`, `reviewed`, `finalized`.

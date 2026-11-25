@@ -617,3 +617,37 @@ A	tests/test_privacy_experiment.py
 A	tests/test_reproducible_sample.py
 A	tests/test_s01_01_acceptance.py
 ```
+
+## PR #88 — Signalements concurrents avec la revue
+
+Le défaut est reproduit sur PostgreSQL 18.6 au commit `7d0b092`, avec deux
+connexions et un observateur ouvert après les commits. Le résultat synthétique
+déclare cinq détections et démarre avec quatre signalements. La révision métier
+3 est installée avant les transactions pour isoler l'effet des écritures de
+signalement et de revue.
+
+| Ordre sous REPEATABLE READ | SQLSTATE avant correction | État persisté avant correction |
+| --- | --- | --- |
+| Cinquième signalement validé avant la revue et la finalisation | `00000` pour les écritures et les deux commits | `finalized`, révision 3, revue de révision 3, 5 signalements, 4 résolutions, 1 finalisation |
+| Revue validée avant l'ajout du cinquième signalement | `00000` pour les écritures et les deux commits | `reviewed`, révision 3, revue de révision 3, 5 signalements, 4 résolutions, 0 finalisation |
+
+Le verrou de séance seul n'invalidait pas le snapshot REPEATABLE READ. Le
+trigger `guard_evidence` écrit désormais une nouvelle version physique de la
+ligne parent pour chaque insertion de signalement ou de revue admise par les
+contrôles existants. L'instruction `SET revision = revision` préserve la
+révision métier. L'UPDATE est atomique avec l'insertion et la barrière de
+finalisation existante continue de protéger contre les résultats tardifs.
+
+| Ordre | REPEATABLE READ | READ COMMITTED | État persisté après correction |
+| --- | --- | --- | --- |
+| Signalement avant revue | `40001` à l'insertion de la revue | `23514` à la finalisation avec seulement quatre résolutions | `review_required`, révision 3, aucune revue, 5 signalements, 0 résolution, 0 finalisation |
+| Revue avant signalement | `40001` à l'insertion du signalement | `23514` à l'insertion du signalement | `reviewed`, révision 3, revue de révision 3, 4 signalements, 4 résolutions, 0 finalisation |
+
+Le premier commit réussit dans chaque scénario corrigé. La transaction refusée
+retourne ensuite `25P02` à une nouvelle instruction, puis est annulée. La suite
+`PostgreSQLFlagReviewTests` vérifie aussi le blocage réel sur le parent, le rollback
+des deux types d'écriture et une finalisation avec cinq signalements résolus. Une
+lecture indépendante vérifie que chaque signalement du résultat finalisé a une
+résolution dans la revue choisie. Trois des neuf tests échouent sur le schéma
+d'origine, dont les deux scénarios ci-dessus et la revue REPEATABLE READ bloquée
+derrière l'insertion du signalement.

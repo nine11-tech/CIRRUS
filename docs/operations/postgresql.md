@@ -95,7 +95,8 @@ ce cluster. Les migrations sont appliquées puis chaque test charge les fixtures
 dans une transaction qui est annulée. Les contre-exemples exigent un SQLSTATE
 précis ; une erreur imprévue échoue au test.
 
-Les huit tests de `PostgreSQLConcurrencyTests` utilisent chacun un autre cluster
+Les tests de `PostgreSQLConcurrencyTests` et de `PostgreSQLFlagReviewTests`
+utilisent chacun un autre cluster
 jetable, dans lequel les fixtures synthétiques peuvent être commitées. Deux
 connexions `psql` persistantes pilotent les transactions et une troisième vérifie
 les lignes réellement persistées ou observe le blocage du verrou. Chaque connexion
@@ -106,7 +107,9 @@ arbitraire ne décide de l'ordre des commits. Un timeout ou une perte de connexi
 est un échec du test, jamais un substitut à `40001` ou `23514`.
 
 ```sh
-CIRRUS_POSTGRES_TESTS=1 PYTHONPATH=tests python3 -B -m unittest test_postgresql_schema.PostgreSQLConcurrencyTests -v
+CIRRUS_POSTGRES_TESTS=1 PYTHONPATH=tests python3 -B -m unittest -v \
+  test_postgresql_schema.PostgreSQLConcurrencyTests \
+  test_postgresql_schema.PostgreSQLFlagReviewTests
 ```
 
 Après la finalisation commise par B, l'insertion de A échoue avec `40001` sous
@@ -118,6 +121,14 @@ Dans l'ordre inverse, le traitement accepte atomiquement un nouveau résultat
 courant et avance la révision ; la finalisation qui attendait ce verrou échoue
 plutôt que d'utiliser une revue périmée. La revue, les décisions humaines et les
 contraintes uniques restent obligatoires.
+
+Les tests signalement/revue couvrent les deux ordres de commit sous les deux
+isolations, l'attente sur le verrou, l'annulation de chaque écriture concurrente
+et la finalisation avec cinq résolutions. Une connexion ouverte après la fin des
+transactions contrôle l'état de la séance, les révisions, les nombres de
+signalements et de résolutions, et l'absence de signalement sans résolution dans
+le résultat finalisé. Après un refus, les tests vérifient `25P02` puis annulent
+explicitement la transaction.
 
 Enfin, seul ce cluster est arrêté et son répertoire temporaire est supprimé. Si
 l'arrêt échoue, le répertoire est conservé. Aucun service système, cluster existant,

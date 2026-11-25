@@ -272,17 +272,13 @@ class PostgreSQLSchemaTests(unittest.TestCase):
              OR column_name ~ '(embedding|photo_bytes|image_bytes|payload)');""").strip(), '0')
 
 
-@unittest.skipUnless(os.environ.get('CIRRUS_POSTGRES_TESTS') == '1',
-                     'PostgreSQL integration opt-in: make test-postgresql (own temporary cluster)')
-class PostgreSQLConcurrencyTests(unittest.TestCase):
+class PostgreSQLConcurrencyCase(unittest.TestCase):
     """Committed synthetic fixtures in a new, exclusively owned cluster per test."""
     def setUp(self):
         self.cluster = postgresql.TemporaryPostgres()
         self.cluster.__enter__()
         self.addCleanup(self.cluster.__exit__, None, None, None)
-        self.cluster.sql('BEGIN;\n' + (FIXTURES / 'base.sql').read_text()
-                         + (FIXTURES / 'review.sql').read_text()
-                         + '\nSET CONSTRAINTS ALL IMMEDIATE; COMMIT;')
+        self.cluster.sql('BEGIN;\n' + self.fixture_sql() + '\nCOMMIT;')
         self.a = self.cluster.session()
         self.addCleanup(self.a.close)
         self.b = self.cluster.session()
@@ -313,6 +309,13 @@ class PostgreSQLConcurrencyTests(unittest.TestCase):
                 return
             time.sleep(0.01)
         self.fail('Expected parent-row lock contention was not observed')
+
+
+@unittest.skipUnless(os.environ.get('CIRRUS_POSTGRES_TESTS') == '1',
+                     'PostgreSQL integration opt-in: make test-postgresql (own temporary cluster)')
+class PostgreSQLConcurrencyTests(PostgreSQLConcurrencyCase):
+    def fixture_sql(self):
+        return (FIXTURES / 'base.sql').read_text() + (FIXTURES / 'review.sql').read_text()
 
     def late_result_after_finalization(self, isolation, expected):
         self.a.execute(f'BEGIN ISOLATION LEVEL {isolation};')
@@ -406,6 +409,132 @@ class PostgreSQLConcurrencyTests(unittest.TestCase):
         self.b.execute(VERSIONED_RESULT.format(version="'1.0.0'"))
         self.b.execute('COMMIT;')
         self.assertEqual(self.observer.execute("SELECT count(*) FROM attendance.recognition_results WHERE result_id='versioned-result';"), '1')
+
+
+@unittest.skipUnless(os.environ.get('CIRRUS_POSTGRES_TESTS') == '1',
+                     'PostgreSQL integration opt-in: make test-postgresql (own temporary cluster)')
+class PostgreSQLFlagReviewTests(PostgreSQLConcurrencyCase):
+    flag = """INSERT INTO attendance.review_flags (session_id, result_id, detection_id)
+        VALUES ('synthetic-session', 'synthetic-result-1', 'face-fifth');"""
+    fifth_resolution = """INSERT INTO attendance.review_resolutions
+        (review_id, session_id, result_id, snapshot_id, detection_id, reason)
+        VALUES ('synthetic-review', 'synthetic-session', 'synthetic-result-1',
+        'synthetic-roster', 'face-fifth', 'Explicit synthetic exclusion');"""
+
+    def fixture_sql(self):
+        # Five detections are valid. Commit revision 3 before either connection
+        # takes a snapshot so a revision bump cannot hide the missing row write.
+        return ((FIXTURES / 'base.sql').read_text().replace("'completed', 4,", "'completed', 5,")
+                + "\nUPDATE attendance.sessions SET revision = 3;")
+
+    def setUp(self):
+        super().setUp()
+        # Omit the fixture's initial revision update. Split only at statement
+        # ends so punctuation inside synthetic reasons is preserved.
+        sql = (FIXTURES / 'review.sql').read_text()
+        self.review = [statement + ';' for statement in sql.split(';\n')[1:] if statement.strip()]
+
+    def begin_with_four_flags(self, isolation):
+        self.a.execute(f'BEGIN ISOLATION LEVEL {isolation};')
+        self.assertEqual(self.a.execute('SELECT count(*) FROM attendance.review_flags;'), '4')
+
+    def assert_persisted(self, expected, attempt=None):
+        # cluster.sql opens a fresh psql connection after both transactions end.
+        actual = self.cluster.sql("""SELECT state, revision,
+            ARRAY(SELECT session_revision FROM attendance.reviews ORDER BY session_revision),
+            (SELECT count(*) FROM attendance.review_flags),
+            (SELECT count(*) FROM attendance.review_resolutions),
+            (SELECT count(*) FROM attendance.finalizations),
+            (SELECT count(*) FROM attendance.review_flags rf
+             JOIN attendance.finalizations f USING (session_id, result_id)
+             LEFT JOIN attendance.review_resolutions rr
+               USING (review_id, session_id, result_id, detection_id)
+             WHERE rr.review_id IS NULL)
+            FROM attendance.session_states;""").strip()
+        self.assertEqual(actual, expected, f'{attempt=}')
+
+    def finish_attempt(self, statements, *, pending=False):
+        try:
+            if pending:
+                self.a.receive()
+            for statement in statements:
+                self.a.execute(statement)
+        except postgresql.PostgresError as error:
+            self.assert_state(self.a, 'SELECT 1;', '25P02')
+            self.a.execute('ROLLBACK;')
+            return error.sqlstate
+        self.a.execute('COMMIT;')
+        return '00000'
+
+    def flag_before_review(self, isolation, expected, *, concurrent=False):
+        self.begin_with_four_flags(isolation)
+        self.b.execute('BEGIN;')
+        self.b.execute(self.flag)
+        statements = self.review + [FINALIZE]
+        if concurrent:
+            self.a.send(statements[0])
+            self.wait_for_session_lock(self.b, self.a)
+            statements = statements[1:]
+        self.b.execute('COMMIT;')
+        attempt = self.finish_attempt(statements, pending=concurrent)
+        self.assert_persisted('review_required|3|{}|5|0|0|0', attempt)
+        self.assertEqual(attempt, expected)
+
+    def review_before_flag(self, isolation, expected, *, concurrent=False):
+        self.begin_with_four_flags(isolation)
+        self.b.execute('BEGIN;')
+        for statement in self.review:
+            self.b.execute(statement)
+        statements = [self.flag]
+        if concurrent:
+            self.a.send(self.flag)
+            self.wait_for_session_lock(self.b, self.a)
+            statements = []
+        self.b.execute('COMMIT;')
+        attempt = self.finish_attempt(statements, pending=concurrent)
+        self.assert_persisted('reviewed|3|{3}|4|4|0|0', attempt)
+        self.assertEqual(attempt, expected)
+
+    def test_repeatable_read_flag_before_review(self):
+        self.flag_before_review('REPEATABLE READ', '40001')
+
+    def test_repeatable_read_review_before_flag(self):
+        self.review_before_flag('REPEATABLE READ', '40001')
+
+    def test_read_committed_flag_before_review(self):
+        self.flag_before_review('READ COMMITTED', '23514')
+
+    def test_read_committed_review_before_flag(self):
+        self.review_before_flag('READ COMMITTED', '23514')
+
+    def test_concurrent_flag_blocks_repeatable_read_review(self):
+        self.flag_before_review('REPEATABLE READ', '40001', concurrent=True)
+
+    def test_concurrent_review_blocks_read_committed_flag(self):
+        self.review_before_flag('READ COMMITTED', '23514', concurrent=True)
+
+    def test_review_and_finalization_with_five_resolved_flags(self):
+        self.b.execute(self.flag)
+        self.a.execute('BEGIN ISOLATION LEVEL REPEATABLE READ;')
+        self.assertEqual(self.finish_attempt(self.review + [self.fifth_resolution, FINALIZE]), '00000')
+        self.assert_persisted('finalized|3|{3}|5|5|1|0')
+
+    def test_rolled_back_flag_allows_review_and_finalization_in_existing_snapshot(self):
+        self.begin_with_four_flags('REPEATABLE READ')
+        self.b.execute('BEGIN;')
+        self.b.execute(self.flag)
+        self.b.execute('ROLLBACK;')
+        self.assertEqual(self.finish_attempt(self.review + [FINALIZE]), '00000')
+        self.assert_persisted('finalized|3|{3}|4|4|1|0')
+
+    def test_rolled_back_review_allows_flag_in_existing_snapshot(self):
+        self.begin_with_four_flags('REPEATABLE READ')
+        self.b.execute('BEGIN;')
+        for statement in self.review:
+            self.b.execute(statement)
+        self.b.execute('ROLLBACK;')
+        self.assertEqual(self.finish_attempt([self.flag]), '00000')
+        self.assert_persisted('review_required|3|{}|5|0|0|0')
 
 
 if __name__ == '__main__':
