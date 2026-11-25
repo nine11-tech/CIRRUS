@@ -30,6 +30,59 @@ checkout path. Two clones on one machine therefore never share containers or the
 R1 (web) and R2 (OpenStack) have no local container yet. Profiles are added when a
 service has code to run (Sprint 2), never as empty placeholders.
 
+Run one `make up-*` at a time per checkout. A second one started at the same moment waits
+for the first to finish, so the memory budget always sees what is already running.
+
+## Moving from the first version
+
+The first version of this tool (commit `a178f68`) used one project, `cirrus`, for every
+checkout. If you ran it, you may have a database volume `cirrus_postgres-data` that the
+per-checkout project does not use. `make up-data` and `make up-full` stop instead of
+starting an empty database next to it, and every `make up-*` stops while the old stack
+is still running. To keep the old data, from the checkout that ran the first version:
+
+1. Stop both stacks. This keeps all volumes.
+   ```sh
+   docker compose -p cirrus down
+   make down
+   ```
+2. Check that the old database belongs to this checkout. The first version kept its password
+   in the same file, `.local/compose/dev/postgres-password` (or `$CIRRUS_LOCAL_DIR/dev/` if
+   you set it; copy that file to `$CIRRUS_LOCAL_DIR/cirrus-<id>/dev/` first). This logs in
+   with that password through the container's network address. The image trusts
+   `127.0.0.1` without a password, so a loopback login would prove nothing:
+   ```sh
+   image=postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
+   docker run -d --name cirrus-legacy-check -v cirrus_postgres-data:/var/lib/postgresql "$image"
+   until docker exec cirrus-legacy-check pg_isready -q -h 127.0.0.1; do sleep 1; done
+   ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' cirrus-legacy-check)"
+   docker exec -e PGPASSWORD="$(cat .local/compose/dev/postgres-password)" cirrus-legacy-check \
+     psql -h "$ip" -U cirrus -d cirrus -c 'select 1'
+   docker rm -f cirrus-legacy-check
+   ```
+   If it says `password authentication failed`, the volume came from another checkout:
+   stop here and move it from that one.
+3. Create this checkout's volume, then copy the old data into it. The old volume is only
+   read, and is not changed.
+   ```sh
+   CIRRUS_LEGACY_VOLUME=keep make up-data   # prints "database volume: cirrus-<id>_postgres-data"
+   make down
+   docker run --rm -v cirrus_postgres-data:/from:ro -v cirrus-<id>_postgres-data:/to "$image" \
+     sh -c 'find /to -mindepth 1 -delete && cp -a /from/. /to/'
+   ```
+4. Start it with `make up-data` and check your data, logging in from another container
+   (as the services will), so the password is checked too:
+   ```sh
+   make up-data
+   CIRRUS_SECRETS_DIR="$PWD/.local/compose/dev" \
+     docker compose -p cirrus-<id> -f infrastructure/compose/compose.yaml run --rm --no-deps \
+       --entrypoint sh smoke-data -c 'PGPASSWORD="$(cat /run/secrets/postgres-password)" psql -h postgres -U cirrus -d cirrus -c "\\dt"'
+   ```
+5. Only then remove the old volume: `docker volume rm cirrus_postgres-data`.
+
+If you do not need the old data, either remove the old volume, or keep it and start with
+`CIRRUS_LEGACY_VOLUME=keep make up-<profile>`, which leaves it untouched.
+
 ## Connecting from your machine
 
 Ports are published on `127.0.0.1` only:
@@ -51,6 +104,8 @@ it goes to `$CIRRUS_LOCAL_DIR/cirrus-<id>/dev/` instead, so clones that share th
 directory still get one password each.
 - It is created in one atomic step, so two starts at the same time get the same password.
 - `make down` never creates one.
+- The file must hold exactly one line. An empty or changed file stops `make up-*` and
+  nothing is modified.
 - The runner reads the permissions back. If the directory is not private (0700, owned by
   you) or the file can be written by others, it stops before starting anything. This
   happens on filesystems that ignore Linux permissions, such as a Windows drive under WSL
@@ -75,6 +130,8 @@ directory still get one password each.
 - On exit, including Ctrl-C, it removes that project with its volumes and its password,
   then verifies nothing is left. If removal fails, or Docker cannot list what is left, it fails too: it lists what is left,
   prints the command to remove it, and keeps the password and log for that command.
+- The removal steps are written to `RECOVERY` in the smoke project's password directory
+  before anything starts, so they survive even a second Ctrl-C during cleanup.
 
 `make check-kafka-host` (with `make up-events` or `make up-full` running) produces and
 consumes one event through `localhost:<CIRRUS_KAFKA_PORT>` from a container on the host
@@ -98,7 +155,9 @@ half is left for the OS, the editor and the browser.
 - `make up-*` also counts services an earlier `make up-*` left running in this checkout's
   project (for example PostgreSQL after `make up-data`, then `make up-events`). Run
   `make down` first to switch profiles without keeping them.
-- `CIRRUS_PROFILE_BUDGET_MIB` can only lower the budget (1 to 4096).
+- `CIRRUS_PROFILE_BUDGET_MIB` can only lower the budget (a whole number from 1 to 4096).
+  `CIRRUS_WAIT_TIMEOUT` is a whole number of seconds from 1 to 86400. Other values stop the
+  runner before it calls Docker.
 
 | Profile | Limits counted |
 | --- | --- |

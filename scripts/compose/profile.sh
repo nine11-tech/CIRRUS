@@ -53,15 +53,36 @@ case "$profile" in
   full) checks=(data events) ;;
 esac
 
-case "$BUDGET_MIB" in
-  '' | *[!0-9]*) fail "CIRRUS_PROFILE_BUDGET_MIB must be a whole number of MiB, got '$BUDGET_MIB'" ;;
-esac
-if [ "$BUDGET_MIB" -lt 1 ] || [ "$BUDGET_MIB" -gt "$MAX_BUDGET_MIB" ]; then
-  fail "CIRRUS_PROFILE_BUDGET_MIB must be between 1 and $MAX_BUDGET_MIB, got $BUDGET_MIB"
+# Whole numbers only, checked by length before any comparison: bash cannot compare a number
+# longer than 64 bits, and its failed test would otherwise let the value through.
+in_range() { # value min max
+  case "$1" in '' | *[!0-9]*) return 1 ;; esac
+  [ "${#1}" -le "${#3}" ] && [ "$1" -ge "$2" ] && [ "$1" -le "$3" ]
+}
+in_range "$BUDGET_MIB" 1 "$MAX_BUDGET_MIB" \
+  || fail "CIRRUS_PROFILE_BUDGET_MIB must be a whole number of MiB from 1 to $MAX_BUDGET_MIB, got '$BUDGET_MIB'"
+in_range "$WAIT" 1 86400 \
+  || fail "CIRRUS_WAIT_TIMEOUT must be a whole number of seconds from 1 to 86400, got '$WAIT'"
+
+# 1b: one `up` at a time per checkout. Two parallel starts would each check the budget
+# before the other's containers exist. The lock is held by the re-executed script and
+# released when it exits. Python's flock is used because macOS has no flock(1).
+if [ "$action" = up ] && [ "${CIRRUS_UP_LOCK_HELD:-}" != "$ROOT" ]; then
+  (umask 077 && mkdir -p "$LOCAL")
+  exec python3 -c '
+import fcntl, os, sys
+lock, root, script = sys.argv[1:4]
+fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    print("waiting for another make up-* in this checkout to finish...", file=sys.stderr, flush=True)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+os.set_inheritable(fd, True)
+os.environ["CIRRUS_UP_LOCK_HELD"] = root
+os.execvp("bash", ["bash", script, *sys.argv[4:]])
+' "$LOCAL/up.lock" "$ROOT" "$ROOT/scripts/compose/profile.sh" "$@"
 fi
-case "$WAIT" in
-  '' | *[!0-9]*) fail "CIRRUS_WAIT_TIMEOUT must be a whole number of seconds, got '$WAIT'" ;;
-esac
 
 server="$(docker version --format '{{.Server.Version}}' 2>/dev/null)" \
   || fail "cannot reach the Docker daemon; start Docker and retry"
@@ -73,6 +94,9 @@ fi
 # One project per checkout, so two clones on one machine never share a stack.
 CHECKOUT_ID="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:8])' "$ROOT")"
 DEV_PROJECT="cirrus-$CHECKOUT_ID"
+# The single project name used by the first version of this tool (before per-checkout names).
+LEGACY_PROJECT=cirrus
+LEGACY_VOLUME="${LEGACY_PROJECT}_postgres-data"
 
 # Everything Compose labels with this project: containers, volumes and networks. Returns
 # non-zero if any lookup fails, so callers never mistake "could not list" for "nothing there".
@@ -82,6 +106,18 @@ project_resources() {
   volumes="$(docker volume ls -q --filter "$filter")" || return 1
   networks="$(docker network ls -q --filter "$filter")" || return 1
   printf '%s\n' "$containers" "$volumes" "$networks" | sed '/^$/d'
+}
+
+# 0 if the volume exists, 1 if Docker says "no such volume"; any other error stops the run.
+volume_exists() {
+  local error
+  if error="$(docker volume inspect "$1" 2>&1 >/dev/null)"; then
+    return 0
+  fi
+  case "$error" in
+    *'no such volume'*) return 1 ;;
+    *) fail "cannot check whether volume $1 exists: $error" ;;
+  esac
 }
 
 # Create the database password once, atomically: concurrent starts either create the same
@@ -124,6 +160,15 @@ if not os.path.lexists(path):
     finally:
         os.unlink(tmp)
 private(path, 0o022, "0644 or stricter")
+try:
+    with open(path) as f:
+        lines = f.read().splitlines()
+except (OSError, UnicodeError) as error:
+    sys.exit(f"FAIL: cannot read {path}: {error}")
+if len(lines) != 1 or not lines[0].strip() or lines[0] != lines[0].strip():
+    sys.exit(f"FAIL: {path} must hold exactly one password line, without spaces around it. "
+             f"Nothing was changed. Restore the file, or, if the database holds nothing you need, "
+             f"delete the file and the database volume.")
 PY
 }
 
@@ -210,20 +255,25 @@ case "$action" in
       exit 0
     fi
 
+    # The first version of this tool used one project, "cirrus", for every checkout. Its
+    # stack would clash on ports, and its database would be silently replaced by an empty one.
+    legacy="$(docker ps -q --filter label=com.docker.compose.project=$LEGACY_PROJECT)" \
+      || fail "cannot list containers of the old project $LEGACY_PROJECT"
+    if [ -n "$legacy" ]; then
+      fail "the stack from the first version of this tool (project $LEGACY_PROJECT) is running and would clash on ports. Stop it, keeping its data: docker compose -p $LEGACY_PROJECT down"
+    fi
+    if [ "$profile" != events ] && [ "${CIRRUS_LEGACY_VOLUME:-}" != keep ] \
+      && ! volume_exists "$volume" && volume_exists "$LEGACY_VOLUME"; then
+      fail "found $LEGACY_VOLUME from the first version of this tool. make up-$profile would start an empty database in $volume instead. To keep the data, follow 'Moving from the first version' in infrastructure/compose/README.md. To start without it, rerun with CIRRUS_LEGACY_VOLUME=keep (the old volume is left untouched)."
+    fi
+
     # A new password must never be paired with an existing database: it would not match.
-    # "No such volume" is the only answer that allows creating one; any other error stops.
-    if [ ! -s "$CIRRUS_SECRETS_DIR/postgres-password" ]; then
-      if inspect="$(docker volume inspect "$volume" 2>&1 >/dev/null)"; then
-        hint="Restore the file"
-        if [ -n "${CIRRUS_LOCAL_DIR:-}" ] && [ -s "$LOCAL/dev/postgres-password" ]; then
-          hint="If the older shared file $LOCAL/dev/postgres-password belongs to this checkout, copy it there"
-        fi
-        fail "volume $volume exists but $CIRRUS_SECRETS_DIR/postgres-password is missing. $hint, or delete the database with: docker volume rm $volume"
+    if [ ! -s "$CIRRUS_SECRETS_DIR/postgres-password" ] && volume_exists "$volume"; then
+      hint="Restore the file"
+      if [ -n "${CIRRUS_LOCAL_DIR:-}" ] && [ -s "$LOCAL/dev/postgres-password" ]; then
+        hint="If the older shared file $LOCAL/dev/postgres-password belongs to this checkout, copy it there"
       fi
-      case "$inspect" in
-        *'no such volume'*) ;;
-        *) fail "cannot check whether volume $volume exists: $inspect" ;;
-      esac
+      fail "volume $volume exists but $CIRRUS_SECRETS_DIR/postgres-password is missing or empty. $hint, or delete the database with: docker volume rm $volume"
     fi
     running="$("${compose[@]}" --profile full ps --services --status running)" \
       || fail "cannot list the running services of $DEV_PROJECT"
@@ -248,6 +298,16 @@ case "$action" in
     export CIRRUS_SECRETS_DIR
     compose=(docker compose -p "$project" -f "$DIR/compose.yaml")
     out="$(mktemp -d)"
+    # Written before anything starts and removed only after a verified cleanup, so a second
+    # Ctrl-C during teardown cannot lose it. Paths are shell-quoted.
+    recovery="$CIRRUS_SECRETS_DIR/RECOVERY"
+    {
+      printf 'Smoke project %s was not confirmed removed. Remove it with:\n' "$project"
+      printf 'cd %q && CIRRUS_SECRETS_DIR=%q' "$ROOT" "$CIRRUS_SECRETS_DIR"
+      printf ' %q' "${compose[@]}" --profile full --profile smoke down --volumes
+      printf '\nThen delete %q\n' "$CIRRUS_SECRETS_DIR"
+    } > "$recovery"
+    echo "smoke project: $project (if interrupted, see $recovery)"
 
     cleanup() {
       local status=$?
@@ -264,8 +324,8 @@ case "$action" in
         cat "$out/cleanup.log" >&2
         echo "FAIL: could not remove smoke project $project, or could not confirm it. Left in place:" >&2
         printf '%s\n' "${left:-(none listed)}" | sed 's/^/  /' >&2
-        echo "Remove it with: CIRRUS_SECRETS_DIR=$CIRRUS_SECRETS_DIR ${compose[*]} --profile full --profile smoke down --volumes" >&2
-        echo "(password kept in $CIRRUS_SECRETS_DIR, log in $out/cleanup.log)" >&2
+        sed -n '2p' "$recovery" | sed 's/^/Remove it with: /' >&2
+        echo "(password and these steps kept in $CIRRUS_SECRETS_DIR, log in $out/cleanup.log)" >&2
         exit 1
       fi
       rm -rf "$CIRRUS_SECRETS_DIR" "$out"
@@ -291,10 +351,12 @@ case "$action" in
       echo "last logs of $project:" >&2
       "${compose[@]}" --profile "$profile" logs --no-color --tail 50 >&2 || true
     fi
-    echo "memory in use:"
-    ids="$("${compose[@]}" ps -q)"
-    # shellcheck disable=SC2086 # one container ID per word
-    docker stats --no-stream --format '  {{.Name}} {{.MemUsage}}' $ids
+    ids="$("${compose[@]}" ps -q)" || ids=""
+    if [ -n "$ids" ]; then
+      echo "memory in use:"
+      # shellcheck disable=SC2086 # one container ID per word
+      docker stats --no-stream --format '  {{.Name}} {{.MemUsage}}' $ids
+    fi
     # Evidence only, not part of the fixture: the CPU architecture the containers ran on.
     for id in $ids; do
       echo "  machine: $(docker exec "$id" uname -m)"

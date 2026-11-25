@@ -37,13 +37,17 @@ FAKE_DOCKER = textwrap.dedent('''\
     downs = sum(' down ' in f' {line} ' for line in open(log_path))
     if args[:1] == ['version']:
         print(env('FAKE_SERVER_VERSION', '29.5.2'))
+    elif args[:1] == ['ps'] and args[-1] == 'label=com.docker.compose.project=cirrus':
+        print(env('FAKE_LEGACY_RUNNING', ''))
     elif args[:1] == ['ps'] or args[:2] in (['volume', 'ls'], ['network', 'ls']):
         if env('FAKE_LIST_FAIL') == ('after' if downs else 'before'):
             sys.exit(17)
         # Leftovers appear only after the script has run `down`.
         print(env('FAKE_EXISTING', '') or (env('FAKE_LEFTOVER', '') if downs else ''))
     elif args[:2] == ['volume', 'inspect']:
-        if env('FAKE_VOLUME_EXISTS'):
+        if args[2] == 'cirrus_postgres-data' and env('FAKE_LEGACY_VOLUME'):
+            sys.exit(0)
+        if args[2] != 'cirrus_postgres-data' and env('FAKE_VOLUME_EXISTS'):
             sys.exit(0)
         print(env('FAKE_INSPECT_ERROR', f'get {args[2]}: no such volume'), file=sys.stderr)
         sys.exit(1)
@@ -60,13 +64,23 @@ FAKE_DOCKER = textwrap.dedent('''\
             print(json.dumps({'services': services}))
         elif 'up' in args:
             time.sleep(float(env('FAKE_UP_SLEEP', '0')))
+            if env('FAKE_STATE'):
+                # Remember which services this up started, for later `ps --services`.
+                limits = json.loads(env('FAKE_LIMITS'))
+                with open(env('FAKE_STATE'), 'a') as state:
+                    for name, (svc_profiles, _) in limits.items():
+                        if set(svc_profiles) & set(profiles):
+                            state.write(name + '\\n')
             sys.exit(1 if env('FAKE_UP_FAIL') else 0)
         elif 'down' in args:
             sys.exit(1 if env('FAKE_DOWN_FAIL') else 0)
         elif 'ps' in args and '--services' in args:
             if env('FAKE_RUNNING_FAIL'):
                 sys.exit(17)
-            print(env('FAKE_RUNNING_SERVICES', ''))
+            if env('FAKE_STATE') and os.path.exists(env('FAKE_STATE')):
+                print(open(env('FAKE_STATE')).read(), end='')
+            else:
+                print(env('FAKE_RUNNING_SERVICES', ''))
         elif 'ps' in args and '--status' in args:
             print(env('FAKE_KAFKA_RUNNING', 'abc123'))
         elif 'run' in args:
@@ -103,7 +117,8 @@ class RunnerTestCase(unittest.TestCase):
             outputs = {c: (FIXTURES / f'{c}.expected').read_text()
                        for c in ('data', 'events', 'kafka-host')}
         env = dict(os.environ, PATH=self.path, FAKE_LOG=str(self.log),
-                   FAKE_LIMITS=json.dumps(limits), CIRRUS_LOCAL_DIR=str(self.local), **extra)
+                   FAKE_LIMITS=json.dumps(limits), CIRRUS_LOCAL_DIR=str(self.local))
+        env.update(extra)
         env.update({'FAKE_OUTPUT_' + k.replace('-', '_').upper(): v for k, v in outputs.items()})
         return env
 
@@ -183,10 +198,29 @@ class SmokeTests(RunnerTestCase):
         result, _ = self.run_script('smoke', 'data', FAKE_DOWN_FAIL='1')
         self.assertEqual(result.returncode, 1)
         self.assertIn('FAIL: could not remove smoke project', result.stderr)
-        self.assertIn('Remove it with: CIRRUS_SECRETS_DIR=', result.stderr)
+        self.assertIn(f'Remove it with: cd {ROOT} && CIRRUS_SECRETS_DIR=', result.stderr)
         # The password stays, so the leftover stack can still be inspected or removed.
         (secret_dir,) = self.leftovers()
         self.assertTrue((self.local / secret_dir / 'postgres-password').exists())
+
+    def test_recovery_steps_are_written_before_start_and_quoted(self):
+        local = self.tmp / 'dir with space'
+        result, calls = self.run_script('smoke', 'data', FAKE_DOWN_FAIL='1', CIRRUS_LOCAL_DIR=str(local))
+        self.assertEqual(result.returncode, 1)
+        (secret_dir,) = [p for p in local.iterdir() if p.name.startswith('smoke.')]
+        recovery = (secret_dir / 'RECOVERY').read_text()
+        self.assertIn(r'dir\ with\ space', recovery)
+        self.assertIn('down --volumes', recovery)
+        self.assertIn(r'dir\ with\ space', result.stderr)
+        # It existed before anything started, so an interrupted cleanup cannot lose it.
+        first_up = next(i for i, c in enumerate(calls) if ' up ' in c)
+        self.assertIn('RECOVERY', result.stdout.split('PASS')[0])
+        self.assertGreater(first_up, 0)
+
+    def test_no_stats_for_unrelated_containers_when_none_are_left(self):
+        result, calls = self.run_script('smoke', 'data')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertFalse(any(c.startswith('stats') for c in calls), calls)
 
     def test_resources_left_after_cleanup_are_reported(self):
         result, _ = self.run_script('smoke', 'data', FAKE_LEFTOVER='volume-123')
@@ -205,7 +239,7 @@ class SmokeTests(RunnerTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('could not confirm', result.stderr)
         self.assertIn('listing Docker containers, volumes or networks failed', result.stderr)
-        self.assertIn('Remove it with: CIRRUS_SECRETS_DIR=', result.stderr)
+        self.assertIn(f'Remove it with: cd {ROOT} && CIRRUS_SECRETS_DIR=', result.stderr)
         (secret_dir,) = self.leftovers()
         self.assertTrue((self.local / secret_dir / 'postgres-password').exists())
 
@@ -280,6 +314,34 @@ class BudgetAndEngineTests(RunnerTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('cannot list the running services', result.stderr)
         self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
+
+    def test_oversized_or_invalid_numbers_are_refused_before_docker(self):
+        cases = [('CIRRUS_PROFILE_BUDGET_MIB', v) for v in
+                 ('99999999999999999999', '9223372036854775808', '00004096', '4097', '0', '-1', '1e3')]
+        cases += [('CIRRUS_WAIT_TIMEOUT', v) for v in ('99999999999999999999', '0', '86401', '1.5')]
+        for name, value in cases:
+            self.log.unlink(missing_ok=True)
+            result, calls = self.run_script('up', 'data', **{name: value})
+            self.assertEqual(result.returncode, 1, (name, value, result.stderr))
+            self.assertIn(name, result.stderr)
+            self.assertEqual(calls, [], (name, value))
+        result, _ = self.run_script('up', 'data', CIRRUS_PROFILE_BUDGET_MIB='0896')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_concurrent_starts_are_serialized_so_the_budget_sees_both(self):
+        # make up-data and make up-events at the same time, with a 1500 MiB cap: once one has
+        # started, the other must count it and be refused.
+        state = self.tmp / 'running'
+        env = self.env(FAKE_STATE=str(state), FAKE_UP_SLEEP='1', CIRRUS_PROFILE_BUDGET_MIB='1500')
+        processes = [subprocess.Popen(['bash', str(SCRIPT), 'up', profile], cwd=ROOT, env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                     for profile in ('data', 'events')]
+        results = [process.communicate(timeout=60) + (process.returncode,) for process in processes]
+        codes = sorted(code for _, _, code in results)
+        self.assertEqual(codes, [0, 1], results)
+        self.assertTrue(any('over the 1500 MiB budget' in err for _, err, _ in results), results)
+        ups = [c for c in self.calls() if ' up --detach' in c]
+        self.assertEqual(len(ups), 1, ups)
 
     def test_old_or_unreachable_docker_engine_is_refused(self):
         for version, message in (('27.5.1', 'too old'), ('', 'cannot read')):
@@ -366,6 +428,40 @@ class DevStackTests(RunnerTestCase):
         self.assertFalse((self.local / DEV_PROJECT / 'dev/postgres-password').exists())
         self.assertEqual(legacy.read_text(), 'older\n')
         self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
+
+    def test_running_first_version_stack_is_refused(self):
+        result, calls = self.run_script('up', 'events', FAKE_LEGACY_RUNNING='abc123')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('docker compose -p cirrus down', result.stderr)
+        self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
+
+    def test_first_version_database_is_never_silently_replaced(self):
+        result, calls = self.run_script('up', 'data', FAKE_LEGACY_VOLUME='1')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('found cirrus_postgres-data', result.stderr)
+        self.assertIn('Moving from the first version', result.stderr)
+        self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
+        self.assertFalse(any(c.startswith('volume rm') for c in calls), calls)
+        # Explicit choice to leave it alone; events never uses the database.
+        for args, extra in ((('up', 'data'), {'CIRRUS_LEGACY_VOLUME': 'keep'}), (('up', 'events'), {})):
+            result, _ = self.run_script(*args, FAKE_LEGACY_VOLUME='1', **extra)
+            self.assertEqual(result.returncode, 0, (args, result.stderr))
+        # Once this checkout has its own database, the old volume no longer blocks.
+        result, _ = self.run_script('up', 'data', FAKE_LEGACY_VOLUME='1', FAKE_VOLUME_EXISTS='1')
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_empty_or_invalid_password_file_is_refused_unchanged(self):
+        secret = self.local / DEV_PROJECT / 'dev/postgres-password'
+        secret.parent.mkdir(parents=True, mode=0o700)
+        for content in ('', '\n', 'two\nlines\n', ' padded \n'):
+            secret.write_text(content)
+            for volume in ('', '1'):
+                self.log.unlink(missing_ok=True)
+                result, calls = self.run_script('up', 'data', FAKE_VOLUME_EXISTS=volume)
+                self.assertEqual(result.returncode, 1, (content, volume, result.stderr))
+                self.assertEqual(secret.read_text(), content)
+                self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
+                self.assertFalse(any(c.startswith('volume rm') for c in calls), calls)
 
     def test_concurrent_starts_share_one_password(self):
         processes = [subprocess.Popen(['bash', str(SCRIPT), 'up', 'data'], cwd=ROOT,
