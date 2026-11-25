@@ -96,6 +96,9 @@ class HostReadinessTests(unittest.TestCase):
         bad_flags = copy.deepcopy(CAPABLE)
         bad_flags["virtualization_flags"] = ["unknown"]
         cases.append(bad_flags)
+        nested_flags = copy.deepcopy(CAPABLE)
+        nested_flags["virtualization_flags"] = [{"flag": "svm"}]
+        cases.append(nested_flags)
         nested_kernel = copy.deepcopy(CAPABLE)
         nested_kernel["kernel"] = {"internal_password": "must-not-appear"}
         cases.append(nested_kernel)
@@ -153,6 +156,20 @@ class HostReadinessTests(unittest.TestCase):
             self.assertEqual(result["status"], "READY")
             self.assertEqual(result["budget"]["devstack_data_path"],
                              "/tmp/other-filesystem")
+
+    def test_cli_reports_nested_virtualization_flag_as_controlled_input_error(self):
+        with tempfile.TemporaryDirectory() as temp:
+            profile = copy.deepcopy(CAPABLE)
+            profile["virtualization_flags"] = [{"flag": "svm"}]
+            profile_path = Path(temp) / "profile.json"
+            profile_path.write_text(json.dumps(profile))
+            result = subprocess.run(
+                ["python3", str(ROOT / "scripts/checks/preflight.py"), "--profile",
+                 str(profile_path), "--budget", str(ROOT / "config/host-readiness-budget.json")],
+                check=False, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 2)
+            self.assertIn("virtualization_flags must be a list", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
 
     def test_standalone_copy_accepts_an_explicit_budget(self):
         with tempfile.TemporaryDirectory() as temp:

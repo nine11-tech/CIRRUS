@@ -162,7 +162,8 @@ def validate_profile(profile):
         raise ValueError("storage_backing_type must be physical or thin-provisioned")
     _number(profile, "physical_backing_free_gib", allow_none=True)
     flags = profile.get("virtualization_flags")
-    if not isinstance(flags, list) or any(flag not in {"svm", "vmx"} for flag in flags):
+    if (not isinstance(flags, list)
+            or any(not isinstance(flag, str) or flag not in {"svm", "vmx"} for flag in flags)):
         raise ValueError("virtualization_flags must be a list containing only svm or vmx")
     tools = profile.get("tools", {})
     if not isinstance(tools, dict) or any(name not in TOOL_NAMES or not isinstance(value, bool)
