@@ -1,8 +1,10 @@
-.PHONY: setup preflight lint pins test validate sample-repro clean
+.PHONY: setup preflight devstack-config lint pins test validate sample-repro clean
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
 	python3 scripts/checks/preflight.py
+devstack-config:
+	python3 scripts/checks/devstack_config.py
 lint:
 	python3 -m compileall -q scripts tests
 pins:
