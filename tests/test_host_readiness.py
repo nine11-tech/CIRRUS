@@ -50,6 +50,14 @@ class HostReadinessTests(unittest.TestCase):
         self.assertEqual(result["status"], "BLOCKED")
         self.assertTrue({"devstack_data_path", "disk_budget"}.issubset(blocked(result)))
 
+    def test_saved_capacity_must_match_effective_data_path(self):
+        profile = copy.deepcopy(CAPABLE)
+        profile["data_path"] = "/tmp/other-filesystem"
+        result = probe.evaluate(profile, BUDGET)
+        self.assertEqual(result["status"], "BLOCKED")
+        self.assertTrue({"devstack_data_path_binding", "devstack_data_path",
+                         "disk_budget"}.issubset(blocked(result)))
+
     def test_planned_nova_reservation_must_leave_headroom(self):
         budget = copy.deepcopy(BUDGET)
         budget["nova_guest_reserved_memory_mib"] = 25000
@@ -88,6 +96,12 @@ class HostReadinessTests(unittest.TestCase):
         bad_flags = copy.deepcopy(CAPABLE)
         bad_flags["virtualization_flags"] = ["unknown"]
         cases.append(bad_flags)
+        nested_kernel = copy.deepcopy(CAPABLE)
+        nested_kernel["kernel"] = {"internal_password": "must-not-appear"}
+        cases.append(nested_kernel)
+        wrong_wsl = copy.deepcopy(CAPABLE)
+        wrong_wsl["wsl"] = "false"
+        cases.append(wrong_wsl)
         for profile in cases:
             with self.subTest(profile=profile), self.assertRaises(ValueError):
                 probe.evaluate(profile, BUDGET)
@@ -103,6 +117,12 @@ class HostReadinessTests(unittest.TestCase):
         self.assertNotIn("password", result["observed"])
         self.assertNotIn("must-not-appear", json.dumps(result))
 
+        budget = copy.deepcopy(BUDGET)
+        budget["internal_password"] = "budget-must-not-appear"
+        result = probe.evaluate(copy.deepcopy(CAPABLE), budget)
+        self.assertNotIn("internal_password", result["budget"])
+        self.assertNotIn("budget-must-not-appear", json.dumps(result))
+
     def test_cli_writes_report_and_returns_blocking_status(self):
         with tempfile.TemporaryDirectory() as temp:
             output = Path(temp) / "report.json"
@@ -110,6 +130,29 @@ class HostReadinessTests(unittest.TestCase):
                                  "--output", str(output), "--enforce"])
             self.assertEqual(status, 2)
             self.assertEqual(json.loads(output.read_text())["status"], "BLOCKED")
+
+    def test_cli_blocks_mismatched_saved_path_unless_explicitly_overridden(self):
+        with tempfile.TemporaryDirectory() as temp:
+            profile = copy.deepcopy(CAPABLE)
+            profile["data_path"] = "/tmp/other-filesystem"
+            profile_path = Path(temp) / "profile.json"
+            profile_path.write_text(json.dumps(profile))
+            blocked_output = Path(temp) / "blocked.json"
+            status = probe.main(["--profile", str(profile_path), "--output",
+                                 str(blocked_output), "--enforce"])
+            self.assertEqual(status, 2)
+            self.assertIn("devstack_data_path_binding",
+                          blocked(json.loads(blocked_output.read_text())))
+
+            override_output = Path(temp) / "override.json"
+            status = probe.main(["--profile", str(profile_path), "--data-path",
+                                 "/tmp/other-filesystem", "--output", str(override_output),
+                                 "--enforce"])
+            result = json.loads(override_output.read_text())
+            self.assertEqual(status, 0)
+            self.assertEqual(result["status"], "READY")
+            self.assertEqual(result["budget"]["devstack_data_path"],
+                             "/tmp/other-filesystem")
 
     def test_standalone_copy_accepts_an_explicit_budget(self):
         with tempfile.TemporaryDirectory() as temp:

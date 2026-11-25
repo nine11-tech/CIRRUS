@@ -24,12 +24,15 @@ control-plane and Nova-guest reservations before checking the required 15% headr
 Storage is measured at the configured DevStack data path, not only `/`. For a thin-provisioned VM,
 effective capacity is the lower of data-path free space and operator-supplied physical-backing free
 space. Missing physical capacity or an unavailable data path blocks readiness instead of producing an
-unverified pass.
+unverified pass. A saved profile must name the same data path as the effective budget; otherwise its
+capacity evidence is rejected. An intentional `--data-path /absolute/path` override replaces the
+effective budget path for that run and is recorded in the sanitized report.
 
 Nested virtualization requires exposed `vmx`/`svm` flags, `/dev/kvm` and a successful bounded
 `kvm-ok` execution. Device existence alone is insufficient. Saved profiles and budgets are schema-
-validated, invalid values fail with a controlled message, and generated reports copy only allowlisted
-host fields so arbitrary profile content cannot leak into evidence.
+validated, invalid values fail with a controlled message, and generated reports independently
+allowlist budget, host and tool fields. Unknown budget/profile content is never copied into evidence;
+optional copied host fields must also have their expected scalar types.
 
 Deterministic fixtures exercise both outcomes:
 

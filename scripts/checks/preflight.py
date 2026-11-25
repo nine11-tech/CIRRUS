@@ -15,6 +15,12 @@ SCRIPT = Path(__file__).resolve()
 DEFAULT_BUDGET = SCRIPT.parents[2] / "config/host-readiness-budget.json" if len(
     SCRIPT.parents) > 2 else Path("config/host-readiness-budget.json")
 TOOL_NAMES = ("git", "bash", "make", "docker", "terraform", "kubectl", "openstack", "kvm-ok")
+SAFE_BUDGET_FIELDS = (
+    "budget_status", "minimum_vcpus", "minimum_memory_mib",
+    "minimum_available_memory_percent", "minimum_effective_free_disk_gib",
+    "control_plane_reserved_memory_mib", "nova_guest_reserved_memory_mib",
+    "devstack_data_path",
+)
 SAFE_PROFILE_FIELDS = (
     "source", "os", "architecture", "kernel", "wsl", "systemd_runtime", "vcpu_count",
     "memory_total_mib", "memory_available_mib", "guest_root_free_gib", "data_path",
@@ -128,12 +134,22 @@ def validate_budget(budget):
         raise ValueError("minimum_available_memory_percent must be between 0 and 100")
     if not isinstance(budget.get("devstack_data_path"), str) or not budget["devstack_data_path"].startswith("/"):
         raise ValueError("devstack_data_path must be an absolute path")
+    if "budget_status" in budget and not isinstance(budget["budget_status"], str):
+        raise ValueError("budget_status must be a string")
 
 
 def validate_profile(profile):
     for key in ("os", "architecture", "data_path", "storage_backing_type"):
         if not isinstance(profile.get(key), str) or not profile[key]:
             raise ValueError(f"{key} must be a nonempty string")
+    if not profile["data_path"].startswith("/"):
+        raise ValueError("data_path must be an absolute path")
+    for key in ("source", "kernel", "kvm_probe"):
+        if key in profile and not isinstance(profile[key], str):
+            raise ValueError(f"{key} must be a string")
+    for key in ("wsl", "kvm_accessible_to_probe_user"):
+        if key in profile and not isinstance(profile[key], bool):
+            raise ValueError(f"{key} must be a boolean")
     for key in ("systemd_runtime", "data_path_exists", "kvm_present", "kvm_usable"):
         if not isinstance(profile.get(key), bool):
             raise ValueError(f"{key} must be a boolean")
@@ -160,13 +176,19 @@ def _safe_profile(profile):
     return safe
 
 
+def _safe_budget(budget):
+    return {key: budget[key] for key in SAFE_BUDGET_FIELDS if key in budget}
+
+
 def evaluate(profile, budget):
     """Validate inputs and return a sanitized machine-readable readiness report."""
     validate_budget(budget)
     validate_profile(profile)
+    path_matches = Path(profile["data_path"]) == Path(budget["devstack_data_path"])
     thin = profile["storage_backing_type"] == "thin-provisioned"
     physical_known = not thin or profile.get("physical_backing_free_gib") is not None
-    data_known = profile["data_path_exists"] and profile.get("data_path_free_gib") is not None
+    data_known = (path_matches and profile["data_path_exists"]
+                  and profile.get("data_path_free_gib") is not None)
     storage_values = [profile["data_path_free_gib"]] if data_known else []
     if thin and physical_known:
         storage_values.append(profile["physical_backing_free_gib"])
@@ -189,6 +211,8 @@ def evaluate(profile, budget):
          f"requires at least {minimum_percent}% currently available RAM"),
         ("planned_ram_headroom", planned_remaining >= 0 and planned_percent >= minimum_percent,
          "control-plane and Nova guest reservations must leave the required RAM headroom"),
+        ("devstack_data_path_binding", path_matches,
+         "capacity evidence must match the effective configured DevStack data path"),
         ("devstack_data_path", data_known, "configured DevStack data path must exist with measurable capacity"),
         ("physical_storage_known", physical_known,
          "thin-provisioned hosts require physical backing free-space evidence"),
@@ -203,6 +227,8 @@ def evaluate(profile, budget):
         warnings.append("Physical backing capacity is unknown; thin-provisioned storage is unverified")
     if not data_known:
         warnings.append("Configured DevStack data-path capacity is unknown")
+    if not path_matches:
+        warnings.append("Saved capacity evidence does not match the effective DevStack data path")
     if effective_free is not None and effective_free < budget["minimum_effective_free_disk_gib"] * 1.25:
         warnings.append("Effective storage has less than 25% margin above the provisional minimum")
     if profile["kvm_present"] and not profile.get("kvm_accessible_to_probe_user", False):
@@ -218,7 +244,7 @@ def evaluate(profile, budget):
         "schema_version": 2,
         "issue": "S01-05",
         "status": "READY" if all(passed for _, passed, _ in checks) else "BLOCKED",
-        "budget": budget,
+        "budget": _safe_budget(budget),
         "storage": {
             "backing_type": profile["storage_backing_type"],
             "data_path": profile["data_path"],
@@ -259,10 +285,14 @@ def main(argv=None):
     try:
         budget = load_json(args.budget)
         validate_budget(budget)
+        effective_budget = dict(budget)
+        if args.data_path is not None:
+            effective_budget["devstack_data_path"] = str(args.data_path)
+        validate_budget(effective_budget)
         profile = load_json(args.profile) if args.profile else collect(
-            args.data_path or budget["devstack_data_path"], args.physical_free_gib,
+            effective_budget["devstack_data_path"], args.physical_free_gib,
             args.storage_backing_type)
-        result = evaluate(profile, budget)
+        result = evaluate(profile, effective_budget)
     except ValueError as error:
         parser.error(str(error))
     payload = json.dumps(result, indent=2, sort_keys=True) + "\n"
