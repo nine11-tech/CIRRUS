@@ -7,8 +7,8 @@ import type {
   SimulatedIdentity,
 } from "../api/types.js";
 import {
-  assembleFinalization, checkReview, DemoFailure, makeReviewView, sameReviewBinding,
-  serializeAttendance, validateRecognition,
+  assembleFinalization, checkReview, checkReviewBinding, DemoFailure, makeReviewView,
+  reconcileRecognition, sameReviewBinding, serializeAttendance, validateRecognition,
 } from "./attendance-rules.js";
 import { loadSyntheticFixtures } from "./fixtures.js";
 
@@ -53,14 +53,14 @@ export function createAttendanceState({
   const handles = new Map<string, SimulatedIdentity>();
   const issuedHandles = new Set<string>();
   const published = new Map<string, RecognitionResult>();
-  let result: RecognitionResult | null = null;
+  let reconciliation: ReturnType<typeof reconcileRecognition> | null = null;
   let review: SavedReview | null = null;
   let finalized: (ReturnType<typeof assembleFinalization> & {
     readonly confirmation: FinalizeRequest;
   }) | null = null;
   let job: { readonly status: RecognitionJob; readonly source: RecognitionResult } | null = null;
   let nextJob = 0;
-  let nextRevision = 0;
+  let revision = 1;
 
   function actor(handle: string | null): SimulatedIdentity {
     const identity = handle === null ? undefined : handles.get(handle);
@@ -101,15 +101,15 @@ export function createAttendanceState({
   function sessionSummary(): AttendanceSession {
     return {
       ...fixtures.session,
-      state: finalized ? "finalized" : result?.outcome === "completed" ? "review_required" : "draft",
+      state: finalized ? "finalized" : reconciliation?.result.outcome === "completed" ? "review_required" : "draft",
     };
   }
 
-  function currentResult(): RecognitionResult {
-    if (!result) {
+  function currentReconciliation() {
+    if (!reconciliation) {
       throw new DemoFailure("review_required", "Recognition has not produced a result.", 409);
     }
-    return result;
+    return reconciliation;
   }
 
   function currentJob(jobId: string) {
@@ -131,9 +131,10 @@ export function createAttendanceState({
       return;
     }
     requireOpenSession();
+    reconciliation = reconcileRecognition(fixtures.roster, next);
     published.set(next.id, next);
-    result = next;
     review = null;
+    revision++;
   }
 
   return {
@@ -223,7 +224,7 @@ export function createAttendanceState({
 
     review(handle: string | null, sessionId: string) {
       requireSession(handle, sessionId, "attendance.review");
-      return structuredClone(makeReviewView(fixtures.roster, currentResult(), review));
+      return structuredClone(makeReviewView(currentReconciliation(), revision, review));
     },
 
     saveReview(handle: string | null, sessionId: string, input: unknown): SavedReview {
@@ -232,10 +233,15 @@ export function createAttendanceState({
       if (job && job.status.phase !== "complete") {
         throw new DemoFailure("review_required", "Wait until the pending recognition job completes.", 409);
       }
-      const submission = readReviewSubmission(input);
-      checkReview(fixtures.roster, currentResult(), submission);
+      const { expectedRevision, ...submission } = readReviewSubmission(input);
+      const current = currentReconciliation();
+      checkReviewBinding(current.result, submission);
+      if (expectedRevision !== revision) {
+        throw new DemoFailure("stale_review", "The review has changed. Open the current review before saving.", 412);
+      }
+      checkReview(current, submission);
       const reviewedAt = text(clock(), "reviewedAt");
-      review = { revision: ++nextRevision, review: { ...submission, reviewerId: identity.id, reviewedAt } };
+      review = { revision: ++revision, review: { ...submission, reviewerId: identity.id, reviewedAt } };
       return structuredClone(review);
     },
 
@@ -247,12 +253,16 @@ export function createAttendanceState({
             confirmation.revision !== finalized.confirmation.revision) {
           throw new DemoFailure("stale_review", "The confirmation does not match the finalized review.", 409);
         }
+        if (confirmation.reason !== finalized.confirmation.reason) {
+          throw new DemoFailure("invalid_input", "The recorded finalization reason is read-only.", 409);
+        }
         return structuredClone(finalized.attendance);
       }
       if (job && job.status.phase !== "complete") {
         throw new DemoFailure("review_required", "Wait until the pending recognition job completes.", 409);
       }
       if (!review) {
+        const result = reconciliation?.result;
         if (result && (!sameReviewBinding(confirmation, {
           ...fixtures.session, recognitionResultId: result.id,
         }))) {
@@ -264,10 +274,11 @@ export function createAttendanceState({
         throw new DemoFailure("stale_review", "The confirmation does not match the saved review.", 409);
       }
 
-      const recognition = currentResult();
-      checkReview(fixtures.roster, recognition, review.review);
+      const current = currentReconciliation();
+      checkReviewBinding(current.result, review.review);
+      checkReview(current, review.review);
       const next = assembleFinalization(
-        fixtures.roster, recognition, review.review, identity.id, text(clock(), "finalizedAt"),
+        current, review.review, identity.id, text(clock(), "finalizedAt"), confirmation.reason,
       );
       finalized = { ...next, confirmation };
       return structuredClone(finalized.attendance);
@@ -294,12 +305,12 @@ export function createAttendanceState({
       fixtures = loadSyntheticFixtures();
       handles.clear();
       published.clear();
-      result = null;
+      reconciliation = null;
       review = null;
       finalized = null;
       job = null;
       nextJob = 0;
-      nextRevision = 0;
+      revision = 1;
       return null;
     },
 

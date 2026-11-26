@@ -143,6 +143,7 @@ export function reviewSubmission(
     snapshotId: result.snapshotId,
     rosterVersion: result.rosterVersion,
     recognitionResultId: result.id,
+    expectedRevision: view.revision,
     reason: draft.reason,
     resolutions,
     decisions,

@@ -30,7 +30,7 @@ function fixture(name: StoredRecognitionCaseName): RecognitionResult {
   return entry.result;
 }
 
-function scriptedReview(): ReviewSubmission {
+function scriptedReview(expectedRevision: number): ReviewSubmission {
   const raw = object(
     JSON.parse(readFileSync(new URL("review-decisions.json", testFixtures), "utf8")),
     "scripted review",
@@ -59,6 +59,7 @@ function scriptedReview(): ReviewSubmission {
     snapshotId: result.snapshotId,
     rosterVersion: result.rosterVersion,
     recognitionResultId: result.id,
+    expectedRevision,
     verification: "recognition_review",
     reason: text(raw.reason, "reason"),
     resolutions,
@@ -68,7 +69,10 @@ function scriptedReview(): ReviewSubmission {
 
 function confirmation(saved: SavedReview): FinalizeRequest {
   const { sessionId, snapshotId, rosterVersion, recognitionResultId } = saved.review;
-  return { sessionId, snapshotId, rosterVersion, recognitionResultId, revision: saved.revision };
+  return {
+    sessionId, snapshotId, rosterVersion, recognitionResultId, revision: saved.revision,
+    reason: "Synthetic approval to finalize attendance",
+  };
 }
 
 function completeJob(state: AttendanceState, teacher: string, caseName: StoredRecognitionCaseName) {
@@ -104,8 +108,8 @@ describe("synthetic attendance state", () => {
 
   it("reviews and finalizes the current result after a completed, failed, and successful retry sequence", () => {
     const { state, teacher } = setup();
-    const input = scriptedReview();
     const first = completeJob(state, teacher, "reviewed-example");
+    const input = scriptedReview(state.review(teacher, sessionId).revision);
     const previousInput = { ...input, recognitionResultId: first.result.id };
     const previous = state.saveReview(teacher, sessionId, previousInput);
 
@@ -122,7 +126,9 @@ describe("synthetic attendance state", () => {
     expect(() => state.saveReview(teacher, sessionId, previousInput)).toThrow(/different recognition result/);
     expect(() => state.finalize(teacher, sessionId, confirmation(previous))).toThrow(/Recognition changed/);
 
-    const saved = state.saveReview(teacher, sessionId, { ...input, recognitionResultId: view.result.id });
+    const saved = state.saveReview(teacher, sessionId, {
+      ...input, recognitionResultId: view.result.id, expectedRevision: view.revision,
+    });
     expect(saved.review.recognitionResultId).toBe(retry.result.id);
     expect(state.review(teacher, sessionId).savedReview).toEqual(saved);
     expect(state.finalize(teacher, sessionId, confirmation(saved)).recognitionResultId).toBe(retry.result.id);
@@ -130,8 +136,8 @@ describe("synthetic attendance state", () => {
 
   it("invalidates reviews for new jobs of the same case and preserves them on repeated delivery", () => {
     const { state, teacher } = setup();
-    const input = scriptedReview();
     const first = completeJob(state, teacher, "reviewed-example");
+    const input = scriptedReview(state.review(teacher, sessionId).revision);
     const previous = state.saveReview(teacher, sessionId, { ...input, recognitionResultId: first.result.id });
     expect(state.advanceJob(teacher, sessionId, first.id)).toEqual(first);
     state.receiveRecognition(first.result);
@@ -140,7 +146,9 @@ describe("synthetic attendance state", () => {
     const next = completeJob(state, teacher, "reviewed-example");
     expect(next.result.id).not.toBe(first.result.id);
     expect(state.review(teacher, sessionId)).toMatchObject({ result: next.result, savedReview: null });
-    const saved = state.saveReview(teacher, sessionId, { ...input, recognitionResultId: next.result.id });
+    const saved = state.saveReview(teacher, sessionId, {
+      ...input, recognitionResultId: next.result.id, expectedRevision: state.review(teacher, sessionId).revision,
+    });
     state.receiveRecognition(first.result);
     state.receiveRecognition(next.result);
     expect(state.advanceJob(teacher, sessionId, next.id)).toEqual(next);
@@ -150,7 +158,7 @@ describe("synthetic attendance state", () => {
   it("finalizes the exact saved review, audits it atomically, and exports the golden bytes", () => {
     const { state, teacher, auditor } = setup();
     state.receiveRecognition(fixture("reviewed-example"));
-    const input = scriptedReview();
+    const input = scriptedReview(state.review(teacher, sessionId).revision);
     const saved = state.saveReview(teacher, sessionId, {
       ...input, decisions: [...input.decisions].reverse(),
     });
@@ -178,9 +186,11 @@ describe("synthetic attendance state", () => {
     });
     expect(audit.at(-1)).toMatchObject({
       who: "synthetic-reviewer", when: "2026-01-01T10:00:00Z", subject: sessionId,
-      what: "session_finalized", before: "review_required", after: "finalized", why: input.reason,
+      what: "session_finalized", before: "review_required", after: "finalized", why: receipt.reason,
     });
     expect(state.finalize(teacher, sessionId, receipt)).toEqual(final);
+    expect(() => state.finalize(teacher, sessionId, { ...receipt, reason: "Changed reason" }))
+      .toThrow(/reason is read-only/);
     expect(() => state.saveReview(teacher, sessionId, input)).toThrow(/read-only/);
     state.receiveRecognition(fixture("reviewed-example"));
     expect(() => state.receiveRecognition(fixture("low-confidence"))).toThrow(/read-only/);
@@ -191,7 +201,7 @@ describe("synthetic attendance state", () => {
   it("audits a corrected proposal and writes standard CSV escaping", () => {
     const { state, teacher, auditor } = setup();
     state.receiveRecognition(fixture("reviewed-example"));
-    const input = scriptedReview();
+    const input = scriptedReview(state.review(teacher, sessionId).revision);
     const correction = "Synthetic attendance correction";
     const decisions = input.decisions.map((decision): HumanReviewDecision =>
       decision.studentId === "SYN-001"
@@ -213,9 +223,11 @@ describe("synthetic attendance state", () => {
     const { state, teacher, auditor } = setup();
     const result = fixture(name);
     state.receiveRecognition(result);
-    const input = { ...scriptedReview(), recognitionResultId: result.id };
+    const input = { ...scriptedReview(state.review(teacher, sessionId).revision), recognitionResultId: result.id };
     expect(() => state.saveReview(teacher, sessionId, input)).toThrow(/must be complete/);
-    expect(() => state.finalize(teacher, sessionId, { ...input, revision: 1 })).toThrow(/human review/);
+    expect(() => state.finalize(teacher, sessionId, {
+      ...input, revision: 1, reason: "Synthetic finalization",
+    })).toThrow(/human review/);
     expect(state.audit(auditor, sessionId)).toEqual([]);
     expect(() => state.exportCsv(teacher, sessionId)).toThrow(/before exporting/);
   });
@@ -224,7 +236,9 @@ describe("synthetic attendance state", () => {
     const { state, teacher, auditor } = setup();
     const result = fixture("no-faces");
     state.receiveRecognition(result);
-    const input = { ...scriptedReview(), recognitionResultId: result.id, resolutions: [] };
+    const input = {
+      ...scriptedReview(state.review(teacher, sessionId).revision), recognitionResultId: result.id, resolutions: [],
+    };
     expect(state.review(teacher, sessionId).rows.every(({ attendance }) =>
       attendance.kind === "undecided")).toBe(true);
     expect(() => state.saveReview(teacher, sessionId, input)).toThrow(/manual verification/);
@@ -251,7 +265,7 @@ describe("synthetic attendance state", () => {
     expect(view.flags.map(({ reasons }) => reasons)).toEqual([
       [name === "low-confidence" ? "uncertain_identity" : "outside_roster"],
     ]);
-    const input = { ...scriptedReview(), recognitionResultId: result.id, resolutions: [] };
+    const input = { ...scriptedReview(view.revision), recognitionResultId: result.id, resolutions: [] };
     expect(() => state.saveReview(teacher, sessionId, input)).toThrow(/flagged detection/);
     const saved = state.saveReview(teacher, sessionId, {
       ...input,
@@ -260,10 +274,48 @@ describe("synthetic attendance state", () => {
     expect(state.finalize(teacher, sessionId, confirmation(saved)).rows).toHaveLength(6);
   });
 
+  it("accepts exactly the current result's flagged detections and keeps manual decisions independent", () => {
+    const { state, teacher, auditor } = setup();
+    const other = fixture("low-confidence");
+    state.receiveRecognition(other);
+    const result = fixture("reviewed-example");
+    const unflagged = {
+      id: "synthetic-unflagged", assessment: "reliable" as const, candidateStudentIds: ["SYN-006"],
+    };
+    state.receiveRecognition({ ...result, detections: [...result.detections, unflagged] });
+    const view = state.review(teacher, sessionId);
+    const input = scriptedReview(view.revision);
+    const saved = state.saveReview(teacher, sessionId, input);
+    const current = state.review(teacher, sessionId);
+    const update = { ...input, expectedRevision: current.revision };
+    expect(view.flags.map(({ detectionId }) => detectionId)).toEqual(input.resolutions.map(({ detectionId }) =>
+      detectionId));
+    expect(view.rows.find(({ student }) => student.id === "SYN-006")?.attendance.kind).toBe("proposed_presence");
+    for (const [resolutions, message] of [
+      [input.resolutions.slice(1), /Every flagged detection/],
+      [[...input.resolutions, input.resolutions[0]], /must be unique/],
+      [[...input.resolutions, { ...input.resolutions[0], detectionId: unflagged.id }], /on the current/],
+      [[...input.resolutions.slice(1), { ...input.resolutions[0], detectionId: other.detections[0].id }], /on the current/],
+      [[...input.resolutions.slice(1), { ...input.resolutions[0], recognitionResultId: other.id }], /result of its review/],
+    ] as const) {
+      expect(() => state.saveReview(teacher, sessionId, { ...update, resolutions })).toThrow(message);
+      expect(state.review(teacher, sessionId)).toEqual(current);
+      expect(state.audit(auditor, sessionId)).toEqual([]);
+    }
+    const final = state.finalize(teacher, sessionId, confirmation(saved));
+    expect(final.rows.find(({ student }) => student.id === "SYN-006")?.status).toBe("A");
+    const audit = state.audit(auditor, sessionId);
+    expect(audit).toContainEqual(expect.objectContaining({
+      what: "attendance_decision", subject: "SYN-006", before: "P", after: "A",
+    }));
+    expect(audit.filter(({ what }) => what === "identity_resolution").map(({ subject }) => subject))
+      .toEqual(input.resolutions.map(({ detectionId }) => detectionId));
+  });
+
   it("rejects unconfirmed absences, invalid roster assignments, and incomplete review without audit mutations", () => {
     const { state, teacher, auditor } = setup();
     state.receiveRecognition(fixture("reviewed-example"));
-    const input = scriptedReview();
+    const input = scriptedReview(state.review(teacher, sessionId).revision);
     const attempts = [
       { ...input, decisions: input.decisions.slice(0, -1) },
       { ...input, decisions: input.decisions.map((item) =>
@@ -286,7 +338,7 @@ describe("synthetic attendance state", () => {
     const { state, teacher, auditor } = setup();
     const result = fixture("reviewed-example");
     state.receiveRecognition(result);
-    const input = scriptedReview();
+    const input = scriptedReview(state.review(teacher, sessionId).revision);
     const original = state.saveReview(teacher, sessionId, input);
     state.receiveRecognition(result);
     expect(state.review(teacher, sessionId).savedReview).toEqual(original);
@@ -298,10 +350,12 @@ describe("synthetic attendance state", () => {
       .toThrow(/trusted session/);
     expect(state.review(teacher, sessionId).savedReview).toEqual(original);
 
-    const revised = state.saveReview(teacher, sessionId, { ...input, reason: "Revised reason" });
+    const revised = state.saveReview(teacher, sessionId, {
+      ...input, expectedRevision: original.revision, reason: "Revised reason",
+    });
     expect(() => state.finalize(teacher, sessionId, confirmation(original))).toThrow(/saved review/);
     state.receiveRecognition({ ...result, id: "synthetic-new-result" });
-    expect(state.review(teacher, sessionId).savedReview).toBeNull();
+    expect(state.review(teacher, sessionId)).toMatchObject({ savedReview: null, revision: revised.revision + 1 });
     expect(() => state.finalize(teacher, sessionId, confirmation(revised))).toThrow(/Recognition changed/);
     expect(state.audit(auditor, sessionId)).toEqual([]);
   });
@@ -309,7 +363,7 @@ describe("synthetic attendance state", () => {
   it("resets state and revokes previous handles without reissuing them", () => {
     const { state, teacher, auditor } = setup();
     state.receiveRecognition(fixture("reviewed-example"));
-    const saved = state.saveReview(teacher, sessionId, scriptedReview());
+    const saved = state.saveReview(teacher, sessionId, scriptedReview(state.review(teacher, sessionId).revision));
     state.finalize(teacher, sessionId, confirmation(saved));
     expect(state.reset(teacher)).toBeNull();
     expect(() => state.exportCsv(teacher, sessionId)).toThrow(/Sign in/);

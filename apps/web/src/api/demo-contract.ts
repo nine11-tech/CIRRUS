@@ -44,7 +44,7 @@ export type RecognitionJob = { readonly id: string } & (
   | { readonly phase: "complete"; readonly result: RecognitionResult }
 );
 
-export type ReviewSubmission = ReviewBinding & {
+export type ReviewContent = ReviewBinding & {
   readonly reason: string;
   readonly resolutions: readonly DetectionResolution[];
   readonly decisions: readonly HumanReviewDecision[];
@@ -53,6 +53,8 @@ export type ReviewSubmission = ReviewBinding & {
   | { readonly verification: "manual_no_faces"; readonly zeroFacesReason: string }
 );
 
+export type ReviewSubmission = ReviewContent & { readonly expectedRevision: number };
+
 export interface SavedReview {
   readonly revision: number;
   readonly review: HumanReview;
@@ -60,12 +62,14 @@ export interface SavedReview {
 
 export interface FinalizeRequest extends ReviewBinding {
   readonly revision: number;
+  readonly reason: string;
 }
 
 export type FlagReason = "uncertain_identity" | "duplicate_identity" | "outside_roster";
 
 export interface ReviewView {
   readonly result: RecognitionResult;
+  readonly revision: number;
   readonly flags: readonly {
     readonly detectionId: string;
     readonly reasons: readonly FlagReason[];
@@ -243,6 +247,9 @@ export function readJob(value: unknown): RecognitionJob {
 
 function readResolution(value: unknown): DetectionResolution {
   const item = object(value, "resolution");
+  if (Object.keys(item).some((key) => !["detectionId", "kind", "reason", "studentId"].includes(key))) {
+    throw new DecodeError("A detection resolution uses the recognition result of its review.");
+  }
   const details = { detectionId: text(item.detectionId, "detectionId"), reason: text(item.reason, "reason") };
   const kind = choice(item.kind, "resolution.kind", "assigned", "excluded");
   if (kind === "assigned") {
@@ -267,8 +274,7 @@ function readDecision(value: unknown): HumanReviewDecision {
   return { ...details, status };
 }
 
-export function readReviewSubmission(value: unknown): ReviewSubmission {
-  const item = object(value, "review");
+function readReviewContent(item: Record<string, unknown>): ReviewContent {
   const details = {
     ...reviewBinding(item),
     reason: text(item.reason, "review.reason"),
@@ -287,11 +293,19 @@ export function readReviewSubmission(value: unknown): ReviewSubmission {
   return { ...details, verification };
 }
 
+export function readReviewSubmission(value: unknown): ReviewSubmission {
+  const item = object(value, "review submission");
+  return {
+    ...readReviewContent(item),
+    expectedRevision: positiveInteger(item.expectedRevision, "expectedRevision"),
+  };
+}
+
 export function readSavedReview(value: unknown): SavedReview {
   const item = object(value, "saved review");
   const rawReview = object(item.review, "review");
   const review: HumanReview = {
-    ...readReviewSubmission(rawReview),
+    ...readReviewContent(rawReview),
     reviewerId: text(rawReview.reviewerId, "reviewerId"),
     reviewedAt: text(rawReview.reviewedAt, "reviewedAt"),
   };
@@ -300,7 +314,11 @@ export function readSavedReview(value: unknown): SavedReview {
 
 export function readFinalizeRequest(value: unknown): FinalizeRequest {
   const item = object(value, "confirmation");
-  return { ...reviewBinding(item), revision: positiveInteger(item.revision, "revision") };
+  return {
+    ...reviewBinding(item),
+    revision: positiveInteger(item.revision, "revision"),
+    reason: text(item.reason, "finalization.reason"),
+  };
 }
 
 function readDraft(value: unknown): AttendanceDraft {
@@ -313,6 +331,7 @@ export function readReviewView(value: unknown): ReviewView {
   const item = object(value, "review view");
   return {
     result: readRecognition(item.result),
+    revision: positiveInteger(item.revision, "revision"),
     flags: array(item.flags, "flags", (flag) => {
       const raw = object(flag, "flag");
       return {

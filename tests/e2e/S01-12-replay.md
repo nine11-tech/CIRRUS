@@ -11,6 +11,35 @@ Initial local verification on 2026-11-25 in `feat/S01-12-teacher-admin-ux`, base
 
 The criteria are recorded in the [canonical backlog](../../docs/sprints/backlog.json).
 
+## PR #96 review integrity corrections
+
+Independent reproductions at `9ee9972` confirmed that finalization accepted a
+missing reason and copied the review reason into the audit, a stale submission
+could overwrite a newer review for the same result, and an unflagged detection
+could receive a resolution. [Hamza’s review](https://github.com/nine11-tech/CIRRUS/pull/96#pullrequestreview-6079974634)
+
+| Correction | Regression evidence |
+| --- | --- |
+| Finalization requires a separately entered, non-blank reason | The mock API rejects missing, empty, and whitespace-only reasons before changing attendance or audit. The audit retains both submitted reasons. Playwright verifies the reason starts empty, blank input keeps the dialog open and focuses the field, and the typed request carries the separately entered reason. |
+| Initial and updated review saves require the expected revision | The mock API rejects malformed revisions and returns HTTP 412 on stale same-result submissions. Of two concurrent updates with the same revision, one succeeds and the other leaves the winning review and audit intact. Playwright loads the winning revision after a conflict and successfully submits again. |
+| Each recorded flag for the current result has exactly one resolution | State tests reject missing, unexpected, duplicate, and wrong-result resolutions while preserving the saved review and audit. A manual absence can override proposed presence for an unflagged detection without a resolution. |
+
+Anass’s retry regression still verifies that the successful retry has its own
+result ID and that the browser can review and finalize it. The main replay
+still matches the 235-byte reference CSV byte-for-byte. The mock workflow
+uses page memory, with refresh and sign-out recovery limits documented alongside
+the S01-08 HTTP workflow differences. [State tests](../../apps/web/tests/attendance-state.test.ts) · [Mock API tests](../../apps/web/tests/demo-api.test.ts) · [Playwright replay](../../apps/web/e2e/teacher-journey.spec.ts) · [Recovery and HTTP contract](../../apps/web/README.md#recovery-and-http-contract)
+
+| Check | Result on 2026-11-26 |
+| --- | --- |
+| `npm run typecheck` | Passed both TypeScript configurations. |
+| `npm run test:unit` | All 42 frontend tests passed across three files. |
+| Production build | Passed. Vite reported its existing chunk-size warning at 674.39 kB minified and 238.04 kB gzipped. |
+| `CIRRUS_CHROMIUM_PATH=/usr/bin/chromium npm run test:e2e` | All five scenarios passed on Linux x86-64 in Chromium 156.0.8078.47 with Chromium sandboxing enabled. |
+| `make validate` | Passed compilation, pin verification, and foundation validation. |
+| `make test` | All 203 repository tests passed in the PR checkout. |
+| `git diff --check` | Passed. |
+
 ## PR #96 retry correction
 
 The state test and Chromium reproduced the completed → failed → successful retry sequence in one attendance session. Before the correction, the retry displayed `synthetic-result-1` while human review loaded `synthetic-failed`. The mock now derives the result ID from the submitted job ID, for example `demo-job-3-result`, and preserves the canonical fixture data. [P2 review](https://github.com/nine11-tech/CIRRUS/pull/96#pullrequestreview-6074325970) · [Mock attendance state](../../apps/web/src/mocks/attendance-state.ts)

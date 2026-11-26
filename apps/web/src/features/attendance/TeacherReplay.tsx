@@ -86,7 +86,7 @@ export function TeacherReplay() {
       const saved = responseData(await api.saveReview(input.sessionId, input));
       setScreen({
         step: "finalization",
-        view: { ...current.view, savedReview: saved },
+        view: { ...current.view, revision: saved.revision, savedReview: saved },
         draft: current.draft,
         saved,
       });
@@ -189,11 +189,11 @@ export function TeacherReplay() {
       {screen.step === "finalization" && (
         <FinalizationStep saved={screen.saved} busy={isBusy}
           onBack={() => navigate({ step: "review", view: screen.view, draft: screen.draft })}
-          onConfirm={() => void run("Finalizing reviewed attendance…", async () => {
+          onConfirm={(reason) => void run("Finalizing reviewed attendance…", async () => {
             const { review, revision } = screen.saved;
             const { sessionId, snapshotId, rosterVersion, recognitionResultId } = review;
             const attendance = responseData(await api.finalize(sessionId, {
-              sessionId, snapshotId, rosterVersion, recognitionResultId, revision,
+              sessionId, snapshotId, rosterVersion, recognitionResultId, revision, reason,
             }));
             setCompleted(attendance);
             setDownloadStarted(false);

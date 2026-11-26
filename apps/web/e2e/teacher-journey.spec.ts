@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { array, choice, object, text } from "../src/api/demo-contract.js";
+import { array, choice, object, readReviewSubmission, readSavedReview, text } from "../src/api/demo-contract.js";
 
 const fixtures = new URL("../../../tests/fixtures/attendance/", import.meta.url);
 
@@ -99,7 +99,20 @@ test("teacher reviews all official rows, confirms finalization, and downloads th
   await expect(confirmation).toBeChecked();
   await page.getByRole("button", { name: "Review final decisions" }).click();
   await opener.click();
-  await dialog.getByRole("button", { name: "Confirm finalization" }).click();
+  const finalizationReason = dialog.getByLabel("Finalization reason");
+  const confirm = dialog.getByRole("button", { name: "Confirm finalization" });
+  await expect(finalizationReason).toHaveValue("");
+  for (const blank of ["", "   "]) {
+    await finalizationReason.fill(blank);
+    await confirm.click();
+    await expect(dialog.getByRole("alert")).toHaveText("Enter a finalization reason.");
+    await expect(finalizationReason).toBeFocused();
+  }
+  const approval = "Synthetic teacher authorizes the reviewed roster for export";
+  await finalizationReason.fill(approval);
+  const finalizationRequest = page.waitForRequest((request) => request.url().endsWith("/finalize"));
+  await confirm.click();
+  expect((await finalizationRequest).postDataJSON()).toMatchObject({ reason: approval });
   await expect(page.getByRole("heading", { name: "Authorized CSV export" })).toBeFocused();
   const table = page.getByRole("table", { name: "Finalized attendance in official roster order" });
   await expect(table.getByRole("rowheader")).toHaveText([
@@ -115,6 +128,59 @@ test("teacher reviews all official rows, confirms finalization, and downloads th
 
   await page.getByRole("button", { name: "Reset demo" }).click();
   await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeFocused();
+});
+
+test("a stale review cannot overwrite a newer review and can reload the current revision", async ({ page }) => {
+  await page.goto("/");
+  await openRoster(page);
+  await page.getByRole("button", { name: "Continue to sample" }).click();
+  await runSample(page, "reviewed-example");
+  await page.getByRole("button", { name: "Open human review" }).click();
+  await fillScriptedReview(page);
+
+  const save = page.getByRole("button", { name: "Review final decisions" });
+  const firstResponse = page.waitForResponse((response) =>
+    response.url().endsWith("/review") && response.request().method() === "PUT",
+  );
+  await save.click();
+  const response = await firstResponse;
+  expect(response.ok()).toBe(true);
+  const submitted = readReviewSubmission(response.request().postDataJSON());
+  const saved = readSavedReview(object(await response.json(), "save response").data);
+  await page.getByRole("button", { name: "Back to review" }).click();
+
+  const newerReason = "A second synthetic teacher verified the review";
+  const newerSave = await page.evaluate(async ({ submitted, revision, newerReason }) => {
+    const auth = await fetch("/demo-api/auth/sign-in", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ identityId: "synthetic-review-only" }),
+    });
+    if (!auth.ok) throw new Error(`Could not sign in the second reviewer (${auth.status}).`);
+    const { data: { handle } } = await auth.json() as { data: { handle: string } };
+    const update = await fetch(`/demo-api/sessions/${submitted.sessionId}/review`, {
+      method: "PUT",
+      headers: { Authorization: `Bearer ${handle}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ ...submitted, expectedRevision: revision, reason: newerReason }),
+    });
+    return { status: update.status, result: await update.json() };
+  }, { submitted, revision: saved.revision, newerReason });
+  expect(newerSave).toMatchObject({
+    status: 200, result: { ok: true, data: { revision: saved.revision + 1, review: { reason: newerReason } } },
+  });
+
+  const reason = page.getByLabel("Session review reason");
+  const staleReason = "Unsaved local edit from the older revision";
+  await reason.fill(staleReason);
+  await save.click();
+  const error = page.getByRole("alert");
+  await expect(error).toContainText("The review has changed.");
+  await expect(error).toBeFocused();
+  await expect(reason).toHaveValue(staleReason);
+  await error.getByRole("button", { name: "Open current review" }).click();
+  await expect(reason).toHaveValue(newerReason);
+  await save.click();
+  await expect(page.getByRole("heading", { name: "Attendance finalization" })).toBeFocused();
 });
 
 test("recovers from failed and incomplete recognition and offers manual review at phone width", async ({ page }) => {
@@ -181,8 +247,9 @@ test("a successful retry after failed recognition opens, saves, and finalizes th
   )).toBeVisible();
 
   await page.getByRole("button", { name: "Finalize attendance", exact: true }).click();
-  await page.getByRole("dialog", { name: "Confirm attendance finalization" })
-    .getByRole("button", { name: "Confirm finalization" }).click();
+  const dialog = page.getByRole("dialog", { name: "Confirm attendance finalization" });
+  await dialog.getByLabel("Finalization reason").fill("Synthetic teacher approves the successful retry");
+  await dialog.getByRole("button", { name: "Confirm finalization" }).click();
   await expect(page.getByRole("heading", { name: "Authorized CSV export" })).toBeFocused();
   await expect(page.getByRole("table", { name: "Finalized attendance in official roster order" })
     .getByRole("row")).toHaveCount(7);
