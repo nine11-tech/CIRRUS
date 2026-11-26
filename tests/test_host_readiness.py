@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -82,6 +83,35 @@ class HostReadinessTests(unittest.TestCase):
         profile["kvm_usable"] = False
         result = probe.evaluate(profile, BUDGET)
         self.assertIn("nested_virtualization", blocked(result))
+
+    def test_live_kvm_probe_requires_successful_api_and_vm_creation(self):
+        failed = subprocess.CompletedProcess([], 1)
+        with mock.patch.object(probe.Path, "exists", return_value=True), \
+                mock.patch.object(probe.os, "access", return_value=True), \
+                mock.patch.object(probe.subprocess, "run", return_value=failed) as run:
+            present, accessible, usable, detail = probe._kvm_probe(["svm"])
+        self.assertTrue(present)
+        self.assertFalse(accessible)
+        self.assertFalse(usable)
+        self.assertIn("KVM API", detail)
+        self.assertEqual(run.call_args.kwargs["timeout"], 5)
+        self.assertIn("KVM_CREATE_VM", run.call_args.args[0][2])
+
+    def test_live_collection_does_not_round_storage_into_a_pass(self):
+        gib = 1024 ** 3
+        usage = shutil._ntuple_diskusage(total=200 * gib, used=(200 - 99.999) * gib,
+                                         free=99.999 * gib)
+        memory = {"MemTotal": 32000 * 1024 ** 2, "MemAvailable": 20000 * 1024 ** 2}
+        with mock.patch.object(probe.Path, "is_dir", return_value=True), \
+                mock.patch.object(probe.shutil, "disk_usage", return_value=usage), \
+                mock.patch.object(probe, "_meminfo", return_value=memory), \
+                mock.patch.object(probe, "_virtualization_flags", return_value=["svm"]), \
+                mock.patch.object(probe, "_kvm_probe", return_value=(True, True, True, "functional")), \
+                mock.patch.object(probe.Path, "exists", return_value=True):
+            profile = probe.collect("/opt/stack/data", storage_backing_type="physical")
+        result = probe.evaluate(profile, BUDGET)
+        self.assertEqual(result["storage"]["data_path_free_gib"], 100.0)
+        self.assertIn("disk_budget", blocked(result))
 
     def test_exact_capacity_boundaries_pass(self):
         profile = copy.deepcopy(CAPABLE)
@@ -183,6 +213,33 @@ class HostReadinessTests(unittest.TestCase):
             self.assertEqual(result.returncode, 2)
             self.assertIn("virtualization_flags must be a list", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
+
+    def test_cli_rejects_oversized_profile_and_budget_numbers_without_traceback(self):
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            cases = []
+            profile = copy.deepcopy(CAPABLE)
+            profile["vcpu_count"] = 10 ** 400
+            profile_path = temp / "profile.json"
+            profile_path.write_text(json.dumps(profile))
+            cases.append(("--profile", profile_path, "vcpu_count"))
+
+            budget = copy.deepcopy(BUDGET)
+            budget["minimum_memory_mib"] = 10 ** 400
+            budget_path = temp / "budget.json"
+            budget_path.write_text(json.dumps(budget))
+            cases.append(("--budget", budget_path, "minimum_memory_mib"))
+
+            for option, path, field in cases:
+                args = ["python3", str(ROOT / "scripts/checks/preflight.py"),
+                        option, str(path)]
+                if option == "--budget":
+                    args += ["--profile", str(FIXTURES / "capable.json")]
+                result = subprocess.run(args, check=False, capture_output=True, text=True)
+                with self.subTest(field=field):
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(field, result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
 
     def test_standalone_copy_accepts_an_explicit_budget(self):
         with tempfile.TemporaryDirectory() as temp:

@@ -44,11 +44,14 @@ unverified pass. A saved profile must name the same data path as the effective b
 capacity evidence is rejected. An intentional `--data-path /absolute/path` override replaces the
 effective budget path for that run and is recorded in the sanitized report.
 
-Nested virtualization requires exposed `vmx`/`svm` flags, `/dev/kvm` and a successful bounded
-`kvm-ok` execution. Device existence alone is insufficient. Saved profiles and budgets are schema-
+Nested virtualization requires exposed `vmx`/`svm` flags and a bounded same-user functional probe
+that opens `/dev/kvm`, verifies `KVM_GET_API_VERSION`, creates an empty VM descriptor with
+`KVM_CREATE_VM`, and closes it. Device existence or `kvm-ok` alone is insufficient. Saved profiles
+and budgets are schema-
 validated, invalid values fail with a controlled message, and generated reports independently
 allowlist budget, host and tool fields. Unknown budget/profile content is never copied into evidence;
 optional copied host fields must also have their expected scalar types.
+Live storage retains its raw precision for threshold comparisons and is rounded only in reports.
 
 Deterministic fixtures exercise both outcomes:
 

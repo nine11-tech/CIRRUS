@@ -15,6 +15,22 @@ SCRIPT = Path(__file__).resolve()
 DEFAULT_BUDGET = SCRIPT.parents[2] / "config/host-readiness-budget.json" if len(
     SCRIPT.parents) > 2 else Path("config/host-readiness-budget.json")
 TOOL_NAMES = ("git", "bash", "make", "docker", "terraform", "kubectl", "openstack", "kvm-ok")
+MAX_INPUT_NUMBER = 1_000_000_000_000
+KVM_API_VERSION = 12
+KVM_PROBE_SCRIPT = r"""
+import fcntl
+import os
+import sys
+
+kvm_fd = os.open("/dev/kvm", os.O_RDWR | os.O_CLOEXEC)
+try:
+    if fcntl.ioctl(kvm_fd, 0xAE00, 0) != 12:  # KVM_GET_API_VERSION
+        raise RuntimeError("unsupported KVM API version")
+    vm_fd = fcntl.ioctl(kvm_fd, 0xAE01, 0)  # KVM_CREATE_VM
+    os.close(vm_fd)
+finally:
+    os.close(kvm_fd)
+"""
 SAFE_BUDGET_FIELDS = (
     "budget_status", "minimum_vcpus", "minimum_memory_mib",
     "minimum_available_memory_percent", "minimum_effective_free_disk_gib",
@@ -54,16 +70,18 @@ def _virtualization_flags():
 def _kvm_probe(flags):
     present = Path("/dev/kvm").exists()
     accessible = os.access("/dev/kvm", os.R_OK | os.W_OK)
-    command = shutil.which("kvm-ok")
     if not present or not flags:
         return present, accessible, False, "missing device or virtualization flag"
-    if not command:
-        return present, accessible, False, "kvm-ok unavailable; usability unverified"
     try:
-        result = subprocess.run([command], check=False, capture_output=True, text=True, timeout=5)
+        result = subprocess.run(
+            [sys.executable, "-c", KVM_PROBE_SCRIPT], check=False,
+            capture_output=True, text=True, timeout=5)
     except (OSError, subprocess.TimeoutExpired):
-        return present, accessible, False, "kvm-ok failed or timed out"
-    return present, accessible, result.returncode == 0, "kvm-ok"
+        return present, False, False, "KVM API probe failed or timed out"
+    usable = result.returncode == 0
+    detail = ("KVM_GET_API_VERSION + KVM_CREATE_VM" if usable
+              else "KVM API open/version/create operation failed")
+    return present, usable, usable, detail
 
 
 def collect(data_path, physical_backing_free_gib=None, storage_backing_type="thin-provisioned"):
@@ -90,7 +108,8 @@ def collect(data_path, physical_backing_free_gib=None, storage_backing_type="thi
         "guest_root_free_gib": round(root_disk.free / (1024 ** 3), 2),
         "data_path": str(selected_path),
         "data_path_exists": data_path_exists,
-        "data_path_free_gib": round(data_free, 2) if data_free is not None else None,
+        # Preserve full precision for policy comparisons; reports round for display.
+        "data_path_free_gib": data_free,
         "storage_backing_type": storage_backing_type,
         "physical_backing_free_gib": physical_backing_free_gib,
         "virtualization_flags": flags,
@@ -118,8 +137,10 @@ def _number(mapping, key, *, allow_none=False):
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"{key} must be a finite nonnegative number")
-    if not math.isfinite(value) or value < 0:
-        raise ValueError(f"{key} must be a finite nonnegative number")
+    if ((isinstance(value, float) and not math.isfinite(value))
+            or value < 0 or value > MAX_INPUT_NUMBER):
+        raise ValueError(
+            f"{key} must be a finite nonnegative number no greater than {MAX_INPUT_NUMBER}")
     return value
 
 
@@ -175,6 +196,9 @@ def validate_profile(profile):
 
 def _safe_profile(profile):
     safe = {key: profile.get(key) for key in SAFE_PROFILE_FIELDS}
+    for key in ("guest_root_free_gib", "data_path_free_gib", "physical_backing_free_gib"):
+        if isinstance(safe.get(key), (int, float)) and not isinstance(safe[key], bool):
+            safe[key] = round(safe[key], 2)
     safe["tools"] = {name: profile.get("tools", {}).get(name, False) for name in TOOL_NAMES}
     return safe
 
@@ -253,8 +277,10 @@ def evaluate(profile, budget):
         "storage": {
             "backing_type": profile["storage_backing_type"],
             "data_path": profile["data_path"],
-            "data_path_free_gib": profile.get("data_path_free_gib"),
-            "physical_backing_free_gib": profile.get("physical_backing_free_gib"),
+            "data_path_free_gib": round(profile["data_path_free_gib"], 2)
+            if profile.get("data_path_free_gib") is not None else None,
+            "physical_backing_free_gib": round(profile["physical_backing_free_gib"], 2)
+            if profile.get("physical_backing_free_gib") is not None else None,
             "effective_free_gib": round(effective_free, 2) if effective_free is not None else None,
         },
         "memory_plan": {

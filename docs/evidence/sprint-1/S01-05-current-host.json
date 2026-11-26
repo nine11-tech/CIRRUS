@@ -63,6 +63,6 @@
     "Direct probe-user KVM access is absent; bounded kvm-ok evidence confirms usability",
     "Docker and kubectl are not installed; they are non-blocking for Sprint 1"
   ],
-  "scope": "Allowlisted sanitized live host evidence; no hostname, address, account or credential recorded",
+  "scope": "Allowlisted curated summary of earlier host observations; no hostname, address, account or credential recorded",
   "devstack_compatibility": "HOST READY ONLY; SWIFT AND HEAT ARE NOT YET INSTALLED"
 }
