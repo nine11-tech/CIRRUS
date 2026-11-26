@@ -1,0 +1,15 @@
+{
+  "event_id": "synthetic-recognition-completed",
+  "event_type": "recognition.completed",
+  "schema_version": "1.0.0",
+  "correlation_id": "synthetic-correlation",
+  "occurred_at": "2026-01-01T10:01:00Z",
+  "payload": {
+    "result_id": "synthetic-result",
+    "job_id": "synthetic-job",
+    "session_id": "synthetic-session",
+    "snapshot_id": "synthetic-roster",
+    "roster_version": 1,
+    "outcome": "completed"
+  }
+}

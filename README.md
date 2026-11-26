@@ -16,12 +16,17 @@ Each teammate develops and tests owned issues independently on their PC. The ful
 
 Start in a Linux environment with Python 3.12+, Bash, Git and GNU Make:
 ```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install --require-hashes -r tests/contracts/requirements.lock
 make preflight
 make setup
 make validate
 make test
 ```
 No full infrastructure is installed. Create issue-linked branches from dev, validate locally and request peer review into dev.
+S01-08 adds [draft HTTP/Kafka contracts and offline synthetic checks](contracts/README.md);
+R1/R4/R5 confirmation remains pending. Validation tools are locked separately from future service runtimes.
 Promote validated integration checkpoints to main. See [contribution rules](CONTRIBUTING.md) for the team workflow.
 Use make clean for Python cache cleanup. Dependency locks and immutable cloud/model versions must precede implementation.
 
@@ -34,6 +39,7 @@ Read the [official brief](docs/source/requirements.txt), [traceability](docs/sou
 [canonical roadmap](roadmap.html), [backlog procedure](docs/sprints/README.md),
 [architecture](docs/architecture/overview.md), [foundation ADR](docs/decisions/0001-foundation.md),
 [local cloud ADR](docs/decisions/0002-local-cloud.md), [setup guide](docs/development/getting-started.md),
+[host readiness probe](docs/operations/host-readiness.md),
 [privacy requirements](docs/security/privacy.md), [reproduction gate](docs/operations/reproduction.md),
 [contribution rules](CONTRIBUTING.md) and [agent instructions](AGENTS.md).
 The roadmap assigns R1 Abderrahman, R2 Khalid, R3 Hamza, R4 Anass and R5 Ismail. GitHub issue publication and deployment evidence are tracked separately. Initialization does not complete Sprint 1.
