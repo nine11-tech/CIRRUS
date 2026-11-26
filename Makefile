@@ -1,4 +1,4 @@
-.PHONY: setup preflight lint pins test validate ci ci-fixtures sample-repro clean
+.PHONY: setup preflight lint pins test test-postgresql validate ci ci-fixtures sample-repro clean
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -12,6 +12,8 @@ validate: lint pins
 	python3 scripts/checks/contracts.py
 test:
 	python3 -m unittest discover -s tests -v
+test-postgresql:
+	python3 -B scripts/checks/postgresql.py
 ci:
 	python3 scripts/checks/ci_gate.py
 ci-fixtures:
