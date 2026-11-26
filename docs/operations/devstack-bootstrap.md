@@ -26,8 +26,10 @@ Clone DevStack, check out the exact `DEVSTACK_REVISION`, and place the populated
 in that checkout before running `stack.sh`. Verify the revision with `git rev-parse HEAD`; a branch
 name alone is not reproducible. The Heat plugin line already carries its immutable commit.
 
-The template validator intentionally works without OpenStack, network access or secrets. It evaluates
-`enable_service`, `disable_service`, `disable_all_services` and the Heat plugin in file order. Its tests
-remove or later disable required services and settings to prove that incomplete configurations fail. A
-passing offline validator means the committed specification is complete, not that a populated local
-configuration is safe or that DevStack was installed.
+The template validator intentionally works without OpenStack, network access or secrets. It mirrors
+the pinned DevStack rules: `disable_service` records a persistent explicit disable, so a later
+`enable_service` cannot restore it; `disable_all_services` clears the enabled set without adding
+explicit disables; and Heat services are applied later when plugin settings are sourced after
+`localrc`. Its tests remove or disable required services and settings to prove that incomplete
+configurations fail. A passing offline validator means the committed specification is complete, not
+that a populated local configuration is safe or that DevStack was installed.

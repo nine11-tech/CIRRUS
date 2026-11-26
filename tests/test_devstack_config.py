@@ -44,13 +44,25 @@ class DevStackConfigTests(unittest.TestCase):
 
     def test_disable_all_services_clears_the_effective_service_set(self):
         errors = validator.check_text(CONFIG + "disable_all_services\n", REVISIONS)
-        for service in validator.SERVICE_GROUPS:
+        # Heat is added later when DevStack sources plugin settings; the core
+        # services cleared from localrc remain missing.
+        for service in set(validator.SERVICE_GROUPS) - {"Heat"}:
             with self.subTest(service=service):
                 self.assertTrue(any(error.startswith(service + " missing") for error in errors), errors)
+        self.assertFalse(any(error.startswith("Heat missing") for error in errors), errors)
 
-    def test_services_reenabled_after_disable_are_present(self):
+    def test_explicit_disable_cannot_be_reenabled_later(self):
         changed = CONFIG + "disable_service s-proxy\nenable_service s-proxy\n"
-        self.assertEqual(validator.check_text(changed, REVISIONS), [])
+        errors = validator.check_text(changed, REVISIONS)
+        self.assertTrue(any(error.startswith("Swift missing") for error in errors), errors)
+
+    def test_heat_plugin_settings_load_after_localrc_and_honor_disables(self):
+        # The plugin registration itself does not enable Heat during localrc.
+        # Its later settings phase enables services unless localrc disabled one.
+        errors = validator.check_text(CONFIG + "disable_all_services\n", REVISIONS)
+        self.assertFalse(any(error.startswith("Heat missing") for error in errors), errors)
+        errors = validator.check_text(CONFIG + "disable_service h-api\n", REVISIONS)
+        self.assertTrue(any(error.startswith("Heat missing") for error in errors), errors)
 
     def test_missing_setting_fixture_fails(self):
         changed = CONFIG.replace("SWIFT_REPLICAS=1\n", "")

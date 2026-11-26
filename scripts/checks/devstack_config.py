@@ -47,6 +47,7 @@ def check_text(config, revisions):
             errors.append(f"{key} must reference $ADMIN_PASSWORD, not contain a secret")
 
     enabled = set()
+    disabled = set()
     heat_plugin = None
     for raw in config.splitlines():
         line = raw.strip()
@@ -60,14 +61,18 @@ def check_text(config, revisions):
         if words and words[0] == "disable_all_services":
             enabled.clear()
         elif words and words[0] == "enable_service":
-            enabled.update(words[1:])
+            # Pinned DevStack refuses to re-enable a service recorded in
+            # DISABLED_SERVICES; preserve that behavior.
+            enabled.update(service for service in words[1:] if service not in disabled)
         elif words and words[0] == "disable_service":
             enabled.difference_update(words[1:])
+            disabled.update(words[1:])
         elif words[:2] == ["enable_plugin", "heat"]:
             heat_plugin = words
-            # The pinned Heat plugin's devstack/settings enables these services
-            # at the point where DevStack processes enable_plugin.
-            enabled.update(HEAT_SERVICES)
+    # DevStack loads plugin settings after localrc. Heat's settings then calls
+    # enable_service, which still honors every explicit localrc disable.
+    if heat_plugin:
+        enabled.update(service for service in HEAT_SERVICES if service not in disabled)
     for service, required in SERVICE_GROUPS.items():
         missing = sorted(required - enabled)
         if missing:
