@@ -14,6 +14,11 @@ jobs:
           fetch-depth: 0
       - name: Validate available Python baseline
         run: python3 -c 'import sys; assert sys.version_info >= (3,12)'
+      - name: Install locked contract validation tools
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - run: make setup validate
       # S01-11 gate: locks, lint, secrets (working tree and history) and tests.
       - run: make ci
