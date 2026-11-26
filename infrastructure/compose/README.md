@@ -31,7 +31,9 @@ R1 (web) and R2 (OpenStack) have no local container yet. Profiles are added when
 service has code to run (Sprint 2), never as empty placeholders.
 
 Run one `make up-*` at a time per checkout. A second one started at the same moment waits
-for the first to finish, so the memory budget always sees what is already running.
+for the first to finish, so the memory budget always sees what is already running. The lock
+is `/tmp/cirrus-compose-<uid>/cirrus-<id>.up.lock`, the same whatever `CIRRUS_LOCAL_DIR` or
+`TMPDIR` is set to.
 
 ## Moving from the first version
 

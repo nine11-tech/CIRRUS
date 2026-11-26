@@ -4,6 +4,7 @@ The runner tests use a fake `docker` on PATH that records every call, so no Dock
 daemon is needed. The real stacks are exercised by `make smoke-<profile>` and in CI.
 """
 import hashlib
+import fcntl
 import json
 import os
 from pathlib import Path
@@ -346,29 +347,83 @@ class BudgetAndEngineTests(RunnerTestCase):
         ups = [c for c in self.calls() if ' up --detach' in c]
         self.assertEqual(len(ups), 1, ups)
 
-    def test_starts_with_different_local_dirs_are_still_serialized(self):
-        # Same checkout, so the same Compose project, but two CIRRUS_LOCAL_DIR values: the
-        # lock belongs to the project, not to the secrets directory.
-        state = self.tmp / 'running'
+    def parallel_ups(self, per_process_env, pass_fds=()):
+        # make up-data and make up-events at the same time with a 1500 MiB cap: once one has
+        # started, the other must count it and be refused, whatever each one's environment.
+        state = Path(tempfile.mkdtemp(dir=self.tmp)) / 'running'
+        self.log.unlink(missing_ok=True)
         processes = []
-        for profile, local in (('data', 'one'), ('events', 'two')):
+        for profile, extra in zip(('data', 'events'), per_process_env):
             env = self.env(FAKE_STATE=str(state), FAKE_UP_SLEEP='1', CIRRUS_PROFILE_BUDGET_MIB='1500',
-                           CIRRUS_LOCAL_DIR=str(self.tmp / local))
+                           **extra)
             processes.append(subprocess.Popen(['bash', str(SCRIPT), 'up', profile], cwd=ROOT, env=env,
-                                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True))
+                                              pass_fds=pass_fds, stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE, text=True))
         results = [process.communicate(timeout=60) + (process.returncode,) for process in processes]
         self.assertEqual(sorted(code for _, _, code in results), [0, 1], results)
         ups = [c for c in self.calls() if ' up --detach' in c]
         self.assertEqual(len(ups), 1, ups)
 
+    def test_starts_with_different_local_or_temporary_dirs_are_still_serialized(self):
+        # Same checkout, so the same Compose project: the lock depends on neither
+        # CIRRUS_LOCAL_DIR nor TMPDIR.
+        dirs = []
+        for name in ('one', 'two'):
+            (self.tmp / f'tmp-{name}').mkdir()
+            dirs.append({'CIRRUS_LOCAL_DIR': str(self.tmp / name), 'TMPDIR': str(self.tmp / f'tmp-{name}')})
+        self.parallel_ups(dirs)
+
+    def test_lock_cannot_be_skipped_by_setting_the_internal_variable(self):
+        # The re-executed script proves it holds the lock; an exported variable alone does not.
+        for fd in ('0', '1', '2'):
+            with self.subTest(fd=fd):
+                self.parallel_ups([{'CIRRUS_UP_LOCK_FD': fd}, {'CIRRUS_UP_LOCK_FD': fd}])
+        # A handle on some other regular file can be locked, but it is not the lock file.
+        others = [os.open(self.tmp / f'other-{n}', os.O_CREAT | os.O_RDWR, 0o600) for n in (1, 2)]
+        for fd in others:
+            self.addCleanup(os.close, fd)
+        self.parallel_ups([{'CIRRUS_UP_LOCK_FD': str(fd)} for fd in others], pass_fds=others)
+        self.parallel_ups([{'CIRRUS_UP_LOCK_HELD': str(ROOT)}, {'CIRRUS_UP_LOCK_HELD': str(ROOT)}])
+
+    def test_an_unlocked_handle_on_the_lock_file_does_not_count_as_holding_it(self):
+        # Another start holds the lock; this one is handed a second, unlocked handle on the same
+        # file. It must wait for the lock instead of starting.
+        lock_dir = Path(f'/tmp/cirrus-compose-{os.geteuid()}')
+        lock_dir.mkdir(mode=0o700, exist_ok=True)
+        lock_file = lock_dir / f'{DEV_PROJECT}.up.lock'
+        holder = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, holder)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        handle = os.open(lock_file, os.O_RDWR)
+        self.addCleanup(os.close, handle)
+        process = subprocess.Popen(['bash', str(SCRIPT), 'up', 'data'], cwd=ROOT, pass_fds=(handle,),
+                                   env=self.env(CIRRUS_UP_LOCK_FD=str(handle)),
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        time.sleep(2)
+        self.assertIsNone(process.poll())
+        self.assertFalse(any(' up ' in f'{c} ' for c in self.calls()), self.calls())
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        _, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, stderr)
+        self.assertIn('waiting for another make up-*', stderr)
+
     def test_lock_directory_open_to_others_is_refused(self):
-        lock_dir = self.tmp / f'cirrus-compose-{os.geteuid()}'
-        lock_dir.mkdir(mode=0o700)
+        # The lock directory is fixed in the script; a copy of the script next to it (same
+        # checkout root) points it at a test directory.
+        base = self.tmp / 'lockbase'
+        lock_dir = base / f'cirrus-compose-{os.geteuid()}'
+        lock_dir.mkdir(parents=True, mode=0o700)
         lock_dir.chmod(0o777)
-        result, calls = self.run_script('up', 'data')
+        text = SCRIPT.read_text()
+        self.assertEqual(text.count('LOCK_BASE=/tmp\n'), 1)
+        copy = SCRIPT.with_name(f'.test-profile-{os.getpid()}.sh')
+        copy.write_text(text.replace('LOCK_BASE=/tmp\n', f'LOCK_BASE={base}\n'))
+        self.addCleanup(copy.unlink)
+        result = subprocess.run(['bash', str(copy), 'up', 'data'], cwd=ROOT, env=self.env(),
+                                capture_output=True, text=True)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('must be a directory owned by you with mode 0700', result.stderr)
-        self.assertEqual(calls, [])
+        self.assertEqual(self.calls(), [])
 
     def test_old_or_unreachable_docker_engine_is_refused(self):
         for version, message in (('27.5.1', 'too old'), ('', 'cannot read')):
@@ -506,13 +561,15 @@ class DevStackTests(RunnerTestCase):
     def test_empty_or_invalid_password_file_is_refused_unchanged(self):
         secret = self.local / DEV_PROJECT / 'dev/postgres-password'
         secret.parent.mkdir(parents=True, mode=0o700)
-        for content in ('', '\n', 'two\nlines\n', ' padded \n', '\0\n', 'pass\0word\n', 'pass\x1bword\n'):
-            secret.write_text(content)
+        for content in ('', '\n', 'two\nlines\n', ' padded \n', '\0\n', 'pass\0word\n', 'pass\x1bword\n',
+                        # trailing control characters that str.splitlines() would drop
+                        'pass\x0b', 'pass\x1e\n', 'pass\r\n', 'pass\x85', 'pass\u2028\n'):
+            secret.write_bytes(content.encode())
             for volume in ('', '1'):
                 self.log.unlink(missing_ok=True)
                 result, calls = self.run_script('up', 'data', FAKE_VOLUME_EXISTS=volume)
                 self.assertEqual(result.returncode, 1, (content, volume, result.stderr))
-                self.assertEqual(secret.read_text(), content)
+                self.assertEqual(secret.read_bytes(), content.encode())
                 self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
                 self.assertFalse(any(c.startswith('volume rm') for c in calls), calls)
 

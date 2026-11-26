@@ -72,15 +72,35 @@ CHECKOUT_ID="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1]
 DEV_PROJECT="cirrus-$CHECKOUT_ID"
 
 # 1b: one `up` at a time per Compose project. Two parallel starts would each check the budget
-# before the other's containers exist. The lock belongs to the project, not to
-# CIRRUS_LOCAL_DIR, so two different secret directories still share it. It lives in a private
-# per-user directory under the system temporary directory, is held by the re-executed script
-# and released when it exits. Python's flock is used because macOS has no flock(1).
-if [ "$action" = up ] && [ "${CIRRUS_UP_LOCK_HELD:-}" != "$ROOT" ]; then
+# before the other's containers exist. The lock belongs to the project and its place is fixed
+# here, never taken from the environment (CIRRUS_LOCAL_DIR, TMPDIR, ...), so every start of
+# this project uses the same file: a private per-user directory under /tmp. The lock is taken
+# by Python's flock (macOS has no flock(1)), then the script re-executes itself holding it and
+# releases it on exit. The re-executed script checks that it really holds the lock: an
+# exported variable alone never skips it.
+LOCK_BASE=/tmp
+LOCK_FILE="$LOCK_BASE/cirrus-compose-$(id -u)/$DEV_PROJECT.up.lock"
+
+holds_up_lock() {
+  case "${CIRRUS_UP_LOCK_FD:-}" in '' | *[!0-9]*) return 1 ;; esac
+  python3 - "$CIRRUS_UP_LOCK_FD" "$LOCK_FILE" <<'PY'
+import fcntl, os, sys
+fd, path = int(sys.argv[1]), sys.argv[2]
+try:
+    held, lock = os.fstat(fd), os.stat(path)
+    if (held.st_dev, held.st_ino) != (lock.st_dev, lock.st_ino):
+        sys.exit(1)
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except OSError:
+    sys.exit(1)
+PY
+}
+
+if [ "$action" = up ] && ! holds_up_lock; then
   exec python3 -c '
-import fcntl, os, stat, sys, tempfile
-project, root, script = sys.argv[1:4]
-directory = os.path.join(tempfile.gettempdir(), f"cirrus-compose-{os.geteuid()}")
+import fcntl, os, stat, sys
+lock_file, script = sys.argv[1:3]
+directory = os.path.dirname(lock_file)
 try:
     os.mkdir(directory, 0o700)
 except FileExistsError:
@@ -89,17 +109,18 @@ info = os.lstat(directory)
 if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
         or stat.S_IMODE(info.st_mode) & 0o077):
     sys.exit(f"FAIL: lock directory {directory} must be a directory owned by you with mode 0700")
-fd = os.open(os.path.join(directory, f"{project}.up.lock"),
-             os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+fd = os.open(lock_file, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
 try:
     fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
 except BlockingIOError:
-    print(f"waiting for another make up-* of {project} to finish...", file=sys.stderr, flush=True)
+    print(f"waiting for another make up-* of this checkout to finish ({lock_file})...",
+          file=sys.stderr, flush=True)
     fcntl.flock(fd, fcntl.LOCK_EX)
 os.set_inheritable(fd, True)
-os.environ["CIRRUS_UP_LOCK_HELD"] = root
-os.execvp("bash", ["bash", script, *sys.argv[4:]])
-' "$DEV_PROJECT" "$ROOT" "$ROOT/scripts/compose/profile.sh" "$@"
+os.environ["CIRRUS_UP_LOCK_FD"] = str(fd)
+os.environ.pop("CIRRUS_UP_LOCK_HELD", None)
+os.execvp("bash", ["bash", script, *sys.argv[3:]])
+' "$LOCK_FILE" "$ROOT/scripts/compose/profile.sh" "$@"
 fi
 
 server="$(docker version --format '{{.Server.Version}}' 2>/dev/null)" \
@@ -176,12 +197,14 @@ if not os.path.lexists(path):
         os.unlink(tmp)
 private(path, 0o022, "0644 or stricter")
 try:
-    with open(path) as f:
-        lines = f.read().splitlines()
+    with open(path, newline='') as f:
+        content = f.read()
 except (OSError, UnicodeError) as error:
     sys.exit(f"FAIL: cannot read {path}: {error}")
-if (len(lines) != 1 or not lines[0].strip() or lines[0] != lines[0].strip()
-        or any(ord(c) < 32 or ord(c) == 127 for c in lines[0])):
+# Only one final "\n" is removed; everything else is checked as written. str.splitlines()
+# would also drop a trailing \v, \x1e, \r and other separators, so it is not used.
+password = content[:-1] if content.endswith('\n') else content
+if not password or password != password.strip() or not password.isprintable():
     sys.exit(f"FAIL: {path} must hold exactly one password line, without spaces around it "
              f"or control characters (such as NUL). "
              f"Nothing was changed. Restore the file, or, if the database holds nothing you need, "
