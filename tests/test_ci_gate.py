@@ -138,10 +138,43 @@ class LockTests(GateTestCase):
         unhashed = json.loads(NODE_LOCK)
         del unhashed['packages']['node_modules/vite']['integrity']
         self.write({'web/package-lock.json': json.dumps(unhashed)})
-        self.assertTrue(any('no version or sha256/384/512 integrity' in p for p in self.problems('locks')))
+        self.assertTrue(any('no version or valid sha256/384/512 integrity' in p for p in self.problems('locks')))
         self.write({'web/package-lock.json': NODE_LOCK, 'cli/go.mod': 'module cli\nrequire x v1\n',
                     'cli/go.sum': ''})
         self.assertEqual(self.problems('locks'), ['cli/go.sum: is empty'])
+
+    def test_digests_must_have_the_right_length_and_encoding(self):
+        sha256 = 'A' * 43 + '='  # 32 bytes in base64
+        bad_node = ['sha256-A=', 'sha256-' + 'A' * 42 + '==', 'sha512-' + sha256, 'sha256-' + '*' * 43 + '=',
+                    'sha256-' + 'A' * 44, 'sha1-' + 'A' * 27 + '=']
+        good_node = ['sha256-' + sha256, 'sha384-' + 'A' * 64, 'sha512-' + 'A' * 86 + '==']
+        for integrity in bad_node + good_node:
+            with self.subTest(integrity=integrity):
+                lock = json.loads(NODE_LOCK)
+                lock['packages']['node_modules/vite']['integrity'] = integrity
+                self.write({'web/package.json': '{"dependencies": {"vite": "7.0.0"}}',
+                            'web/package-lock.json': json.dumps(lock)})
+                self.assertEqual(bool(self.problems('locks')), integrity in bad_node)
+        self.write({'web/package.json': None, 'web/package-lock.json': None})
+        for digest in ('A=', 'A' * 42 + '==', 'A' * 86 + '==', sha256):
+            with self.subTest(go=digest):
+                self.write({'cli/go.mod': 'module cli\nrequire x v1\n',
+                            'cli/go.sum': f'example.com/x v1.0.0 h1:{digest}\n'})
+                self.assertEqual(bool(self.problems('locks')), digest != sha256)
+        self.write({'cli/go.mod': None, 'cli/go.sum': None})
+        main = ('terraform {\n  required_providers {\n    openstack = {\n'
+                '      source  = "terraform-provider-openstack/openstack"\n      version = "= 3.4.0"\n'
+                '    }\n  }\n}\n')
+        zh = TF_LOCK.split('"zh:', 1)[1][:64]
+        for old, new in ((f'zh:{zh}', 'zh:A='), (f'zh:{zh}', f'zh:{zh[:63]}'), (f'zh:{zh}', f'zh:{zh.upper()}'),
+                         (f'zh:{zh}', f'zh:{zh}0'), (f'"zh:{zh}"', f'"h1:A=", "zh:{zh}"'),
+                         (f'"zh:{zh}"', f'"h1:{"A" * 42}==", "zh:{zh}"')):
+            with self.subTest(terraform=new):
+                self.write({'infra/main.tf': main, 'infra/.terraform.lock.hcl': TF_LOCK.replace(old, new, 1)})
+                self.assertIn('needs a version and h1:/zh: hashes', ' '.join(self.problems('locks')))
+        # A well-formed h1: (32 bytes in base64) next to the zh: values is accepted.
+        self.write({'infra/.terraform.lock.hcl': TF_LOCK.replace(f'"zh:{zh}"', f'"h1:{"A" * 43}=", "zh:{zh}"', 1)})
+        self.assertEqual(self.problems('locks'), [])
 
     def test_terraform_providers_need_a_hashed_lock(self):
         main = ('terraform {\n  required_providers {\n    openstack = {\n'
@@ -295,6 +328,16 @@ class TestRunTests(GateTestCase):
         self.write({'tests/README.md': 'nothing yet\n'})
         self.assertEqual(self.problems('tests'), ['no test executed (ran 0, skipped 0)'])
 
+
+    def test_class_skipped_in_setup_does_not_hide_tests_that_ran(self):
+        # A SkipTest in setUpClass is recorded as a skip without counting as a run test.
+        self.write({'tests/test_x.py': 'import unittest\n\nclass T(unittest.TestCase):\n'
+                                       '    @classmethod\n    def setUpClass(cls):\n'
+                                       '        raise unittest.SkipTest("later")\n\n'
+                                       '    def test_x(self):\n        pass\n',
+                    'tests/test_y.py': 'import unittest\n\nclass U(unittest.TestCase):\n'
+                                       '    def test_y(self):\n        pass\n'})
+        self.assertEqual(self.problems('tests'), [])
 
     def test_class_level_skip_counts_as_no_tests(self):
         self.write({'tests/test_x.py': 'import unittest\n\nclass T(unittest.TestCase):\n'

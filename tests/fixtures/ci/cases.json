@@ -139,6 +139,35 @@
       "files": {
         "infra/network.tf": "terraform {\n  required_providers {\n    random = {\n      source  = \"hashicorp/random\"\n      version = \"= 3.7.2\"\n    }\n  }\n}\n"
       }
+    },
+    {
+      "name": "npm-truncated-integrity",
+      "files": {
+        "web/package.json": "{\"dependencies\": {\"vite\": \"7.0.0\"}}\n",
+        "web/package-lock.json": "{\n  \"lockfileVersion\": 3,\n  \"packages\": {\n    \"\": {\n      \"name\": \"web\"\n    },\n    \"node_modules/vite\": {\n      \"version\": \"7.0.0\",\n      \"integrity\": \"sha256-A=\"\n    }\n  }\n}\n"
+      },
+      "expect_fail": [
+        "locks"
+      ]
+    },
+    {
+      "name": "go-truncated-h1",
+      "files": {
+        "cli/go.mod": "module example.com/cli\n\ngo 1.24\n\nrequire golang.org/x/text v0.21.0\n",
+        "cli/go.sum": "golang.org/x/text v0.21.0 h1:A=\ngolang.org/x/text v0.21.0/go.mod h1:A=\n"
+      },
+      "expect_fail": [
+        "locks"
+      ]
+    },
+    {
+      "name": "terraform-truncated-zh",
+      "files": {
+        "infra/.terraform.lock.hcl": "# Fixture lock. The zh: values are the registry's published SHA-256 checksums of the\n# provider 3.4.0 zips (linux/darwin, amd64/arm64), fetched 2026-11-25. h1: hashes are not\n# included because they are computed from the unpacked zips by terraform init.\nprovider \"registry.terraform.io/terraform-provider-openstack/openstack\" {\n  version     = \"3.4.0\"\n  constraints = \"3.4.0\"\n  hashes = [\n    \"zh:11b3c88e24197a29b13cf5ab41771944bd16707b561645323e8cbb4f1da00b7\",\n    \"zh:7b68bf81891a0445c543629d4d160226a6f2d5e8e5ee4baf21e0221412437d17\",\n    \"zh:8f117b8b17280598a92c6202b183a77168fe573397cfb597b9c2028da281846d\",\n    \"zh:c012cbda058aa7b76b718074fd73829ecd4009ad98e3dafe496e5f26099625c0\",\n  ]\n}\n"
+      },
+      "expect_fail": [
+        "locks"
+      ]
     }
   ]
 }

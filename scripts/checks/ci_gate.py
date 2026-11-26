@@ -15,6 +15,8 @@ A check that cannot run (no Docker, no Git, no tests) fails; it is never skipped
 Exit 0 = all checks PASS, 1 = at least one FAIL, 2 = usage error.
 """
 import argparse
+import base64
+import binascii
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -44,10 +46,35 @@ LOCKS = {
 }
 PIP_LINE = re.compile(r'^(?:-\S|[A-Za-z0-9][A-Za-z0-9._-]*(?:\[[^\]]*\])?\s*(?:[<>=!~;@].*)?$)')
 NODE_SECTIONS = ('dependencies', 'devDependencies', 'optionalDependencies', 'peerDependencies')
-NODE_INTEGRITY = re.compile(r'^sha(?:256|384|512)-[A-Za-z0-9+/=]+$')
-GO_SUM_LINE = re.compile(r'^\S+ \S+ h1:[A-Za-z0-9+/=]+$')
-TF_HASH = re.compile(r'^(?:h1|zh):[A-Za-z0-9+/=]+$')
+# A digest is only accepted with the exact size of its algorithm, so a truncated or hand-made
+# value does not pass as a checked lock: npm integrity and Go/Terraform h1: are base64 of the
+# digest; Terraform zh: is 64 lowercase hex digits (SHA-256).
+DIGEST_BYTES = {'sha256': 32, 'sha384': 48, 'sha512': 64}
+NODE_INTEGRITY = re.compile(r'^(sha256|sha384|sha512)-(\S+)$')
+GO_SUM_LINE = re.compile(r'^\S+ \S+ h1:(\S+)$')
+TF_ZH = re.compile(r'^zh:[0-9a-f]{64}$')
 TF_DEFAULT_REGISTRY = 'registry.terraform.io'
+
+
+def base64_digest(value, size):
+    """True if value is padded base64 that decodes to exactly size bytes."""
+    if not re.fullmatch(r'[A-Za-z0-9+/]+={0,2}', value) or len(value) % 4:
+        return False
+    try:
+        return len(base64.b64decode(value, validate=True)) == size
+    except binascii.Error:
+        return False
+
+
+def node_integrity(value):
+    match = NODE_INTEGRITY.match(value)
+    return bool(match) and base64_digest(match[2], DIGEST_BYTES[match[1]])
+
+
+def terraform_hash(value):
+    if value.startswith('h1:'):
+        return base64_digest(value[3:], DIGEST_BYTES['sha256'])
+    return bool(TF_ZH.match(value))
 
 
 def git_files(root, *patterns):
@@ -137,16 +164,19 @@ def node_lock_problems(text):
     entries = {k: v for k, v in packages.items() if k and not v.get('link')}
     if not entries:
         return ['has no locked packages']
-    return [f'"{k}" has no version or sha256/384/512 integrity' for k, v in sorted(entries.items())
-            if not (v.get('version') and NODE_INTEGRITY.match(str(v.get('integrity', ''))))]
+    return [f'"{k}" has no version or valid sha256/384/512 integrity' for k, v in sorted(entries.items())
+            if not (v.get('version') and node_integrity(str(v.get('integrity', ''))))]
 
 
 def go_lock_problems(text):
     lines = [line for line in text.splitlines() if line.strip()]
     if not lines:
         return ['is empty']
-    return [f'line {i} is not "module version h1:hash"' for i, line in enumerate(lines, 1)
-            if not GO_SUM_LINE.match(line)]
+    def valid(line):
+        match = GO_SUM_LINE.match(line)
+        return bool(match) and base64_digest(match[1], DIGEST_BYTES['sha256'])
+    return [f'line {i} is not "module version h1:<SHA-256 in base64>"'
+            for i, line in enumerate(lines, 1) if not valid(line)]
 
 
 def terraform_lock_problems(text, wanted):
@@ -156,7 +186,7 @@ def terraform_lock_problems(text, wanted):
         version = re.search(r'\bversion\s*=\s*"([^"]+)"', body)
         hashes = re.search(r'\bhashes\s*=\s*\[(.*?)\]', body, re.S)
         values = re.findall(r'"([^"]*)"', hashes[1]) if hashes else []
-        if not version or not values or not all(TF_HASH.match(v) for v in values):
+        if not version or not values or not all(terraform_hash(v) for v in values):
             problems.append(f'provider {address} needs a version and h1:/zh: hashes')
         locked[address] = True
     if not locked:
@@ -276,14 +306,38 @@ def check_secrets(root):
 
 # Runs discovery in the checked repository and reports how many tests really executed:
 # unittest exits 0 when every test is skipped, for example by a SkipTest in setUpClass.
+# Executed tests are counted directly: a test that was started and not skipped. Subtracting
+# result.skipped from testsRun is wrong, because a SkipTest in setUpClass or setUpModule adds a
+# skip without adding a run test.
 TEST_RUNNER = """
 import sys, unittest
-program = unittest.main(module=None, argv=['unittest', 'discover', '-s', 'tests'], exit=False)
+
+class Counting(unittest.TextTestResult):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.current, self.executed = None, 0
+
+    def startTest(self, test):
+        super().startTest(test)
+        self.current, self.executed = test, self.executed + 1
+
+    def stopTest(self, test):
+        super().stopTest(test)
+        self.current = None
+
+    def addSkip(self, test, reason):
+        super().addSkip(test, reason)
+        if test is self.current:
+            self.executed -= 1
+            self.current = None
+
+runner = unittest.TextTestRunner(resultclass=Counting)
+program = unittest.main(module=None, argv=['unittest', 'discover', '-s', 'tests'], exit=False,
+                        testRunner=runner)
 result = program.result
-executed = result.testsRun - len(result.skipped)
-print(f'CIRRUS-TESTS run={result.testsRun} skipped={len(result.skipped)} executed={executed}',
+print(f'CIRRUS-TESTS run={result.testsRun} skipped={len(result.skipped)} executed={result.executed}',
       file=sys.stderr)
-sys.exit(0 if result.wasSuccessful() and executed > 0 else 1)
+sys.exit(0 if result.wasSuccessful() and result.executed > 0 else 1)
 """
 TEST_SUMMARY = re.compile(r'CIRRUS-TESTS run=(\d+) skipped=(\d+) executed=(-?\d+)')
 
