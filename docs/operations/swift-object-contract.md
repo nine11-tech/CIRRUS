@@ -1,0 +1,32 @@
+# Swift object contract (offline)
+
+## Scope
+
+S01-10 defines a replaceable object-storage boundary and checks it without a live
+Swift service. The local adapter stores only synthetic bytes in memory. It performs
+no network, Keystone, encryption or durable deletion operation.
+
+The interface returns `container`, `object_id`, `etag` and `delete_at`. Reads and
+deletes require an explicitly scoped actor. Objects are private by default, expire
+at the exact retention boundary, and expose distinct denied, missing, expired,
+conflict and invalid-input failures. Object content is never logged.
+
+## Run
+
+```sh
+make swift-contract
+python3 -m unittest tests.test_swift_adapter -v
+```
+
+The Terraform contract accepts only a protected `cloud_name`, container names and
+a positive retention value. It contains no endpoint or credential and creates no
+resources yet. The 86400-second default is synthetic test data, not an approved
+production retention policy.
+
+## Integration boundary
+
+- S02-02 will add provider-backed private Swift containers and mock-plan ACL proof.
+- S02-17/S02-18 will provide live DevStack/Terraform evidence on the designated host.
+- S02-07 will replace the local adapter with recorded real-client behavior.
+- Production retention, encryption and erasure require the later privacy/security
+  work and institutional approval.

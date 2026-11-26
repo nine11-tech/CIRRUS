@@ -1,4 +1,4 @@
-.PHONY: setup preflight lint pins test test-postgresql validate sample-repro clean
+.PHONY: setup preflight lint pins swift-contract test test-postgresql validate sample-repro clean
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -7,7 +7,9 @@ lint:
 	python3 -m compileall -q scripts tests
 pins:
 	python3 -B scripts/checks/pins.py
-validate: lint pins
+swift-contract:
+	python3 -B scripts/checks/swift_contract.py
+validate: lint pins swift-contract
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 test:
