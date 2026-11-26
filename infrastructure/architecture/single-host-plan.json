@@ -1,0 +1,35 @@
+{
+  "status": "planned_not_deployed",
+  "host": {
+    "physical_ram_gib": 64,
+    "openstack_vm_ram_gib": 32,
+    "openstack_vm_vcpus": 8,
+    "host_and_devstack_ram_gib": 9,
+    "reserved_headroom_ram_gib": 5
+  },
+  "guests": [
+    {"name": "cirrus-control", "role": "k3s-server", "ram_gib": 4, "vcpus": 2},
+    {"name": "cirrus-general", "role": "stateful-and-api-worker", "ram_gib": 6, "vcpus": 2},
+    {"name": "cirrus-recognition", "role": "recognition-worker", "ram_gib": 8, "vcpus": 4}
+  ],
+  "components": [
+    {"name": "Keystone", "model": "IaaS", "placement": "DevStack host", "reason": "Cloud identity and scoped access for tenant infrastructure."},
+    {"name": "Nova", "model": "IaaS", "placement": "DevStack host", "reason": "Creates the three k3s virtual machines."},
+    {"name": "Neutron", "model": "IaaS", "placement": "DevStack host", "reason": "Tenant networks, ports and security boundaries."},
+    {"name": "Glance", "model": "IaaS", "placement": "DevStack host", "reason": "Pinned Ubuntu cloud image catalog for Nova guests."},
+    {"name": "Swift", "model": "IaaS", "placement": "DevStack host", "reason": "Private object storage for photos, references and immutable model artifacts."},
+    {"name": "Heat", "model": "IaaS", "placement": "DevStack host", "reason": "Orchestrates guest compute topology after Terraform invokes the stack."},
+    {"name": "Terraform", "model": "IaaS-tooling", "placement": "operator boundary", "reason": "Owns tenant network, security groups, Swift containers and Heat invocation."},
+    {"name": "k3s", "model": "PaaS-like", "placement": "all three Nova guests", "reason": "Self-managed application scheduling platform, not a managed cloud PaaS."},
+    {"name": "PostgreSQL", "model": "PaaS-like", "placement": "cirrus-general with persistent volume", "reason": "Self-managed structured-data platform exposed only to application services."},
+    {"name": "Kafka", "model": "PaaS-like", "placement": "cirrus-general with persistent volume", "reason": "Self-managed event platform that decouples storage, recognition and attendance."},
+    {"name": "observability", "model": "PaaS-like", "placement": "cirrus-general", "reason": "Shared internal logs, metrics, traces and alerting capability."},
+    {"name": "auth", "model": "SaaS", "placement": "cirrus-general", "reason": "Application-facing authentication capability integrated with Keystone."},
+    {"name": "students", "model": "SaaS", "placement": "cirrus-general", "reason": "User-facing enrollment and roster business capability."},
+    {"name": "attendance", "model": "SaaS", "placement": "cirrus-general", "reason": "Session, human review and final P/A business capability."},
+    {"name": "notifications", "model": "SaaS", "placement": "cirrus-general", "reason": "Application notification capability consuming approved events."},
+    {"name": "recognition", "model": "SaaS", "placement": "cirrus-recognition", "reason": "Autoscaled CPU inference business capability; never finalizes attendance."},
+    {"name": "teacher-web", "model": "SaaS", "placement": "cirrus-general", "reason": "Teacher upload, review and export interface."},
+    {"name": "model-weights", "model": "IaaS-data", "placement": "private Swift origin; ephemeral cache on cirrus-recognition", "reason": "Pinned immutable artifact verified by revision and SHA-256 before use."}
+  ]
+}
