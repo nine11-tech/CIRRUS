@@ -11,6 +11,7 @@ git pull --ff-only origin dev
 git switch -c feat/S01-08-api-contracts
 make validate
 make test
+make ci
 git push -u origin feat/S01-08-api-contracts
 ```
 
