@@ -26,11 +26,40 @@ async function runSample(page: Page, caseName: string) {
   await page.getByRole("button", { name: "Advance demo processing" }).click();
 }
 
-test("teacher reviews all official rows, confirms finalization, and downloads the golden CSV", async ({ page }) => {
+async function fillScriptedReview(page: Page) {
   const scripted = object(
     JSON.parse(await readFile(new URL("review-decisions.json", fixtures), "utf8")),
     "review fixture",
   );
+  for (const { id, selection, reason } of array(scripted.resolutions, "resolutions", (value) => {
+    const entry = object(value, "resolution");
+    return {
+      id: text(entry.detection_id, "detection_id"),
+      selection: entry.student_id === null ? "excluded" : `student:${text(entry.student_id, "student_id")}`,
+      reason: text(entry.reason, "reason"),
+    };
+  })) {
+    await page.getByLabel(`Resolution for ${id}`).selectOption(selection);
+    await page.getByLabel(`Reason for ${id}`, { exact: true }).fill(reason);
+  }
+  for (const { id, status, reason } of array(scripted.decisions, "decisions", (value) => {
+    const entry = object(value, "decision");
+    return {
+      id: text(entry.student_id, "student_id"),
+      status: choice(entry.status, "status", "P", "A"),
+      reason: text(entry.reason, "reason"),
+    };
+  })) {
+    await page.locator(`#decision-${id}-status`).selectOption(status);
+    await page.locator(`#decision-${id}-reason`).fill(reason);
+    if (status === "A") await page.locator(`#decision-${id}-confirm`).check();
+  }
+  const reason = text(scripted.reason, "reason");
+  await page.getByLabel("Session review reason").fill(reason);
+  return reason;
+}
+
+test("teacher reviews all official rows, confirms finalization, and downloads the golden CSV", async ({ page }) => {
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeVisible();
   await page.keyboard.press("Tab");
@@ -45,39 +74,14 @@ test("teacher reviews all official rows, confirms finalization, and downloads th
   await page.getByRole("button", { name: "Open human review" }).click();
   await expect(page.getByRole("heading", { name: "Human attendance review" })).toBeFocused();
 
-  for (const { id, selection, reason } of array(scripted.resolutions, "resolutions", (value) => {
-    const entry = object(value, "resolution");
-    return {
-      id: text(entry.detection_id, "detection_id"),
-      selection: entry.student_id === null ? "excluded" : `student:${text(entry.student_id, "student_id")}`,
-      reason: text(entry.reason, "reason"),
-    };
-  })) {
-    await page.getByLabel(`Resolution for ${id}`).selectOption(selection);
-    await page.getByLabel(`Reason for ${id}`, { exact: true }).fill(reason);
-  }
-  let unconfirmed = "";
-  for (const { id, status, reason } of array(scripted.decisions, "decisions", (value) => {
-    const entry = object(value, "decision");
-    return {
-      id: text(entry.student_id, "student_id"),
-      status: choice(entry.status, "status", "P", "A"),
-      reason: text(entry.reason, "reason"),
-    };
-  })) {
-    await page.locator(`#decision-${id}-status`).selectOption(status);
-    await page.locator(`#decision-${id}-reason`).fill(reason);
-    if (status === "A") {
-      if (!unconfirmed) unconfirmed = id;
-      else await page.locator(`#decision-${id}-confirm`).check();
-    }
-  }
-  await page.getByLabel("Session review reason").fill(text(scripted.reason, "reason"));
+  const reason = await fillScriptedReview(page);
+  const confirmation = page.getByRole("checkbox").first();
+  await confirmation.uncheck();
   await page.getByRole("button", { name: "Review final decisions" }).click();
   const summary = page.getByRole("alert", { name: "Complete the review" });
   await expect(summary).toBeFocused();
   await summary.getByRole("link", { name: /Confirm the absence/ }).click();
-  await expect(page.locator(`#decision-${unconfirmed}-confirm`)).toBeFocused();
+  await expect(confirmation).toBeFocused();
   await page.keyboard.press("Space");
 
   await page.getByRole("button", { name: "Review final decisions" }).click();
@@ -91,8 +95,8 @@ test("teacher reviews all official rows, confirms finalization, and downloads th
   await expect(opener).toBeFocused();
 
   await page.getByRole("button", { name: "Back to review" }).click();
-  await expect(page.getByLabel("Session review reason")).toHaveValue(text(scripted.reason, "reason"));
-  await expect(page.locator(`#decision-${unconfirmed}-confirm`)).toBeChecked();
+  await expect(page.getByLabel("Session review reason")).toHaveValue(reason);
+  await expect(confirmation).toBeChecked();
   await page.getByRole("button", { name: "Review final decisions" }).click();
   await opener.click();
   await dialog.getByRole("button", { name: "Confirm finalization" }).click();
@@ -137,6 +141,51 @@ test("recovers from failed and incomplete recognition and offers manual review a
     .toContainText("Enter the session’s manual verification reason.");
   expect(await page.evaluate("document.documentElement.scrollWidth <= document.documentElement.clientWidth"))
     .toBe(true);
+});
+
+test("a successful retry after failed recognition opens, saves, and finalizes the retried result", async ({ page }) => {
+  await page.goto("/");
+  await openRoster(page);
+  const continueToSample = page.getByRole("button", { name: "Continue to sample" });
+  const openReview = page.getByRole("button", { name: "Open human review" });
+  const saveReview = page.getByRole("button", { name: "Review final decisions" });
+  const resultLabel = page.getByText(/^Result \S+$/);
+
+  await continueToSample.click();
+  await runSample(page, "reviewed-example");
+  const firstLabel = await resultLabel.innerText();
+  await openReview.click();
+  await fillScriptedReview(page);
+  await saveReview.click();
+  await expect(page.getByRole("heading", { name: "Attendance finalization" })).toBeFocused();
+
+  await page.getByRole("button", { name: "Sign out", exact: true }).click();
+  await openRoster(page);
+  await continueToSample.click();
+  await runSample(page, "failed");
+  await expect(page.getByRole("alert")).toContainText("Recognition failed.");
+  const failedLabel = await resultLabel.innerText();
+  await page.getByRole("button", { name: "Return to sample selection" }).click();
+  await runSample(page, "reviewed-example");
+  const retryLabel = await resultLabel.innerText();
+
+  await openReview.click();
+  await expect(page.getByText(`${retryLabel} · Snapshot synthetic-roster v1`, { exact: true })).toBeVisible();
+  expect(new Set([firstLabel, failedLabel, retryLabel]).size).toBe(3);
+  await expect(page.getByLabel("Session review reason")).toHaveValue("");
+  await fillScriptedReview(page);
+  await saveReview.click();
+  const retryId = retryLabel.slice("Result ".length);
+  await expect(page.getByText(
+    `synthetic-session · synthetic-roster v1 · ${retryId}`, { exact: true },
+  )).toBeVisible();
+
+  await page.getByRole("button", { name: "Finalize attendance", exact: true }).click();
+  await page.getByRole("dialog", { name: "Confirm attendance finalization" })
+    .getByRole("button", { name: "Confirm finalization" }).click();
+  await expect(page.getByRole("heading", { name: "Authorized CSV export" })).toBeFocused();
+  await expect(page.getByRole("table", { name: "Finalized attendance in official roster order" })
+    .getByRole("row")).toHaveCount(7);
 });
 
 test("an unassigned teacher can recover by signing out and selecting a permitted identity", async ({ page }) => {

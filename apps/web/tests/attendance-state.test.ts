@@ -5,6 +5,7 @@ import type { FinalizeRequest, ReviewSubmission, SavedReview } from "../src/api/
 import type { DetectionResolution, HumanReviewDecision, RecognitionResult } from "../src/api/types.js";
 import { serializeAttendance } from "../src/mocks/attendance-rules.js";
 import { createAttendanceState } from "../src/mocks/attendance-state.js";
+import type { AttendanceState } from "../src/mocks/attendance-state.js";
 import { loadSyntheticFixtures } from "../src/mocks/fixtures.js";
 import type { StoredRecognitionCaseName } from "../src/mocks/fixtures.js";
 
@@ -70,6 +71,14 @@ function confirmation(saved: SavedReview): FinalizeRequest {
   return { sessionId, snapshotId, rosterVersion, recognitionResultId, revision: saved.revision };
 }
 
+function completeJob(state: AttendanceState, teacher: string, caseName: StoredRecognitionCaseName) {
+  const { id } = state.submitJob(teacher, sessionId, caseName);
+  expect(state.advanceJob(teacher, sessionId, id).phase).toBe("processing");
+  const job = state.advanceJob(teacher, sessionId, id);
+  if (job.phase !== "complete") throw new Error(`Job ${id} did not complete.`);
+  return job;
+}
+
 describe("synthetic attendance state", () => {
   it("uses explicit, deterministic job steps and leaves missing students undecided", () => {
     const { state, teacher } = setup();
@@ -79,7 +88,7 @@ describe("synthetic attendance state", () => {
     expect(() => state.submitJob(teacher, sessionId, "no-faces")).toThrow(/already pending/);
     expect(state.advanceJob(teacher, sessionId, job.id).phase).toBe("processing");
     expect(state.advanceJob(teacher, sessionId, job.id)).toEqual({
-      id: job.id, phase: "complete", result: fixture("reviewed-example"),
+      id: job.id, phase: "complete", result: { ...fixture("reviewed-example"), id: "demo-job-1-result" },
     });
     const view = state.review(teacher, sessionId);
     expect(view.rows.filter(({ attendance }) => attendance.kind === "proposed_presence")
@@ -91,6 +100,51 @@ describe("synthetic attendance state", () => {
       { detectionId: "face-unknown", reasons: ["uncertain_identity"] },
       { detectionId: "face-ambiguous", reasons: ["uncertain_identity"] },
     ]);
+  });
+
+  it("reviews and finalizes the current result after a completed, failed, and successful retry sequence", () => {
+    const { state, teacher } = setup();
+    const input = scriptedReview();
+    const first = completeJob(state, teacher, "reviewed-example");
+    const previousInput = { ...input, recognitionResultId: first.result.id };
+    const previous = state.saveReview(teacher, sessionId, previousInput);
+
+    const failed = completeJob(state, teacher, "failed");
+    expect(failed.result.outcome).toBe("failed");
+    expect(state.review(teacher, sessionId)).toMatchObject({ result: failed.result, savedReview: null });
+
+    const retry = completeJob(state, teacher, "reviewed-example");
+    expect(state.readJob(teacher, sessionId, retry.id)).toEqual(retry);
+    const view = state.review(teacher, sessionId);
+    expect(view.result).toEqual(retry.result);
+    expect(view.savedReview).toBeNull();
+    expect(new Set([first.result.id, failed.result.id, retry.result.id]).size).toBe(3);
+    expect(() => state.saveReview(teacher, sessionId, previousInput)).toThrow(/different recognition result/);
+    expect(() => state.finalize(teacher, sessionId, confirmation(previous))).toThrow(/Recognition changed/);
+
+    const saved = state.saveReview(teacher, sessionId, { ...input, recognitionResultId: view.result.id });
+    expect(saved.review.recognitionResultId).toBe(retry.result.id);
+    expect(state.review(teacher, sessionId).savedReview).toEqual(saved);
+    expect(state.finalize(teacher, sessionId, confirmation(saved)).recognitionResultId).toBe(retry.result.id);
+  });
+
+  it("invalidates reviews for new jobs of the same case and preserves them on repeated delivery", () => {
+    const { state, teacher } = setup();
+    const input = scriptedReview();
+    const first = completeJob(state, teacher, "reviewed-example");
+    const previous = state.saveReview(teacher, sessionId, { ...input, recognitionResultId: first.result.id });
+    expect(state.advanceJob(teacher, sessionId, first.id)).toEqual(first);
+    state.receiveRecognition(first.result);
+    expect(state.review(teacher, sessionId).savedReview).toEqual(previous);
+
+    const next = completeJob(state, teacher, "reviewed-example");
+    expect(next.result.id).not.toBe(first.result.id);
+    expect(state.review(teacher, sessionId)).toMatchObject({ result: next.result, savedReview: null });
+    const saved = state.saveReview(teacher, sessionId, { ...input, recognitionResultId: next.result.id });
+    state.receiveRecognition(first.result);
+    state.receiveRecognition(next.result);
+    expect(state.advanceJob(teacher, sessionId, next.id)).toEqual(next);
+    expect(state.review(teacher, sessionId)).toMatchObject({ result: next.result, savedReview: saved });
   });
 
   it("finalizes the exact saved review, audits it atomically, and exports the golden bytes", () => {

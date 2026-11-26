@@ -192,7 +192,11 @@ export function createAttendanceState({
       if (!scenario) {
         throw new DecodeError("Choose one of the stored recognition cases.");
       }
-      job = { status: { id: `demo-job-${++nextJob}`, phase: "queued" }, source: scenario.result };
+      const jobId = `demo-job-${++nextJob}`;
+      job = {
+        status: { id: jobId, phase: "queued" },
+        source: { ...scenario.result, id: `${jobId}-result` },
+      };
       return structuredClone(job.status);
     },
 

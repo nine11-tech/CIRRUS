@@ -1,17 +1,32 @@
 # S01-12 synthetic teacher replay
 
-Local verification on 2026-11-25 in `feat/S01-12-teacher-admin-ux`, based on `2f65efc498c8ad94cec05f1154488b52e57779d2`. The replay uses synthetic identities, attendance records and recognition outcomes throughout.
+Initial local verification on 2026-11-25 in `feat/S01-12-teacher-admin-ux`, based on `2f65efc498c8ad94cec05f1154488b52e57779d2`. The P2 correction was verified in the same checkout on 2026-11-26. The replay uses synthetic identities, attendance records and recognition outcomes throughout.
 
 ## Acceptance criteria
 
 | Criterion | Evidence | Assessment |
 | --- | --- | --- |
-| AC1 — Replay the teacher journey with mock API responses | The [Playwright replay](../../apps/web/e2e/teacher-journey.spec.ts) exercised T01–T08 against same-origin MSW endpoints and compared the actual browser download to the canonical CSV byte-for-byte. The other two browser cases exercised recognition recovery and module authorization. | Passed in the recorded local Chromium environment. |
+| AC1 — Replay the teacher journey with mock API responses | The [Playwright replay](../../apps/web/e2e/teacher-journey.spec.ts) exercised T01–T08 against same-origin MSW endpoints and compared the actual browser download to the canonical CSV byte-for-byte. The other browser cases exercised recognition recovery, successful retry through finalization, and module authorization. | Passed in the recorded local Chromium environment. |
 | AC2 — Teacher and admin journeys, error paths and accessibility are shown in wireframes | The [storyboard](../../apps/web/s01-12/storyboard.md) maps T01–T08 and A01–A06 to the [teacher wireframes](../../apps/web/s01-12/wireframes/teacher-journey.svg), [administrator wireframes](../../apps/web/s01-12/wireframes/admin-journey.svg) and [error-state wireframes](../../apps/web/s01-12/wireframes/error-states.svg). The Step 4B design inspection covered the six corrections, including the distinct E05a/E05b errors, T07 return to review, and BR-09 traceability. | Design evidence is available for independent R3/R4 review. The administrator journey remains wireframe evidence, with administrator authorization conditional. |
 
 The criteria are recorded in the [canonical backlog](../../docs/sprints/backlog.json).
 
-## Executed checks
+## PR #96 retry correction
+
+The state test and Chromium reproduced the completed → failed → successful retry sequence in one attendance session. Before the correction, the retry displayed `synthetic-result-1` while human review loaded `synthetic-failed`. The mock now derives the result ID from the submitted job ID, for example `demo-job-3-result`, and preserves the canonical fixture data. [P2 review](https://github.com/nine11-tech/CIRRUS/pull/96#pullrequestreview-6074325970) · [Mock attendance state](../../apps/web/src/mocks/attendance-state.ts)
+
+The state regressions verify that new results invalidate prior reviews, stale submissions and confirmations are rejected, and repeated delivery preserves the current result and saved review. The browser regression saves an initial review, reopens the same attendance session, runs the failure and retry, and confirms that the displayed result, loaded review, and saved review share the retry ID before finalization. [State regressions](../../apps/web/tests/attendance-state.test.ts) · [Browser regression](../../apps/web/e2e/teacher-journey.spec.ts)
+
+| Check | Result on 2026-11-26 |
+| --- | --- |
+| `make validate` | Passed compilation, pin verification, and foundation validation. |
+| `make test` | All 203 repository tests passed. |
+| `npm run test:unit` | All 39 frontend tests passed across three files. |
+| `npm run typecheck` | Passed both TypeScript configurations. |
+| Production build | Passed. The main JavaScript chunk was 672.97 kB minified and 237.65 kB gzipped. Vite reported its existing 500 kB chunk-size warning. |
+| `CIRRUS_CHROMIUM_PATH=/usr/bin/chromium npm run test:e2e` | All four Playwright scenarios passed in Chromium 156.0.8078.47. |
+
+## Initial implementation checks
 
 | Check | Result |
 | --- | --- |
