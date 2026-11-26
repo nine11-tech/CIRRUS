@@ -385,6 +385,52 @@ class BudgetAndEngineTests(RunnerTestCase):
         self.parallel_ups([{'CIRRUS_UP_LOCK_FD': str(fd)} for fd in others], pass_fds=others)
         self.parallel_ups([{'CIRRUS_UP_LOCK_HELD': str(ROOT)}, {'CIRRUS_UP_LOCK_HELD': str(ROOT)}])
 
+    def lock_file(self):
+        lock_dir = Path(f'/tmp/cirrus-compose-{os.geteuid()}')
+        lock_dir.mkdir(mode=0o700, exist_ok=True)
+        return lock_dir / f'{DEV_PROJECT}.up.lock'
+
+    def test_one_lock_handle_shared_by_two_starts_does_not_let_both_in(self):
+        # flock belongs to the open file description, so a handle shared by two processes would
+        # count as held by both. Each start must take the lock itself.
+        shared = os.open(self.lock_file(), os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, shared)
+        self.parallel_ups([{'CIRRUS_UP_LOCK_FD': str(shared)}] * 2, pass_fds=(shared,))
+
+    def test_a_copied_or_stale_lock_token_does_not_let_both_in(self):
+        # Whatever a caller exports, only the process that took the lock may skip taking it.
+        self.parallel_ups([{'CIRRUS_UP_LOCK_TOKEN': 'copied'}] * 2)
+        self.lock_file().write_text(f'{os.getpid()} stale\n')
+        self.parallel_ups([{'CIRRUS_UP_LOCK_TOKEN': 'stale'}] * 2)
+
+    def start_as(self, shell, **extra):
+        # Runs profile.sh through `exec`, so it keeps the process ID the shell code sees as $$.
+        return subprocess.Popen(['bash', '-c', shell + f'; exec bash {SCRIPT} up data'], cwd=ROOT,
+                                env=self.env(**extra), stdout=subprocess.PIPE,
+                                stderr=subprocess.PIPE, text=True)
+
+    def test_the_right_process_id_with_a_wrong_token_still_waits(self):
+        # A reused process ID: the file names this process, but not with the token it was given.
+        lock_file = self.lock_file()
+        holder = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
+        self.addCleanup(os.close, holder)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+        process = self.start_as(f'echo "$$ other" > {lock_file}', CIRRUS_UP_LOCK_TOKEN='mine')
+        time.sleep(2)
+        self.assertIsNone(process.poll())
+        self.assertFalse(any(' up ' in f'{c} ' for c in self.calls()), self.calls())
+        fcntl.flock(holder, fcntl.LOCK_UN)
+        _, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 0, stderr)
+
+    def test_a_restarted_start_whose_lock_file_changed_stops(self):
+        process = self.start_as(f'echo "$$ other" > {self.lock_file()}; export CIRRUS_UP_LOCK_PID=$$',
+                                CIRRUS_UP_LOCK_TOKEN='mine')
+        _, stderr = process.communicate(timeout=60)
+        self.assertEqual(process.returncode, 1, stderr)
+        self.assertIn('changed while this start held it', stderr)
+        self.assertEqual(self.calls(), [])
+
     def test_an_unlocked_handle_on_the_lock_file_does_not_count_as_holding_it(self):
         # Another start holds the lock; this one is handed a second, unlocked handle on the same
         # file. It must wait for the lock instead of starting.

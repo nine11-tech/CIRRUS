@@ -74,31 +74,31 @@ DEV_PROJECT="cirrus-$CHECKOUT_ID"
 # 1b: one `up` at a time per Compose project. Two parallel starts would each check the budget
 # before the other's containers exist. The lock belongs to the project and its place is fixed
 # here, never taken from the environment (CIRRUS_LOCAL_DIR, TMPDIR, ...), so every start of
-# this project uses the same file: a private per-user directory under /tmp. The lock is taken
-# by Python's flock (macOS has no flock(1)), then the script re-executes itself holding it and
-# releases it on exit. The re-executed script checks that it really holds the lock: an
-# exported variable alone never skips it.
+# this project uses the same file: a private per-user directory under /tmp. Python's flock
+# takes it (macOS has no flock(1)) on a handle it opens itself, then the script re-executes
+# itself holding it and releases it on exit.
+# Nothing a caller passes in counts as holding the lock: not a variable, not an inherited
+# handle (flock belongs to the open file description, so one handle shared by two processes
+# would count as held by both). After taking the lock, the locker writes its process ID and a
+# random token into the lock file; exec keeps the process ID. The re-executed script skips
+# locking only if the file holds exactly its own process ID and that token. No two running
+# processes share an ID, and the file changes only under the lock.
 LOCK_BASE=/tmp
 LOCK_FILE="$LOCK_BASE/cirrus-compose-$(id -u)/$DEV_PROJECT.up.lock"
 
 holds_up_lock() {
-  case "${CIRRUS_UP_LOCK_FD:-}" in '' | *[!0-9]*) return 1 ;; esac
-  python3 - "$CIRRUS_UP_LOCK_FD" "$LOCK_FILE" <<'PY'
-import fcntl, os, sys
-fd, path = int(sys.argv[1]), sys.argv[2]
-try:
-    held, lock = os.fstat(fd), os.stat(path)
-    if (held.st_dev, held.st_ino) != (lock.st_dev, lock.st_ino):
-        sys.exit(1)
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except OSError:
-    sys.exit(1)
-PY
+  [ -n "${CIRRUS_UP_LOCK_TOKEN:-}" ] && [ ! -L "$LOCK_FILE" ] && [ -f "$LOCK_FILE" ] \
+    && [ "$(cat "$LOCK_FILE" 2>/dev/null)" = "$$ $CIRRUS_UP_LOCK_TOKEN" ]
 }
 
 if [ "$action" = up ] && ! holds_up_lock; then
+  # Restarted by the locker (same process ID) but the lock file no longer names this process:
+  # stop instead of waiting on the lock this process already holds.
+  if [ "${CIRRUS_UP_LOCK_PID:-}" = "$$" ]; then
+    fail "the start lock $LOCK_FILE changed while this start held it; retry"
+  fi
   exec python3 -c '
-import fcntl, os, stat, sys
+import fcntl, os, secrets, stat, sys
 lock_file, script = sys.argv[1:3]
 directory = os.path.dirname(lock_file)
 try:
@@ -116,9 +116,14 @@ except BlockingIOError:
     print(f"waiting for another make up-* of this checkout to finish ({lock_file})...",
           file=sys.stderr, flush=True)
     fcntl.flock(fd, fcntl.LOCK_EX)
+token = secrets.token_hex(16)
+os.ftruncate(fd, 0)
+os.pwrite(fd, f"{os.getpid()} {token}\n".encode(), 0)
 os.set_inheritable(fd, True)
-os.environ["CIRRUS_UP_LOCK_FD"] = str(fd)
-os.environ.pop("CIRRUS_UP_LOCK_HELD", None)
+for name in ("CIRRUS_UP_LOCK_FD", "CIRRUS_UP_LOCK_HELD"):
+    os.environ.pop(name, None)
+os.environ["CIRRUS_UP_LOCK_TOKEN"] = token
+os.environ["CIRRUS_UP_LOCK_PID"] = str(os.getpid())
 os.execvp("bash", ["bash", script, *sys.argv[3:]])
 ' "$LOCK_FILE" "$ROOT/scripts/compose/profile.sh" "$@"
 fi
