@@ -33,3 +33,8 @@ explicit disables; and Heat services are applied later when plugin settings are 
 `localrc`. Its tests remove or disable required services and settings to prove that incomplete
 configurations fail. A passing offline validator means the committed specification is complete, not
 that a populated local configuration is safe or that DevStack was installed.
+
+The specification rejects negated service tokens such as `-s-proxy` and direct
+`ENABLED_SERVICES`/`DISABLED_SERVICES` assignments. Those shell forms can bypass the modeled helper
+ordering and silently remove a required service; use only the explicit service commands in the
+committed template.

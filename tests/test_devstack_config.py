@@ -64,6 +64,24 @@ class DevStackConfigTests(unittest.TestCase):
         errors = validator.check_text(CONFIG + "disable_service h-api\n", REVISIONS)
         self.assertTrue(any(error.startswith("Heat missing") for error in errors), errors)
 
+    def test_negated_service_tokens_are_rejected(self):
+        for command in ("enable_service -s-proxy\n", "disable_service -h-api\n"):
+            with self.subTest(command=command):
+                errors = validator.check_text(CONFIG + command, REVISIONS)
+                self.assertTrue(any("negated service tokens" in error for error in errors), errors)
+
+    def test_direct_service_list_assignments_are_rejected(self):
+        cases = (
+            "ENABLED_SERVICES=key\n",
+            "ENABLED_SERVICES+=,-s-proxy\n",
+            "DISABLED_SERVICES=s-proxy\n",
+            "export ENABLED_SERVICES=key\n",
+        )
+        for assignment in cases:
+            with self.subTest(assignment=assignment):
+                errors = validator.check_text(CONFIG + assignment, REVISIONS)
+                self.assertTrue(any("direct ENABLED_SERVICES" in error for error in errors), errors)
+
     def test_missing_setting_fixture_fails(self):
         changed = CONFIG.replace("SWIFT_REPLICAS=1\n", "")
         self.assertIn("single-host Swift must set SWIFT_REPLICAS=1",

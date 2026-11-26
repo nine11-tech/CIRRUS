@@ -20,6 +20,9 @@ SERVICE_GROUPS = {
     "Heat": {"h-eng", "h-api", "h-api-cfn"},
 }
 HEAT_SERVICES = SERVICE_GROUPS["Heat"]
+SERVICE_LIST_ASSIGNMENT = re.compile(
+    r"^(?:export\s+)?(?:ENABLED_SERVICES|DISABLED_SERVICES)\s*\+?="
+)
 
 
 def assignments(text):
@@ -58,6 +61,14 @@ def check_text(config, revisions):
         except ValueError as error:
             errors.append(f"invalid shell syntax: {error}")
             continue
+        if SERVICE_LIST_ASSIGNMENT.match(line):
+            errors.append("direct ENABLED_SERVICES/DISABLED_SERVICES assignments are unsupported")
+            continue
+        if words and words[0] in {"enable_service", "disable_service"}:
+            negated = [service for service in words[1:] if service.startswith("-")]
+            if negated:
+                errors.append("negated service tokens are unsupported: " + ", ".join(negated))
+                continue
         if words and words[0] == "disable_all_services":
             enabled.clear()
         elif words and words[0] == "enable_service":
