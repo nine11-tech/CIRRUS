@@ -404,11 +404,13 @@ class HttpWorkflowTests(unittest.TestCase):
         saved = self.flow.save(self.actor, self.review, complete=True)
         revision = self.flow.revision
         self.flow.receive(deepcopy(self.event), deepcopy(self.result), self.job)
-        second = deepcopy(self.event); second['event_id'] = 'synthetic-second-completion-delivery'
+        second = deepcopy(self.event)
+        second['event_id'] = 'synthetic-second-completion-delivery'
         self.flow.receive(second, deepcopy(self.result), self.job)
         self.assertEqual(self.flow.revision, revision)
         self.assertEqual(self.flow.review(self.actor)['review_id'], saved['review_id'])
-        changed_event = deepcopy(self.event); changed_event['payload']['outcome'] = 'incomplete'
+        changed_event = deepcopy(self.event)
+        changed_event['payload']['outcome'] = 'incomplete'
         changed_result = dict(deepcopy(self.result), outcome='incomplete')
         self.failure(409, self.flow.receive, changed_event, changed_result, dict(self.job, status='incomplete'))
         self.assertEqual(self.flow.revision, revision)
@@ -495,12 +497,18 @@ class RecognitionSemanticTests(unittest.TestCase):
         for value in (None, {}, 'no-faces', [None], [{}], [{'detection_id': 'face'}]):
             mutations.append(dict(deepcopy(body), detections=value))
         for field in body:
-            changed = deepcopy(body); changed.pop(field); mutations.append(changed)
+            changed = deepcopy(body)
+            changed.pop(field)
+            mutations.append(changed)
         for field, values in {'detection_id': ['', 'id\n', None], 'assessment': ['', 'duplicate', 'missing', 'known', None], 'candidates': [None, {}, [''], [None], ['SYN-001', 'SYN-001']]}.items():
             for value in values:
-                changed = deepcopy(body); changed['detections'][0][field] = value; mutations.append(changed)
+                changed = deepcopy(body)
+                changed['detections'][0][field] = value
+                mutations.append(changed)
         for field in ('detection_id', 'assessment', 'candidates'):
-            changed = deepcopy(body); changed['detections'][0].pop(field); mutations.append(changed)
+            changed = deepcopy(body)
+            changed['detections'][0].pop(field)
+            mutations.append(changed)
         for i, value in enumerate(mutations):
             with self.subTest(case=i), self.assertRaises(ValidationError):
                 checks.validate_http(dict(self.example, body=value))
@@ -516,17 +524,23 @@ class RecognitionSemanticTests(unittest.TestCase):
             event['payload'][field] = 'failed' if field == 'outcome' else 2 if field == 'roster_version' else 'synthetic-other'
             with self.subTest(field=field), self.assertRaises(ValueError):
                 checks.validate_recognition_completion(event, self.example['body'], self.job)
-        event = deepcopy(self.event); event['correlation_id'] = 'synthetic-other'
+        event = deepcopy(self.event)
+        event['correlation_id'] = 'synthetic-other'
         with self.assertRaises(ValueError):
             checks.validate_recognition_completion(event, self.example['body'], self.job)
-        compatible = deepcopy(self.event); compatible['schema_version'] = '1.1.0'; compatible['payload']['processing_mode'] = 'batch'
+        compatible = deepcopy(self.event)
+        compatible['schema_version'] = '1.1.0'
+        compatible['payload']['processing_mode'] = 'batch'
         checks.validate_recognition_completion(compatible, self.example['body'], self.job, consumer=True)
 
     def test_rejected_result_leaves_previous_result_review_and_audit_intact(self):
-        scenario = HttpWorkflowTests(); scenario.setUp(); scenario.completed()
+        scenario = HttpWorkflowTests()
+        scenario.setUp()
+        scenario.completed()
         saved = scenario.flow.save(scenario.actor, scenario.review, complete=True)
         previous = deepcopy(scenario.flow.result)
-        bad = deepcopy(previous); bad['detections'].append(deepcopy(bad['detections'][0]))
+        bad = deepcopy(previous)
+        bad['detections'].append(deepcopy(bad['detections'][0]))
         with self.assertRaises(ValidationError):
             scenario.flow.receive(scenario.event, bad, scenario.job)
         self.assertEqual(scenario.flow.result, previous)
@@ -590,7 +604,8 @@ class HttpValidationRegressionTests(unittest.TestCase):
             for name in example['request_parameters']:
                 if name == 'X-Correlation-ID' and example.get('status') == '400':
                     continue  # Invalid request correlation is intentional on these responses.
-                changed = deepcopy(example); changed['request_parameters'][name] += '\n'
+                changed = deepcopy(example)
+                changed['request_parameters'][name] += '\n'
                 with self.subTest(path=example['path'], field=name), self.assertRaises(ValidationError):
                     checks.validate_http(changed)
 
@@ -599,28 +614,33 @@ class HttpValidationRegressionTests(unittest.TestCase):
             event = checks.load(path)
             for validate in (checks.validate_producer_event, checks.validate_consumer_event):
                 for field in ('event_id', 'correlation_id'):
-                    changed = deepcopy(event); changed[field] += '\n'
+                    changed = deepcopy(event)
+                    changed[field] += '\n'
                     with self.subTest(topic=path.stem, policy=validate.__name__, field=field), self.assertRaises(ValidationError):
                         validate(path.stem, changed)
 
     def test_bad_revisions_duplicate_decisions_and_missing_reasons_rejected(self):
         for example in (e for e in self.http if e['direction'] == 'request' and 'expected_revision' in e['body']):
             for revision in (0, -1, '1', None, True, 1.5):
-                changed = deepcopy(example); changed['body']['expected_revision'] = revision
+                changed = deepcopy(example)
+                changed['body']['expected_revision'] = revision
                 with self.subTest(path=example['path'], revision=revision), self.assertRaises(ValidationError):
                     checks.validate_http(changed)
         review = deepcopy(next(e for e in self.http if e['path'].endswith('/reviews') and e['direction'] == 'request'))
         review['body']['decisions'].append(deepcopy(review['body']['decisions'][0]))
-        with self.assertRaises(ValidationError): checks.validate_http(review)
+        with self.assertRaises(ValidationError):
+            checks.validate_http(review)
         for path in ('/sessions/{session_id}/reviews', '/sessions/{session_id}/finalizations'):
             example = deepcopy(next(e for e in self.http if e['path'] == path and e['direction'] == 'request'))
             example['body'].pop('reason')
-            with self.assertRaises(ValidationError): checks.validate_http(example)
+            with self.assertRaises(ValidationError):
+                checks.validate_http(example)
 
     def test_server_official_flags_and_service_only_create_permissions(self):
         example = deepcopy(next(e for e in self.http if e['path'] == '/modules/{module_id}/rosters/current' and e['status'] == '200'))
         for flag in ('official', 'current'):
-            invalid = deepcopy(example); invalid['body'][flag] = False
+            invalid = deepcopy(example)
+            invalid['body'][flag] = False
             with self.subTest(flag=flag), self.assertRaises(ValidationError):
                 checks.validate_http(invalid)
         for service in ('auth', 'students', 'recognition', 'attendance', 'notifications'):
