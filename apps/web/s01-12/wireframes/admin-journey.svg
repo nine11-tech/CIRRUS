@@ -1,0 +1,195 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 899" width="1400" height="899" role="img" aria-labelledby="wireframe-title wireframe-description" xml:lang="en">
+  <title id="wireframe-title">S01-12 · Administrator journey</title>
+  <desc id="wireframe-description">Six editable sketches show read-only administrator sign-in, permitted project/module selection, roster versions, linked snapshot, scoped audit and generic access denial. The storyboard provides a full text walkthrough.</desc>
+  <style>
+    text { font: 15px sans-serif; fill: #192c3d; }
+    .sheet-title { font-size: 30px; font-weight: 700; }
+    .heading { font-size: 20px; font-weight: 700; }
+    .label, .button-dark, .button-light, .button-disabled { font-size: 14px; font-weight: 700; }
+    .small, .annotation { font-size: 13px; }
+    .annotation { fill: #3b5063; }
+    .mono, .id { font: 13px monospace; }
+    .id { font-weight: 700; fill: #144661; }
+    .link { font-size: 14px; font-weight: 700; fill: #114b74; text-decoration: underline; }
+    .button-light { fill: #fff; }
+    .button-disabled { fill: #475a6b; }
+    .background { fill: #eff3f7; }
+    .card { fill: #fff; stroke: #9aaabb; }
+    .tag { fill: #e1edf6; }
+    .rule { fill: none; stroke: #c4d0db; }
+    .chevron { fill: none; stroke: #314f66; stroke-width: 1.5; }
+    .field, .secondary { fill: #fff; stroke: #5c7184; }
+    .primary { fill: #214d6d; stroke: #214d6d; }
+    .disabled { fill: #e9eef3; stroke: #9aaabb; }
+    .focus { fill: none; stroke: #115c9a; stroke-width: 2; }
+    .info { fill: #ecf4fa; stroke: #94b2c8; }
+    .alert { fill: #fff3e6; stroke: #a55c25; }
+    .success { fill: #eaf4ee; stroke: #6c9680; }
+    .table { fill: #fff; stroke: #9aaabb; }
+    .header-fill { fill: #eaf0f5; }
+  </style>
+<rect x="0" y="0" width="1400" height="899" rx="0" class="background"/>
+<text x="36" y="48" class="sheet-title">S01-12 · Administrator journey</text>
+<text x="36" y="77" class="body">A01–A06  ·  Scope checks and read-only views</text>
+<g id="A01" transform="translate(36 105)">
+<title>A01 · Administrator sign-in</title>
+<rect x="0" y="0" width="432" height="358" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">A01</text>
+<text x="76" y="35" class="heading">Administrator sign-in</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="83" class="body">Choose a demo identity to open</text>
+<text x="20" y="103" class="body">the synthetic administrator view.</text>
+<text x="20" y="124" class="label">Demo administrator</text>
+<rect x="20" y="132" width="392" height="36" rx="7" class="field"/>
+<text x="30" y="155" class="body">Synthetic administrator</text>
+<path d="m391 147 5 5 5-5" class="chevron"/>
+<rect x="20" y="188" width="104" height="34" rx="7" class="primary"/>
+<text x="32" y="210" class="button-light">Sign in</text>
+<text x="20" y="247" class="small">Sign-in status appears here when submitted.</text>
+<path d="M20 307H412" class="rule"/>
+<text x="20" y="328" class="annotation">Use a labeled identity control and announce status.</text>
+<text x="20" y="346" class="annotation">On success, focus the A02 heading.</text>
+</g>
+<g id="A02" transform="translate(484 105)">
+<title>A02 · Project and module selection</title>
+<rect x="0" y="0" width="432" height="358" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">A02</text>
+<text x="76" y="35" class="heading">Project and module selection</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="86" class="label">Permitted project</text>
+<rect x="20" y="94" width="392" height="36" rx="7" class="field"/>
+<text x="30" y="117" class="body">Synthetic project</text>
+<path d="m391 109 5 5 5-5" class="chevron"/>
+<text x="20" y="155" class="label">Permitted module</text>
+<rect x="20" y="163" width="392" height="36" rx="7" class="field"/>
+<text x="30" y="186" class="body">synthetic-module</text>
+<path d="m391 178 5 5 5-5" class="chevron"/>
+<rect x="20" y="218" width="196" height="34" rx="7" class="primary"/>
+<text x="32" y="240" class="button-light">View roster versions</text>
+<path d="M20 307H412" class="rule"/>
+<text x="20" y="328" class="annotation">Check scope on selection and direct navigation.</text>
+<text x="20" y="346" class="annotation">Show an empty state when there are no assignments.</text>
+</g>
+<g id="A03" transform="translate(932 105)">
+<title>A03 · Official roster versions</title>
+<rect x="0" y="0" width="432" height="358" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">A03</text>
+<text x="76" y="35" class="heading">Official roster versions</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="83" class="mono">Module  synthetic-module</text>
+<text x="20" y="114" class="label">Permitted roster versions and sessions</text>
+<rect x="20" y="123" width="392" height="62" rx="5" class="table"/>
+<rect x="21" y="124" width="390" height="27" rx="4" class="header-fill"/>
+<text x="30" y="142" class="label">Official snapshot</text>
+<text x="243" y="142" class="label">Session</text>
+<path d="M21 151H411" class="rule"/>
+<text x="30" y="173" class="mono">synthetic-roster v1</text>
+<text x="243" y="173" class="mono">synthetic-session</text>
+<text x="20" y="214" class="link">Open synthetic-session</text>
+<text x="20" y="245" class="link">Inspect synthetic-roster v1</text>
+<path d="M20 307H412" class="rule"/>
+<text x="20" y="328" class="annotation">Caption the table and identify the target in each link.</text>
+<text x="20" y="346" class="annotation">Check roster visibility before displaying rows.</text>
+</g>
+<g id="A04" transform="translate(36 479)">
+<title>A04 · Session and roster snapshot</title>
+<rect x="0" y="0" width="432" height="377" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">A04</text>
+<text x="76" y="35" class="heading">Session and roster snapshot</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="80" class="label">Finalized · synthetic-session</text>
+<text x="20" y="102" class="mono">synthetic-module · synthetic-roster v1 · 6 students</text>
+<text x="20" y="126" class="label">Linked official snapshot · read-only</text>
+<rect x="20" y="135" width="392" height="142" rx="5" class="table"/>
+<rect x="21" y="136" width="390" height="27" rx="4" class="header-fill"/>
+<text x="30" y="154" class="label">Student ID</text>
+<text x="155" y="154" class="label">Official name</text>
+<path d="M21 163H411" class="rule"/>
+<text x="30" y="177.5" class="mono">SYN-003</text>
+<text x="155" y="177.5" class="small">Synthetic Student Gamma</text>
+<path d="M21 182H411" class="rule"/>
+<text x="30" y="196.5" class="mono">SYN-001</text>
+<text x="155" y="196.5" class="small">Synthetic Student Alpha</text>
+<path d="M21 201H411" class="rule"/>
+<text x="30" y="215.5" class="mono">SYN-006</text>
+<text x="155" y="215.5" class="small">Synthetic Student Zeta</text>
+<path d="M21 220H411" class="rule"/>
+<text x="30" y="234.5" class="mono">SYN-002</text>
+<text x="155" y="234.5" class="small">Synthetic Student Beta</text>
+<path d="M21 239H411" class="rule"/>
+<text x="30" y="253.5" class="mono">SYN-005</text>
+<text x="155" y="253.5" class="small">Synthetic Student Epsilon</text>
+<path d="M21 258H411" class="rule"/>
+<text x="30" y="272.5" class="mono">SYN-004</text>
+<text x="155" y="272.5" class="small">Synthetic Student Delta</text>
+<text x="20" y="307" class="link">Open permitted session audit</text>
+<path d="M20 326H412" class="rule"/>
+<text x="20" y="347" class="annotation">Check session and snapshot scope independently.</text>
+<text x="20" y="365" class="annotation">Show the audit action only with an explicit grant.</text>
+</g>
+<g id="A05" transform="translate(484 479)">
+<title>A05 · Permitted audit view</title>
+<rect x="0" y="0" width="432" height="377" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">A05</text>
+<text x="76" y="35" class="heading">Permitted audit view</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="80" class="mono">Session  synthetic-session</text>
+<text x="20" y="107" class="label">Example audit entry · read-only</text>
+<rect x="20" y="116" width="392" height="188" rx="5" class="table"/>
+<rect x="21" y="117" width="390" height="27" rx="4" class="header-fill"/>
+<text x="30" y="135" class="label">Field</text>
+<text x="130" y="135" class="label">Permitted value</text>
+<path d="M21 144H411" class="rule"/>
+<text x="30" y="159" class="small">Actor</text>
+<text x="130" y="159" class="mono">synthetic-reviewer</text>
+<path d="M21 164H411" class="rule"/>
+<text x="30" y="179" class="small">Time (UTC)</text>
+<text x="130" y="179" class="mono">2026-01-01T10:00:00Z</text>
+<path d="M21 184H411" class="rule"/>
+<text x="30" y="199" class="small">Action</text>
+<text x="130" y="199" class="small">Session finalized</text>
+<path d="M21 204H411" class="rule"/>
+<text x="30" y="219" class="small">Subject</text>
+<text x="130" y="219" class="mono">synthetic-session</text>
+<path d="M21 224H411" class="rule"/>
+<text x="30" y="239" class="small">Before</text>
+<text x="130" y="239" class="small">Review required</text>
+<path d="M21 244H411" class="rule"/>
+<text x="30" y="259" class="small">After</text>
+<text x="130" y="259" class="small">Finalized</text>
+<path d="M21 264H411" class="rule"/>
+<text x="30" y="279" class="small">Reason</text>
+<text x="130" y="279" class="small">Explicit synthetic session review</text>
+<path d="M21 284H411" class="rule"/>
+<text x="30" y="299" class="small"></text>
+<text x="130" y="299" class="small">before finalization</text>
+<path d="M20 326H412" class="rule"/>
+<text x="20" y="347" class="annotation">Require explicit audit visibility and caption the table.</text>
+<text x="20" y="365" class="annotation">Keep audit data to permitted fields.</text>
+</g>
+<g id="A06" transform="translate(932 479)">
+<title>A06 · Access denied</title>
+<rect x="0" y="0" width="432" height="377" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">A06</text>
+<text x="76" y="35" class="heading">Access denied</text>
+<path d="M20 54H412" class="rule"/>
+<rect x="17" y="69" width="398" height="83" rx="7" class="focus"/>
+<rect x="20" y="72" width="392" height="76" rx="7" class="alert"/>
+<text x="31" y="94" class="label">Access denied</text>
+<text x="31" y="114" class="small">You do not have permission to view this resource.</text>
+<text x="31" y="134" class="small">Choose a project and module available to you.</text>
+<rect x="20" y="173" width="263" height="34" rx="7" class="primary"/>
+<text x="32" y="195" class="button-light">Return to permitted modules</text>
+<path d="M20 326H412" class="rule"/>
+<text x="20" y="347" class="annotation">Focus the denial heading. Use this for denied direct entry.</text>
+<text x="20" y="365" class="annotation">Keep protected details out of the response.</text>
+</g>
+<text x="36" y="880" class="annotation">A02–A05 open A06 on scope denial. A06 returns to A02.</text>
+</svg>
