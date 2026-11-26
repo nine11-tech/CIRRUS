@@ -1,6 +1,7 @@
 """Read-only candidate audit for Python 3.12+; see --help and the S01-07 report."""
 import argparse
 import fnmatch
+import hashlib
 import io
 import json
 import os
@@ -77,6 +78,16 @@ def inspect_document(data):
     except (zipfile.BadZipFile, RuntimeError, OSError, EOFError, NotImplementedError):
         raise ScanError("cannot inspect official document archive") from None
     return categories
+
+
+def assignment_fingerprints(data):
+    """Fingerprints of non-placeholder assignments (S01-11 allowlist key).
+
+    A fingerprint is the first 16 hex digits of SHA-256 over the matched assignment text,
+    so it changes whenever the name or the value changes and never contains the value.
+    """
+    return sorted({hashlib.sha256(m.group(0).strip()).hexdigest()[:16]
+                   for m in ASSIGNMENT.finditer(data) if not PLACEHOLDER.fullmatch(m["value"])})
 
 
 def inspect_content(path, data):
@@ -221,20 +232,23 @@ def scan_repository(path, *, include_untracked=False, history_ref="HEAD", all_re
     entries = {entry for commit in commits for entry in repo.tree(commit)}
     findings = []
 
-    def record(scope, path, categories, oid=None):
+    def record(scope, path, categories, oid=None, data=None):
         if categories:
             finding = {"scope": scope, "path": safe_path(path), "categories": sorted(categories)}
             if oid:
                 finding["object"] = oid
+            if data is not None and "credential-assignment-review" in categories:
+                finding["fingerprints"] = assignment_fingerprints(data)
             findings.append(finding)
 
     for path in working_paths:
-        record("working-tree", path, inspect_content(path, repo.working_file(path)))
+        data = repo.working_file(path)
+        record("working-tree", path, inspect_content(path, data), data=data)
     blobs = {}
     for path, oid in sorted(entries):
         if oid not in blobs:
             blobs[oid] = repo.object("blob", oid)
-        record("history", path, inspect_content(path, blobs[oid]), oid)
+        record("history", path, inspect_content(path, blobs[oid]), oid, blobs[oid])
     for commit in commits:
         record("commit-metadata", commit, inspect_content("commit.txt", repo.object("commit", commit)))
 

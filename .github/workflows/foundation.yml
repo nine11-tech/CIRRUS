@@ -5,11 +5,13 @@ permissions:
 jobs:
   validate:
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
+          # The secret scan reads the whole history; a shallow clone makes it fail.
+          fetch-depth: 0
       - name: Validate available Python baseline
         run: python3 -c 'import sys; assert sys.version_info >= (3,12)'
       - name: Install locked contract validation tools
@@ -17,4 +19,15 @@ jobs:
           python3 -m venv .venv
           .venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
-      - run: make setup validate test
+      - run: make setup validate
+      # S01-11 gate: locks, lint, secrets (working tree and history) and tests.
+      - run: make ci
+  ci-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # The gate must pass the passing fixture and fail each invalid case on the right check.
+      - run: make ci-fixtures

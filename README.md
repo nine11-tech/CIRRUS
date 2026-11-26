@@ -23,6 +23,7 @@ make preflight
 make setup
 make validate
 make test
+make ci        # S01-11 gate: locks, lint, secrets, tests (needs Docker for lint)
 ```
 No full infrastructure is installed. Create issue-linked branches from dev, validate locally and request peer review into dev.
 S01-08 adds [draft HTTP/Kafka contracts and offline synthetic checks](contracts/README.md);
