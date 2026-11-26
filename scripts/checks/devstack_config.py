@@ -17,7 +17,9 @@ SERVICE_GROUPS = {
     "Neutron": {"q-svc", "q-ovn-agent"},
     "Glance": {"g-api"},
     "Swift": {"s-proxy", "s-object", "s-container", "s-account"},
+    "Heat": {"h-eng", "h-api", "h-api-cfn"},
 }
+HEAT_SERVICES = SERVICE_GROUPS["Heat"]
 
 
 def assignments(text):
@@ -55,10 +57,17 @@ def check_text(config, revisions):
         except ValueError as error:
             errors.append(f"invalid shell syntax: {error}")
             continue
-        if words and words[0] == "enable_service":
+        if words and words[0] == "disable_all_services":
+            enabled.clear()
+        elif words and words[0] == "enable_service":
             enabled.update(words[1:])
-        if words[:2] == ["enable_plugin", "heat"]:
+        elif words and words[0] == "disable_service":
+            enabled.difference_update(words[1:])
+        elif words[:2] == ["enable_plugin", "heat"]:
             heat_plugin = words
+            # The pinned Heat plugin's devstack/settings enables these services
+            # at the point where DevStack processes enable_plugin.
+            enabled.update(HEAT_SERVICES)
     for service, required in SERVICE_GROUPS.items():
         missing = sorted(required - enabled)
         if missing:

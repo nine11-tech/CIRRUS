@@ -32,6 +32,26 @@ class DevStackConfigTests(unittest.TestCase):
         floating = REVISIONS.replace(heat_sha, "stable/2026.1")
         self.assertTrue(any("40-character" in error for error in validator.check_text(CONFIG, floating)))
 
+    def test_later_disable_service_removes_required_services(self):
+        cases = {
+            "Swift": "disable_service s-proxy\n",
+            "Heat": "disable_service h-eng h-api\n",
+        }
+        for service, command in cases.items():
+            with self.subTest(service=service):
+                errors = validator.check_text(CONFIG + command, REVISIONS)
+                self.assertTrue(any(error.startswith(service + " missing") for error in errors), errors)
+
+    def test_disable_all_services_clears_the_effective_service_set(self):
+        errors = validator.check_text(CONFIG + "disable_all_services\n", REVISIONS)
+        for service in validator.SERVICE_GROUPS:
+            with self.subTest(service=service):
+                self.assertTrue(any(error.startswith(service + " missing") for error in errors), errors)
+
+    def test_services_reenabled_after_disable_are_present(self):
+        changed = CONFIG + "disable_service s-proxy\nenable_service s-proxy\n"
+        self.assertEqual(validator.check_text(changed, REVISIONS), [])
+
     def test_missing_setting_fixture_fails(self):
         changed = CONFIG.replace("SWIFT_REPLICAS=1\n", "")
         self.assertIn("single-host Swift must set SWIFT_REPLICAS=1",
