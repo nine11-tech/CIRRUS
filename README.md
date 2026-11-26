@@ -39,6 +39,7 @@ Read the [official brief](docs/source/requirements.txt), [traceability](docs/sou
 [canonical roadmap](roadmap.html), [backlog procedure](docs/sprints/README.md),
 [architecture](docs/architecture/overview.md), [foundation ADR](docs/decisions/0001-foundation.md),
 [local cloud ADR](docs/decisions/0002-local-cloud.md), [setup guide](docs/development/getting-started.md),
+[host readiness probe](docs/operations/host-readiness.md),
 [privacy requirements](docs/security/privacy.md), [reproduction gate](docs/operations/reproduction.md),
 [contribution rules](CONTRIBUTING.md) and [agent instructions](AGENTS.md).
 The roadmap assigns R1 Abderrahman, R2 Khalid, R3 Hamza, R4 Anass and R5 Ismail. GitHub issue publication and deployment evidence are tracked separately. Initialization does not complete Sprint 1.
