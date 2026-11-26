@@ -1,6 +1,6 @@
 # S01-01 — Scope and individual work packages
 
-Status: DRAFT — documentary verification and human acceptance have separate evidence boundaries.
+Status: TEAM AGREEMENT RECORDED — Closure pending follow-up review and GitHub acceptance. Documentary verification and human acceptance remain separate evidence boundaries.
 Owner: R1 — Abderrahman (Chaoui), GitHub `ChAoUiv04sh`.
 Canonical issue: [S01-01, GitHub issue #1](https://github.com/nine11-tech/CIRRUS/issues/1).
 Sprint: 1. Priority: P0. Estimate: 2 points. Support roles: none. Dependencies: none.
@@ -12,7 +12,7 @@ CIRRUS aims to identify attendance from a teacher-uploaded classroom photo, comp
 
 The project includes five services (`auth`, `students`, `recognition`, `attendance`, `notifications`), a web interface, PostgreSQL, Swift, Kafka, cloud provisioning, security, observability and final demonstration evidence. These are planned project deliverables, not achievements established by this document.
 
-S01-01 records the five individual work packages, the confirmed meeting cadence, open questions and risks, and an illustrative local acceptance report. It does not implement application behavior, contracts, provisioning, group registration, the official calendar or integration-host booking. S01-15 and S01-18 retain those planning responsibilities. S01-02 depends on S01-01; this draft does not establish that its prerequisite is complete.
+S01-01 records the five individual work packages, the confirmed meeting cadence, open questions and risks, and an illustrative local acceptance report. It does not implement application behavior, contracts, provisioning, group registration, the official calendar or integration-host booking. S01-15 and S01-18 retain those planning responsibilities. S01-02 retains its canonical dependency on S01-01. Section 7 records the agreement to close S01-01.
 
 The existing [architecture overview](../architecture/overview.md), [foundation ADR](../decisions/0001-foundation.md), [local cloud ADR](../decisions/0002-local-cloud.md), [engineering instructions](../../AGENTS.md) and [contribution rules](../../CONTRIBUTING.md) govern the work:
 
@@ -29,7 +29,7 @@ The role descriptions come from the canonical roadmap. Names and GitHub accounts
 
 CONFIRMED — All five CIRRUS team members unanimously agreed to their assigned R1–R5 responsibilities during an actual team meeting.
 
-Evidence: direct report from the team coordinator. Meeting minutes and individual approval links: NOT PROVIDED. This reported team agreement confirms the responsibility assignments; detailed handoffs remain PENDING CONFIRMATION, and no individual handoff approvals have been reported. Executed local documentary verification is recorded separately in section 6; finalization and peer review remain pending.
+Evidence: direct report from the team coordinator. Meeting minutes and individual approval links: NOT PROVIDED. This evidence concerns the meeting that confirmed the responsibility assignments. Ismail separately confirmed the R5 handoffs. The remaining individual confirmations are tracked under S01-01-Q05. Section 6 records documentary verification.
 
 ### R1 — Abderrahman — Product, Frontend & Coordination
 
@@ -38,7 +38,7 @@ Recorded owner: Abderrahman (Chaoui), GitHub `ChAoUiv04sh`.
 - Responsibility boundaries: teacher interface, upload/review/export journeys, demo fixtures and coordination. Recorded repository areas include `apps/web/` and `tests/e2e/`; planning documentation is addressed in section 7.
 - Major expected deliverables: this scope record (S01-01), teacher/admin storyboard (S01-12), group/calendar record (S01-15), integration-host planning (S01-18), acceptance runner (S04-07), and final acceptance coordination (S04-18).
 - Documented handoffs: R3 owns S01-02 with R1/R4 support and a dependency on S01-01. R3/R4 support R1's S01-12. R2/R5 support R1's S01-18. All four other roles support S04-07 and S04-18; those issues retain their own criteria and dependencies.
-- Responsibility assignment: CONFIRMED by the reported unanimous team agreement. Detailed handoffs: PENDING CONFIRMATION; no specific handoff approval reported.
+- Responsibility assignment: CONFIRMED by the reported unanimous team agreement. Detailed handoffs: PENDING CONFIRMATION under S01-01-Q05.
 
 ### R2 — Khalid — DevStack, OpenStack & Terraform
 
@@ -47,7 +47,7 @@ Recorded owner: Khalid, GitHub `khalidfaqir`.
 - Responsibility boundaries: cloud provisioning specifications, infrastructure and cloud probes, with operations documentation. ADR 0002 assigns Terraform project networks, security groups, Swift containers and Heat stack invocation; Heat owns guest compute topology, and Kubernetes owns application workloads.
 - Major expected deliverables: host readiness probe (S01-05), Swift adapter/Terraform contract (S01-10), cloud architecture mapping (S01-16), real DevStack and Terraform integration (S02-17/S02-18), and Heat/Kubernetes on Nova guests (S03-20).
 - Documented handoffs: R5 supports S01-05, S02-17/S02-18 and S03-20; R3 supports S01-10. S01-16 depends on S01-05 and R3's S01-08, with R3/R5 support. R1 owns the S01-18 host plan, with R2/R5 support; the physical PC owner is still TBD.
-- Responsibility assignment: CONFIRMED by the reported unanimous team agreement. Detailed handoffs: PENDING CONFIRMATION; no specific handoff approval reported.
+- Responsibility assignment: CONFIRMED by the reported unanimous team agreement. Detailed handoffs: PENDING CONFIRMATION under S01-01-Q05.
 
 ### R3 — Hamza — Backend, PostgreSQL & Attendance
 
@@ -56,7 +56,7 @@ Recorded owner: Hamza, GitHub `mizolah123`.
 - Responsibility boundaries: `services/auth/`, `services/students/`, `services/attendance/` and database migrations; business rules, roster consistency, reviewed export and audit. Auth integrates Keystone under the existing architecture.
 - Major expected deliverables: P/A business rules (S01-02), REST/Kafka contracts (S01-08), PostgreSQL schemas/migrations, backend service behavior and tests, and the API/operations handbook (S04-11).
 - Documented handoffs: S01-02 depends on R1's S01-01 and has R1/R4 support. S01-08 depends on S01-02 and has R5/R4 support. R3 supports R2's S01-10 and R4's full-flow checkpoint S03-24. R1/R5 support S04-11.
-- Responsibility assignment: CONFIRMED by the reported unanimous team agreement. Detailed handoffs: PENDING CONFIRMATION; no specific handoff approval reported.
+- Responsibility assignment: CONFIRMED by the reported unanimous team agreement. Detailed handoffs: PENDING CONFIRMATION under S01-01-Q05.
 
 ### R4 — Anass — Recognition, Evaluation & Privacy
 
@@ -65,7 +65,7 @@ Recorded owner: Anass, GitHub `nine11-tech`.
 - Responsibility boundaries: `services/recognition/`, evaluation fixtures, CPU model feasibility and privacy review. This role does not replace institutional authorization or human attendance review.
 - Major expected deliverables: privacy/threat-model work (S01-03), pinned model feasibility evidence (S01-04), recognition worker and evaluation results, and leadership of the real checkpoints S02-19 and S03-24.
 - Documented handoffs: R2/R3 support S01-03. R4 supports R3's S01-02/S01-08 and R5's S01-06. S02-19 depends on S02-08, S02-12, S02-14 and S02-18, with R2/R5 support. S03-24 depends on S03-10, S03-13 and S03-21, with R5/R3 support.
-- Responsibility assignment: CONFIRMED by the reported unanimous team agreement. Detailed handoffs: PENDING CONFIRMATION; no specific handoff approval reported.
+- Responsibility assignment: CONFIRMED by the reported unanimous team agreement. Detailed handoffs: PENDING CONFIRMATION under S01-01-Q05.
 
 ### R5 — Ismail — Platform, Kafka, Automation & QA
 
@@ -75,8 +75,9 @@ This package is a summary, not an exhaustive list of all 17 R5-owned issues. The
 
 - Responsibility boundaries: Kafka, notifications, event tests, CI, Kubernetes release workloads and automation. Recorded areas include `services/notifications/`, `infrastructure/kubernetes/` and CI workflows; R2 retains the cloud provisioning responsibilities above.
 - Major expected deliverables: reproducibility/version locks (S01-06); baseline CI with passing/invalid fixtures and rejection of failing tests, lint, secret findings and missing locks (S01-11); portable Compose role profiles with deterministic smoke output within the 8 GB development budget (S01-14); local Kafka broker/topics/schema tests validating schema versions and correlation IDs and rejecting invalid events (S02-11); synthetic storage → Kafka → recognition contract tests in which failed uploads never emit `photo.stored` (S02-14); retry, DLQ and idempotency tests preventing duplicate sessions/audit rows and tracing poison messages (S03-05); Kubernetes release templates (S03-11); Kafka-lag autoscaling (S03-13); notification behavior (S03-15); real service deployment (S03-21); and release/rollback evidence (S04-01/S04-20).
-- Documented handoffs: R2/R4 support S01-06 and S01-11; R1/R3/R4 support S01-14. S01-11 and S01-14 have no recorded dependencies. S02-11 depends on R3's S01-08 and has no recorded support roles. S02-14 depends on S02-11, has R2/R4 support, and feeds R4's S02-19 checkpoint. S03-05 has R3/R4 support and no recorded dependencies; it feeds R3's S03-10 contract tests. R2 supports S03-11. S03-21 depends on S03-11, S03-18 and R2's S03-20, with R3 support. S04-20 depends on S04-01 and S03-21, with R2 support. These are canonical relationships, not specifically approved handoffs or evidence that any deployment has run.
-- Responsibility assignment: CONFIRMED by the reported unanimous team agreement. Detailed handoffs: PENDING CONFIRMATION; no specific handoff approval reported.
+- Documented handoffs: R2/R4 support S01-06 and S01-11; R1/R3/R4 support S01-14. S01-11 and S01-14 have no recorded dependencies. S02-11 depends on R3's S01-08 and has no recorded support roles. S02-14 depends on S02-11, has R2/R4 support, and feeds R4's S02-19 checkpoint. S03-05 has R3/R4 support and no recorded dependencies; it feeds R3's S03-10 contract tests. R2 supports S03-11. S03-21 depends on S03-11, S03-18 and R2's S03-20, with R3 support. S04-20 depends on S04-01 and S03-21, with R2 support.
+- Responsibility assignment: CONFIRMED by the reported unanimous team agreement. Detailed handoffs: CONFIRMED by [Ismail's November 22, 2026 handoff comment on PR #84](https://github.com/nine11-tech/CIRRUS/pull/84#issuecomment-7084078923).
+- Informal S02-11 follow-up under S01-01-Q05: Ismail requested that R3 review the local Kafka topics and schema-version setup. He cited the existing S01-08 dependency for this informal review.
 
 ## 3. Meeting cadence
 
@@ -105,11 +106,11 @@ The log preserves the original questions and risks, records confirmed decisions 
 | Unique ID | Question, decision or risk | Responsible owner | Status | Next action | Evidence/reference |
 | --- | --- | --- | --- | --- | --- |
 | S01-01-Q01 | Original question: will the team agree to the proposed cadence, coordinator, day/time and channel? Final arrangement: weekly Sunday 21:00–22:00 Africa/Casablanca (60 minutes), on Discord, CONFIRMED. R1 coordination and decision-log maintenance remain CONFIRMED. | R1 — confirmed coordinator and decision-log maintainer | RESOLVED — recurring arrangement and R1 duties CONFIRMED | Retain the reported agreement and this original question; R1 coordinates meetings and maintains the log. | Section 3; team agreement through WhatsApp, reported directly by R1; no message dates, screenshots, minutes, individual approval links or invitation URL provided |
-| S01-01-Q02 | Original question: do the five contributors confirm this consolidated package summary and their handoffs? R1–R5 responsibility assignments are now unanimously CONFIRMED; detailed handoffs remain pending under S01-01-Q05. | Recorded package owners: R1, R2, R3, R4, R5; confirmed coordination/log maintenance: R1 | RESOLVED — responsibility agreement; handoff follow-up in S01-01-Q05 | Retain the reported responsibility agreement; follow up detailed handoffs separately without changing canonical assignments. | Section 2; coordinator's direct report of the actual team meeting; minutes/individual approval links NOT PROVIDED; [canonical backlog](backlog.json) |
+| S01-01-Q02 | Original question: do the five contributors confirm this consolidated package summary and their handoffs? R1–R5 responsibility assignments are now unanimously CONFIRMED. Ismail confirmed the R5 handoffs, and the remaining individual confirmations are tracked under S01-01-Q05. | Recorded package owners: R1, R2, R3, R4, R5; confirmed coordination/log maintenance: R1 | RESOLVED — responsibility agreement; handoff follow-up in S01-01-Q05 | Retain the reported responsibility agreement; follow up detailed handoffs separately without changing canonical assignments. | Section 2; coordinator's direct report of the actual team meeting; meeting minutes and individual assignment approval links NOT PROVIDED; [canonical backlog](backlog.json) |
 | S01-01-R01 | Risk: the integration PC's controller, capacity, virtualization and availability are unconfirmed; integration may be blocked. | R1 owns S01-18, supported by R2/R5; physical PC owner and integration lead: TBD | OPEN — RISK | Resolve specs, ownership, per-guest budget with at least 15% headroom and bookings in S01-18 after S01-15. No host probing or booking is performed here. | [S01-18](../../roadmap.html#s01-18); [ADR 0002](../decisions/0002-local-cloud.md) |
 | S01-01-Q03 | Question: what are the official sprint dates, defense date and group-registration acknowledgment? | R1, recorded S01-15 owner | OPEN — QUESTION | Obtain official confirmations and record calendar/submission evidence under S01-15. No dates or acknowledgment are invented here. | [S01-15](../../roadmap.html#s01-15); [brief](../source/requirements.txt) |
-| S01-01-Q04 | Question: should the planning document remain under docs/sprints/ despite the generic apps/web/ and tests/e2e/ issue wording? | Proposed: R1 to coordinate; placement approval owner: TBD | OPEN — QUESTION | Confirm the proposed location and record the decision/reference before finalization; do not edit the issue in this draft. | Section 7; [GitHub issue #1](https://github.com/nine11-tech/CIRRUS/issues/1); [publisher deliverable mapping](../../scripts/issues/publish.py) |
-| S01-01-Q05 | Question: have the detailed handoffs in each R1–R5 package been specifically agreed? No individual handoff approvals have been reported. R5 expressed conditional willingness to confirm after the package lists the full R5 scope; this is not approval. | R1 coordinates follow-up and maintains the log; specific handoff approvers: Unassigned | OPEN — QUESTION | R1 to identify the appropriate approvers with the affected package owners, obtain specific handoff confirmations and record evidence; request R5 confirmation after the package correction. | Section 2; outstanding handoff portion of S01-01-Q02; [R5 review, 2026-11-22](https://github.com/nine11-tech/CIRRUS/pull/84#pullrequestreview-6013502001); no specific handoff agreement reported |
+| S01-01-Q04 | Original question: should the planning document remain under docs/sprints/ despite the generic apps/web/ and tests/e2e/ issue wording? Decision: retain it under docs/sprints/. | R1 coordinates and records the team decision | RESOLVED — placement confirmed by R2, R3, R4 and R5 | Keep the sprint guide link and placement rationale in section 7. | Section 7 and peer replies supplied by R1. [GitHub issue #1](https://github.com/nine11-tech/CIRRUS/issues/1), [publisher deliverable mapping](../../scripts/issues/publish.py) |
+| S01-01-Q05 | Original question: have the detailed handoffs in each R1–R5 package been specifically agreed? R5 confirmed the handoffs in section 2. The team agreed to close S01-01 and carry forward the remaining individual confirmations under this entry. | R1 coordinates follow-up and maintains the log. Remaining handoff approvers: Unassigned | OPEN — QUESTION | Identify remaining approvers with the affected package owners and record their confirmations. Track R5's requested informal R3 review of S02-11 Kafka topics and schema versions. | Sections 2 and 7 and peer replies supplied by R1. [Earlier conditional R5 review](https://github.com/nine11-tech/CIRRUS/pull/84#pullrequestreview-6013502001), [November 22 R5 handoff confirmation](https://github.com/nine11-tech/CIRRUS/pull/84#issuecomment-7084078923) |
 
 Existing architectural decisions remain in ADR 0001 and ADR 0002. This log does not approve frameworks, cloud versions, a physical host, resource measurements or a new architecture. Future resolution should cite the applicable ADR or owning issue and retain the history of the question and its evidence.
 
@@ -149,7 +150,7 @@ The two exact criteria below are unchanged from the canonical backlog and roadma
 
 | Exact acceptance criterion | Documentary evidence | Current assessment |
 | --- | --- | --- |
-| Five work packages, owners and meeting cadence are recorded | Sections 2 and 3; canonical role mappings and explicitly attributed team reports | Historical reported PASS; maintained A01/A03 and N01–N04 provide separate reproducible evidence in section 6.2; detailed handoffs remain open |
+| Five work packages, owners and meeting cadence are recorded | Sections 2 and 3; canonical role mappings and explicitly attributed team reports | Historical reported PASS; maintained A01/A03 and N01–N04 provide separate reproducible evidence in section 6.2. R5 handoffs are confirmed and the remaining confirmations stay open under Q05 |
 | A decision log tracks open questions, risks and owners | Section 4; unique IDs, questions/risks, explicit owners or qualified unknowns, statuses, next actions and references | Historical reported PASS; maintained A02/A03 and N05–N07 provide separate reproducible evidence in section 6.2; tracking does not resolve unknown ownership |
 
 Section 5 is an ILLUSTRATIVE TEMPLATE, not an executed acceptance report. Its six examples remain NOT RUN. The maintained checker verifies that distinction and preserves the sample byte-for-byte.
@@ -272,23 +273,24 @@ Filesystem inventory checks included existing ignored bytecode caches and found 
 
 ### 6.3 Human verification boundaries
 
-Automation verifies structure, attribution and selected preservation properties. It cannot independently authenticate real team agreements, WhatsApp messages, institutional authorization, the truth of historical reports or peer approval. Recognized wording checks are bounded safeguards, not general semantic proof that every assertion is supported. Free-text scope changes require human review; the verifier is not a general security or authorization audit. A02 currently accepts OPEN risks and OPEN/RESOLVED questions; A01 retains the pending-handoff attribution requirements. Further lifecycle changes need an explicit verifier update.
+Automation verifies structure, attribution and selected preservation properties. It cannot independently authenticate real team agreements, WhatsApp messages, institutional authorization, the truth of historical reports or peer approval. Recognized wording checks are bounded safeguards, not general semantic proof that every assertion is supported. Free-text scope changes require human review; the verifier is not a general security or authorization audit. A02 accepts OPEN risks and OPEN or RESOLVED questions. A01 checks each role's recorded handoff status and requires a linked source for a confirmed handoff.
 
-Q05 detailed handoffs, Q04 placement confirmation and the other existing Proposed/TBD/Unassigned duties remain accurately tracked in section 4. The proposed agenda remains unapproved. Calendar/registration belongs to S01-15 and integration-host confirmation to S01-18. None is completed by documentary checks. An independent human review remains necessary; current review, CI and merge facts belong in GitHub rather than this durable report.
+Section 4 records the resolved Q04 placement decision and the remaining Q05 handoffs. Other Proposed/TBD/Unassigned duties remain open. The proposed agenda remains unapproved. Calendar/registration belongs to S01-15 and integration-host confirmation to S01-18. None is completed by documentary checks. An independent human review remains necessary; current review, CI and merge facts belong in GitHub rather than this durable report.
 
 ## 7. Outstanding confirmations
 
-Before this document is finalized, obtain evidence for:
+The team agreed to close S01-01 and carry the remaining individual handoff confirmations forward under Q05. Submit this documentation follow-up for independent peer review before recording closure in GitHub issue #1. The earlier scope document was merged in [PR #84](https://github.com/nine11-tech/CIRRUS/pull/84).
 
-- Specific agreement on detailed handoffs, with approvers and evidence recorded under S01-01-Q05. The five responsibility assignments are already CONFIRMED by the reported unanimous team agreement.
-- Responsible ownership for remaining Proposed/TBD/Unassigned risk and decision duties, including unknown approvers, and a record of how open items will be followed up.
-- Team/reviewer agreement on final documentation placement under S01-01-Q04.
-- Independent peer review of the document and maintained verification evidence. Machine results do not establish approval; the illustrative report cannot serve as execution evidence.
+- R1 will identify the appropriate approvers with the affected package owners and record the remaining handoff confirmations under Q05.
+- Continue tracking the calendar and group registration in S01-15 under Q03, and the integration PC's ownership, capacity, lead and bookings in S01-18 under R01. Keep the other Proposed/TBD/Unassigned duties open until their owners are confirmed.
 
-Track official calendar/registration facts in S01-15 and integration-PC ownership, capacity, lead and bookings in S01-18. Their confirmations remain open in this log; finalizing S01-01 does not complete those issues or authorize their execution.
+### Confirmed planning-document placement
 
-### Proposed planning-document placement
+GitHub issue #1 includes the generic deliverable text `apps/web/ and tests/e2e/ — Scope and individual work packages and test evidence`. The publisher applies those areas to R1 issues generally. S01-01's description and criteria concern planning, governance and a sample report. The team confirmed `docs/sprints/`, beside the canonical backlog and sprint guide, with a link from that guide. Q04 is resolved.
 
-GitHub issue #1 includes the generic deliverable text: `apps/web/ and tests/e2e/ — Scope and individual work packages and test evidence`. The publisher applies those areas to R1 issues generally; S01-01's description and criteria concern planning, governance and a sample report. The proposed location is therefore `docs/sprints/`, beside the canonical backlog and sprint guide, with a link from that guide. This keeps planning evidence discoverable without creating unrelated application or test changes.
+### Peer confirmations supplied by R1
 
-The user authorized this location for the documentation draft. Team/reviewer confirmation of its final placement and interpretation of the generic issue wording remains OPEN in S01-01-Q04. No GitHub issue text, acceptance checkbox, canonical backlog record or existing ADR is changed by this proposal.
+- R2 — Khalid agreed to keep the document in `docs/sprints/` and close S01-01 with the remaining individual confirmations open in the decision log.
+- R3 — Hamza agreed to keep the document in `docs/sprints/` and to close S01-01.
+- R4 — Anass agreed to the placement and closure with the remaining confirmations open. He asked that the follow-up record Ismail's November 22 R5 confirmation.
+- R5 — Ismail agreed to the placement and closure with the remaining confirmations open. His detailed R5 handoff confirmation is recorded separately in section 2.

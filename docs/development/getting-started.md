@@ -1,8 +1,17 @@
 # Local foundation workflow
 Use Linux, WSL2 Linux, or a Linux guest on macOS. Foundation prerequisites: Git, Bash, GNU Make,
-Python 3.12+ standard library. No pip dependencies. Windows native shells are not the supported command environment.
+Python 3.12+ with venv/pip. Windows native shells are not the supported command environment.
+S01-08 contract checks require locked validation tools; install them before validation:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install --require-hashes -r tests/contracts/requirements.lock
+```
+
+See [contract boundaries and examples](../../contracts/README.md). No runtime service dependency is selected.
 Run make preflight, make setup, make validate, make test. Setup copies .env.example with mode 0600 if absent;
-reruns preserve existing configuration. No packages or infrastructure are installed.
+reruns preserve existing configuration. Setup itself installs no packages or infrastructure.
 Preflight reports capabilities only and never certifies DevStack readiness. Optional future tools are reported, not required.
 Docker, Terraform, kubectl and cloud/model versions remain unselected until feasibility evidence permits exact locks.
 

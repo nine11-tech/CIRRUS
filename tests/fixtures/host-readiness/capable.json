@@ -1,0 +1,21 @@
+{
+  "source": "simulated-capable",
+  "os": "Linux",
+  "architecture": "x86_64",
+  "systemd_runtime": true,
+  "vcpu_count": 8,
+  "memory_total_mib": 32000,
+  "memory_available_mib": 20000,
+  "guest_root_free_gib": 439,
+  "data_path": "/opt/stack/data",
+  "data_path_exists": true,
+  "data_path_free_gib": 430,
+  "storage_backing_type": "thin-provisioned",
+  "physical_backing_free_gib": 114,
+  "virtualization_flags": ["svm"],
+  "kvm_present": true,
+  "kvm_accessible_to_probe_user": false,
+  "kvm_usable": true,
+  "kvm_probe": "simulated-success",
+  "tools": {"git": true, "bash": true, "make": true}
+}

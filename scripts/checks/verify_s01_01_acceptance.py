@@ -85,6 +85,28 @@ def packages(text):
             for i, m in enumerate(matches)}
 
 
+def has_handoff_attribution(body):
+    entries = re.findall(r'Detailed handoffs: ([^\n]*)', body)
+    if len(entries) != 1:
+        return False
+    status = entries[0].strip()
+    if re.match(r'PENDING CONFIRMATION\b', status):
+        return True
+    evidence = re.fullmatch(
+        r'CONFIRMED by \[([^\[\]\n]+)\]\(([^()\s<>\\]+)\)\.?', status)
+    if not evidence or not evidence[1].strip():
+        return False
+    target = evidence[2]
+    try:
+        if local_link(target) is None:
+            url = urlsplit(target)
+            port = url.port
+            return bool(url.hostname) and (port is None or port > 0)
+    except (CheckFailure, ValueError):
+        return False
+    return True
+
+
 def check_a01(data):
     sec = sections(data.report)
     for role, body in packages(sec[2]).items():
@@ -92,7 +114,7 @@ def check_a01(data):
         require(len(owner) == 1 and owner[0] == tuple(data.owners[role][:2]),
                 'package_owner:' + role)
         require('Responsibility assignment: CONFIRMED by the reported unanimous team agreement.'
-                in body and 'Detailed handoffs: PENDING CONFIRMATION' in body,
+                in body and has_handoff_attribution(body),
                 'package_attribution:' + role)
     require('Evidence: direct report from the team coordinator.' in sec[2]
             and 'Meeting minutes and individual approval links: NOT PROVIDED.' in sec[2],

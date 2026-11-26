@@ -1,4 +1,4 @@
-.PHONY: setup preflight lint pins test validate sample-repro clean \
+.PHONY: setup preflight lint pins test test-postgresql validate sample-repro clean \
 	up-data up-events up-full down smoke-data smoke-events smoke-full check-kafka-host
 setup:
 	bash scripts/bootstrap/setup.sh
@@ -10,8 +10,11 @@ pins:
 	python3 -B scripts/checks/pins.py
 validate: lint pins
 	python3 scripts/checks/validate.py
+	python3 scripts/checks/contracts.py
 test:
 	python3 -m unittest discover -s tests -v
+test-postgresql:
+	python3 -B scripts/checks/postgresql.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 up-data up-events up-full:
