@@ -1,13 +1,15 @@
-.PHONY: setup preflight lint pins test test-postgresql validate ci ci-fixtures sample-repro clean
+.PHONY: setup preflight heat-template lint pins test test-postgresql validate ci ci-fixtures sample-repro clean
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
 	python3 scripts/checks/preflight.py
+heat-template:
+	python3 -B scripts/checks/heat_template.py
 lint:
 	python3 -m compileall -q scripts tests
 pins:
 	python3 -B scripts/checks/pins.py
-validate: lint pins
+validate: lint pins heat-template
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 test:
