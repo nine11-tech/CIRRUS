@@ -34,3 +34,6 @@ coverage/
 *.onnx
 *.safetensors
 *.pt
+# S02-13 local notifications database (SQLite and its WAL files)
+services/notifications/*.db
+services/notifications/*.db-*

@@ -45,3 +45,5 @@ jobs:
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       # S02-11: valid and invalid events through a throwaway broker from the pinned image.
       - run: make kafka-check
+      # S02-13: the same terminal event twice, a restart and a replay give one notification.
+      - run: make notifications-check

@@ -1,4 +1,4 @@
-.PHONY: setup preflight lint pins test test-postgresql validate ci ci-fixtures sample-repro kafka-check clean
+.PHONY: setup preflight lint pins test test-postgresql validate ci ci-fixtures sample-repro kafka-check notifications-check clean
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -21,6 +21,8 @@ ci-fixtures:
 	python3 scripts/checks/ci_fixtures.py
 kafka-check:
 	python3 scripts/kafka/broker_check.py --start-broker
+notifications-check:
+	python3 services/notifications/broker_check.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 clean:

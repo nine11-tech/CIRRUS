@@ -1,0 +1,319 @@
+"""S02-13 notifications MVP: a duplicate event never creates a duplicate notification.
+
+Offline: SQLite in a temporary directory and a fake Kafka for the runner. The same
+scenario runs against a real broker in `make notifications-check`.
+"""
+import json
+from pathlib import Path
+import sqlite3
+import sys
+import tempfile
+import threading
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'services/notifications'))
+from notifications import handlers, runner, store  # noqa: E402
+from notifications.handlers import events  # noqa: E402
+
+FIXTURES = ROOT / 'tests/fixtures/contracts/kafka'
+NOW = '2026-01-01T10:02:00Z'
+
+
+def terminal_event():
+    return json.loads((FIXTURES / 'valid/attendance.generated.json').read_text())
+
+
+def record(event, topic='attendance.generated'):
+    return events.encode(topic, event)
+
+
+class StoreCase(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = str(Path(tmp.name) / 'notifications.db')
+        self.conn = store.connect(self.path)
+        self.addCleanup(self.conn.close)
+        self.offset = 0
+
+    def handle(self, group, key, value):
+        self.offset += 1
+        return handlers.handle(self.conn, group, key, value, partition=0, offset=self.offset, now=lambda: NOW)
+
+    def dispatch(self, event):
+        return self.handle(handlers.DISPATCH, *record(event))
+
+    def deliver_outbox(self):
+        outcomes = []
+        for row in store.unpublished(self.conn):
+            outcomes.append(self.handle(handlers.DELIVERY, row['record_key'], row['value']))
+        return outcomes
+
+    def counts(self):
+        return store.counts(self.conn)
+
+
+class DispatchTests(StoreCase):
+    def test_the_same_terminal_event_twice_gives_one_notification(self):
+        first = self.dispatch(terminal_event())
+        second = self.dispatch(terminal_event())
+        self.assertEqual((first.kind, second.kind), ('created', 'duplicate'))
+        self.assertEqual(first.notification_id, second.notification_id)
+        self.deliver_outbox()
+        self.deliver_outbox()
+        counts = self.counts()
+        self.assertEqual((counts['requests'], counts['inbox'], counts['outbox']), (1, 1, 1))
+        self.assertEqual(len(store.inbox_for(self.conn, 'synthetic-reviewer')), 1)
+
+    def test_a_second_event_for_the_same_finalization_gives_no_second_notification(self):
+        again = terminal_event()
+        again['event_id'] = 'synthetic-attendance-generated-2'
+        self.assertEqual(self.dispatch(terminal_event()).kind, 'created')
+        outcome = self.dispatch(again)
+        self.assertEqual(outcome.kind, 'duplicate')
+        self.assertEqual(self.counts()['requests'], 1)
+        self.assertEqual(self.counts()['receipts'], 2)
+
+    def test_a_different_finalization_is_a_different_notification(self):
+        other = terminal_event()
+        other['event_id'] = 'synthetic-attendance-generated-2'
+        other['payload']['finalization_id'] = 'synthetic-finalization-2'
+        first, second = self.dispatch(terminal_event()), self.dispatch(other)
+        self.assertEqual((first.kind, second.kind), ('created', 'created'))
+        self.assertNotEqual(first.notification_id, second.notification_id)
+
+    def test_same_event_id_with_other_content_is_quarantined_without_effect(self):
+        self.dispatch(terminal_event())
+        changed = terminal_event()
+        changed['payload']['finalization_id'] = 'synthetic-finalization-2'
+        outcome = self.dispatch(changed)
+        self.assertEqual(outcome.kind, 'conflict')
+        counts = self.counts()
+        self.assertEqual((counts['requests'], counts['quarantine'], counts['receipts']), (1, 1, 1))
+        row = self.conn.execute('SELECT * FROM quarantine').fetchone()
+        self.assertEqual((row['event_id'], row['source_topic'], row['source_offset']),
+                         ('synthetic-attendance-generated', 'attendance.generated', 2))
+
+    def test_invalid_records_have_no_effect_and_go_to_the_dlq(self):
+        invalid = (FIXTURES / 'invalid/attendance.generated.missing-correlation.json').read_bytes()
+        cases = {'schema_invalid': invalid, 'malformed': b'{not json'}
+        for code, value in cases.items():
+            with self.subTest(code):
+                outcome = self.handle(handlers.DISPATCH, b'synthetic-session', value)
+                self.assertEqual(outcome.kind, 'rejected')
+                self.assertEqual(outcome.dlq.failure_code, code)
+                self.assertEqual(outcome.dlq.dlq_topic, 'attendance.generated.notifications-dispatch.dlq')
+        self.assertEqual(set(self.counts().values()), {0})
+
+    def test_requested_event_is_a_valid_contract_event_with_known_fields_only(self):
+        event = json.loads((FIXTURES / 'consumer/compatible.json').read_text())[0]['event']
+        compatible = terminal_event()
+        compatible['schema_version'] = '1.1.0'
+        compatible['payload']['processing_mode'] = event['payload']['processing_mode']
+        self.handle(handlers.DISPATCH, b'synthetic-session', events.compact(compatible))
+        (row,) = store.unpublished(self.conn)
+        requested = json.loads(row['value'])
+        events.contracts.validate_producer_event('notification.requested', requested)
+        self.assertEqual(row['record_key'], b'synthetic-session')
+        self.assertEqual(requested['correlation_id'], 'synthetic-correlation')
+        self.assertEqual(requested['payload']['recipient_id'], 'synthetic-reviewer')
+        self.assertNotIn('processing_mode', row['value'].decode())
+        self.assertEqual(requested['event_id'], handlers.stable_id('nreq', requested['payload']['notification_id']))
+
+    def test_notification_ids_do_not_depend_on_time_or_event_id(self):
+        a = handlers.stable_id('ntf', 'synthetic-finalization', 'synthetic-reviewer', 'in_app')
+        self.assertEqual(self.dispatch(terminal_event()).notification_id, a)
+        self.assertRegex(a, r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')
+
+    def test_a_failure_before_the_receipt_rolls_back_the_effect(self):
+        with mock.patch.object(handlers, 'record_receipt', side_effect=sqlite3.OperationalError('disk full')):
+            with self.assertRaises(sqlite3.OperationalError):
+                self.dispatch(terminal_event())
+        self.assertEqual(set(self.counts().values()), {0})
+        self.assertEqual(self.dispatch(terminal_event()).kind, 'created')  # The redelivery.
+        self.assertEqual(self.counts()['requests'], 1)
+
+    def test_two_consumers_handling_the_same_event_at_once_make_one_notification(self):
+        key, value = record(terminal_event())
+        barrier, outcomes, errors = threading.Barrier(4), [], []
+
+        def worker(offset):
+            conn = store.connect(self.path)
+            try:
+                barrier.wait()
+                outcomes.append(handlers.handle(conn, handlers.DISPATCH, key, value, partition=0, offset=offset).kind)
+            except Exception as error:  # pragma: no cover - reported below
+                errors.append(error)
+            finally:
+                conn.close()
+        threads = [threading.Thread(target=worker, args=(i,)) for i in range(4)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+        self.assertEqual(sorted(outcomes), ['created', 'duplicate', 'duplicate', 'duplicate'])
+        self.assertEqual(self.counts()['requests'], 1)
+
+
+class DeliveryTests(StoreCase):
+    def test_delivery_marks_the_request_sent_once(self):
+        self.dispatch(terminal_event())
+        (nid,) = [r['notification_id'] for r in self.conn.execute('SELECT notification_id FROM requests')]
+        self.assertEqual(store.request_status(self.conn, nid)['status'], 'queued')
+        self.assertEqual([o.kind for o in self.deliver_outbox()], ['created'])
+        self.assertEqual([o.kind for o in self.deliver_outbox()], ['duplicate'])
+        body = store.request_status(self.conn, nid)
+        self.assertEqual(body['status'], 'sent')
+        schema = events.contracts.http_spec('notifications')['paths']['/requests/{notification_id}']['get']
+        events.contracts.validator(schema['responses']['200']['content']['application/json']['schema']).validate(body)
+
+    def test_a_request_with_another_id_for_the_same_target_is_not_delivered_twice(self):
+        self.dispatch(terminal_event())
+        self.deliver_outbox()
+        other = json.loads((FIXTURES / 'valid/notification.requested.json').read_text())
+        other['payload'].update(finalization_id='synthetic-finalization', notification_id='synthetic-other')
+        outcome = self.handle(handlers.DELIVERY, *record(other, 'notification.requested'))
+        self.assertEqual(outcome.kind, 'duplicate')
+        self.assertEqual(self.counts()['inbox'], 1)
+
+    def test_a_request_from_outside_dispatch_is_delivered_once(self):
+        event = json.loads((FIXTURES / 'valid/notification.requested.json').read_text())
+        kinds = [self.handle(handlers.DELIVERY, *record(event, 'notification.requested')).kind for _ in range(2)]
+        self.assertEqual(kinds, ['created', 'duplicate'])
+        self.assertEqual(store.request_status(self.conn, 'synthetic-notification')['status'], 'sent')
+
+    def test_invalid_request_is_rejected_to_the_delivery_dlq(self):
+        invalid = (FIXTURES / 'invalid/notification.requested.unsupported-version.json').read_bytes()
+        outcome = self.handle(handlers.DELIVERY, b'synthetic-session', invalid)
+        self.assertEqual((outcome.kind, outcome.dlq.failure_code), ('rejected', 'unsupported_version'))
+        self.assertEqual(outcome.dlq.dlq_topic, 'notification.requested.notifications-delivery.dlq')
+
+
+class FakeMessage:
+    def __init__(self, topic, key, value, offset):
+        self._args = (topic, key, value, offset)
+
+    def topic(self):
+        return self._args[0]
+
+    def key(self):
+        return self._args[1]
+
+    def value(self):
+        return self._args[2]
+
+    def partition(self):
+        return 0
+
+    def offset(self):
+        return self._args[3]
+
+    def error(self):
+        return None
+
+
+class FakeKafka:
+    """Just enough of confluent_kafka for runner.run: queued messages, recorded produces and commits."""
+    OFFSET_BEGINNING = -2
+
+    def __init__(self, messages, fail_topics=()):
+        self.queues = {topic: list(items) for topic, items in messages.items()}
+        self.produced, self.commits, self.fail_topics = [], [], set(fail_topics)
+        kafka = self
+
+        class Producer:
+            def __init__(self, config):
+                self.pending = []
+
+            def produce(self, topic, key=None, value=None, on_delivery=None):
+                self.pending.append((topic, key, value, on_delivery))
+
+            def flush(self, timeout=None):
+                for topic, key, value, callback in self.pending:
+                    failed = topic in kafka.fail_topics
+                    if not failed:
+                        kafka.produced.append((topic, key, value))
+                    if callback:
+                        callback(object() if failed else None, None)
+                self.pending = []
+                return 0
+
+        class Consumer:
+            def __init__(self, config):
+                self.group = config['group.id']
+
+            def subscribe(self, topics, on_assign=None):
+                self.topic = topics[0]
+                on_assign(self, [])
+
+            def assign(self, partitions):
+                pass
+
+            def poll(self, timeout):
+                queue = kafka.queues.get(self.topic, [])
+                return queue.pop(0) if queue else None
+
+            def commit(self, message=None, asynchronous=True):
+                kafka.commits.append((self.group, message.offset()))
+
+            def close(self):
+                pass
+        self.Producer, self.Consumer = Producer, Consumer
+
+
+class RunnerTests(StoreCase):
+    def run_once(self, kafka, groups=(handlers.DISPATCH,)):
+        return runner.run(kafka, 'fake:9092', self.conn, groups=groups, idle_seconds=0, log=lambda line: None)
+
+    def messages(self, *values):
+        key, value = record(terminal_event())
+        return {'attendance.generated': [FakeMessage('attendance.generated', key, v or value, i)
+                                         for i, v in enumerate(values)]}
+
+    def test_duplicate_records_commit_and_publish_one_request(self):
+        kafka = FakeKafka(self.messages(None, None))
+        stats = self.run_once(kafka)
+        self.assertEqual((stats['created'], stats['duplicate']), (1, 1))
+        self.assertEqual(kafka.commits, [(handlers.DISPATCH, 0), (handlers.DISPATCH, 1)])
+        self.assertEqual([p[0] for p in kafka.produced], ['notification.requested'])
+        self.assertEqual(store.unpublished(self.conn), [])
+
+    def test_rejection_is_in_the_dlq_before_its_offset_is_committed(self):
+        kafka = FakeKafka(self.messages(b'{broken'))
+        self.assertEqual(self.run_once(kafka)['rejected'], 1)
+        (topic, key, value), = kafka.produced
+        self.assertEqual(topic, 'attendance.generated.notifications-dispatch.dlq')
+        events.contracts.validate_producer_event('delivery.failed', json.loads(value))
+        self.assertEqual(kafka.commits, [(handlers.DISPATCH, 0)])
+
+    def test_unconfirmed_dlq_stops_without_committing(self):
+        kafka = FakeKafka(self.messages(b'{broken'), fail_topics={'attendance.generated.notifications-dispatch.dlq'})
+        with self.assertRaises(runner.DeadLetterUnavailable):
+            self.run_once(kafka)
+        self.assertEqual(kafka.commits, [])
+
+    def test_unpublished_outbox_is_kept_and_sent_with_the_same_bytes_later(self):
+        kafka = FakeKafka(self.messages(None), fail_topics={'notification.requested'})
+        self.run_once(kafka)
+        self.assertEqual(kafka.commits, [(handlers.DISPATCH, 0)])  # The effect and its outbox row are durable.
+        (row,) = store.unpublished(self.conn)
+        retry = FakeKafka({})
+        self.run_once(retry)
+        self.assertEqual(retry.produced, [('notification.requested', row['record_key'], row['value'])])
+        self.assertEqual(store.unpublished(self.conn), [])
+
+    def test_dispatch_and_delivery_together_make_one_inbox_entry(self):
+        kafka = FakeKafka(self.messages(None, None))
+        self.run_once(kafka)
+        delivered = FakeKafka({'notification.requested': [
+            FakeMessage('notification.requested', k, v, i) for i, (_, k, v) in enumerate(kafka.produced * 2)]})
+        stats = self.run_once(delivered, groups=(handlers.DELIVERY,))
+        self.assertEqual((stats['created'], stats['duplicate']), (1, 1))
+        self.assertEqual(len(store.inbox_for(self.conn, 'synthetic-reviewer')), 1)
+
+
+if __name__ == '__main__':
+    unittest.main()
