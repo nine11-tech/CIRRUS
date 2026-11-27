@@ -119,6 +119,26 @@ def wait_for_broker(kafka, bootstrap):
             time.sleep(1)
 
 
+def wait_for_topics(admin, names, timeout=TIMEOUT, sleep=time.sleep):
+    """Topic metadata once every name is listed and every partition has a leader.
+
+    create_topics returns when the controller has accepted the topics; the broker's
+    metadata can list them a moment later, so reading it straight away races.
+    """
+    deadline = time.monotonic() + timeout
+    while True:
+        topics = admin.list_topics(timeout=10).topics
+        pending = [name for name in names
+                   if name not in topics or topics[name].error is not None
+                   or not topics[name].partitions
+                   or any(p.leader < 0 for p in topics[name].partitions.values())]
+        if not pending:
+            return topics
+        if time.monotonic() > deadline:
+            raise SystemExit(f'FAIL: topics not ready within {timeout} s: {", ".join(pending)}')
+        sleep(0.5)
+
+
 def apply_topics(kafka, admin):
     """Create missing catalogue topics; fail on existing ones that differ. Never alters or deletes."""
     data = events.catalogue()
@@ -132,7 +152,7 @@ def apply_topics(kafka, admin):
     for name, future in (admin.create_topics(new) if new else {}).items():
         future.result()
     errors = []
-    metadata = admin.list_topics(timeout=10).topics
+    metadata = wait_for_topics(admin, [name for name, _ in events.topic_specs(data)])
     resources = [kafka.admin.ConfigResource('topic', name) for name, _ in events.topic_specs(data)]
     configs = {r.name: f.result() for r, f in admin.describe_configs(resources).items()}
     for name, partitions in events.topic_specs(data):

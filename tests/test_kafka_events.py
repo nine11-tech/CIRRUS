@@ -251,6 +251,25 @@ class BrokerCheckTests(unittest.TestCase):
             broker_check.main(['--bootstrap', 'localhost:9092'])
         self.assertEqual(raised.exception.code, 2)
 
+    def test_new_topics_are_waited_for_until_listed_with_leaders(self):
+        # The CI race: create_topics had returned, but the metadata did not list the topic yet.
+        def topic(leader):
+            return mock.Mock(error=None, partitions={0: mock.Mock(leader=leader)})
+        views = [{}, {'photo.stored': topic(-1)}, {'photo.stored': topic(1)}]
+        admin = mock.Mock()
+        admin.list_topics.side_effect = [mock.Mock(topics=v) for v in views]
+        sleeps = []
+        topics = broker_check.wait_for_topics(admin, ['photo.stored'], sleep=sleeps.append)
+        self.assertEqual(topics['photo.stored'].partitions[0].leader, 1)
+        self.assertEqual(len(sleeps), 2)
+
+    def test_topics_that_never_appear_fail_with_their_names(self):
+        admin = mock.Mock()
+        admin.list_topics.return_value = mock.Mock(topics={})
+        with self.assertRaises(SystemExit) as raised:
+            broker_check.wait_for_topics(admin, ['photo.stored'], timeout=0, sleep=lambda s: None)
+        self.assertIn('photo.stored', str(raised.exception))
+
     def test_throwaway_broker_uses_the_pinned_image_on_loopback_only(self):
         with mock.patch.object(broker_check.subprocess, 'run') as run:
             name, bootstrap = broker_check.start_broker()
