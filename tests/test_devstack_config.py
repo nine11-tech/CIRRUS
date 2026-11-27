@@ -65,10 +65,14 @@ class DevStackConfigTests(unittest.TestCase):
         self.assertTrue(any(error.startswith("Heat missing") for error in errors), errors)
 
     def test_negated_service_tokens_are_rejected(self):
-        for command in ("enable_service -s-proxy\n", "disable_service -h-api\n"):
+        for command in (
+            "enable_service -s-proxy\n",
+            "disable_service -h-api\n",
+            "enable_service placement-api,-s-proxy\n",
+        ):
             with self.subTest(command=command):
                 errors = validator.check_text(CONFIG + command, REVISIONS)
-                self.assertTrue(any("negated service tokens" in error for error in errors), errors)
+                self.assertTrue(any("unsupported local.conf syntax" in error for error in errors), errors)
 
     def test_direct_service_list_assignments_are_rejected(self):
         cases = (
@@ -80,7 +84,28 @@ class DevStackConfigTests(unittest.TestCase):
         for assignment in cases:
             with self.subTest(assignment=assignment):
                 errors = validator.check_text(CONFIG + assignment, REVISIONS)
-                self.assertTrue(any("direct ENABLED_SERVICES" in error for error in errors), errors)
+                self.assertTrue(any("unsupported local.conf syntax" in error for error in errors), errors)
+
+    def test_shell_forms_outside_the_supported_subset_are_rejected(self):
+        cases = (
+            "enable_service key; ENABLED_SERVICES=key\n",
+            "eval ENABLED_SERVICES=key\n",
+            "unset ENABLED_SERVICES\n",
+            "NEG=-s-proxy\nenable_service $NEG\n",
+            "SWIFT_REPLICAS=1; ENABLED_SERVICES=key\n",
+            "NAME=$(printf unsafe)\n",
+            "NAME=${OTHER}\n",
+            "enable_service 's-proxy'\n",
+        )
+        for shell_form in cases:
+            with self.subTest(shell_form=shell_form):
+                errors = validator.check_text(CONFIG + shell_form, REVISIONS)
+                self.assertTrue(any("unsupported local.conf syntax" in error for error in errors), errors)
+
+    def test_plain_variable_references_and_template_sections_remain_supported(self):
+        self.assertTrue(validator.supported_line("[[local|localrc]]"))
+        self.assertTrue(validator.supported_line("DATABASE_PASSWORD=$ADMIN_PASSWORD"))
+        self.assertFalse(validator.supported_line("export DATABASE_PASSWORD=$ADMIN_PASSWORD"))
 
     def test_missing_setting_fixture_fails(self):
         changed = CONFIG.replace("SWIFT_REPLICAS=1\n", "")

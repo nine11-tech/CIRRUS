@@ -34,7 +34,10 @@ explicit disables; and Heat services are applied later when plugin settings are 
 configurations fail. A passing offline validator means the committed specification is complete, not
 that a populated local configuration is safe or that DevStack was installed.
 
-The specification rejects negated service tokens such as `-s-proxy` and direct
-`ENABLED_SERVICES`/`DISABLED_SERVICES` assignments. Those shell forms can bypass the modeled helper
-ordering and silently remove a required service; use only the explicit service commands in the
-committed template.
+The specification accepts only the syntax used by the committed template: blank/comment lines,
+`[[section|name]]`, uppercase `NAME=value` assignments with literal values or plain `$NAME`
+references, service commands with lowercase service names, `disable_all_services`, and the pinned
+Heat plugin command. It rejects service-list assignments, negated/comma-separated/expanded service
+tokens, shell control operators, command/brace expansion, `eval`, `unset`, exports and other shell
+forms. Those forms can escape the offline model and silently remove a required service; do not add
+new shell syntax without extending the model and its negative tests first.

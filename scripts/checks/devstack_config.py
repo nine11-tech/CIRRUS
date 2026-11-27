@@ -1,7 +1,6 @@
 """Offline validator for the CIRRUS S01-13 DevStack bootstrap specification."""
 
 import re
-import shlex
 from pathlib import Path
 
 
@@ -20,19 +19,49 @@ SERVICE_GROUPS = {
     "Heat": {"h-eng", "h-api", "h-api-cfn"},
 }
 HEAT_SERVICES = SERVICE_GROUPS["Heat"]
-SERVICE_LIST_ASSIGNMENT = re.compile(
-    r"^(?:export\s+)?(?:ENABLED_SERVICES|DISABLED_SERVICES)\s*\+?="
+ASSIGNMENT = re.compile(r"([A-Z_][A-Z0-9_]*)=(.*)\Z")
+SERVICE_COMMAND = re.compile(
+    r"(enable_service|disable_service)((?: [a-z0-9][a-z0-9-]*)+)\Z"
 )
+PLUGIN_COMMAND = re.compile(r"enable_plugin heat (\S+) ([0-9a-f]{40})\Z")
+PLAIN_REFERENCE = re.compile(r"\$[A-Z_][A-Z0-9_]*")
+
+
+def assignment_value_is_safe(value):
+    """Accept literal values and plain $NAME references, never shell programs."""
+    if any(token in value for token in (";", "&", "|", "`", "$(", "${")):
+        return False
+    return "$" not in re.sub(PLAIN_REFERENCE, "", value)
+
+
+def supported_line(line):
+    """Return whether a local.conf line belongs to the modeled safe subset."""
+    if line.startswith("[["):
+        return bool(re.fullmatch(r"\[\[[a-z]+\|[a-z]+\]\]", line))
+    match = ASSIGNMENT.fullmatch(line)
+    if match:
+        name, value = match.groups()
+        return (
+            name not in {"ENABLED_SERVICES", "DISABLED_SERVICES"}
+            and bool(value)
+            and assignment_value_is_safe(value)
+        )
+    return bool(
+        SERVICE_COMMAND.fullmatch(line)
+        or line == "disable_all_services"
+        or PLUGIN_COMMAND.fullmatch(line)
+    )
 
 
 def assignments(text):
     values = {}
     for raw in text.splitlines():
         line = raw.strip()
-        if not line or line.startswith("#") or line.startswith("[[") or "=" not in line:
+        if not line or line.startswith("#"):
             continue
-        key, value = line.split("=", 1)
-        values[key.strip()] = value.strip()
+        match = ASSIGNMENT.fullmatch(line)
+        if match:
+            values[match.group(1)] = match.group(2)
     return values
 
 
@@ -56,30 +85,24 @@ def check_text(config, revisions):
         line = raw.strip()
         if not line or line.startswith("#"):
             continue
-        try:
-            words = shlex.split(line)
-        except ValueError as error:
-            errors.append(f"invalid shell syntax: {error}")
+        if not supported_line(line):
+            errors.append(f"unsupported local.conf syntax: {line}")
             continue
-        if SERVICE_LIST_ASSIGNMENT.match(line):
-            errors.append("direct ENABLED_SERVICES/DISABLED_SERVICES assignments are unsupported")
-            continue
-        if words and words[0] in {"enable_service", "disable_service"}:
-            negated = [service for service in words[1:] if service.startswith("-")]
-            if negated:
-                errors.append("negated service tokens are unsupported: " + ", ".join(negated))
-                continue
-        if words and words[0] == "disable_all_services":
+        service_match = SERVICE_COMMAND.fullmatch(line)
+        plugin_match = PLUGIN_COMMAND.fullmatch(line)
+        if line == "disable_all_services":
             enabled.clear()
-        elif words and words[0] == "enable_service":
+        elif service_match and service_match.group(1) == "enable_service":
+            services = service_match.group(2).split()
             # Pinned DevStack refuses to re-enable a service recorded in
             # DISABLED_SERVICES; preserve that behavior.
-            enabled.update(service for service in words[1:] if service not in disabled)
-        elif words and words[0] == "disable_service":
-            enabled.difference_update(words[1:])
-            disabled.update(words[1:])
-        elif words[:2] == ["enable_plugin", "heat"]:
-            heat_plugin = words
+            enabled.update(service for service in services if service not in disabled)
+        elif service_match:
+            services = service_match.group(2).split()
+            enabled.difference_update(services)
+            disabled.update(services)
+        elif plugin_match:
+            heat_plugin = ["enable_plugin", "heat", *plugin_match.groups()]
     # DevStack loads plugin settings after localrc. Heat's settings then calls
     # enable_service, which still honors every explicit localrc disable.
     if heat_plugin:
