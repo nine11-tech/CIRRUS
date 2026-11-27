@@ -4,6 +4,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 import sys
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('enrollment', ROOT / 'services/recognition/enrollment.py')
@@ -46,7 +47,8 @@ class EnrollmentTests(unittest.TestCase):
 
     def test_scope_and_action_checks_apply_to_every_operation(self):
         self.store.enroll(self.grant, 'synthetic-reference', self.consent)
-        for grant in (replace(self.grant, project='other'), replace(self.grant, module='other'),
+        for grant in (None, replace(self.grant, actions='reference.enroll'),
+                      replace(self.grant, project='other'), replace(self.grant, module='other'),
                       replace(self.grant, verified=False), replace(self.grant, actions=frozenset())):
             for operation in (lambda: self.store.enroll(grant, 'new-reference', self.consent),
                               lambda: self.store.read(grant, 'synthetic-reference'),
@@ -85,10 +87,28 @@ class EnrollmentTests(unittest.TestCase):
             def __setitem__(self, key, value):
                 raise OSError('synthetic adapter unavailable')
 
-        self.store.embeddings = FailingWrites()
-        with self.assertRaises(OSError):
-            self.store.enroll(self.grant, 'synthetic-reference', self.consent)
-        with self.assertRaisesRegex(enrollment.EnrollmentError, 'unavailable'):
-            self.store.read(self.grant, 'synthetic-reference')
-        self.store.delete(self.grant, 'synthetic-reference')
+        for field in ('photos', 'embeddings'):
+            with self.subTest(field=field):
+                self.setUp()
+                setattr(self.store, field, FailingWrites())
+                with self.assertRaises(OSError):
+                    self.store.enroll(self.grant, 'synthetic-reference', self.consent)
+                with self.assertRaisesRegex(enrollment.EnrollmentError, 'unavailable'):
+                    self.store.read(self.grant, 'synthetic-reference')
+                self.store.delete(self.grant, 'synthetic-reference')
+                self.assertEqual((self.store.photos, self.store.embeddings), ({}, {}))
+
+    def test_concurrent_enrollment_preserves_one_reference_and_delete_is_retryable(self):
+        def enroll(_):
+            try:
+                return self.store.enroll(self.grant, 'synthetic-reference', self.consent).state
+            except enrollment.EnrollmentError as error:
+                return str(error)
+
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            outcomes = list(pool.map(enroll, range(4)))
+            self.assertEqual(outcomes.count('active'), 1)
+            self.assertEqual(outcomes.count('reference_conflict'), 3)
+            list(pool.map(lambda _: self.store.delete(self.grant, 'synthetic-reference'), range(4)))
         self.assertEqual((self.store.photos, self.store.embeddings), ({}, {}))
+        self.assertEqual(self.store.references['synthetic-reference'].state, 'deleted')

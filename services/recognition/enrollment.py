@@ -57,7 +57,9 @@ retry cannot recreate an erased reference under the same identifier.
 
     @staticmethod
     def _authorize(grant, project, module, action):
-        if (grant.verified is not True or grant.project != project or grant.module != module
+        if (not isinstance(grant, Grant) or grant.verified is not True
+                or not isinstance(grant.actions, frozenset)
+                or grant.project != project or grant.module != module
                 or action not in grant.actions):
             raise EnrollmentError('access_denied')
 
@@ -87,6 +89,7 @@ retry cannot recreate an erased reference under the same identifier.
             return self.references[reference_id]
 
     def read(self, grant, reference_id):
+        """Return metadata for a reference available to the scoped caller."""
         with self._lock:
             record = self.references.get(reference_id)
             if record is None:
