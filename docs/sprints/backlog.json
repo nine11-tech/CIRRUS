@@ -312,7 +312,7 @@
     "desc": "Prepare the group registration form and course calendar using available dates. Check required fields against a sample completed form and track actual submission at handoff.",
     "accept": [
       "Group list with member names sent to the course lead and acknowledged",
-      "Sprint start/end dates and the soutenance date are recorded in the decision log"
+      "The decision log records any available sprint start and end targets as provisional and marks unavailable targets as pending. It records the official soutenance date when announced. While the date is officially TBA, the log records that status and the announced timing rule."
     ],
     "points": 1,
     "priority": "P0",
