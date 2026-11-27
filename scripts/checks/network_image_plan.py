@@ -8,22 +8,39 @@ ROOT = Path(__file__).resolve().parents[2]
 FIXTURES = ROOT / "tests/fixtures/terraform"
 MODULE = ROOT / "infrastructure/terraform/network-image"
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
+RFC1918 = (
+    IPv4Network("10.0.0.0/8"),
+    IPv4Network("172.16.0.0/12"),
+    IPv4Network("192.168.0.0/16"),
+)
+
+
+def _ipv4_network(value, *, strict):
+    """Parse only prefix-length CIDR notation; bare addresses are not CIDRs."""
+    if not isinstance(value, str):
+        raise ValueError("CIDR must be a string")
+    parts = value.split("/")
+    if len(parts) != 2 or not parts[1].isdigit():
+        raise ValueError("CIDR must use address/prefix notation")
+    return IPv4Network(value, strict=strict)
 
 
 def mock_plan(values):
     errors = []
     try:
-        subnet = IPv4Network(values["subnet_cidr"], strict=True)
-        if subnet.prefixlen != 24 or not subnet.is_private:
+        subnet = _ipv4_network(values["subnet_cidr"], strict=True)
+        if subnet.prefixlen != 24 or not any(subnet.subnet_of(net) for net in RFC1918):
             errors.append("subnet_cidr must be a private IPv4 /24 network boundary")
     except (ValueError, KeyError):
         errors.append("subnet_cidr must be a private IPv4 /24 network boundary")
     try:
-        admin = IPv4Network(values["admin_cidr"], strict=True)
+        admin = _ipv4_network(values["admin_cidr"], strict=False)
+        if admin.prefixlen < 24:
+            errors.append("admin_cidr must be a valid IPv4 /24 or narrower network")
         if admin == IPv4Network("0.0.0.0/0"):
             errors.append("admin_cidr must not expose SSH to the whole internet")
     except (ValueError, KeyError):
-        errors.append("admin_cidr must be a valid IPv4 network boundary")
+        errors.append("admin_cidr must be a valid IPv4 /24 or narrower network")
     expected = values.get("image_sha256", "")
     if not SHA256.fullmatch(expected):
         errors.append("image_sha256 must be 64 lowercase hexadecimal characters")
@@ -59,12 +76,14 @@ def module_errors(module=MODULE):
         'direction = "ingress"', 'protocol = "tcp"',
         'port_range_min = 22', 'port_range_max = 22',
         'remote_ip_prefix = var.admin_cidr', 'local_file_path = var.image_path',
-        'filebase64sha256(var.image_path)', 'visibility = "private"',
+        'filesha256(var.image_path)', 'visibility = "private"',
         'protected = true',
     )
     for value in required:
         if value not in normalized:
             errors.append(f"missing Terraform safety contract: {value}")
+    if "filebase64sha256" in text:
+        errors.append("Terraform must compare lowercase hexadecimal filesha256 output, not filebase64sha256")
     if text.count('resource "openstack_networking_secgroup_rule_v2"') != 1:
         errors.append("Terraform must declare exactly one security-group rule")
     if re.search(r"https?://|\bauth_url\b|\bpassword\b|\btoken\b", text, re.IGNORECASE):
@@ -85,11 +104,20 @@ def validate():
         "remote_ip_prefix": "192.0.2.10/32",
     }]:
         raise ValueError("security group must contain restricted SSH ingress only")
-    try:
-        mock_plan(load("network-image-invalid-range.json"))
-    except ValueError:
-        return plan
-    raise ValueError("invalid network fixture unexpectedly passed")
+    invalid = (
+        ("network-image-invalid-range.json", "private IPv4 /24"),
+        ("network-image-invalid-admin.json", "/24 or narrower"),
+        ("network-image-base64-digest.json", "64 lowercase"),
+    )
+    for name, expected in invalid:
+        try:
+            mock_plan(load(name))
+        except ValueError as exc:
+            if expected not in str(exc):
+                raise ValueError(f"{name} failed for an unexpected reason: {exc}") from exc
+        else:
+            raise ValueError(f"{name} unexpectedly passed")
+    return plan
 
 
 if __name__ == "__main__":

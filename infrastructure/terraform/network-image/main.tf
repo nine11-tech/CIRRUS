@@ -38,7 +38,7 @@ resource "terraform_data" "verified_image" {
 
   lifecycle {
     precondition {
-      condition     = fileexists(var.image_path) && try(filebase64sha256(var.image_path), "") == var.image_sha256
+      condition     = fileexists(var.image_path) && try(filesha256(var.image_path), "") == var.image_sha256
       error_message = "The local image bytes do not match image_sha256."
     }
   }
