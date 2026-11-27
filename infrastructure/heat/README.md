@@ -5,7 +5,20 @@ general worker and recognition worker. Terraform owns the supplied network,
 security group and image; Kubernetes later owns workloads. The Heat template does
 not duplicate those resources.
 
-Every host-specific value is a parameter. `make heat-template` validates the
-template, fixture outputs and create/update/no-op/delete lifecycle without needing
-a Heat endpoint. Real stack creation remains S03-20 after the cloud and network
+Every host-specific value is a parameter. Image, network, keypair and each flavor
+also declare Heat custom constraints (`glance.image`, `neutron.network`,
+`nova.keypair`, `nova.flavor`). Every server explicitly uses
+`image_update_policy: REBUILD_PRESERVE_EPHEMERAL` and
+`flavor_update_policy: RESIZE`. An image change rebuilds the image-backed root
+filesystem; PostgreSQL and Kafka data stored there is not persistent. This issue
+has no Cinder/data-volume, backup or restore path.
+
+Address outputs use `get_attr` with `networks/<network_id>/0`; no address is
+hard-coded. `make heat-template` validates the template, fixture outputs,
+constraints, explicit image policy, static lifecycle classification and the
+deterministic create/update/no-op/delete revision comparison without needing a
+Heat endpoint. See
+[the lifecycle runbook](../../docs/operations/heat-guest-lifecycle.md) for the
+property-by-property assumptions. Real stack creation, `user_data`/config-drive
+injection and egress remain S03-20 prerequisites after the cloud and network
 integration checkpoints.

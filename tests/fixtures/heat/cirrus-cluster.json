@@ -9,5 +9,15 @@
     "general_flavor": "fixture-general-flavor",
     "recognition_flavor": "fixture-recognition-flavor"
   },
-  "expected_outputs": ["network_id", "control_id", "general_worker_id", "recognition_worker_id", "control_address", "general_worker_address", "recognition_worker_address"]
+  "expected_outputs": ["network_id", "control_id", "general_worker_id", "recognition_worker_id", "control_address", "general_worker_address", "recognition_worker_address"],
+  "expected_lifecycle": {
+    "image": "rebuild_preserve_ephemeral",
+    "image_update_policy": "in_place",
+    "key_name": "replace",
+    "flavor": "resize",
+    "flavor_update_policy": "in_place",
+    "networks": "in_place",
+    "security_groups": "in_place",
+    "name": "in_place"
+  }
 }

@@ -1,4 +1,4 @@
-"""Offline S02-03 Heat topology, fixture and lifecycle validation."""
+"""Offline S02-03 Heat topology, fixture and lifecycle classification validation."""
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -12,6 +12,33 @@ PARAMETERS = {"name_prefix", "image_id", "network_id", "ssh_security_group_id",
 SERVERS = {"control", "general_worker", "recognition_worker"}
 OUTPUTS = {"network_id", "control_id", "general_worker_id", "recognition_worker_id",
            "control_address", "general_worker_address", "recognition_worker_address"}
+FLAVOR_PARAMS = {"control": "control_flavor", "general_worker": "general_flavor",
+                 "recognition_worker": "recognition_flavor"}
+CONSTRAINTS = {
+    "image_id": "glance.image",
+    "network_id": "neutron.network",
+    "keypair_name": "nova.keypair",
+    "control_flavor": "nova.flavor",
+    "general_flavor": "nova.flavor",
+    "recognition_flavor": "nova.flavor",
+}
+SAFE_IMAGE_UPDATE_POLICY = "REBUILD_PRESERVE_EPHEMERAL"
+SAFE_FLAVOR_UPDATE_POLICY = "RESIZE"
+IMAGE_UPDATE_POLICIES = {
+    "REBUILD": "rebuild",
+    "REPLACE": "replace",
+    "REBUILD_PRESERVE_EPHEMERAL": "rebuild_preserve_ephemeral",
+}
+FLAVOR_UPDATE_POLICIES = {"RESIZE": "resize", "REPLACE": "replace"}
+STATIC_PROPERTY_LIFECYCLE = {
+    "image_update_policy": "in_place",
+    "flavor_update_policy": "in_place",
+    "key_name": "replace",
+    "networks": "in_place",
+    "security_groups": "in_place",
+    "name": "in_place",
+}
+LIFECYCLE_PROPERTIES = {"image", "flavor"} | set(STATIC_PROPERTY_LIFECYCLE)
 IPV4 = re.compile(r"(?<![A-Za-z0-9])(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?")
 
 
@@ -19,20 +46,55 @@ def load(path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def address_output(resource):
+    return {"get_attr": [resource, "networks", {"get_param": "network_id"}, 0]}
+
+
+def property_lifecycle(name, image_update_policy=SAFE_IMAGE_UPDATE_POLICY,
+                       flavor_update_policy=SAFE_FLAVOR_UPDATE_POLICY):
+    """Return the static lifecycle class for one server property.
+
+    The image class is derived from the explicit image_update_policy; the other
+    classes are documented assumptions to be exercised on the real stack in S03-20.
+    """
+    if name == "image":
+        try:
+            return IMAGE_UPDATE_POLICIES[image_update_policy]
+        except KeyError as exc:
+            raise ValueError(f"unsupported image_update_policy: {image_update_policy!r}") from exc
+    if name == "flavor":
+        try:
+            return FLAVOR_UPDATE_POLICIES[flavor_update_policy]
+        except KeyError as exc:
+            raise ValueError(f"unsupported flavor_update_policy: {flavor_update_policy!r}") from exc
+    try:
+        return STATIC_PROPERTY_LIFECYCLE[name]
+    except KeyError as exc:
+        raise ValueError(f"unknown lifecycle property: {name!r}") from exc
+
+
+def lifecycle_classification(image_update_policy=SAFE_IMAGE_UPDATE_POLICY,
+                             flavor_update_policy=SAFE_FLAVOR_UPDATE_POLICY):
+    return {name: property_lifecycle(name, image_update_policy, flavor_update_policy)
+            for name in LIFECYCLE_PROPERTIES}
+
+
 def template_errors(template, fixture):
     errors = []
     if template.get("heat_template_version") != "2021-04-16":
         errors.append("unexpected Heat template version")
-    if set(template.get("parameters", {})) != PARAMETERS:
+    parameters = template.get("parameters", {})
+    if set(parameters) != PARAMETERS:
         errors.append("template parameter set is incomplete or unexpected")
     if set(fixture.get("parameters", {})) != PARAMETERS:
         errors.append("fixture must supply every template parameter exactly once")
+    for name, constraint in CONSTRAINTS.items():
+        if {constraint: {}} not in parameters.get(name, {}).get("constraints", []):
+            errors.append(f"{name} must declare the {constraint} constraint")
     resources = template.get("resources", {})
     if set(resources) != SERVERS or any(value.get("type") != "OS::Nova::Server" for value in resources.values()):
         errors.append("Heat must own exactly the three Nova servers")
-    flavor_params = {"control": "control_flavor", "general_worker": "general_flavor",
-                     "recognition_worker": "recognition_flavor"}
-    for name, flavor in flavor_params.items():
+    for name, flavor in FLAVOR_PARAMS.items():
         props = resources.get(name, {}).get("properties", {})
         expected = {"image": {"get_param": "image_id"}, "flavor": {"get_param": flavor},
                     "key_name": {"get_param": "keypair_name"},
@@ -41,12 +103,35 @@ def template_errors(template, fixture):
         for field, value in expected.items():
             if props.get(field) != value:
                 errors.append(f"{name}.{field} must be parameterized")
+        policy = props.get("image_update_policy")
+        if policy is None:
+            errors.append(f"{name}.image_update_policy must be set explicitly to {SAFE_IMAGE_UPDATE_POLICY!r}")
+        elif policy != SAFE_IMAGE_UPDATE_POLICY:
+            errors.append(f"{name}.image_update_policy must be {SAFE_IMAGE_UPDATE_POLICY!r}, not {policy!r}")
+        flavor_policy = props.get("flavor_update_policy")
+        if flavor_policy is None:
+            errors.append(
+                f"{name}.flavor_update_policy must be set explicitly to {SAFE_FLAVOR_UPDATE_POLICY!r}")
+        elif flavor_policy != SAFE_FLAVOR_UPDATE_POLICY:
+            errors.append(
+                f"{name}.flavor_update_policy must be {SAFE_FLAVOR_UPDATE_POLICY!r}, "
+                f"not {flavor_policy!r}")
     if IPV4.search(json.dumps(template)):
         errors.append("template contains a hard-coded IPv4 address or range")
-    if set(template.get("outputs", {})) != OUTPUTS:
+    outputs = template.get("outputs", {})
+    if set(outputs) != OUTPUTS:
         errors.append("template outputs are incomplete or unexpected")
+    for resource, output in (("control", "control_address"),
+                             ("general_worker", "general_worker_address"),
+                             ("recognition_worker", "recognition_worker_address")):
+        if outputs.get(output) != {"value": address_output(resource)}:
+            errors.append(f"{output} must use get_attr networks/<network>/0")
+    if "first_address" in json.dumps(template):
+        errors.append("template must not use the ambiguous first_address attribute")
     if set(fixture.get("expected_outputs", [])) != OUTPUTS:
         errors.append("fixture output contract is incomplete or unexpected")
+    if fixture.get("expected_lifecycle") != lifecycle_classification():
+        errors.append("fixture lifecycle classification is incomplete or misleading")
     return errors
 
 
@@ -56,12 +141,13 @@ def desired_digest(template, parameters):
     return sha256(value.encode()).hexdigest()
 
 
-def lifecycle_action(current_digest, desired, *, delete=False):
+def revision_action(current_digest, desired_digest_value, *, delete=False):
+    """Compare desired and current revision digests; this is not a Heat plan."""
     if delete:
         return "DELETE" if current_digest is not None else "NOOP"
     if current_digest is None:
         return "CREATE"
-    return "NOOP" if current_digest == desired else "UPDATE"
+    return "NOOP" if current_digest == desired_digest_value else "UPDATE"
 
 
 def validate(template_path=TEMPLATE, fixture_path=FIXTURE):
@@ -70,15 +156,16 @@ def validate(template_path=TEMPLATE, fixture_path=FIXTURE):
     if errors:
         raise ValueError("; ".join(errors))
     desired = desired_digest(template, fixture["parameters"])
-    sequence = [lifecycle_action(None, desired), lifecycle_action(desired, desired),
-                lifecycle_action("0" * 64, desired), lifecycle_action(desired, desired, delete=True),
-                lifecycle_action(None, desired, delete=True)]
+    sequence = [revision_action(None, desired), revision_action(desired, desired),
+                revision_action("0" * 64, desired), revision_action(desired, desired, delete=True),
+                revision_action(None, desired, delete=True)]
     if sequence != ["CREATE", "NOOP", "UPDATE", "DELETE", "NOOP"]:
-        raise ValueError("lifecycle plan is not idempotent")
-    return {"desired_digest": desired, "lifecycle": sequence,
+        raise ValueError("revision comparison sequence is not idempotent")
+    return {"desired_digest": desired, "revision_actions": sequence,
+            "property_lifecycle": lifecycle_classification(),
             "outputs": sorted(OUTPUTS), "servers": sorted(SERVERS)}
 
 
 if __name__ == "__main__":
     print(json.dumps(validate(), sort_keys=True))
-    print("PASS: S02-03 parameterized Heat topology and idempotent lifecycle fixtures")
+    print("PASS: S02-03 parameterized Heat topology, constraints and revision fixtures")
