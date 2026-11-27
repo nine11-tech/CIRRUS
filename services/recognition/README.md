@@ -1,4 +1,7 @@
 # services/recognition
+
+[Synthetic reference enrollment](../../docs/operations/reference-enrollment.md)
+implements the S02-10 local consent and deletion lifecycle.
 SCAFFOLDED — Hugging Face inference worker; model selection pending.
 No runnable implementation or passing deployment is implied.
 
