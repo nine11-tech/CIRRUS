@@ -67,17 +67,42 @@ class SwiftAdapterTests(unittest.TestCase):
         with self.assertRaises(swift.ObjectNotFound):
             self.adapter.fetch(replace(self.ref, etag="0" * 32), actor="attendance-service")
 
+    def test_expired_name_can_be_reused_only_after_the_retention_boundary(self):
+        self.now = self.ref.delete_at - 1
+        with self.assertRaises(swift.ObjectConflict):
+            self.adapter.upload(container=self.ref.container, object_id=self.ref.object_id,
+                                content=b"replacement", actor="attendance-service",
+                                retention_seconds=60)
+        self.now = self.ref.delete_at
+        replacement = self.adapter.upload(
+            container=self.ref.container, object_id=self.ref.object_id,
+            content=b"replacement", actor="attendance-service", retention_seconds=60,
+        )
+        self.assertNotEqual(replacement.etag, self.ref.etag)
+        self.assertEqual(self.adapter.fetch(replacement, actor="attendance-service"), b"replacement")
+
     def test_invalid_inputs_have_stable_failure_modes(self):
         cases = [
             dict(container="bad/name", object_id="object", content=b"x", actor="service", retention_seconds=1),
             dict(container="valid", object_id="object", content=b"", actor="service", retention_seconds=1),
             dict(container="valid", object_id="object", content=b"x", actor="service", retention_seconds=0),
+            dict(container="valid", object_id="object", content=b"x", actor="service", retention_seconds=True),
             dict(container="valid", object_id="object", content=b"x", actor="service", retention_seconds=1,
                  readers="recognition-service"),
+            dict(container="valid", object_id="object", content=b"x", actor="service", retention_seconds=1,
+                 readers=("",)),
+            dict(container="valid", object_id="object", content=b"x", actor="service", retention_seconds=1,
+                 readers=(" recognition-service",)),
         ]
         for values in cases:
             with self.subTest(values=values), self.assertRaises(swift.InvalidObject):
                 self.adapter.upload(**values)
+
+    def test_blank_or_untrimmed_actors_are_denied(self):
+        for actor in ("", " ", " service", "service "):
+            with self.subTest(actor=actor), self.assertRaises(swift.AccessDenied):
+                self.adapter.upload(container="valid", object_id="object", content=b"x",
+                                    actor=actor, retention_seconds=1)
 
 
 class SwiftTerraformContractTests(unittest.TestCase):
@@ -88,8 +113,30 @@ class SwiftTerraformContractTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as temp:
             module = Path(temp)
             source = "\n".join(path.read_text() for path in contract.MODULE.glob("*.tf"))
-            (module / "main.tf").write_text(source + '\n# auth_url = "https://cloud.invalid"\n')
+            (module / "main.tf").write_text(source + '\nauth_url = "https://cloud.invalid"\n')
             self.assertIn("hard-coded endpoint or credential field found", contract.validate(module))
+
+    def test_comments_cannot_satisfy_private_or_version_checks(self):
+        with tempfile.TemporaryDirectory() as temp:
+            module = Path(temp)
+            source = "\n".join(path.read_text() for path in contract.MODULE.glob("*.tf"))
+            source = source.replace('required_version = "= 1.17.1"', '# required_version = "= 1.17.1"')
+            source = source.replace("public_read               = false", "public_read = true # public_read = false")
+            (module / "main.tf").write_text(source)
+            errors = contract.validate(module)
+            self.assertIn("Terraform must be pinned exactly to 1.17.1", errors)
+            self.assertIn("contract must explicitly remain private", errors)
+
+    def test_private_flag_must_be_in_outputs_file(self):
+        with tempfile.TemporaryDirectory() as temp:
+            module = Path(temp)
+            for source_file in contract.MODULE.glob("*.tf"):
+                payload = source_file.read_text()
+                if source_file.name == "outputs.tf":
+                    payload = payload.replace("public_read               = false", "public_read = true")
+                (module / source_file.name).write_text(payload)
+            (module / "decoy.tf").write_text("public_read = false\n")
+            self.assertIn("contract must explicitly remain private", contract.validate(module))
 
     def test_resource_implementation_is_deferred(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -97,9 +144,40 @@ class SwiftTerraformContractTests(unittest.TestCase):
             source = "\n".join(path.read_text() for path in contract.MODULE.glob("*.tf"))
             (module / "main.tf").write_text(source + '\nresource "openstack_objectstorage_container_v1" "photos" {}\n')
             self.assertIn(
-                "S01-10 is interface-only; resources/providers belong to S02-02",
+                "S01-10 is interface-only; modules/data/resources/providers belong to S02-02",
                 contract.validate(module),
             )
+
+    def test_modules_data_json_and_override_files_are_rejected(self):
+        cases = {
+            "module": ('extra.tf', 'module "x" { source = "./x" }\n'),
+            "data": ('extra.tf', 'data "openstack_identity_auth_scope_v3" "x" {}\n'),
+            "json": ('extra.tf.json', '{}\n'),
+            "override": ('versions_override.tf', 'terraform { required_version = ">= 1.0" }\n'),
+        }
+        for name, (filename, payload) in cases.items():
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as temp:
+                module = Path(temp)
+                for source_file in contract.MODULE.glob("*.tf"):
+                    (module / source_file.name).write_text(source_file.read_text())
+                (module / filename).write_text(payload)
+                self.assertTrue(contract.validate(module))
+
+    def test_required_variables_and_validation_rules_are_enforced(self):
+        mutations = (
+            ('variable "cloud_name"', 'variable "missing_cloud_name"'),
+            ('required_version = "= 1.17.1"', 'required_version = ">= 1.0"'),
+            ('public_read               = false', 'public_read               = true'),
+            ('regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", var.photo_container_name)', 'true'),
+            ('floor(var.default_retention_seconds) == var.default_retention_seconds', 'true'),
+            ('var.reference_container_name != var.photo_container_name', 'true'),
+        )
+        source = "\n".join(path.read_text() for path in contract.MODULE.glob("*.tf"))
+        for original, replacement in mutations:
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as temp:
+                module = Path(temp)
+                (module / "main.tf").write_text(source.replace(original, replacement, 1))
+                self.assertTrue(contract.validate(module))
 
 
 if __name__ == "__main__":

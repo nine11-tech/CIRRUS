@@ -68,7 +68,7 @@ class LocalSwiftAdapter:
 
     @staticmethod
     def _validate_actor(actor):
-        if not isinstance(actor, str) or not actor.strip():
+        if not isinstance(actor, str) or not actor or actor != actor.strip():
             raise AccessDenied("a scoped actor is required")
 
     def upload(self, *, container, object_id, content, actor, retention_seconds,
@@ -92,7 +92,8 @@ class LocalSwiftAdapter:
         if isinstance(readers, (str, bytes)):
             raise InvalidObject("readers must be an iterable of scoped actor names")
         reader_values = tuple(readers)
-        if any(not isinstance(value, str) or not value.strip() for value in reader_values):
+        if any(not isinstance(value, str) or not value or value != value.strip()
+               for value in reader_values):
             raise InvalidObject("readers must contain scoped actor names")
         allowed = frozenset((actor, *reader_values))
         self._objects[key] = _Stored(content, ref, actor, allowed)
