@@ -33,11 +33,19 @@ class ArchitecturePlanTests(unittest.TestCase):
 
     def test_ram_overcommit_and_insufficient_headroom_are_rejected(self):
         plan = deepcopy(self.plan)
-        plan["guests"][2]["ram_gib"] += 2
-        plan["host"]["reserved_headroom_ram_gib"] = 4
+        plan["guests"][2]["ram_gib"] += 4
+        plan["host"]["minimum_visible_ram_mib"] = 30000
         errors = self.validate(plan)
         self.assertTrue(any("RAM budget" in error for error in errors))
-        self.assertIn("reserved RAM headroom must be at least 15%", errors)
+        self.assertIn("minimum visible RAM must retain at least 15% after planned allocation", errors)
+
+    def test_reduced_protected_reserve_is_rejected(self):
+        plan = deepcopy(self.plan)
+        plan["host"]["reserved_headroom_ram_gib"] = 4
+        self.assertIn(
+            "protected RAM reserve must cover at least 15% of minimum visible RAM",
+            self.validate(plan),
+        )
 
     def test_deployment_claim_and_incomplete_classification_are_rejected(self):
         plan = deepcopy(self.plan)
@@ -46,6 +54,55 @@ class ArchitecturePlanTests(unittest.TestCase):
         errors = self.validate(plan)
         self.assertIn("plan must not claim deployment evidence", errors)
         self.assertTrue(any("incomplete component classification" in error for error in errors))
+
+    def test_negative_and_non_numeric_capacity_are_rejected_without_crashing(self):
+        for value in (-1, "six", 2.5, True):
+            with self.subTest(value=value):
+                plan = deepcopy(self.plan)
+                plan["guests"][1]["ram_gib"] = value
+                self.assertTrue(any("positive whole numbers" in error for error in self.validate(plan)))
+
+    def test_guest_names_roles_and_count_are_fixed(self):
+        plan = deepcopy(self.plan)
+        plan["guests"].append({"name": "extra", "role": "worker", "ram_gib": 1, "vcpus": 1})
+        self.assertTrue(any("exactly the named" in error for error in self.validate(plan)))
+        plan = deepcopy(self.plan)
+        plan["guests"][1]["role"] = "k3s-server"
+        self.assertTrue(any("exactly the named" in error for error in self.validate(plan)))
+
+    def test_control_plane_rejects_application_workloads(self):
+        plan = deepcopy(self.plan)
+        postgresql = next(item for item in plan["components"] if item["name"] == "PostgreSQL")
+        postgresql["placement"] = "cirrus-control"
+        self.assertTrue(any("PostgreSQL" in error for error in self.validate(plan)))
+
+    def test_infrastructure_service_model_is_pinned(self):
+        plan = deepcopy(self.plan)
+        keystone = next(item for item in plan["components"] if item["name"] == "Keystone")
+        keystone["model"] = "SaaS"
+        self.assertTrue(any("Keystone" in error for error in self.validate(plan)))
+
+    def test_vcpu_reserve_and_physical_capacity_are_enforced(self):
+        plan = deepcopy(self.plan)
+        plan["host"]["openstack_vm_vcpus"] = 11
+        self.assertIn(
+            "guest and DevStack vCPU budget exceeds the OpenStack VM allocation",
+            self.validate(plan),
+        )
+        plan = deepcopy(self.plan)
+        plan["host"]["physical_cpu_threads"] = 8
+        self.assertIn("OpenStack VM vCPUs exceed physical CPU threads", self.validate(plan))
+
+    def test_vm_ram_and_visible_ram_cannot_exceed_backing_capacity(self):
+        plan = deepcopy(self.plan)
+        plan["host"]["openstack_vm_ram_gib"] = 65
+        self.assertIn("OpenStack VM RAM exceeds physical host RAM", self.validate(plan))
+        plan = deepcopy(self.plan)
+        plan["host"]["minimum_visible_ram_mib"] = 40000
+        self.assertIn(
+            "minimum visible RAM exceeds the configured OpenStack VM RAM",
+            self.validate(plan),
+        )
 
 
 if __name__ == "__main__":
