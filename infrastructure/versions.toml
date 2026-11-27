@@ -217,6 +217,14 @@ evidence = "#86"
 owner = "R3"
 status = "candidate"
 
+[locks.kafka-client]
+current = "confluent-kafka 2.16.1 (bundles librdkafka 2.16.0)"
+target = "tests/kafka/requirements.lock"
+note = "Python Kafka client for the S02-11 broker check and the services' consumers and producers. 2.16.2 is newer but under two weeks old."
+evidence = "S02-11"
+owner = "R5"
+status = "approved"
+
 # --- Hugging Face models (full commit revision) -------------------------------
 
 [models.sface-fp32]
