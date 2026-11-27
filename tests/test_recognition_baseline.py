@@ -17,6 +17,36 @@ spec.loader.exec_module(baseline)
 
 
 class BaselineContractTests(unittest.TestCase):
+    def test_cli_rejects_unexpected_face_count_before_writing_a_report(self):
+        with patch.object(baseline, 'CPUBaseline') as runner, tempfile.TemporaryDirectory() as directory:
+            runner.return_value.infer.return_value = baseline.Result((), {})
+            output = Path(directory) / 'report.json'
+            with self.assertRaisesRegex(ValueError, 'Expected 2 faces, observed 0'):
+                baseline.main(['--model-cache', directory, '--similarity-threshold', '0.5',
+                               '--expect-faces', '2', '--output', str(output)])
+            self.assertFalse(output.exists())
+
+    def test_cli_rejects_negative_counts_and_unpaired_fixture_arguments(self):
+        base = ['--model-cache', 'unused', '--similarity-threshold', '0.5']
+        for extra in (['--expect-faces', '-1'],
+                      ['--expect-faces', '2', '--synthetic-image', 'unused.png'],
+                      ['--expect-faces', '2', '--fixture-sha256', '0' * 64]):
+            with self.subTest(extra=extra), patch.object(baseline, 'CPUBaseline') as runner, \
+                    patch('sys.stderr'), self.assertRaises(SystemExit) as error:
+                baseline.main(base + extra)
+            self.assertEqual(error.exception.code, 2)
+            runner.assert_not_called()
+
+    def test_corrupt_png_decode_has_a_specific_error(self):
+        with patch.object(baseline, 'read_synthetic_png', return_value=b'synthetic'), \
+                patch.object(baseline, 'CPUBaseline') as runner:
+            runner.return_value.cv2.imdecode.return_value = None
+            with self.assertRaisesRegex(ValueError, 'PNG could not be decoded'):
+                baseline.main(['--model-cache', 'unused', '--similarity-threshold', '0.5',
+                               '--expect-faces', '2', '--synthetic-image', 'unused.png',
+                               '--fixture-sha256', '0' * 64])
+            runner.return_value.infer.assert_not_called()
+
     def test_invalid_threshold_is_rejected_before_loading_models(self):
         for value in (True, None, '0.5', 0, -1, 2, 10 ** 400, float('nan'), float('inf')):
             with self.subTest(value=value), self.assertRaisesRegex(ValueError, 'similarity_threshold'):
@@ -84,6 +114,11 @@ class BaselineContractTests(unittest.TestCase):
             fixture.write_bytes(header)
             digest = hashlib.sha256(header).hexdigest()
             self.assertEqual(baseline.read_synthetic_png(fixture, digest), header)
+            for corrupt in (b'BADBYTES' + header[8:], header[:12] + b'IDAT' + header[16:]):
+                fixture.write_bytes(corrupt)
+                with self.assertRaisesRegex(ValueError, 'IHDR'):
+                    baseline.read_synthetic_png(fixture, hashlib.sha256(corrupt).hexdigest())
+            fixture.write_bytes(header)
             with self.assertRaisesRegex(ValueError, 'checksum'):
                 baseline.read_synthetic_png(fixture, '0' * 64)
             fixture.write_bytes(header[:16] + (4097).to_bytes(4, 'big') + header[20:])
@@ -105,6 +140,8 @@ class CPUModelTests(unittest.TestCase):
         self.assertEqual(result.faces, ())
         self.assertEqual(result.report()['target'], 'CPU')
         self.assertEqual(result.report()['similarity_threshold'], 0.5)
+        self.assertEqual(result.report()['verifier_sha256'],
+                         baseline.feasibility.digest_file(Path(baseline.feasibility.__file__)))
         manifest = json.loads((ROOT / 'tests/fixtures/recognition/baseline.json').read_text())
         self.assertEqual(result.report()['input_sha256'], manifest['no_faces']['sha256'])
         for model in result.report()['models']:
@@ -134,6 +171,42 @@ class CPUModelTests(unittest.TestCase):
                       np.zeros((4097, 1, 3), dtype=np.uint8)):
             with self.subTest(shape=getattr(image, 'shape', None)), self.assertRaises(ValueError):
                 self.runner.infer(image)
+
+    def test_detector_guard_cases_are_rejected_without_a_fixture(self):
+        np = self.runner.np
+        image = np.zeros((32, 32, 3), dtype=np.uint8)
+        valid = [0, 0, 20, 20, 5, 5, 15, 5, 10, 10, 5, 15, 15, 15, 0.95]
+        for index, value in ((0, float('nan')), (2, 0), (2, -1), (3, 0), (3, -1),
+                             (14, 0.5), (14, 1.1)):
+            row = valid.copy()
+            row[index] = value
+            with self.subTest(index=index, value=value), patch.object(self.runner, 'detector') as detector, \
+                    patch.object(self.runner, 'recognizer') as recognizer:
+                detector.detect.return_value = (1, np.array([row], dtype=np.float32))
+                with self.assertRaises(ValueError):
+                    self.runner.infer(image)
+                recognizer.alignCrop.assert_not_called()
+
+    def test_feature_shape_normalization_and_frame_copy_without_a_fixture(self):
+        np = self.runner.np
+        image = np.zeros((32, 32, 3), dtype=np.uint8)
+        row = np.array([[0, 0, 20, 20, 5, 5, 15, 5, 10, 10, 5, 15, 15, 15, 0.95]], dtype=np.float32)
+        with patch.object(self.runner, 'detector') as detector, \
+                patch.object(self.runner, 'recognizer') as recognizer:
+            def detect(frame):
+                self.assertTrue(self.runner._lock.locked())
+                frame.fill(255)
+                return 1, row
+            detector.detect.side_effect = detect
+            recognizer.feature.return_value = np.ones((1, 127), dtype=np.float32)
+            with self.assertRaisesRegex(ValueError, 'embedding'):
+                self.runner.infer(image)
+            recognizer.feature.return_value = np.full((1, 128), 2, dtype=np.float32)
+            result = self.runner.infer(image)
+            self.assertAlmostEqual(sum(x*x for x in result.faces[0].embedding), 1, places=5)
+            self.assertFalse(image.any())
+        self.runner.provenance['models'].clear()
+        self.assertEqual(len(self.runner.provenance['models']), 2)
 
     def test_concurrent_different_image_sizes_keep_results_isolated(self):
         image = self.runner.cv2.imread(os.environ['CIRRUS_SYNTHETIC_IMAGE'])

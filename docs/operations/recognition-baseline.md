@@ -5,6 +5,8 @@ for the S01-04 experiment. The full model and license pins are in
 `services/recognition/experiments/models.lock.json`. The baseline verifies every
 artifact using the existing verifier and reuses the hashed experiment runtime.
 The measured runtime is Linux with CPython 3.12.
+On macOS or Windows, run the installation and inference commands inside a Linux
+VM or container. The hashed lock supplies Linux x86_64 and aarch64 wheels.
 
 `CPUBaseline.infer` accepts an in-memory BGR uint8 image up to 4096 by 4096 pixels.
 YuNet detects boxes and five landmarks, then SFace aligns each detected face and
@@ -15,6 +17,8 @@ consumers. `Result.report()` includes counts, dimensions, checksums and model
 provenance. Every report requires human review.
 Detection boxes must overlap the image, and five-point landmarks must span a
 two-dimensional region before alignment.
+An invalid detection fails the entire image before a report is emitted. S03-08
+must evaluate this conservative policy on the authorized quality dataset.
 
 Install the existing runtime and fetch the pinned artifacts from the checkout root.
 
@@ -32,10 +36,18 @@ embedding execution alone cannot establish classroom recognition quality.
 
 The two-face fixture was generated using built-in imagegen. Its exact prompt,
 checksum and expected count are in `tests/fixtures/recognition/baseline.json`.
-The binary stays under ignored `.local/s02-09-fixtures/` according to the repository
-artifact policy. An independent exact rerun requires a local copy of that fixture
-and its matching checksum. Regenerating from the prompt produces a different image
-and requires a new reviewed fixture manifest and run. The zero-face fixture is
+The binary is distributed as the versioned
+[fixture release asset](https://github.com/nine11-tech/CIRRUS/releases/tag/s02-09-fixture-v1).
+Download it into ignored local storage and verify its bytes before the model run.
+
+```sh
+mkdir -p .local/s02-09-fixtures
+gh release download s02-09-fixture-v1 --repo nine11-tech/CIRRUS --pattern generated-two-faces.png --dir .local/s02-09-fixtures
+printf '%s  %s\n' f9906307bfa76ba8f8435d9cdbf82881e33585d23e9b6f82c301a8f7e4e49793 .local/s02-09-fixtures/generated-two-faces.png | sha256sum --check
+```
+
+The asset SHA-256 matches the committed manifest. Regenerating from the prompt
+produces a different image and a separate test record. The zero-face fixture is
 fully reproducible from the command above.
 
 With the exact two-face image available, run the real model tests.

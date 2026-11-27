@@ -18,6 +18,8 @@ from threading import Lock
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from experiments import feasibility  # noqa: E402
 
+DETECTION_THRESHOLD = 0.9
+
 
 @dataclass(frozen=True)
 class Detection:
@@ -77,7 +79,7 @@ class CPUBaseline:
         cv2.setNumThreads(1)
         cv2.ocl.setUseOpenCL(False)
         self.detector = cv2.FaceDetectorYN.create(
-            str(models['yunet-fp32']['path']), '', (320, 320), 0.9, 0.3, 5000,
+            str(models['yunet-fp32']['path']), '', (320, 320), DETECTION_THRESHOLD, 0.3, 5000,
             cv2.dnn.DNN_BACKEND_OPENCV, cv2.dnn.DNN_TARGET_CPU)
         self.recognizer = cv2.FaceRecognizerSF.create(
             str(models['sface-fp32']['path']), '',
@@ -87,6 +89,7 @@ class CPUBaseline:
             'issue': 'S02-09', 'target': 'CPU', 'runtime': versions,
             'architecture': platform.machine(), 'python': platform.python_version(),
             'runner_sha256': feasibility.digest_file(Path(__file__)),
+            'verifier_sha256': feasibility.digest_file(Path(feasibility.__file__)),
             'model_lock_sha256': feasibility.digest_file(feasibility.HERE / 'models.lock.json'),
             'dependency_lock_sha256': feasibility.digest_file(feasibility.HERE / 'requirements.lock'),
             'models': [{key: model[key] for key in
@@ -94,7 +97,7 @@ class CPUBaseline:
                        for model in models.values()],
             'similarity_metric': 'cosine', 'similarity_threshold': similarity_threshold,
             'threshold_status': 'uncalibrated experiment parameter',
-            'detection_threshold': 0.9, 'nms_threshold': 0.3,
+            'detection_threshold': DETECTION_THRESHOLD, 'nms_threshold': 0.3,
         }
 
     @property
@@ -118,7 +121,7 @@ class CPUBaseline:
                     raise ValueError('Invalid detector output')
                 for row in detected:
                     x, y, width, height = (float(value) for value in row[:4])
-                    if (width <= 0 or height <= 0 or not 0.9 <= row[14] <= 1
+                    if (width <= 0 or height <= 0 or not DETECTION_THRESHOLD <= row[14] <= 1
                             or x >= frame.shape[1] or y >= frame.shape[0]
                             or x + width <= 0 or y + height <= 0):
                         raise ValueError('Invalid detection box or confidence')
@@ -157,6 +160,8 @@ def main(argv=None):
     if args.synthetic_image:
         image = baseline.cv2.imdecode(baseline.np.frombuffer(data, dtype=baseline.np.uint8),
                                      baseline.cv2.IMREAD_COLOR)
+        if image is None:
+            raise ValueError('PNG could not be decoded')
     else:
         image = baseline.np.zeros((320, 320, 3), dtype=baseline.np.uint8)
     result = baseline.infer(image)
