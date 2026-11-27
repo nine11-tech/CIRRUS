@@ -149,6 +149,9 @@ def _parse(value):
         event = json.loads(text, object_pairs_hook=_no_duplicate_keys, parse_constant=_reject_constant)
     except (UnicodeDecodeError, ValueError) as error:
         raise _Malformed('not UTF-8 JSON') from error
+    except RecursionError as error:
+        # A small value can nest deeper than the parser's stack.
+        raise _Malformed('JSON nested too deeply') from error
     if not isinstance(event, dict):
         raise _Malformed('not a JSON object')
     return event
@@ -158,7 +161,8 @@ def _version_problem(event):
     """'unsupported_version' for a well-formed other major, else None (the schema handles the rest)."""
     version = event.get('schema_version')
     match = SEMVER.fullmatch(version) if isinstance(version, str) else None
-    if match and int(match.group(1)) != SUPPORTED_MAJOR:
+    # Compared as text: SEMVER has no leading zeros, and int() refuses more than 4,300 digits.
+    if match and match.group(1) != str(SUPPORTED_MAJOR):
         return 'unsupported_version'
     return None
 
