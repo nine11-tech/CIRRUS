@@ -165,6 +165,31 @@ class RejectedTests(unittest.TestCase):
                 self.assertIsNone(payload['source_event_id'])
                 self.assertEqual(result.dlq_event['correlation_id'], 'generated-id')
 
+    def test_json_nested_deeper_than_the_parser_is_malformed(self):
+        depth = 10_000
+        value = b'{"event_id":"synthetic-a","payload":' + b'[' * depth + b']' * depth + b'}'
+        self.assertLess(len(value), events.MAX_EVENT_BYTES)
+        result = events.check_record('photo.stored', b'synthetic-photo', value,
+                                     partition=2, offset=41, **FIXED)
+        payload = self.assertRejected(result, 'malformed')
+        self.assertIsNone(payload['source_event_id'])
+        self.assertEqual(result.dlq_event['correlation_id'], 'generated-id')
+
+    def test_a_huge_major_version_is_unsupported_without_converting_it(self):
+        event = fixture('valid/photo.stored.json')
+        event['schema_version'] = '9' * 5000 + '.0.0'
+        self.assertLess(len(events.compact(event)), events.MAX_EVENT_BYTES)
+        result = check('photo.stored', event)
+        payload = self.assertRejected(result, 'unsupported_version')
+        self.assertEqual(payload['source_event_id'], event['event_id'])
+        self.assertEqual(result.dlq_event['correlation_id'], event['correlation_id'])
+        bad = fixture('valid/photo.stored.json')
+        bad['schema_version'] = '9' * 5000 + '.0.0'
+        bad['correlation_id'] = 'bad correlation'
+        result = check('photo.stored', bad)
+        self.assertRejected(result, 'unsupported_version')
+        self.assertEqual(result.dlq_event['correlation_id'], 'generated-id')
+
     def test_record_key_must_be_the_contract_field(self):
         event = fixture('valid/photo.stored.json')
         for key in (b'synthetic-session', b'', None, b'\xff', 'synthetic-photo'):
