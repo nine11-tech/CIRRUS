@@ -35,6 +35,13 @@ fail() {
   exit 1
 }
 
+# Compose resolves relative paths from infrastructure/compose, this script from the checkout,
+# so a relative directory would mean two different places.
+case "$LOCAL" in
+  /*) ;;
+  *) fail "CIRRUS_LOCAL_DIR must be an absolute path, got '$LOCAL'" ;;
+esac
+
 usage() {
   echo "usage: $0 up <data|events|full> | down | smoke <data|events|full> | check-kafka-host | info" >&2
   exit 2
@@ -71,8 +78,9 @@ in_range "$WAIT" 1 86400 \
 CHECKOUT_ID="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:8])' "$ROOT")"
 DEV_PROJECT="cirrus-$CHECKOUT_ID"
 
-# 1b: one `up` at a time per Compose project. Two parallel starts would each check the budget
-# before the other's containers exist. The lock belongs to the project and its place is fixed
+# 1b: one `up` or `check-kafka-host` at a time per Compose project. Two parallel starts would
+# each check the budget before the other's containers exist, and the budget reserves room for
+# one host-check client only. The lock belongs to the project and its place is fixed
 # here, never taken from the environment (CIRRUS_LOCAL_DIR, TMPDIR, ...), so every start of
 # this project uses the same file: a private per-user directory under /tmp. Python's flock
 # takes it (macOS has no flock(1)) on a handle it opens itself, then the script re-executes
@@ -83,6 +91,11 @@ DEV_PROJECT="cirrus-$CHECKOUT_ID"
 # random token into the lock file; exec keeps the process ID. The re-executed script skips
 # locking only if the file holds exactly its own process ID and that token. No two running
 # processes share an ID, and the file changes only under the lock.
+# A caller could also hand down a handle that is already locked. Each copy keeps the lock
+# held, and two starts given one would wait for each other forever. The locker closes the
+# copies in its own process; copies kept by a parent (make, a shell) it cannot close, so while
+# it waits it reads the lock file: if no running process is named there for 5 seconds, the
+# holder is not a start and it stops with a clear error instead of waiting forever.
 LOCK_BASE=/tmp
 LOCK_FILE="$LOCK_BASE/cirrus-compose-$(id -u)/$DEV_PROJECT.up.lock"
 
@@ -91,15 +104,19 @@ holds_up_lock() {
     && [ "$(cat "$LOCK_FILE" 2>/dev/null)" = "$$ $CIRRUS_UP_LOCK_TOKEN" ]
 }
 
-if [ "$action" = up ] && ! holds_up_lock; then
+case "$action" in up | check-kafka-host) needs_lock=yes ;; *) needs_lock=no ;; esac
+if [ "$needs_lock" = yes ] && ! holds_up_lock; then
   # Restarted by the locker (same process ID) but the lock file no longer names this process:
   # stop instead of waiting on the lock this process already holds.
   if [ "${CIRRUS_UP_LOCK_PID:-}" = "$$" ]; then
     fail "the start lock $LOCK_FILE changed while this start held it; retry"
   fi
   exec python3 -c '
-import fcntl, os, secrets, stat, sys
+import fcntl, os, secrets, stat, sys, time
 lock_file, script = sys.argv[1:3]
+# How long the lock may stay held with no running start named in it before this start gives
+# up. A start names itself within microseconds of taking the lock.
+ORPHAN_SECONDS = 5
 directory = os.path.dirname(lock_file)
 try:
     os.mkdir(directory, 0o700)
@@ -110,12 +127,59 @@ if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.geteuid()
         or stat.S_IMODE(info.st_mode) & 0o077):
     sys.exit(f"FAIL: lock directory {directory} must be a directory owned by you with mode 0700")
 fd = os.open(lock_file, os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
-try:
-    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-except BlockingIOError:
-    print(f"waiting for another make up-* of this checkout to finish ({lock_file})...",
+mine = os.fstat(fd)
+for name in os.listdir("/dev/fd"):
+    other = int(name)
+    try:
+        info = os.fstat(other)
+    except OSError:
+        continue
+    if other != fd and (info.st_dev, info.st_ino) == (mine.st_dev, mine.st_ino):
+        if other <= 2:
+            null = os.open(os.devnull, os.O_RDWR)
+            os.dup2(null, other)
+            os.close(null)
+        else:
+            os.close(other)
+def holder_is_running():
+    # A start writes its process ID into the lock file right after taking the lock.
+    try:
+        pid = int(os.pread(fd, 64, 0).split()[0])
+    except (ValueError, IndexError, OSError):
+        return False
+    if pid <= 0:
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        pass
+    return True
+
+def try_lock():
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+if not try_lock():
+    print(f"waiting for another make up-* or check-kafka-host of this checkout to finish ({lock_file})...",
           file=sys.stderr, flush=True)
-    fcntl.flock(fd, fcntl.LOCK_EX)
+    orphaned_since = None
+    while not try_lock():
+        if holder_is_running():
+            orphaned_since = None
+        elif orphaned_since is None:
+            orphaned_since = time.monotonic()
+        elif time.monotonic() - orphaned_since > ORPHAN_SECONDS:
+            sys.exit(f"FAIL: the start lock {lock_file} is held, but not by a running start of "
+                     f"this checkout: no running process is named in it. A handle on the lock "
+                     f"file was probably passed down from a parent process (for example make or "
+                     f"a shell), which still holds it. Close that handle or end that process, "
+                     f"then retry.")
+        time.sleep(0.2)
 token = secrets.token_hex(16)
 os.ftruncate(fd, 0)
 os.pwrite(fd, f"{os.getpid()} {token}\n".encode(), 0)
@@ -328,7 +392,9 @@ case "$action" in
       fi
       fail "volume $volume exists but $CIRRUS_SECRETS_DIR/postgres-password is missing or empty. $hint, or delete the database with: docker volume rm $volume"
     fi
-    running="$("${compose[@]}" --profile full ps --services --status running)" \
+    # Paused and restarting containers keep their memory, so they count like running ones.
+    running="$("${compose[@]}" --profile full ps --services \
+      --status running --status paused --status restarting)" \
       || fail "cannot list the running services of $DEV_PROJECT"
     ensure_secret
     # shellcheck disable=SC2086 # one service name per word
@@ -357,7 +423,7 @@ case "$action" in
     {
       printf 'Smoke project %s was not confirmed removed. Remove it with:\n' "$project"
       printf 'cd %q && CIRRUS_SECRETS_DIR=%q' "$ROOT" "$CIRRUS_SECRETS_DIR"
-      printf ' %q' "${compose[@]}" --profile full --profile smoke down --volumes
+      printf ' %q' "${compose[@]}" --profile full --profile smoke down --volumes --remove-orphans
       printf '\nThen delete %q\n' "$CIRRUS_SECRETS_DIR"
     } > "$recovery"
     echo "smoke project: $project (if interrupted, see $recovery)"

@@ -3,8 +3,9 @@
 # (localhost:<CIRRUS_KAFKA_PORT>) from the host network. Prints only stable values.
 set -eu
 BIN=/opt/kafka/bin
-# A new topic per run, so a topic left by an interrupted run never changes the output.
-TOPIC="cirrus.host-check.$(date +%s)-$$"
+# A new random topic per run, so a topic left by an interrupted run never changes the output.
+# (The process ID is no help: each run is a new container, where it is always the same.)
+TOPIC="cirrus.host-check.$(tr -d - < /proc/sys/kernel/random/uuid)"
 
 echo "check=kafka-host"
 "$BIN/kafka-topics.sh" --bootstrap-server "$SERVER" --create --topic "$TOPIC" \

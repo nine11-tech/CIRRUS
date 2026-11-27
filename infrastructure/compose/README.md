@@ -30,10 +30,16 @@ checkout path. Two clones on one machine therefore never share containers or the
 R1 (web) and R2 (OpenStack) have no local container yet. Profiles are added when a
 service has code to run (Sprint 2), never as empty placeholders.
 
-Run one `make up-*` at a time per checkout. A second one started at the same moment waits
-for the first to finish, so the memory budget always sees what is already running. The lock
-is `/tmp/cirrus-compose-<uid>/cirrus-<id>.up.lock`, the same whatever `CIRRUS_LOCAL_DIR` or
-`TMPDIR` is set to.
+Run one `make up-*` or `make check-kafka-host` at a time per checkout. A second one started
+at the same moment waits for the first to finish, so the memory budget always sees what is
+already running, and at most one host-check client runs. The lock is
+`/tmp/cirrus-compose-<uid>/cirrus-<id>.up.lock`, the same whatever `CIRRUS_LOCAL_DIR` or
+`TMPDIR` is set to. If the lock stays held for 5 seconds by something that is not a running
+start (for example a handle on the lock file passed down to `make`), the start stops with an
+error instead of waiting forever.
+
+`CIRRUS_LOCAL_DIR`, if set, must be an absolute path; a relative one is refused before
+anything starts.
 
 ## Moving from the first version
 
@@ -57,28 +63,42 @@ is still running. To keep the old data, from the checkout that ran the first ver
    ```
 3. Check that the old database belongs to this checkout. The first version kept its password
    in `$legacy_password`. This logs in with it through the container's network address. The
-   image trusts `127.0.0.1` without a password, so a loopback login would prove nothing:
+   image trusts `127.0.0.1` without a password, so a loopback login would prove nothing.
+   The password goes in on standard input, never as a command argument, and the wait for
+   the database gives up after 60 seconds:
    ```sh
    image=postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
    docker run -d --name cirrus-legacy-check -v cirrus_postgres-data:/var/lib/postgresql "$image"
-   until docker exec cirrus-legacy-check pg_isready -q -h 127.0.0.1; do sleep 1; done
-   ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' cirrus-legacy-check)"
-   docker exec -e PGPASSWORD="$(cat "$legacy_password")" cirrus-legacy-check \
-     psql -h "$ip" -U cirrus -d cirrus -c 'select 1'
+   legacy=failed
+   for _ in $(seq 60); do
+     if docker exec cirrus-legacy-check pg_isready -q -h 127.0.0.1; then legacy=ready; break; fi
+     sleep 1
+   done
+   if [ "$legacy" = ready ]; then
+     ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' cirrus-legacy-check)"
+     docker exec -i cirrus-legacy-check sh -c 'PGPASSWORD="$(cat)" psql -h "$1" -U cirrus -d cirrus -c "select 1"' \
+       sh "$ip" < "$legacy_password" && legacy=ok
+   fi
    docker rm -f cirrus-legacy-check
+   echo "old database check: $legacy"   # must say "ok"
    ```
-   If it says `password authentication failed`, the volume came from another checkout:
-   stop here and move it from that one.
-4. Create this checkout's empty volume and copy the old data into it. The copy refuses to
-   run if the volume is not empty. The old volume is only read, and is not changed. With
-   `CIRRUS_LOCAL_DIR` set, the password file also moves to this checkout's directory.
+   If it does not say `ok`, step 4 refuses to run. `password authentication failed` means
+   the volume came from another checkout: move it from that one instead.
+4. Create this checkout's empty volume and copy the old data into it. This runs only if
+   step 3 said `ok` and step 2 found no volume, and the copy refuses to run if the volume
+   is not empty. The old volume is only read, and is not changed. With `CIRRUS_LOCAL_DIR`
+   set, the password file also moves to this checkout's directory.
    ```sh
-   docker volume create --label com.docker.compose.project="$project" \
-     --label com.docker.compose.volume=postgres-data "$volume"
-   docker run --rm -v cirrus_postgres-data:/from:ro -v "$volume":/to "$image" \
-     sh -c '[ -z "$(ls -A /to)" ] || { echo "/to is not empty; nothing copied" >&2; exit 1; }; cp -a /from/. /to/'
-   if [ ! -e "$secrets_dir/postgres-password" ]; then
-     mkdir -p "$secrets_dir" && chmod 700 "$secrets_dir" && cp -p "$legacy_password" "$secrets_dir/"
+   if [ "$legacy" = ok ] && [ "$volume_exists" = no ]; then
+     docker volume create --label com.docker.compose.project="$project" \
+       --label com.docker.compose.volume=postgres-data "$volume" &&
+     docker run --rm -v cirrus_postgres-data:/from:ro -v "$volume":/to "$image" \
+       sh -c '[ -z "$(ls -A /to)" ] || { echo "/to is not empty; nothing copied" >&2; exit 1; }; cp -a /from/. /to/' &&
+     if [ ! -e "$secrets_dir/postgres-password" ]; then
+       mkdir -p "$secrets_dir" && chmod 700 "$secrets_dir" && cp -p "$legacy_password" "$secrets_dir/"
+     fi
+   else
+     echo "not copied: step 3 must say ok and step 2 no"
    fi
    ```
 5. Start it with `make up-data` and check your data, logging in from another container
@@ -163,9 +183,12 @@ half is left for the OS, the editor and the browser.
   `mem_limit`. A limit of `0` is refused because Docker treats it as unlimited.
 - `make up-*` and `make smoke-*` add up the profile's limits plus the largest one-shot
   container, and refuse to start over the budget.
-- `make up-*` also counts services an earlier `make up-*` left running in this checkout's
-  project (for example PostgreSQL after `make up-data`, then `make up-events`). Run
-  `make down` first to switch profiles without keeping them.
+- `make up-*` also counts services an earlier `make up-*` left running, paused or restarting
+  in this checkout's project (for example PostgreSQL after `make up-data`, then
+  `make up-events`): a paused container keeps its memory. Run `make down` first to switch
+  profiles without keeping them.
+- The one-shot allowance covers one host-check client: parallel `make check-kafka-host`
+  runs wait for each other, and each uses its own random topic.
 - `CIRRUS_PROFILE_BUDGET_MIB` can only lower the budget (a whole number from 1 to 4096).
   `CIRRUS_WAIT_TIMEOUT` is a whole number of seconds from 1 to 86400. Other values, including
   a variable set to an empty string, stop the runner before it calls Docker.

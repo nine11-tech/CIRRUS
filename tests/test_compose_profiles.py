@@ -78,14 +78,25 @@ FAKE_DOCKER = textwrap.dedent('''\
         elif 'ps' in args and '--services' in args:
             if env('FAKE_RUNNING_FAIL'):
                 sys.exit(17)
-            if env('FAKE_STATE') and os.path.exists(env('FAKE_STATE')):
-                print(open(env('FAKE_STATE')).read(), end='')
-            else:
-                print(env('FAKE_RUNNING_SERVICES', ''))
+            statuses = {args[i + 1] for i, a in enumerate(args) if a == '--status'}
+            if 'running' in statuses:
+                if env('FAKE_STATE') and os.path.exists(env('FAKE_STATE')):
+                    print(open(env('FAKE_STATE')).read(), end='')
+                else:
+                    print(env('FAKE_RUNNING_SERVICES', ''))
+            if 'paused' in statuses and env('FAKE_PAUSED_SERVICES'):
+                print(env('FAKE_PAUSED_SERVICES'))
         elif 'ps' in args and '--status' in args:
             print(env('FAKE_KAFKA_RUNNING', 'abc123'))
         elif 'run' in args:
             check = args[-1].removeprefix('smoke-').replace('-', '_')
+            if env('FAKE_RUNS'):
+                # Record when each check client starts and stops, to see any overlap.
+                with open(env('FAKE_RUNS'), 'a') as runs:
+                    runs.write(f'start {os.getpid()}\\n')
+                time.sleep(float(env('FAKE_RUN_SLEEP', '0')))
+                with open(env('FAKE_RUNS'), 'a') as runs:
+                    runs.write(f'end {os.getpid()}\\n')
             print(env('FAKE_OUTPUT_' + check.upper(), ''), end='')
             sys.exit(int(env('FAKE_RUN_STATUS', '0')))
         elif 'logs' in args:
@@ -117,9 +128,12 @@ class RunnerTestCase(unittest.TestCase):
         if outputs is None:
             outputs = {c: (FIXTURES / f'{c}.expected').read_text()
                        for c in ('data', 'events', 'kafka-host')}
+        # A start still running after its test (and its fake docker) is gone must not reach
+        # the real Docker daemon: point the real CLI at a socket that does not exist.
         env = dict(os.environ, PATH=self.path, FAKE_LOG=str(self.log),
                    FAKE_LIMITS=json.dumps(limits), CIRRUS_LOCAL_DIR=str(self.local),
-                   TMPDIR=str(self.tmp))
+                   TMPDIR=str(self.tmp), DOCKER_HOST=f'unix://{self.tmp}/no-docker.sock')
+        env.pop('DOCKER_CONTEXT', None)
         env.update(extra)
         env.update({'FAKE_OUTPUT_' + k.replace('-', '_').upper(): v for k, v in outputs.items()})
         return env
@@ -131,6 +145,18 @@ class RunnerTestCase(unittest.TestCase):
 
     def calls(self):
         return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def stop(self, process):
+        # Registered after setUp's cleanup, so it runs before the fake docker is removed. A
+        # process started in its own session is stopped with everything it started.
+        try:
+            if os.getpgid(process.pid) == process.pid:
+                os.killpg(process.pid, signal.SIGKILL)
+            else:
+                process.kill()
+        except ProcessLookupError:
+            pass
+        process.communicate()
 
     def projects(self, calls):
         return {c.split(' -p ')[1].split()[0] for c in calls if c.startswith('compose -p ')}
@@ -212,7 +238,7 @@ class SmokeTests(RunnerTestCase):
         (secret_dir,) = [p for p in local.iterdir() if p.name.startswith('smoke.')]
         recovery = (secret_dir / 'RECOVERY').read_text()
         self.assertIn(r'dir\ with\ space', recovery)
-        self.assertIn('down --volumes', recovery)
+        self.assertIn('down --volumes --remove-orphans', recovery)
         self.assertIn(r'dir\ with\ space', result.stderr)
         # It existed before anything started, so an interrupted cleanup cannot lose it.
         first_up = next(i for i, c in enumerate(calls) if ' up ' in c)
@@ -250,6 +276,7 @@ class SmokeTests(RunnerTestCase):
                                    env=self.env(FAKE_UP_SLEEP='30'),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                    start_new_session=True)
+        self.addCleanup(self.stop, process)
         deadline = time.time() + 20
         while not any(' up ' in c for c in self.calls()) and time.time() < deadline:
             time.sleep(0.1)
@@ -317,6 +344,19 @@ class BudgetAndEngineTests(RunnerTestCase):
         self.assertIn('cannot list the running services', result.stderr)
         self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
 
+    def test_paused_services_are_counted(self):
+        # make up-data, docker pause, then make up-events: the paused PostgreSQL keeps its
+        # memory, so with the host-check allowance the start needs 1920 MiB and is refused.
+        result, calls = self.run_script('up', 'events', FAKE_PAUSED_SERVICES='postgres',
+                                        CIRRUS_PROFILE_BUDGET_MIB='1500')
+        self.assertEqual(result.returncode, 1, result.stdout)
+        self.assertIn('1920 MiB', result.stderr)
+        self.assertIn('already running: postgres', result.stdout)
+        self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
+        listing = next(c for c in calls if '--services' in c)
+        for status in ('running', 'paused', 'restarting'):
+            self.assertIn(f'--status {status}', listing)
+
     def test_oversized_or_invalid_numbers_are_refused_before_docker(self):
         cases = [('CIRRUS_PROFILE_BUDGET_MIB', v) for v in
                  ('99999999999999999999', '9223372036854775808', '00004096', '4097', '0', '-1', '1e3')]
@@ -340,6 +380,8 @@ class BudgetAndEngineTests(RunnerTestCase):
         processes = [subprocess.Popen(['bash', str(SCRIPT), 'up', profile], cwd=ROOT, env=env,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                      for profile in ('data', 'events')]
+        for process in processes:
+            self.addCleanup(self.stop, process)
         results = [process.communicate(timeout=60) + (process.returncode,) for process in processes]
         codes = sorted(code for _, _, code in results)
         self.assertEqual(codes, [0, 1], results)
@@ -347,7 +389,7 @@ class BudgetAndEngineTests(RunnerTestCase):
         ups = [c for c in self.calls() if ' up --detach' in c]
         self.assertEqual(len(ups), 1, ups)
 
-    def parallel_ups(self, per_process_env, pass_fds=()):
+    def parallel_ups(self, per_process_env, pass_fds=(), close_after_start=()):
         # make up-data and make up-events at the same time with a 1500 MiB cap: once one has
         # started, the other must count it and be refused, whatever each one's environment.
         state = Path(tempfile.mkdtemp(dir=self.tmp)) / 'running'
@@ -359,6 +401,10 @@ class BudgetAndEngineTests(RunnerTestCase):
             processes.append(subprocess.Popen(['bash', str(SCRIPT), 'up', profile], cwd=ROOT, env=env,
                                               pass_fds=pass_fds, stdout=subprocess.PIPE,
                                               stderr=subprocess.PIPE, text=True))
+        for fd in close_after_start:
+            os.close(fd)
+        for process in processes:
+            self.addCleanup(self.stop, process)
         results = [process.communicate(timeout=60) + (process.returncode,) for process in processes]
         self.assertEqual(sorted(code for _, _, code in results), [0, 1], results)
         ups = [c for c in self.calls() if ' up --detach' in c]
@@ -397,6 +443,37 @@ class BudgetAndEngineTests(RunnerTestCase):
         self.addCleanup(os.close, shared)
         self.parallel_ups([{'CIRRUS_UP_LOCK_FD': str(shared)}] * 2, pass_fds=(shared,))
 
+    def test_a_locked_handle_handed_to_two_starts_does_not_block_them(self):
+        # The caller takes the lock, hands its locked handle to two starts and closes its own
+        # copy. Each start must close the copy it inherited before waiting; otherwise each copy
+        # keeps the lock held and both starts wait for each other forever.
+        shared = os.open(self.lock_file(), os.O_CREAT | os.O_RDWR, 0o600)
+        fcntl.flock(shared, fcntl.LOCK_EX)
+        self.parallel_ups([{}, {}], pass_fds=(shared,), close_after_start=(shared,))
+
+    def test_a_locked_handle_kept_by_a_parent_is_refused_not_waited_on(self):
+        # As through make: a parent process of each start keeps its copy of the locked handle,
+        # and the start cannot close it. No running start is named in the lock file, so each
+        # start stops with a clear error after a few seconds instead of waiting forever.
+        lock_file = self.lock_file()
+        lock_file.write_text('')
+        shared = os.open(lock_file, os.O_RDWR)
+        fcntl.flock(shared, fcntl.LOCK_EX)
+        processes = [subprocess.Popen(['bash', '-c', f'bash {SCRIPT} up {profile}; exit $?'], cwd=ROOT,
+                                      env=self.env(), pass_fds=(shared,), stdout=subprocess.PIPE,
+                                      stderr=subprocess.PIPE, text=True, start_new_session=True)
+                     for profile in ('data', 'events')]
+        os.close(shared)
+        for process in processes:
+            self.addCleanup(self.stop, process)
+        started = time.monotonic()
+        for process in processes:
+            _, stderr = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 1, stderr)
+            self.assertIn('is held, but not by a running start', stderr)
+        self.assertLess(time.monotonic() - started, 30)
+        self.assertFalse(any(' up ' in f'{c} ' for c in self.calls()), self.calls())
+
     def test_a_copied_or_stale_lock_token_does_not_let_both_in(self):
         # Whatever a caller exports, only the process that took the lock may skip taking it.
         self.parallel_ups([{'CIRRUS_UP_LOCK_TOKEN': 'copied'}] * 2)
@@ -405,9 +482,11 @@ class BudgetAndEngineTests(RunnerTestCase):
 
     def start_as(self, shell, **extra):
         # Runs profile.sh through `exec`, so it keeps the process ID the shell code sees as $$.
-        return subprocess.Popen(['bash', '-c', shell + f'; exec bash {SCRIPT} up data'], cwd=ROOT,
-                                env=self.env(**extra), stdout=subprocess.PIPE,
-                                stderr=subprocess.PIPE, text=True)
+        process = subprocess.Popen(['bash', '-c', shell + f'; exec bash {SCRIPT} up data'], cwd=ROOT,
+                                   env=self.env(**extra), stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, process)
+        return process
 
     def test_the_right_process_id_with_a_wrong_token_still_waits(self):
         # A reused process ID: the file names this process, but not with the token it was given.
@@ -416,7 +495,8 @@ class BudgetAndEngineTests(RunnerTestCase):
         self.addCleanup(os.close, holder)
         fcntl.flock(holder, fcntl.LOCK_EX)
         process = self.start_as(f'echo "$$ other" > {lock_file}', CIRRUS_UP_LOCK_TOKEN='mine')
-        time.sleep(2)
+        # Longer than the 5 s after which a lock held by no running start is given up.
+        time.sleep(7)
         self.assertIsNone(process.poll())
         self.assertFalse(any(' up ' in f'{c} ' for c in self.calls()), self.calls())
         fcntl.flock(holder, fcntl.LOCK_UN)
@@ -440,11 +520,13 @@ class BudgetAndEngineTests(RunnerTestCase):
         holder = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
         self.addCleanup(os.close, holder)
         fcntl.flock(holder, fcntl.LOCK_EX)
+        lock_file.write_text(f'{os.getpid()} holder\n')
         handle = os.open(lock_file, os.O_RDWR)
         self.addCleanup(os.close, handle)
         process = subprocess.Popen(['bash', str(SCRIPT), 'up', 'data'], cwd=ROOT, pass_fds=(handle,),
                                    env=self.env(CIRRUS_UP_LOCK_FD=str(handle)),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, process)
         time.sleep(2)
         self.assertIsNone(process.poll())
         self.assertFalse(any(' up ' in f'{c} ' for c in self.calls()), self.calls())
@@ -624,6 +706,8 @@ class DevStackTests(RunnerTestCase):
                                       env=self.env(), stdout=subprocess.DEVNULL,
                                       stderr=subprocess.PIPE, text=True) for _ in range(4)]
         for process in processes:
+            self.addCleanup(self.stop, process)
+        for process in processes:
             _, stderr = process.communicate(timeout=60)
             self.assertEqual(process.returncode, 0, stderr)
         files = list((self.local / DEV_PROJECT / 'dev').iterdir())
@@ -639,6 +723,38 @@ class DevStackTests(RunnerTestCase):
         result, _ = self.run_script('check-kafka-host', outputs={'kafka-host': ''})
         self.assertEqual(result.returncode, 1)
         self.assertIn('FAIL: smoke-kafka-host output differs', result.stderr)
+
+    def test_parallel_kafka_host_checks_run_one_at_a_time(self):
+        # The budget reserves room for one host-check client, so two checks must not overlap.
+        runs = self.tmp / 'runs'
+        env = self.env(FAKE_RUNS=str(runs), FAKE_RUN_SLEEP='1')
+        processes = [subprocess.Popen(['bash', str(SCRIPT), 'check-kafka-host'], cwd=ROOT, env=env,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                     for _ in range(2)]
+        for process in processes:
+            self.addCleanup(self.stop, process)
+        for process in processes:
+            _, stderr = process.communicate(timeout=60)
+            self.assertEqual(process.returncode, 0, stderr)
+        events = [line.split()[0] for line in runs.read_text().splitlines()]
+        self.assertEqual(events, ['start', 'end', 'start', 'end'])
+
+    def test_host_check_topic_is_random_per_run(self):
+        # Each run is a new container, where the shell's process ID is always the same.
+        text = (ROOT / 'infrastructure/compose/smoke/kafka-host.sh').read_text()
+        topic = next(line for line in text.splitlines() if line.startswith('TOPIC='))
+        self.assertIn('/proc/sys/kernel/random/uuid', topic)
+        self.assertNotIn('$$', topic)
+
+    def test_relative_local_dir_is_refused_before_docker(self):
+        self.addCleanup(shutil.rmtree, ROOT / 'relative-local', True)
+        for action in (['up', 'data'], ['down'], ['smoke', 'data'], ['info']):
+            self.log.unlink(missing_ok=True)
+            result, calls = self.run_script(*action, CIRRUS_LOCAL_DIR='relative-local')
+            self.assertEqual(result.returncode, 1, action)
+            self.assertIn('CIRRUS_LOCAL_DIR must be an absolute path', result.stderr)
+            self.assertEqual(calls, [], action)
+        self.assertFalse((ROOT / 'relative-local').exists())
 
     def test_kafka_host_check_fails_when_the_command_fails(self):
         result, _ = self.run_script('check-kafka-host', FAKE_RUN_STATUS='17')
