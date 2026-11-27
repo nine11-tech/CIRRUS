@@ -167,6 +167,22 @@ evidence = "#88"
 owner = "R3"
 status = "candidate"
 
+[images.ruff]
+current = "ghcr.io/astral-sh/ruff:0.17.4@sha256:c4b7e7a87e4b07d66b569dd2e6b2ce5a25e38be91dd664dc49b9882be27acd9b"
+target = "ghcr.io/astral-sh/ruff:0.17.4@sha256:c4b7e7a87e4b07d66b569dd2e6b2ce5a25e38be91dd664dc49b9882be27acd9b"
+note = "Python lint in the CI gate; multi-arch (amd64, arm64). Release at least two weeks old when pinned."
+evidence = "S01-11"
+owner = "R5"
+status = "approved"
+
+[images.shellcheck]
+current = "koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
+target = "koalaman/shellcheck:v0.11.0@sha256:61862eba1fcf09a484ebcc6feea46f1782532571a34ed51fedf90dd25f925a8d"
+note = "Shell lint in the CI gate; multi-arch (amd64, arm64). The PyPI wrapper has no Linux arm64 wheel, so the image is used."
+evidence = "S01-11"
+owner = "R5"
+status = "approved"
+
 [images.buildkit]
 current = "moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe"
 target = "moby/buildkit:v0.34.2@sha256:c5f8862f52499773af85bc07695b2379ef08e8002352b0df2c4864c91d78dabe"
