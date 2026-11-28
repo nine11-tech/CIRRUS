@@ -9,7 +9,7 @@ python3 -m venv .venv
 python3 -m pip install --require-hashes -r tests/contracts/requirements.lock
 ```
 
-See [contract boundaries and examples](../../contracts/README.md). No runtime service dependency is selected.
+See [contract boundaries and examples](../../contracts/README.md).
 Run make preflight, make setup, make validate, make test. Setup copies .env.example with mode 0600 if absent;
 reruns preserve existing configuration. Setup itself installs no packages or infrastructure.
 Preflight reports capabilities only and never certifies DevStack readiness. Optional future tools are reported, not required.
@@ -21,6 +21,15 @@ Linux amd64 Ubuntu 24.04 is the candidate isolated integration host. Other devel
 No full installation or verified alternative exists in this repository yet.
 
 Health now means foundation validation. API/database/cluster health checks will be implemented alongside real components.
+
+## Local application Auth (S02-04)
+
+The [Auth service README](../../services/auth/README.md) describes the local
+synthetic Keystone validator, its environment opt-in and the run command.
+Auth uses the contract lock above. Run `python3 -m unittest tests.test_auth_rbac -v`
+to exercise live loopback HTTP requests with fake credentials and protected
+synthetic operations. Keystone and PostgreSQL are unnecessary for this test.
+
 ## CI quality gate (S01-11)
 `make ci` runs the same gate as the Foundation workflow; any failure fails it, and a check that cannot run fails too:
 - locks: every dependency manifest that declares dependencies has a lockfile next to it whose content is checked: pip `requirements*.in`/`.txt` and `pyproject.toml` (main, optional, dependency-group and Poetry dependencies) need a `requirements*.lock` or `*.lock.txt` with pinned, hashed entries; `package.json` a `package-lock.json` (v2/v3, every package with an integrity hash); `go.mod` a `go.sum`; a Terraform module with `required_providers` a `.terraform.lock.hcl` locking each provider with hashes. Lock formats the gate cannot check yet (uv, Poetry, pnpm, Yarn) do not count;
