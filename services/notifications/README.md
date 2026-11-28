@@ -37,7 +37,13 @@ transaction as the effect:
   `(finalization_id, recipient_id, channel)`, so every retry and replay produces the same IDs
   and the same outbox bytes.
 - An event ID seen before with different content is not applied. It is recorded in the
-  `quarantine` table (coordinates and content hash, never the body). S01-08's DLQ failure
+  `quarantine` table (coordinates, content hash and reason, never the body), with reason
+  `content_changed`.
+- An event that contradicts the stored request is not applied either and is quarantined
+  with reason `binding_mismatch`: in delivery, a `notification.requested` whose ID is
+  stored with another finalization, recipient, channel, session or module; in dispatch, a
+  second `attendance.generated` for the same finalization with another session or module.
+  Nothing is written for it, not even a receipt. S01-08's DLQ failure
   codes have no value for this yet; the team should add one (S03-05).
 - Content is compared by SHA-256 over sorted-key compact JSON, not RFC 8785 JCS, which is
   still an S01-08 proposal.
@@ -46,8 +52,11 @@ transaction as the effect:
 
 The [runner](notifications/runner.py) commits a record's offset only after its
 transaction, after a rejection is confirmed in the DLQ, and after an attempt to publish
-the outbox. If the DLQ write is not confirmed, it stops without committing. An outbox row
-whose publish is not confirmed stays and is sent again later with the same bytes.
+the outbox. If the DLQ write is not confirmed, it stops without committing. It also stops
+if the broker does not confirm the offset commit for every partition. An outbox row whose
+publish is not confirmed stays and is sent again with the same bytes: after the next
+record, and every 5 seconds while no record arrives, so a notification goes out once the
+broker is back even if nothing else comes in.
 
 SQLite is the local adapter for this MVP. The deployed service will use its own
 PostgreSQL schema and role (S01-09 pattern) with the same constraints.

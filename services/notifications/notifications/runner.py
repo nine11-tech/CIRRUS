@@ -5,6 +5,11 @@ the DLQ and wait for the broker to confirm, publish the outbox, and only then co
 record's offset. A crash at any point before the commit means the record is read again,
 and the receipt makes that second read a no-op. If the DLQ cannot be written, the loop
 stops without committing, so nothing is acknowledged without being handled (S01-08).
+If the broker does not confirm an offset commit, the loop stops too.
+
+An outbox row the broker did not confirm stays in the database. While no record arrives,
+the loop sends unsent rows again every OUTBOX_RETRY_SECONDS, so a notification does not
+wait for the next input event once the broker is back.
 
 Retries with backoff and alerting are S03-05; here a failure stops the loop.
 """
@@ -14,11 +19,28 @@ from . import handlers, store
 from .handlers import events
 
 FLUSH_SECONDS = 30
+OUTBOX_RETRY_SECONDS = 5
 QUIET = {'log_level': 3}
 
 
 class DeadLetterUnavailable(RuntimeError):
     pass
+
+
+class CommitFailed(RuntimeError):
+    pass
+
+
+def commit(c, group, message):
+    """Commit one record's offset and wait; stop unless the broker confirms every partition."""
+    try:
+        results = c.commit(message=message, asynchronous=False)
+    except Exception as error:
+        raise CommitFailed(f'{group}: offset {message.offset()} not committed: {error}') from error
+    errors = [tp for tp in results or [] if tp.error is not None]
+    if results is None or errors:
+        detail = ', '.join(f'{tp.topic}[{tp.partition}]: {tp.error}' for tp in errors) or 'no result'
+        raise CommitFailed(f'{group}: offset {message.offset()} not committed ({detail})')
 
 
 def producer(kafka, bootstrap):
@@ -63,7 +85,7 @@ def publish_outbox(p, conn):
 
 
 def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY), idle_seconds=None,
-        from_beginning=False, log=print):
+        from_beginning=False, log=print, outbox_retry_seconds=OUTBOX_RETRY_SECONDS):
     """Consume until no record arrives for `idle_seconds` after every group has its partitions
     (None: forever). Returns how many records ended in each outcome."""
     p = producer(kafka, bootstrap)
@@ -79,6 +101,7 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
     stats = {'created': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0}
     try:
         publish_outbox(p, conn)
+        last_outbox = time.monotonic()
         while True:
             got_any = False
             for group, c in consumers.items():
@@ -97,13 +120,21 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
                         raise DeadLetterUnavailable(f'{group}: DLQ {rejected.dlq_topic} not confirmed; '
                                                     f'offset {message.offset()} left uncommitted')
                 publish_outbox(p, conn)
-                c.commit(message=message, asynchronous=False)
+                last_outbox = time.monotonic()
+                commit(c, group, message)
                 stats[outcome.kind] += 1
                 code = f' code={outcome.dlq.failure_code}' if outcome.dlq else ''
                 log(f'group={group} partition={message.partition()} offset={message.offset()} '
                     f'outcome={outcome.kind}{code}')
+            if not got_any and time.monotonic() - last_outbox >= outbox_retry_seconds:
+                if store.unpublished(conn):
+                    log(f'outbox retry: sent={publish_outbox(p, conn)}')
+                last_outbox = time.monotonic()
             if idle_seconds is not None and not got_any and len(assigned) == len(consumers) \
                     and time.monotonic() - last_record >= idle_seconds:
+                pending = len(store.unpublished(conn))
+                if pending:
+                    log(f'stopping with {pending} outbox rows unsent; they are sent on the next start')
                 return stats
     finally:
         for c in consumers.values():

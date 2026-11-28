@@ -58,6 +58,7 @@ CREATE TABLE IF NOT EXISTS quarantine (
     source_topic     TEXT NOT NULL,
     source_partition INTEGER NOT NULL,
     source_offset    INTEGER NOT NULL,
+    reason           TEXT NOT NULL CHECK (reason IN ('content_changed', 'binding_mismatch')),
     received_at      TEXT NOT NULL,
     PRIMARY KEY (source_topic, source_partition, source_offset)
 );

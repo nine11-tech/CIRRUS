@@ -93,8 +93,23 @@ class DispatchTests(StoreCase):
         counts = self.counts()
         self.assertEqual((counts['requests'], counts['quarantine'], counts['receipts']), (1, 1, 1))
         row = self.conn.execute('SELECT * FROM quarantine').fetchone()
-        self.assertEqual((row['event_id'], row['source_topic'], row['source_offset']),
-                         ('synthetic-attendance-generated', 'attendance.generated', 2))
+        self.assertEqual((row['event_id'], row['source_topic'], row['source_offset'], row['reason']),
+                         ('synthetic-attendance-generated', 'attendance.generated', 2, 'content_changed'))
+
+    def test_a_second_event_that_contradicts_the_request_is_quarantined(self):
+        # Same finalization and teacher under a new event ID, but another session or module.
+        self.dispatch(terminal_event())
+        for field in ('session_id', 'module_id'):
+            with self.subTest(field):
+                other = terminal_event()
+                other['event_id'] = f'synthetic-contradiction-{field}'
+                other['payload'][field] = f'synthetic-other-{field}'
+                self.assertEqual(self.dispatch(other).kind, 'conflict')
+        counts = self.counts()
+        self.assertEqual((counts['requests'], counts['outbox'], counts['receipts'], counts['quarantine']),
+                         (1, 1, 1, 2))
+        reasons = {r['reason'] for r in self.conn.execute('SELECT reason FROM quarantine')}
+        self.assertEqual(reasons, {'binding_mismatch'})
 
     def test_invalid_records_have_no_effect_and_go_to_the_dlq(self):
         invalid = (FIXTURES / 'invalid/attendance.generated.missing-correlation.json').read_bytes()
@@ -185,6 +200,30 @@ class DeliveryTests(StoreCase):
         self.assertEqual(kinds, ['created', 'duplicate'])
         self.assertEqual(store.request_status(self.conn, 'synthetic-notification')['status'], 'sent')
 
+    def test_a_request_that_does_not_match_the_stored_one_changes_nothing(self):
+        # Same notification ID as the queued request, but other references: not delivered, the
+        # request stays queued with its own references, and the right event still delivers.
+        self.dispatch(terminal_event())
+        (row,) = store.unpublished(self.conn)
+        genuine = json.loads(row['value'])
+        stored = dict(self.conn.execute('SELECT * FROM requests').fetchone())
+        for field in ('session_id', 'module_id', 'finalization_id', 'recipient_id'):
+            with self.subTest(field):
+                forged = json.loads(row['value'])
+                forged['event_id'] = f'synthetic-forged-{field}'
+                forged['payload'][field] = f'synthetic-other-{field}'
+                key, value = record(forged, 'notification.requested')
+                self.assertEqual(self.handle(handlers.DELIVERY, key, value).kind, 'conflict')
+                self.assertEqual(dict(self.conn.execute('SELECT * FROM requests').fetchone()), stored)
+                self.assertEqual(self.counts()['inbox'], 0)
+        receipts = self.conn.execute('SELECT COUNT(*) FROM receipts WHERE consumer = ?',
+                                     (handlers.DELIVERY,)).fetchone()[0]
+        self.assertEqual(receipts, 0)
+        reasons = [r['reason'] for r in self.conn.execute('SELECT reason FROM quarantine')]
+        self.assertEqual(reasons, ['binding_mismatch'] * 4)
+        self.assertEqual(self.handle(handlers.DELIVERY, *record(genuine, 'notification.requested')).kind, 'created')
+        self.assertEqual(store.request_status(self.conn, genuine['payload']['notification_id'])['status'], 'sent')
+
     def test_invalid_request_is_rejected_to_the_delivery_dlq(self):
         invalid = (FIXTURES / 'invalid/notification.requested.unsupported-version.json').read_bytes()
         outcome = self.handle(handlers.DELIVERY, b'synthetic-session', invalid)
@@ -219,9 +258,13 @@ class FakeKafka:
     """Just enough of confluent_kafka for runner.run: queued messages, recorded produces and commits."""
     OFFSET_BEGINNING = -2
 
-    def __init__(self, messages, fail_topics=()):
+    def __init__(self, messages, fail_topics=(), failures_before_recovery=None, commit_result=None):
         self.queues = {topic: list(items) for topic, items in messages.items()}
         self.produced, self.commits, self.fail_topics = [], [], set(fail_topics)
+        # How many deliveries to fail_topics fail before the broker is back (None: never back).
+        self.failures_left = failures_before_recovery
+        # What commit returns: by default one TopicPartition-like result without error.
+        self.commit_result = commit_result
         kafka = self
 
         class Producer:
@@ -233,7 +276,9 @@ class FakeKafka:
 
             def flush(self, timeout=None):
                 for topic, key, value, callback in self.pending:
-                    failed = topic in kafka.fail_topics
+                    failed = topic in kafka.fail_topics and kafka.failures_left != 0
+                    if failed and kafka.failures_left is not None:
+                        kafka.failures_left -= 1
                     if not failed:
                         kafka.produced.append((topic, key, value))
                     if callback:
@@ -258,6 +303,9 @@ class FakeKafka:
 
             def commit(self, message=None, asynchronous=True):
                 kafka.commits.append((self.group, message.offset()))
+                if kafka.commit_result is not None:
+                    return kafka.commit_result(message)
+                return [mock.Mock(topic=message.topic(), partition=0, offset=message.offset() + 1, error=None)]
 
             def close(self):
                 pass
@@ -304,6 +352,41 @@ class RunnerTests(StoreCase):
         self.run_once(retry)
         self.assertEqual(retry.produced, [('notification.requested', row['record_key'], row['value'])])
         self.assertEqual(store.unpublished(self.conn), [])
+
+    def test_unsent_outbox_is_retried_while_no_record_arrives(self):
+        # The broker refuses the first publish, then comes back. No other input record arrives,
+        # yet the notification.requested event is sent while the runner idles.
+        kafka = FakeKafka(self.messages(None), fail_topics={'notification.requested'}, failures_before_recovery=1)
+        lines = []
+        runner.run(kafka, 'fake:9092', self.conn, groups=(handlers.DISPATCH,), idle_seconds=1,
+                   outbox_retry_seconds=0.05, log=lines.append)
+        self.assertEqual(kafka.commits, [(handlers.DISPATCH, 0)])
+        self.assertEqual([p[0] for p in kafka.produced], ['notification.requested'])
+        self.assertEqual(store.unpublished(self.conn), [])
+        self.assertIn('outbox retry: sent=1', lines)
+
+    def test_a_broker_still_down_at_idle_stop_leaves_the_row_for_the_next_start(self):
+        kafka = FakeKafka(self.messages(None), fail_topics={'notification.requested'})
+        lines = []
+        runner.run(kafka, 'fake:9092', self.conn, groups=(handlers.DISPATCH,), idle_seconds=0.3,
+                   outbox_retry_seconds=0.05, log=lines.append)
+        self.assertEqual(len(store.unpublished(self.conn)), 1)
+        self.assertTrue(any('1 outbox rows unsent' in line for line in lines), lines)
+
+    def test_an_unconfirmed_offset_commit_stops_processing(self):
+        results = {
+            'partition error': lambda m: [mock.Mock(topic=m.topic(), partition=0, error='NOT_COORDINATOR')],
+            'no result': lambda m: None,
+            'exception': lambda m: (_ for _ in ()).throw(RuntimeError('broker gone')),
+        }
+        for name, result in results.items():
+            with self.subTest(name):
+                self.conn.execute('DELETE FROM receipts')
+                kafka = FakeKafka(self.messages(None, None), commit_result=result)
+                with self.assertRaises(runner.CommitFailed):
+                    self.run_once(kafka)
+                self.assertEqual(kafka.commits, [(handlers.DISPATCH, 0)])  # Only the first was tried.
+                self.assertEqual(len(kafka.queues['attendance.generated']), 1)  # The second was not read.
 
     def test_dispatch_and_delivery_together_make_one_inbox_entry(self):
         kafka = FakeKafka(self.messages(None, None))
