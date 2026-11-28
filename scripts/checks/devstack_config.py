@@ -19,7 +19,7 @@ SERVICE_GROUPS = {
     "Heat": {"h-eng", "h-api", "h-api-cfn"},
 }
 HEAT_SERVICES = SERVICE_GROUPS["Heat"]
-ASSIGNMENT = re.compile(r"([A-Z_][A-Z0-9_]*)=(.*)\Z")
+ASSIGNMENT = re.compile(r"([A-Z_][A-Z0-9_]*)=([A-Za-z0-9_./:@$-]+)\Z")
 SERVICE_COMMAND = re.compile(
     r"(enable_service|disable_service)((?: [a-z0-9][a-z0-9-]*)+)\Z"
 )
@@ -36,8 +36,8 @@ def assignment_value_is_safe(value):
 
 def supported_line(line):
     """Return whether a local.conf line belongs to the modeled safe subset."""
-    if line.startswith("[["):
-        return bool(re.fullmatch(r"\[\[[a-z]+\|[a-z]+\]\]", line))
+    if line == "[[local|localrc]]":
+        return True
     match = ASSIGNMENT.fullmatch(line)
     if match:
         name, value = match.groups()
@@ -67,9 +67,35 @@ def assignments(text):
 
 def check_text(config, revisions):
     errors = []
-    values = assignments(config)
+    values = {}
     pins = assignments(revisions)
-    if "[[local|localrc]]" not in config:
+    section_seen = False
+    first_meaningful = True
+    config_lines = []
+    for raw in config.splitlines():
+        if not raw.strip() or raw.lstrip().startswith("#"):
+            continue
+        if first_meaningful:
+            first_meaningful = False
+            if raw != "[[local|localrc]]":
+                errors.append("first meaningful line must be [[local|localrc]] at column 0")
+        if raw.startswith("[["):
+            if raw != "[[local|localrc]]" or section_seen:
+                errors.append(f"unsupported local.conf section: {raw}")
+                section_seen = False
+                continue
+            section_seen = True
+            continue
+        if not section_seen:
+            errors.append(f"local.conf content outside [[local|localrc]]: {raw}")
+            continue
+        config_lines.append(raw)
+        if raw.endswith("\\"):
+            errors.append("local.conf line continuation is not supported")
+        match = ASSIGNMENT.fullmatch(raw)
+        if match:
+            values[match.group(1)] = match.group(2)
+    if not section_seen:
         errors.append("missing [[local|localrc]] section")
     for key, placeholder in PLACEHOLDERS.items():
         if values.get(key) != placeholder:
@@ -81,10 +107,7 @@ def check_text(config, revisions):
     enabled = set()
     disabled = set()
     heat_plugin = None
-    for raw in config.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
-            continue
+    for line in config_lines:
         if not supported_line(line):
             errors.append(f"unsupported local.conf syntax: {line}")
             continue

@@ -102,6 +102,35 @@ class DevStackConfigTests(unittest.TestCase):
                 errors = validator.check_text(CONFIG + shell_form, REVISIONS)
                 self.assertTrue(any("unsupported local.conf syntax" in error for error in errors), errors)
 
+    def test_assignment_prefix_cannot_hide_service_commands(self):
+        for line in ("CHECK=value disable_service s-proxy", "CHECK=value disable_all_services"):
+            with self.subTest(line=line):
+                errors = validator.check_text(CONFIG + line + "\n", REVISIONS)
+                self.assertTrue(any("unsupported local.conf syntax" in error for error in errors), errors)
+
+    def test_only_one_exact_localrc_section_is_accepted(self):
+        cases = (
+            CONFIG.replace("[[local|localrc]]\n", "[[extra|notes]]\n[[local|localrc]]\n", 1),
+            CONFIG.replace("enable_plugin heat", "[[local|other]]\nenable_plugin heat", 1),
+            CONFIG.replace("[[local|localrc]]", " [[local|localrc]]", 1),
+            CONFIG.replace("[[local|localrc]]\n", "# comment\nSWIFT_REPLICAS=1\n[[local|localrc]]\n", 1),
+        )
+        for changed in cases:
+            with self.subTest(config=changed[:100]):
+                errors = validator.check_text(changed, REVISIONS)
+                self.assertTrue(any("section" in error or "outside" in error or "first meaningful" in error
+                                    for error in errors), errors)
+
+    def test_line_continuations_and_whitespace_are_rejected(self):
+        changed = CONFIG.replace("SWIFT_REPLICAS=1", "DEST=/opt/stack\\\nSWIFT_REPLICAS=1", 1)
+        errors = validator.check_text(changed, REVISIONS)
+        self.assertTrue(any("continuation" in error for error in errors), errors)
+        for line in ("SWIFT_REPLICAS=1 ", " SWIFT_REPLICAS=1"):
+            with self.subTest(line=line):
+                changed = CONFIG.replace("SWIFT_REPLICAS=1", line, 1)
+                errors = validator.check_text(changed, REVISIONS)
+                self.assertTrue(any("unsupported local.conf syntax" in error for error in errors), errors)
+
     def test_plain_variable_references_and_template_sections_remain_supported(self):
         self.assertTrue(validator.supported_line("[[local|localrc]]"))
         self.assertTrue(validator.supported_line("DATABASE_PASSWORD=$ADMIN_PASSWORD"))

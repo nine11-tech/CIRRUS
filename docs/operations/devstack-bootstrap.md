@@ -35,7 +35,8 @@ configurations fail. A passing offline validator means the committed specificati
 that a populated local configuration is safe or that DevStack was installed.
 
 The specification accepts only the syntax used by the committed template: blank/comment lines,
-`[[section|name]]`, uppercase `NAME=value` assignments with literal values or plain `$NAME`
+one exact `[[local|localrc]]` section at column 0, uppercase `NAME=value` assignments with a
+single-token literal value or plain `$NAME`
 references, service commands with lowercase service names, `disable_all_services`, and the pinned
 Heat plugin command. It rejects service-list assignments, negated/comma-separated/expanded service
 tokens, shell control operators, command/brace expansion, `eval`, `unset`, exports and other shell
