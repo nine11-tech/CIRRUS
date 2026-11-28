@@ -64,14 +64,15 @@ is still running. To keep the old data, from the checkout that ran the first ver
 3. Check that the old database belongs to this checkout. The first version kept its password
    in `$legacy_password`. This logs in with it through the container's network address. The
    image trusts `127.0.0.1` without a password, so a loopback login would prove nothing.
-   The password goes in on standard input, never as a command argument, and the wait for
-   the database gives up after 60 seconds:
+   The password goes in on standard input, never as a command argument. The wait for the
+   database stops 60 seconds after it starts; each probe may take at most 2 more seconds:
    ```sh
    image=postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
    docker run -d --name cirrus-legacy-check -v cirrus_postgres-data:/var/lib/postgresql "$image"
    legacy=failed
-   for _ in $(seq 60); do
-     if docker exec cirrus-legacy-check pg_isready -q -h 127.0.0.1; then legacy=ready; break; fi
+   deadline=$(($(date +%s) + 60))
+   while [ "$(date +%s)" -lt "$deadline" ]; do
+     if docker exec cirrus-legacy-check pg_isready -q -t 2 -h 127.0.0.1; then legacy=ready; break; fi
      sleep 1
    done
    if [ "$legacy" = ready ]; then

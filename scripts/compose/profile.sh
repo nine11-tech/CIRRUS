@@ -89,19 +89,23 @@ DEV_PROJECT="cirrus-$CHECKOUT_ID"
 # handle (flock belongs to the open file description, so one handle shared by two processes
 # would count as held by both). After taking the lock, the locker writes its process ID and a
 # random token into the lock file; exec keeps the process ID. The re-executed script skips
-# locking only if the file holds exactly its own process ID and that token. No two running
-# processes share an ID, and the file changes only under the lock.
+# locking only if the file holds its own process ID and that token. No two running processes
+# share an ID, and the file changes only under the lock.
 # A caller could also hand down a handle that is already locked. Each copy keeps the lock
 # held, and two starts given one would wait for each other forever. The locker closes the
 # copies in its own process; copies kept by a parent (make, a shell) it cannot close, so while
-# it waits it reads the lock file: if no running process is named there for 5 seconds, the
-# holder is not a start and it stops with a clear error instead of waiting forever.
+# it waits it reads the lock file: if the start named there is not running for 5 seconds, the
+# holder is not a start and it stops with a clear error instead of waiting forever. A start is
+# named by its process ID and that process's start time, so an unrelated process that has the
+# same ID (reused, or written in by someone else) does not count as the start.
 LOCK_BASE=/tmp
 LOCK_FILE="$LOCK_BASE/cirrus-compose-$(id -u)/$DEV_PROJECT.up.lock"
 
 holds_up_lock() {
+  local pid token
   [ -n "${CIRRUS_UP_LOCK_TOKEN:-}" ] && [ ! -L "$LOCK_FILE" ] && [ -f "$LOCK_FILE" ] \
-    && [ "$(cat "$LOCK_FILE" 2>/dev/null)" = "$$ $CIRRUS_UP_LOCK_TOKEN" ]
+    && read -r pid token _ <"$LOCK_FILE" 2>/dev/null \
+    && [ "$pid" = "$$" ] && [ "$token" = "$CIRRUS_UP_LOCK_TOKEN" ]
 }
 
 case "$action" in up | check-kafka-host) needs_lock=yes ;; *) needs_lock=no ;; esac
@@ -112,7 +116,7 @@ if [ "$needs_lock" = yes ] && ! holds_up_lock; then
     fail "the start lock $LOCK_FILE changed while this start held it; retry"
   fi
   exec python3 -c '
-import fcntl, os, secrets, stat, sys, time
+import fcntl, os, secrets, stat, subprocess, sys, time
 lock_file, script = sys.argv[1:3]
 # How long the lock may stay held with no running start named in it before this start gives
 # up. A start names itself within microseconds of taking the lock.
@@ -141,21 +145,31 @@ for name in os.listdir("/dev/fd"):
             os.close(null)
         else:
             os.close(other)
+def started_at(pid):
+    """When process pid started, as text, or None if it is not running. With the ID, this
+    names one process: a later process given the same ID has a later start time."""
+    try:
+        with open(f"/proc/{pid}/stat", "rb") as stat_file:
+            # Field 22, counted after the parenthesized command name, which may hold spaces.
+            return stat_file.read().rsplit(b")", 1)[1].split()[19].decode()
+    except FileNotFoundError:
+        if os.path.isdir("/proc/self"):
+            return None
+    except (OSError, IndexError):
+        return None
+    # No /proc (macOS): ps prints the start time to the second.
+    result = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True,
+                            text=True, env={"LC_ALL": "C", "PATH": os.environ.get("PATH", "")})
+    return "_".join(result.stdout.split()) or None if result.returncode == 0 else None
+
 def holder_is_running():
-    # A start writes its process ID into the lock file right after taking the lock.
+    # A start writes its process ID, a token and its start time right after taking the lock.
     try:
-        pid = int(os.pread(fd, 64, 0).split()[0])
-    except (ValueError, IndexError, OSError):
+        pid, _, start = os.pread(fd, 256, 0).decode().split()
+        pid = int(pid)
+    except (ValueError, OSError):
         return False
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        pass
-    return True
+    return pid > 0 and started_at(pid) == start
 
 def try_lock():
     try:
@@ -175,14 +189,17 @@ if not try_lock():
             orphaned_since = time.monotonic()
         elif time.monotonic() - orphaned_since > ORPHAN_SECONDS:
             sys.exit(f"FAIL: the start lock {lock_file} is held, but not by a running start of "
-                     f"this checkout: no running process is named in it. A handle on the lock "
+                     f"this checkout: the start named in it is not running. A handle on the lock "
                      f"file was probably passed down from a parent process (for example make or "
                      f"a shell), which still holds it. Close that handle or end that process, "
                      f"then retry.")
         time.sleep(0.2)
 token = secrets.token_hex(16)
 os.ftruncate(fd, 0)
-os.pwrite(fd, f"{os.getpid()} {token}\n".encode(), 0)
+me = started_at(os.getpid())
+if me is None:
+    sys.exit("FAIL: cannot read the start time of this process")
+os.pwrite(fd, f"{os.getpid()} {token} {me}\n".encode(), 0)
 os.set_inheritable(fd, True)
 for name in ("CIRRUS_UP_LOCK_FD", "CIRRUS_UP_LOCK_HELD"):
     os.environ.pop(name, None)

@@ -18,14 +18,12 @@ import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SCRIPT = ROOT / 'scripts/compose/profile.sh'
 COMPOSE = ROOT / 'infrastructure/compose/compose.yaml'
 PORTS = ROOT / 'infrastructure/compose/compose.ports.yaml'
 WORKFLOW = ROOT / '.github/workflows/foundation.yml'
 FIXTURES = ROOT / 'tests/fixtures/compose'
-CHECKOUT_ID = hashlib.sha256(str(ROOT).encode()).hexdigest()[:8]
-DEV_PROJECT = f'cirrus-{CHECKOUT_ID}'
-SMOKE_PROJECT = re.compile(rf'cirrus-smoke-{CHECKOUT_ID}-\d+-\d+')
+# What the runner reads from a checkout; copied into each test's disposable checkout.
+CHECKOUT_FILES = ('scripts/compose', 'infrastructure/compose', 'tests/fixtures/compose')
 
 FAKE_DOCKER = textwrap.dedent('''\
     #!/usr/bin/env python3
@@ -114,8 +112,19 @@ LIMITS = {
 
 class RunnerTestCase(unittest.TestCase):
     def setUp(self):
-        self.tmp = Path(tempfile.mkdtemp())
+        self.tmp = Path(tempfile.mkdtemp()).resolve()
         self.addCleanup(shutil.rmtree, self.tmp)
+        # Each test runs the script from its own disposable checkout: its own Compose project
+        # name, its own start lock and its own relative paths, so no test can touch the real
+        # checkout's files or the lock of a start running there.
+        self.root = self.tmp / 'checkout'
+        for part in CHECKOUT_FILES:
+            shutil.copytree(ROOT / part, self.root / part)
+        self.script = self.root / 'scripts/compose/profile.sh'
+        checkout_id = hashlib.sha256(str(self.root).encode()).hexdigest()[:8]
+        self.dev_project = f'cirrus-{checkout_id}'
+        self.smoke_project = re.compile(rf'cirrus-smoke-{checkout_id}-\d+-\d+')
+        self.addCleanup(self.lock_path(self.dev_project).unlink, missing_ok=True)
         fake = self.tmp / 'bin/docker'
         fake.parent.mkdir()
         fake.write_text(FAKE_DOCKER)
@@ -123,6 +132,10 @@ class RunnerTestCase(unittest.TestCase):
         self.log = self.tmp / 'calls.log'
         self.local = self.tmp / 'local'
         self.path = f'{fake.parent}{os.pathsep}{os.environ["PATH"]}'
+
+    @staticmethod
+    def lock_path(project):
+        return Path(f'/tmp/cirrus-compose-{os.geteuid()}/{project}.up.lock')
 
     def env(self, limits=LIMITS, outputs=None, **extra):
         if outputs is None:
@@ -139,7 +152,7 @@ class RunnerTestCase(unittest.TestCase):
         return env
 
     def run_script(self, *args, **kwargs):
-        result = subprocess.run(['bash', str(SCRIPT), *args], cwd=ROOT, env=self.env(**kwargs),
+        result = subprocess.run(['bash', str(self.script), *args], cwd=self.root, env=self.env(**kwargs),
                                 capture_output=True, text=True)
         return result, self.calls()
 
@@ -172,7 +185,7 @@ class SmokeTests(RunnerTestCase):
         self.assertIn('PASS: smoke-data output', result.stdout)
         self.assertIn('PASS: smoke-events output', result.stdout)
         (project,) = self.projects(calls)
-        self.assertRegex(project, SMOKE_PROJECT)
+        self.assertRegex(project, self.smoke_project)
         # Before starting, it checks containers, volumes and networks with that name.
         for kind in ('ps -aq', 'volume ls', 'network ls'):
             self.assertTrue(any(c.startswith(kind) and project in c for c in calls), kind)
@@ -226,7 +239,7 @@ class SmokeTests(RunnerTestCase):
         result, _ = self.run_script('smoke', 'data', FAKE_DOWN_FAIL='1')
         self.assertEqual(result.returncode, 1)
         self.assertIn('FAIL: could not remove smoke project', result.stderr)
-        self.assertIn(f'Remove it with: cd {ROOT} && CIRRUS_SECRETS_DIR=', result.stderr)
+        self.assertIn(f'Remove it with: cd {self.root} && CIRRUS_SECRETS_DIR=', result.stderr)
         # The password stays, so the leftover stack can still be inspected or removed.
         (secret_dir,) = self.leftovers()
         self.assertTrue((self.local / secret_dir / 'postgres-password').exists())
@@ -267,12 +280,12 @@ class SmokeTests(RunnerTestCase):
         self.assertEqual(result.returncode, 1)
         self.assertIn('could not confirm', result.stderr)
         self.assertIn('listing Docker containers, volumes or networks failed', result.stderr)
-        self.assertIn(f'Remove it with: cd {ROOT} && CIRRUS_SECRETS_DIR=', result.stderr)
+        self.assertIn(f'Remove it with: cd {self.root} && CIRRUS_SECRETS_DIR=', result.stderr)
         (secret_dir,) = self.leftovers()
         self.assertTrue((self.local / secret_dir / 'postgres-password').exists())
 
     def test_interrupt_cleans_up_own_project(self):
-        process = subprocess.Popen(['bash', str(SCRIPT), 'smoke', 'data'], cwd=ROOT,
+        process = subprocess.Popen(['bash', str(self.script), 'smoke', 'data'], cwd=self.root,
                                    env=self.env(FAKE_UP_SLEEP='30'),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                                    start_new_session=True)
@@ -377,7 +390,7 @@ class BudgetAndEngineTests(RunnerTestCase):
         # started, the other must count it and be refused.
         state = self.tmp / 'running'
         env = self.env(FAKE_STATE=str(state), FAKE_UP_SLEEP='1', CIRRUS_PROFILE_BUDGET_MIB='1500')
-        processes = [subprocess.Popen(['bash', str(SCRIPT), 'up', profile], cwd=ROOT, env=env,
+        processes = [subprocess.Popen(['bash', str(self.script), 'up', profile], cwd=self.root, env=env,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                      for profile in ('data', 'events')]
         for process in processes:
@@ -398,7 +411,7 @@ class BudgetAndEngineTests(RunnerTestCase):
         for profile, extra in zip(('data', 'events'), per_process_env):
             env = self.env(FAKE_STATE=str(state), FAKE_UP_SLEEP='1', CIRRUS_PROFILE_BUDGET_MIB='1500',
                            **extra)
-            processes.append(subprocess.Popen(['bash', str(SCRIPT), 'up', profile], cwd=ROOT, env=env,
+            processes.append(subprocess.Popen(['bash', str(self.script), 'up', profile], cwd=self.root, env=env,
                                               pass_fds=pass_fds, stdout=subprocess.PIPE,
                                               stderr=subprocess.PIPE, text=True))
         for fd in close_after_start:
@@ -429,12 +442,12 @@ class BudgetAndEngineTests(RunnerTestCase):
         for fd in others:
             self.addCleanup(os.close, fd)
         self.parallel_ups([{'CIRRUS_UP_LOCK_FD': str(fd)} for fd in others], pass_fds=others)
-        self.parallel_ups([{'CIRRUS_UP_LOCK_HELD': str(ROOT)}, {'CIRRUS_UP_LOCK_HELD': str(ROOT)}])
+        self.parallel_ups([{'CIRRUS_UP_LOCK_HELD': str(self.root)}, {'CIRRUS_UP_LOCK_HELD': str(self.root)}])
 
     def lock_file(self):
         lock_dir = Path(f'/tmp/cirrus-compose-{os.geteuid()}')
         lock_dir.mkdir(mode=0o700, exist_ok=True)
-        return lock_dir / f'{DEV_PROJECT}.up.lock'
+        return lock_dir / f'{self.dev_project}.up.lock'
 
     def test_one_lock_handle_shared_by_two_starts_does_not_let_both_in(self):
         # flock belongs to the open file description, so a handle shared by two processes would
@@ -459,7 +472,7 @@ class BudgetAndEngineTests(RunnerTestCase):
         lock_file.write_text('')
         shared = os.open(lock_file, os.O_RDWR)
         fcntl.flock(shared, fcntl.LOCK_EX)
-        processes = [subprocess.Popen(['bash', '-c', f'bash {SCRIPT} up {profile}; exit $?'], cwd=ROOT,
+        processes = [subprocess.Popen(['bash', '-c', f'bash {self.script} up {profile}; exit $?'], cwd=self.root,
                                       env=self.env(), pass_fds=(shared,), stdout=subprocess.PIPE,
                                       stderr=subprocess.PIPE, text=True, start_new_session=True)
                      for profile in ('data', 'events')]
@@ -482,26 +495,106 @@ class BudgetAndEngineTests(RunnerTestCase):
 
     def start_as(self, shell, **extra):
         # Runs profile.sh through `exec`, so it keeps the process ID the shell code sees as $$.
-        process = subprocess.Popen(['bash', '-c', shell + f'; exec bash {SCRIPT} up data'], cwd=ROOT,
+        process = subprocess.Popen(['bash', '-c', shell + f'; exec bash {self.script} up data'], cwd=self.root,
                                    env=self.env(**extra), stdout=subprocess.PIPE,
                                    stderr=subprocess.PIPE, text=True)
         self.addCleanup(self.stop, process)
         return process
 
-    def test_the_right_process_id_with_a_wrong_token_still_waits(self):
-        # A reused process ID: the file names this process, but not with the token it was given.
+    def test_the_right_process_id_with_a_wrong_token_does_not_skip_the_lock(self):
+        # The file names this very process, but not with the token it was given: it must not
+        # skip the lock. The lock is held by this test, which is no start, so it stops.
         lock_file = self.lock_file()
         holder = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
         self.addCleanup(os.close, holder)
         fcntl.flock(holder, fcntl.LOCK_EX)
         process = self.start_as(f'echo "$$ other" > {lock_file}', CIRRUS_UP_LOCK_TOKEN='mine')
-        # Longer than the 5 s after which a lock held by no running start is given up.
-        time.sleep(7)
-        self.assertIsNone(process.poll())
-        self.assertFalse(any(' up ' in f'{c} ' for c in self.calls()), self.calls())
-        fcntl.flock(holder, fcntl.LOCK_UN)
         _, stderr = process.communicate(timeout=60)
-        self.assertEqual(process.returncode, 0, stderr)
+        self.assertEqual(process.returncode, 1, stderr)
+        self.assertIn('is held, but not by a running start', stderr)
+        self.assertFalse(any(' up ' in f'{c} ' for c in self.calls()), self.calls())
+
+    def test_a_live_process_that_did_not_take_the_lock_is_not_waited_on(self):
+        # A wrapper keeps a locked handle, and the file names a process that is running but
+        # did not take the lock: an unrelated process, or one that got a finished start's ID.
+        # Its start time does not match, so the start stops within a bounded time, before Docker.
+        lock_file = self.lock_file()
+        records = {
+            'unrelated live process': f'{os.getpid()} token\n',
+            'reused process ID': f'{os.getpid()} token 0\n',
+            'another live process': '1 token 0\n',
+        }
+        for name, record in records.items():
+            with self.subTest(name):
+                self.log.unlink(missing_ok=True)
+                lock_file.write_text(record)
+                shared = os.open(lock_file, os.O_RDWR)
+                fcntl.flock(shared, fcntl.LOCK_EX)
+                process = subprocess.Popen(['bash', '-c', f'bash {self.script} up data; exit $?'],
+                                           cwd=self.root, env=self.env(), pass_fds=(shared,),
+                                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                                           start_new_session=True)
+                os.close(shared)
+                self.addCleanup(self.stop, process)
+                started = time.monotonic()
+                _, stderr = process.communicate(timeout=60)
+                self.assertEqual(process.returncode, 1, stderr)
+                self.assertIn('is held, but not by a running start', stderr)
+                self.assertLess(time.monotonic() - started, 30)
+                self.assertFalse(any(' up ' in f'{c} ' for c in self.calls()), self.calls())
+
+    def test_a_start_holding_the_lock_longer_than_five_seconds_is_waited_for(self):
+        # A genuine start that is still running is waited for, however long it takes, and the
+        # waiting start proceeds once it has finished.
+        env = self.env(FAKE_UP_SLEEP='8')
+        first = subprocess.Popen(['bash', str(self.script), 'up', 'data'], cwd=self.root, env=env,
+                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, first)
+        deadline = time.monotonic() + 30
+        while not any(' up --detach' in c for c in self.calls()):
+            self.assertLess(time.monotonic(), deadline, 'the first start never reached up')
+            time.sleep(0.1)
+        second = subprocess.Popen(['bash', str(self.script), 'up', 'events'], cwd=self.root, env=env,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, second)
+        _, first_err = first.communicate(timeout=60)
+        self.assertEqual(first.returncode, 0, first_err)
+        # The second start did not give up while the first held the lock for 8 s.
+        self.assertIsNone(second.poll())
+        _, second_err = second.communicate(timeout=60)
+        self.assertEqual(second.returncode, 0, second_err)
+        self.assertIn('waiting for another make up-*', second_err)
+        ups = [c for c in self.calls() if ' up --detach' in c]
+        self.assertEqual(len(ups), 2, ups)
+
+    def test_runner_tests_never_touch_the_real_checkout(self):
+        # The relative-directory and lock-record tests run against their disposable checkout:
+        # a directory of that name in the real checkout and the real checkout's start lock
+        # record stay exactly as they were.
+        real_dir = ROOT / 'relative-local'
+        real_lock = self.lock_path('cirrus-' + hashlib.sha256(str(ROOT).encode()).hexdigest()[:8])
+        # Whatever is already there is only read; what is not there is made here and removed.
+        if not real_dir.exists():
+            real_dir.mkdir()
+            self.addCleanup(shutil.rmtree, real_dir)
+            (real_dir / 'sentinel').write_text('keep\n')
+        if not real_lock.exists():
+            real_lock.parent.mkdir(mode=0o700, exist_ok=True)
+            real_lock.write_text('12345 active-holder 0\n')
+            self.addCleanup(real_lock.unlink, missing_ok=True)
+        def snapshot():
+            return ({p.name: p.read_bytes() for p in real_dir.iterdir() if p.is_file()},
+                    sorted(p.name for p in real_dir.iterdir()), real_lock.read_bytes())
+        before = snapshot()
+        suite = unittest.TestSuite([
+            DevStackTests('test_relative_local_dir_is_refused_before_docker'),
+            BudgetAndEngineTests('test_a_locked_handle_kept_by_a_parent_is_refused_not_waited_on'),
+            BudgetAndEngineTests('test_a_copied_or_stale_lock_token_does_not_let_both_in'),
+        ])
+        result = unittest.TestResult()
+        suite.run(result)
+        self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
+        self.assertEqual(snapshot(), before)
 
     def test_a_restarted_start_whose_lock_file_changed_stops(self):
         process = self.start_as(f'echo "$$ other" > {self.lock_file()}; export CIRRUS_UP_LOCK_PID=$$',
@@ -516,14 +609,14 @@ class BudgetAndEngineTests(RunnerTestCase):
         # file. It must wait for the lock instead of starting.
         lock_dir = Path(f'/tmp/cirrus-compose-{os.geteuid()}')
         lock_dir.mkdir(mode=0o700, exist_ok=True)
-        lock_file = lock_dir / f'{DEV_PROJECT}.up.lock'
+        lock_file = lock_dir / f'{self.dev_project}.up.lock'
         holder = os.open(lock_file, os.O_CREAT | os.O_RDWR, 0o600)
         self.addCleanup(os.close, holder)
         fcntl.flock(holder, fcntl.LOCK_EX)
         lock_file.write_text(f'{os.getpid()} holder\n')
         handle = os.open(lock_file, os.O_RDWR)
         self.addCleanup(os.close, handle)
-        process = subprocess.Popen(['bash', str(SCRIPT), 'up', 'data'], cwd=ROOT, pass_fds=(handle,),
+        process = subprocess.Popen(['bash', str(self.script), 'up', 'data'], cwd=self.root, pass_fds=(handle,),
                                    env=self.env(CIRRUS_UP_LOCK_FD=str(handle)),
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.addCleanup(self.stop, process)
@@ -542,12 +635,12 @@ class BudgetAndEngineTests(RunnerTestCase):
         lock_dir = base / f'cirrus-compose-{os.geteuid()}'
         lock_dir.mkdir(parents=True, mode=0o700)
         lock_dir.chmod(0o777)
-        text = SCRIPT.read_text()
+        text = self.script.read_text()
         self.assertEqual(text.count('LOCK_BASE=/tmp\n'), 1)
-        copy = SCRIPT.with_name(f'.test-profile-{os.getpid()}.sh')
+        copy = self.script.with_name(f'.test-profile-{os.getpid()}.sh')
         copy.write_text(text.replace('LOCK_BASE=/tmp\n', f'LOCK_BASE={base}\n'))
         self.addCleanup(copy.unlink)
-        result = subprocess.run(['bash', str(copy), 'up', 'data'], cwd=ROOT, env=self.env(),
+        result = subprocess.run(['bash', str(copy), 'up', 'data'], cwd=self.root, env=self.env(),
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 1, result.stderr)
         self.assertIn('must be a directory owned by you with mode 0700', result.stderr)
@@ -565,20 +658,20 @@ class DevStackTests(RunnerTestCase):
     def test_up_and_down_use_this_checkouts_project_and_keep_the_database(self):
         result, calls = self.run_script('up', 'data')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.projects(calls), {DEV_PROJECT})
-        self.assertIn(f'{DEV_PROJECT}_postgres-data', result.stdout)
+        self.assertEqual(self.projects(calls), {self.dev_project})
+        self.assertIn(f'{self.dev_project}_postgres-data', result.stdout)
         ups = [c for c in calls if ' up ' in c]
         self.assertEqual(len(ups), 1)
         self.assertIn('compose.ports.yaml', ups[0])
         self.assertIn('--profile data', ups[0])
-        secret = self.local / DEV_PROJECT / 'dev/postgres-password'
+        secret = self.local / self.dev_project / 'dev/postgres-password'
         self.assertGreaterEqual(len(secret.read_text().strip()), 32)
         self.assertEqual(secret.parent.stat().st_mode & 0o777, 0o700)
 
         self.log.unlink()
         result, calls = self.run_script('down')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(self.projects(calls), {DEV_PROJECT})
+        self.assertEqual(self.projects(calls), {self.dev_project})
         # Anonymous volumes (Kafka's) go with the containers; the named volume stays.
         removes = [c for c in calls if ' rm ' in c]
         self.assertEqual(len(removes), 1)
@@ -595,10 +688,10 @@ class DevStackTests(RunnerTestCase):
 
     def test_info_names_this_checkouts_volume_and_password_directory(self):
         info = self.info()
-        self.assertEqual(info['project'], DEV_PROJECT)
-        self.assertEqual(info['volume'], f'{DEV_PROJECT}_postgres-data')
+        self.assertEqual(info['project'], self.dev_project)
+        self.assertEqual(info['volume'], f'{self.dev_project}_postgres-data')
         self.assertEqual(info['volume_exists'], 'no')
-        self.assertEqual(info['secrets_dir'], str(self.local / DEV_PROJECT / 'dev'))
+        self.assertEqual(info['secrets_dir'], str(self.local / self.dev_project / 'dev'))
         self.assertEqual(info['legacy_password'], str(self.local / 'dev/postgres-password'))
         self.assertEqual(self.info(FAKE_VOLUME_EXISTS='1')['volume_exists'], 'yes')
         self.assertFalse(self.local.exists(), 'info must not create anything')
@@ -606,21 +699,21 @@ class DevStackTests(RunnerTestCase):
     def test_info_without_local_dir_override_uses_the_checkout(self):
         env = self.env()
         del env['CIRRUS_LOCAL_DIR']
-        result = subprocess.run(['bash', str(SCRIPT), 'info'], cwd=ROOT, env=env,
+        result = subprocess.run(['bash', str(self.script), 'info'], cwd=self.root, env=env,
                                 capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         info = dict(line.split('=', 1) for line in result.stdout.splitlines())
-        self.assertEqual(info['secrets_dir'], str(ROOT / '.local/compose/dev'))
-        self.assertEqual(info['legacy_password'], str(ROOT / '.local/compose/dev/postgres-password'))
+        self.assertEqual(info['secrets_dir'], str(self.root / '.local/compose/dev'))
+        self.assertEqual(info['legacy_password'], str(self.root / '.local/compose/dev/postgres-password'))
 
     def test_down_never_creates_a_password(self):
         result, _ = self.run_script('down')
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertFalse((self.local / DEV_PROJECT / 'dev/postgres-password').exists())
+        self.assertFalse((self.local / self.dev_project / 'dev/postgres-password').exists())
 
     def test_existing_password_is_kept(self):
         self.run_script('up', 'data')
-        secret = self.local / DEV_PROJECT / 'dev/postgres-password'
+        secret = self.local / self.dev_project / 'dev/postgres-password'
         first = secret.read_text()
         self.run_script('up', 'data', FAKE_VOLUME_EXISTS='1')
         self.assertEqual(secret.read_text(), first)
@@ -628,28 +721,29 @@ class DevStackTests(RunnerTestCase):
     def test_missing_password_with_existing_database_is_refused(self):
         result, calls = self.run_script('up', 'data', FAKE_VOLUME_EXISTS='1')
         self.assertEqual(result.returncode, 1)
-        self.assertIn(f'volume {DEV_PROJECT}_postgres-data exists', result.stderr)
-        self.assertFalse((self.local / DEV_PROJECT / 'dev/postgres-password').exists())
+        self.assertIn(f'volume {self.dev_project}_postgres-data exists', result.stderr)
+        self.assertFalse((self.local / self.dev_project / 'dev/postgres-password').exists())
         self.assertFalse(any(' up ' in c for c in calls), calls)
 
     def test_failed_volume_check_never_creates_a_password(self):
         result, calls = self.run_script('up', 'data', FAKE_INSPECT_ERROR='permission denied')
         self.assertEqual(result.returncode, 1)
         self.assertIn('cannot check whether volume', result.stderr)
-        self.assertFalse((self.local / DEV_PROJECT / 'dev/postgres-password').exists())
+        self.assertFalse((self.local / self.dev_project / 'dev/postgres-password').exists())
         self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
 
     def test_shared_local_dir_gives_each_checkout_its_own_password(self):
         other = self.tmp / 'other-clone'
         (other / 'scripts/compose').mkdir(parents=True)
-        shutil.copy(SCRIPT, other / 'scripts/compose/profile.sh')
+        shutil.copy(self.script, other / 'scripts/compose/profile.sh')
         other_project = 'cirrus-' + hashlib.sha256(str(other).encode()).hexdigest()[:8]
+        self.addCleanup(self.lock_path(other_project).unlink, missing_ok=True)
         result, _ = self.run_script('up', 'data')
         self.assertEqual(result.returncode, 0, result.stderr)
         result = subprocess.run(['bash', str(other / 'scripts/compose/profile.sh'), 'up', 'data'],
                                 cwd=other, env=self.env(), capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        mine = self.local / DEV_PROJECT / 'dev/postgres-password'
+        mine = self.local / self.dev_project / 'dev/postgres-password'
         theirs = self.local / other_project / 'dev/postgres-password'
         self.assertNotEqual(mine.read_text(), theirs.read_text())
         self.assertFalse((self.local / 'dev').exists())
@@ -661,7 +755,7 @@ class DevStackTests(RunnerTestCase):
         result, calls = self.run_script('up', 'data', FAKE_VOLUME_EXISTS='1')
         self.assertEqual(result.returncode, 1)
         self.assertIn(f'older shared file {legacy}', result.stderr)
-        self.assertFalse((self.local / DEV_PROJECT / 'dev/postgres-password').exists())
+        self.assertFalse((self.local / self.dev_project / 'dev/postgres-password').exists())
         self.assertEqual(legacy.read_text(), 'older\n')
         self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
 
@@ -687,7 +781,7 @@ class DevStackTests(RunnerTestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_empty_or_invalid_password_file_is_refused_unchanged(self):
-        secret = self.local / DEV_PROJECT / 'dev/postgres-password'
+        secret = self.local / self.dev_project / 'dev/postgres-password'
         secret.parent.mkdir(parents=True, mode=0o700)
         for content in ('', '\n', 'two\nlines\n', ' padded \n', '\0\n', 'pass\0word\n', 'pass\x1bword\n',
                         # trailing control characters that str.splitlines() would drop
@@ -702,7 +796,7 @@ class DevStackTests(RunnerTestCase):
                 self.assertFalse(any(c.startswith('volume rm') for c in calls), calls)
 
     def test_concurrent_starts_share_one_password(self):
-        processes = [subprocess.Popen(['bash', str(SCRIPT), 'up', 'data'], cwd=ROOT,
+        processes = [subprocess.Popen(['bash', str(self.script), 'up', 'data'], cwd=self.root,
                                       env=self.env(), stdout=subprocess.DEVNULL,
                                       stderr=subprocess.PIPE, text=True) for _ in range(4)]
         for process in processes:
@@ -710,14 +804,14 @@ class DevStackTests(RunnerTestCase):
         for process in processes:
             _, stderr = process.communicate(timeout=60)
             self.assertEqual(process.returncode, 0, stderr)
-        files = list((self.local / DEV_PROJECT / 'dev').iterdir())
+        files = list((self.local / self.dev_project / 'dev').iterdir())
         self.assertEqual([f.name for f in files], ['postgres-password'])
 
     def test_kafka_host_check_compares_output(self):
         result, calls = self.run_script('check-kafka-host')
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn('PASS: smoke-kafka-host output', result.stdout)
-        self.assertTrue(any(c.startswith(f'compose -p {DEV_PROJECT}') and
+        self.assertTrue(any(c.startswith(f'compose -p {self.dev_project}') and
                             c.endswith('run --rm --no-deps -T smoke-kafka-host') for c in calls))
 
         result, _ = self.run_script('check-kafka-host', outputs={'kafka-host': ''})
@@ -728,7 +822,7 @@ class DevStackTests(RunnerTestCase):
         # The budget reserves room for one host-check client, so two checks must not overlap.
         runs = self.tmp / 'runs'
         env = self.env(FAKE_RUNS=str(runs), FAKE_RUN_SLEEP='1')
-        processes = [subprocess.Popen(['bash', str(SCRIPT), 'check-kafka-host'], cwd=ROOT, env=env,
+        processes = [subprocess.Popen(['bash', str(self.script), 'check-kafka-host'], cwd=self.root, env=env,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
                      for _ in range(2)]
         for process in processes:
@@ -741,20 +835,20 @@ class DevStackTests(RunnerTestCase):
 
     def test_host_check_topic_is_random_per_run(self):
         # Each run is a new container, where the shell's process ID is always the same.
-        text = (ROOT / 'infrastructure/compose/smoke/kafka-host.sh').read_text()
+        text = (self.root / 'infrastructure/compose/smoke/kafka-host.sh').read_text()
         topic = next(line for line in text.splitlines() if line.startswith('TOPIC='))
         self.assertIn('/proc/sys/kernel/random/uuid', topic)
         self.assertNotIn('$$', topic)
 
     def test_relative_local_dir_is_refused_before_docker(self):
-        self.addCleanup(shutil.rmtree, ROOT / 'relative-local', True)
+        self.addCleanup(shutil.rmtree, self.root / 'relative-local', True)
         for action in (['up', 'data'], ['down'], ['smoke', 'data'], ['info']):
             self.log.unlink(missing_ok=True)
             result, calls = self.run_script(*action, CIRRUS_LOCAL_DIR='relative-local')
             self.assertEqual(result.returncode, 1, action)
             self.assertIn('CIRRUS_LOCAL_DIR must be an absolute path', result.stderr)
             self.assertEqual(calls, [], action)
-        self.assertFalse((ROOT / 'relative-local').exists())
+        self.assertFalse((self.root / 'relative-local').exists())
 
     def test_kafka_host_check_fails_when_the_command_fails(self):
         result, _ = self.run_script('check-kafka-host', FAKE_RUN_STATUS='17')
@@ -780,7 +874,7 @@ class DevStackTests(RunnerTestCase):
             self.assertEqual(list(self.local.rglob('postgres-password')), [])
 
     def test_password_file_writable_by_others_is_refused(self):
-        secret = self.local / DEV_PROJECT / 'dev/postgres-password'
+        secret = self.local / self.dev_project / 'dev/postgres-password'
         secret.parent.mkdir(parents=True, mode=0o700)
         secret.write_text('kept\n')
         secret.chmod(0o666)
