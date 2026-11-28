@@ -228,6 +228,29 @@ def read_back(kafka, bootstrap, wanted):
     return found
 
 
+def check_dlq_records(rejections, published, positions, read, failures):
+    """Each DLQ record read back must be the exact record published for its rejection: same key
+    and bytes, a valid delivery.failed event, pointing at the rejected record. Appends to
+    `failures`; returns how many records each DLQ topic holds."""
+    per_dlq = {}
+    for (case_id, (topic, partition, offset), _), (_, key, value), position in zip(rejections, published, positions):
+        message = read[position]
+        if message.key() != key or message.value() != value:
+            failures.append(f'{case_id}: the DLQ record read back differs from the one published')
+            continue
+        failed = json.loads(message.value())
+        try:
+            events.contracts.validate_producer_event('delivery.failed', failed)
+        except Exception:
+            failures.append(f'{case_id}: DLQ record is not a valid delivery.failed event')
+            continue
+        payload = failed['payload']
+        if (payload['source_topic'], payload['source_partition'], payload['source_offset']) != (topic, partition, offset):
+            failures.append(f'{case_id}: DLQ record points at the wrong source record')
+        per_dlq[position[0]] = per_dlq.get(position[0], 0) + 1
+    return per_dlq
+
+
 def run(kafka, bootstrap):
     wait_for_broker(kafka, bootstrap)
     apply_topics(kafka, kafka.admin.AdminClient({'bootstrap.servers': bootstrap, **QUIET}))
@@ -254,18 +277,7 @@ def run(kafka, bootstrap):
     dlq_placed = produce_all(kafka, bootstrap, dlq_records)
     dlq_positions = [(topic, p, o) for (topic, _, _), (p, o) in zip(dlq_records, dlq_placed)]
     dlq_read = read_back(kafka, bootstrap, dlq_positions)
-    per_dlq = {}
-    for (case_id, (topic, partition, offset), rejected), position in zip(rejections, dlq_positions):
-        failed = json.loads(dlq_read[position].value())
-        try:
-            events.contracts.validate_producer_event('delivery.failed', failed)
-        except Exception:
-            failures.append(f'{case_id}: DLQ record is not a valid delivery.failed event')
-            continue
-        payload = failed['payload']
-        if (payload['source_topic'], payload['source_partition'], payload['source_offset']) != (topic, partition, offset):
-            failures.append(f'{case_id}: DLQ record points at the wrong source record')
-        per_dlq[position[0]] = per_dlq.get(position[0], 0) + 1
+    per_dlq = check_dlq_records(rejections, dlq_records, dlq_positions, dlq_read, failures)
     for name in sorted(per_dlq):
         print(f'dlq={name} records={per_dlq[name]}')
     if failures:

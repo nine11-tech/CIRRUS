@@ -79,6 +79,37 @@ class CatalogueTests(unittest.TestCase):
             with self.subTest(name):
                 self.assertTrue(self.mutated(change))
 
+    def test_topic_settings_are_required_and_bounded(self):
+        # Each setting is compared with the broker, so one left out could drift unnoticed.
+        def setting(name, value):
+            return lambda d: d['config'].update({name: value})
+        cases = {
+            'retention.ms missing': (lambda d: d['config'].pop('retention.ms'), 'must set exactly'),
+            'min.insync.replicas missing': (lambda d: d['config'].pop('min.insync.replicas'), 'must set exactly'),
+            'cleanup.policy missing': (lambda d: d['config'].pop('cleanup.policy'), 'must set exactly'),
+            'unknown setting': (setting('segment.ms', '1000'), 'must set exactly'),
+            'config not a mapping': (lambda d: d.update(config=['retention.ms']), 'config must map'),
+            'config missing': (lambda d: d.pop('config'), 'config must map'),
+            'retention -2': (setting('retention.ms', '-2'), 'retention.ms'),
+            'retention -1 (forever)': (setting('retention.ms', '-1'), 'retention.ms'),
+            'retention 0': (setting('retention.ms', '0'), 'retention.ms'),
+            'retention under a minute': (setting('retention.ms', '59999'), 'retention.ms'),
+            'retention over a year': (setting('retention.ms', '31536000001'), 'retention.ms'),
+            'retention leading zero': (setting('retention.ms', '0604800000'), 'retention.ms'),
+            'retention not a number': (setting('retention.ms', '7d'), 'retention.ms'),
+            'retention with spaces': (setting('retention.ms', ' 604800000'), 'retention.ms'),
+            'compaction': (setting('cleanup.policy', 'compact'), 'cleanup.policy'),
+            'min.insync.replicas 0': (setting('min.insync.replicas', '0'), 'min.insync.replicas'),
+            'min.insync.replicas leading zero': (setting('min.insync.replicas', '01'), 'min.insync.replicas'),
+        }
+        for name, (change, message) in cases.items():
+            with self.subTest(name):
+                problems = self.mutated(change)
+                self.assertTrue(any(message in problem for problem in problems), problems)
+        for retention in ('60000', '604800000', '31536000000'):
+            with self.subTest(retention=retention):
+                self.assertEqual(self.mutated(setting('retention.ms', retention)), [])
+
 
 class AcceptedTests(unittest.TestCase):
     def test_every_valid_example_is_accepted_with_its_contract_key(self):
@@ -165,15 +196,27 @@ class RejectedTests(unittest.TestCase):
                 self.assertIsNone(payload['source_event_id'])
                 self.assertEqual(result.dlq_event['correlation_id'], 'generated-id')
 
+    def nested(self, lists):
+        # The object itself is one level; each list adds one.
+        return b'{"event_id":"synthetic-a","payload":' + b'[' * lists + b']' * lists + b'}'
+
     def test_json_nested_deeper_than_the_parser_is_malformed(self):
-        depth = 10_000
-        value = b'{"event_id":"synthetic-a","payload":' + b'[' * depth + b']' * depth + b'}'
+        # Deeper than Python 3.12's parser can recurse; Python 3.14 parses it. Malformed on both.
+        value = self.nested(10_000)
         self.assertLess(len(value), events.MAX_EVENT_BYTES)
         result = events.check_record('photo.stored', b'synthetic-photo', value,
                                      partition=2, offset=41, **FIXED)
         payload = self.assertRejected(result, 'malformed')
         self.assertIsNone(payload['source_event_id'])
         self.assertEqual(result.dlq_event['correlation_id'], 'generated-id')
+
+    def test_nesting_limit_is_the_same_on_every_python(self):
+        over = events.check_record('photo.stored', b'synthetic-photo', self.nested(events.MAX_NESTING),
+                                   partition=2, offset=41, **FIXED)
+        self.assertRejected(over, 'malformed')
+        at = events.check_record('photo.stored', b'synthetic-photo', self.nested(events.MAX_NESTING - 1),
+                                 partition=2, offset=41, **FIXED)
+        self.assertRejected(at, 'schema_invalid')
 
     def test_a_huge_major_version_is_unsupported_without_converting_it(self):
         event = fixture('valid/photo.stored.json')
@@ -270,6 +313,40 @@ class BrokerCheckTests(unittest.TestCase):
                 result = events.check_record(topic, key, value, partition=0, offset=0)
                 got = 'accepted' if isinstance(result, events.Accepted) else result.failure_code
                 self.assertEqual(got, expected)
+
+    def dlq_case(self):
+        event = fixture('invalid/photo.stored.missing-correlation.json')
+        rejected = check('photo.stored', event)
+        published = (rejected.dlq_topic, None, events.compact(rejected.dlq_event))
+        rejection = ('photo.stored/missing-correlation', ('photo.stored', 2, 41), rejected)
+        return rejection, published, (rejected.dlq_topic, 0, 7)
+
+    def check_dlq(self, key, value):
+        rejection, published, position = self.dlq_case()
+        message = mock.Mock(**{'key.return_value': key, 'value.return_value': value})
+        failures = []
+        counts = broker_check.check_dlq_records([rejection], [published], [position], {position: message}, failures)
+        return failures, counts
+
+    def test_dlq_record_read_back_as_published_passes(self):
+        _, (topic, key, value), _ = self.dlq_case()
+        self.assertEqual(self.check_dlq(key, value), ([], {topic: 1}))
+
+    def test_dlq_record_read_back_with_other_content_fails(self):
+        # A different but valid failure code, same source coordinates: still not what was sent.
+        _, (_, key, value), _ = self.dlq_case()
+        substituted = json.loads(value)
+        substituted['payload']['failure_code'] = 'dependency_unavailable'
+        events.contracts.validate_producer_event('delivery.failed', substituted)
+        for name, (got_key, got_value) in {
+            'failure code': (key, events.compact(substituted)),
+            'key': (b'synthetic-photo', value),
+            'whitespace': (key, value + b' '),
+        }.items():
+            with self.subTest(name):
+                failures, counts = self.check_dlq(got_key, got_value)
+                self.assertEqual(counts, {})
+                self.assertIn('differs from the one published', failures[0])
 
     def test_existing_broker_needs_explicit_consent(self):
         with mock.patch('sys.stderr'), self.assertRaises(SystemExit) as raised:

@@ -26,6 +26,13 @@ MAX_EVENT_BYTES = 64 * 1024  # Events hold references only; anything this large 
 ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
 SEMVER = re.compile(r'(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)')
 SUPPORTED_MAJOR = 1
+# Contract events nest a few levels deep. A fixed limit makes a deeper value malformed on every
+# Python version, instead of depending on how deep each version's parser can recurse.
+MAX_NESTING = 32
+# Topic settings the catalogue must give, each with its check. The broker check compares every
+# one with the broker, so a setting left out could drift unnoticed.
+WHOLE = re.compile(r'[1-9][0-9]*')
+MINUTE_MS, YEAR_MS = 60_000, 365 * 24 * 3600 * 1000
 
 
 def _load_contracts():
@@ -94,13 +101,24 @@ def catalogue_problems(data=None):
         problems.append('replication_factor must be a positive integer')
     if problems:
         return problems
-    config = data.get('config', {})
-    if not all(isinstance(k, str) and isinstance(v, str) for k, v in config.items()):
-        return ['config keys and values must be strings, as Kafka expects']
-    min_isr = config.get('min.insync.replicas', '1')
-    if not min_isr.isdigit() or int(min_isr) > data['replication_factor']:
+    config = data.get('config')
+    if not isinstance(config, dict) or not all(isinstance(k, str) and isinstance(v, str)
+                                               for k, v in config.items()):
+        return ['config must map setting names to string values, as Kafka expects']
+    required = {'cleanup.policy', 'retention.ms', 'min.insync.replicas'}
+    if set(config) != required:
+        return [f'config must set exactly {sorted(required)}, found {sorted(config)}']
+    if config['cleanup.policy'] != 'delete':
+        # The keys are not unique per event, so compaction would drop events.
+        problems.append('cleanup.policy must be "delete"')
+    retention = config['retention.ms']
+    if not WHOLE.fullmatch(retention) or not MINUTE_MS <= int(retention) <= YEAR_MS:
+        problems.append(f'retention.ms must be whole milliseconds from {MINUTE_MS} (one minute) '
+                        f'to {YEAR_MS} (365 days), without leading zeros')
+    min_isr = config['min.insync.replicas']
+    if not WHOLE.fullmatch(min_isr) or int(min_isr) > data['replication_factor']:
         # With acks=all, a minimum above the replica count makes every write fail.
-        problems.append('min.insync.replicas must be a whole number no larger than replication_factor')
+        problems.append('min.insync.replicas must be a whole number from 1 to replication_factor')
     return problems
 
 
@@ -154,7 +172,22 @@ def _parse(value):
         raise _Malformed('JSON nested too deeply') from error
     if not isinstance(event, dict):
         raise _Malformed('not a JSON object')
+    if _nesting(event) > MAX_NESTING:
+        raise _Malformed('JSON nested too deeply')
     return event
+
+
+def _nesting(value):
+    """How deeply objects and arrays nest, counted without recursion."""
+    deepest, stack = 0, [(value, 1)]
+    while stack:
+        item, depth = stack.pop()
+        if isinstance(item, (dict, list)):
+            deepest = max(deepest, depth)
+            if depth > MAX_NESTING:
+                break
+            stack.extend((child, depth + 1) for child in (item.values() if isinstance(item, dict) else item))
+    return deepest
 
 
 def _version_problem(event):

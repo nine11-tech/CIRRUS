@@ -21,6 +21,11 @@ record key from each schema's `x-kafka-key`, the consumer group and the
 DLQs have 1 partition. All topics: replication factor 1 (one broker), `min.insync.replicas=1`,
 `cleanup.policy=delete`, `retention.ms=604800000` (7 days).
 
+The catalogue must set exactly these three settings, since each one is compared with the
+broker: `cleanup.policy` must be `delete` (keys repeat, so compaction would drop events),
+`retention.ms` whole milliseconds from one minute to 365 days, and `min.insync.replicas`
+from 1 to the replication factor. `make validate` refuses anything else.
+
 These numbers are **R5 proposals, not measured sizing**:
 - `photo.stored` keeps the S01-08 proposal of 6 partitions, so up to six recognition
   workers can run in parallel. S03-13 measures the real need.
@@ -43,7 +48,7 @@ event's own `event_type` never chooses the schema.
 
 | Record | Result | DLQ `failure_code` |
 | --- | --- | --- |
-| Not UTF-8 JSON, not an object, a duplicate JSON key, `NaN`/`Infinity`, an empty or missing value, over 64 KiB | rejected | `malformed` |
+| Not UTF-8 JSON, not an object, a duplicate JSON key, `NaN`/`Infinity`, an empty or missing value, over 64 KiB, nested more than 32 levels | rejected | `malformed` |
 | `schema_version` is `X.Y.Z` with a major other than 1 | rejected | `unsupported_version` |
 | Does not match the subscribed topic's consumer schema (missing or invalid `correlation_id`, a version that is not `X.Y.Z`, an unsafe extension field, an event of another type) | rejected | `schema_invalid` |
 | Record key is not the payload field named by the contract | rejected | `schema_invalid` |
@@ -83,8 +88,9 @@ only, and removes it at the end. It needs Docker and about 1 GiB of memory. Then
    duplicate-key object and a `photo.stored` event on `attendance.generated`;
 3. reads every record back from the broker by its partition and offset, runs
    `check_record` on it and compares the result with the expected one;
-4. sends each rejection's `delivery.failed` event to its DLQ, reads it back and checks
-   it against the schema and the source coordinates.
+4. sends each rejection's `delivery.failed` event to its DLQ, reads it back, and checks
+   that it has the exact key and bytes that were sent, matches the schema and points at
+   the rejected record.
 
 It prints one line per case, then `status=ok cases=20 accepted=5 rejected=15`, and exits 1
 on any difference. The Foundation workflow runs it in the `kafka-broker` job.
