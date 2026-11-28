@@ -1,6 +1,6 @@
 # S01-15 · Group registration and real deadline calendar
 
-Owner: R1 (Abderrahman Chaoui). Local acceptance documented. [GitHub issue #15 (open)](https://github.com/nine11-tech/CIRRUS/issues/15) · [Canonical roadmap](../../roadmap.html#s01-15)
+Owner: R1 (Abderrahman Chaoui). Registration evidence recorded. The calendar criterion remains open. [GitHub issue #15 (open)](https://github.com/nine11-tech/CIRRUS/issues/15) · [Canonical roadmap](../../roadmap.html#s01-15)
 
 ## Registration evidence
 
@@ -47,7 +47,9 @@ Grading reported by R1: final exam 40%, TP exam 20%, mini-project 40%.
 
 ## Sprint planning
 
-R1 reports that the team collectively approved flexible sprint planning and the revised AC2 through group messages. The private messages are kept outside Git. Previously proposed sprint dates remain provisional targets, and their values are pending recording.
+R1 reports that the team agreed through group messages to plan sprints flexibly. The private messages are kept outside Git. Previously proposed sprint dates remain provisional targets, and their values are pending recording.
+
+The original AC2 remains in effect. Any change requires explicit approval from the relevant team members in a reviewable record and a separate scope review. [PR #105 review](https://github.com/nine11-tech/CIRRUS/pull/105#pullrequestreview-6094568499)
 
 | Sprint | Provisional start target | Provisional end target |
 | --- | --- | --- |
@@ -65,6 +67,6 @@ Keep December 11 clear of mandatory integration sessions. Check proposed S02–S
 | Canonical acceptance criterion | Local evidence status |
 | --- | --- |
 | Group list with member names sent to the course lead and acknowledged | AC1 supported by R1’s report of submission and professor acknowledgment, with the approved spreadsheet cited as supporting evidence. |
-| The decision log records any available sprint start and end targets as provisional and marks unavailable targets as pending. It records the official soutenance date when announced. While the date is officially TBA, the log records that status and the announced timing rule. | Revised AC2 met locally under the team approval reported by R1. [S01-01-Q03](S01-01-scope-and-work-packages.md#4-decision-and-risk-log) records the provisional planning status and the official soutenance timing. R1 owns the open announcement follow-up, S01-01-Q06. |
+| Sprint start/end dates and the soutenance date are recorded in the decision log | AC2 open. R1 needs to record the S01–S04 start and end dates and the exact soutenance date in the decision log. S01-01-Q03 tracks the outstanding calendar and S01-01-Q06 tracks the course announcement. [Decision and risk log](S01-01-scope-and-work-packages.md#4-decision-and-risk-log) |
 
 Issue #15 lists the generic `apps/web/` and `tests/e2e/` paths. This planning record and its manual validation evidence follow the [S01-01 documentation-placement precedent](S01-01-scope-and-work-packages.md#confirmed-planning-document-placement) under `docs/sprints/`.
