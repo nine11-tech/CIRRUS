@@ -1,0 +1,30 @@
+# Private Swift containers through Terraform
+
+`infrastructure/terraform/swift-containers/` manages CIRRUS object-storage
+containers independently from the network/image module. The defaults create
+`cirrus-student-photos` and `cirrus-attendance-photos`; empty Swift ACLs leave
+access restricted to the owning project. The module refuses public/referrer ACLs
+and unscoped wildcards. If sharing is later required, only scoped Keystone project
+UUID, user UUID, or role ACL entries are accepted. `force_destroy = false` avoids
+deleting container contents as a side effect of Terraform destroy.
+
+The OpenStack provider is pinned to 3.4.0 with the repository-reviewed checksums.
+Supply only a protected `clouds.yaml` entry name via a local ignored variable file
+or the Terraform environment; credentials and state do not belong in Git.
+
+## Offline tests
+
+```sh
+make swift-container-plan
+python3 -m unittest tests.test_swift_container_plan -v
+terraform -chdir=infrastructure/terraform/swift-containers fmt -check
+terraform -chdir=infrastructure/terraform/swift-containers init -backend=false -lockfile=readonly
+terraform -chdir=infrastructure/terraform/swift-containers validate
+terraform -chdir=infrastructure/terraform/swift-containers test
+```
+
+The Python fixtures are a small contract-level mock plan; they do not call
+OpenStack. The Terraform test uses `mock_provider` and plan mode, so it checks
+provider schema and Terraform validation without cloud credentials, network
+access, or a real Terraform state. Use the pinned Terraform 1.17.1 runtime. These
+tests do not prove DevStack Swift health or a live apply; S02-18 owns those checks.

@@ -1,0 +1,8 @@
+{
+  "containers": {
+    "public": {
+      "name": "cirrus-public",
+      "read_acl": ".r:*,.rlistings"
+    }
+  }
+}

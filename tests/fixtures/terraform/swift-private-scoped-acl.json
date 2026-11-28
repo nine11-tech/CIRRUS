@@ -1,0 +1,9 @@
+{
+  "containers": {
+    "restricted": {
+      "name": "cirrus-restricted",
+      "read_acl": "12345678-1234-1234-1234-123456789abc:*",
+      "write_acl": "member"
+    }
+  }
+}
