@@ -7,6 +7,7 @@ ADMIN_PASSWORD=REPLACE_WITH_GENERATED_LOCAL_SECRET
 DATABASE_PASSWORD=$ADMIN_PASSWORD
 RABBIT_PASSWORD=$ADMIN_PASSWORD
 SERVICE_PASSWORD=$ADMIN_PASSWORD
+DATA_DIR=/opt/stack/data
 # Standard DevStack baseline supplies Keystone/Nova/Neutron/Glance.
 # Swift must explicitly be enabled; Heat requires a matching pinned plugin.
 enable_service s-proxy s-object s-container s-account
