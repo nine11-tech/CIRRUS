@@ -7,6 +7,8 @@ import re
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "infrastructure/heat/cirrus-cluster.yaml"
 FIXTURE = ROOT / "tests/fixtures/heat/cirrus-cluster.json"
+SCHEMA_FIXTURE = ROOT / "tests/fixtures/heat/nova-server-property-schema.json"
+HEAT_SCHEMA_REVISION = "93d92b631af81b93b539af8c3366769f77f3c7ab"
 PARAMETERS = {"name_prefix", "image_id", "network_id", "ssh_security_group_id",
               "keypair_name", "control_flavor", "general_flavor", "recognition_flavor"}
 SERVERS = {"control", "general_worker", "recognition_worker"}
@@ -22,12 +24,11 @@ CONSTRAINTS = {
     "general_flavor": "nova.flavor",
     "recognition_flavor": "nova.flavor",
 }
-SAFE_IMAGE_UPDATE_POLICY = "REBUILD_PRESERVE_EPHEMERAL"
+SAFE_IMAGE_UPDATE_POLICY = "REBUILD"
 SAFE_FLAVOR_UPDATE_POLICY = "RESIZE"
 IMAGE_UPDATE_POLICIES = {
     "REBUILD": "rebuild",
     "REPLACE": "replace",
-    "REBUILD_PRESERVE_EPHEMERAL": "rebuild_preserve_ephemeral",
 }
 FLAVOR_UPDATE_POLICIES = {"RESIZE": "resize", "REPLACE": "replace"}
 STATIC_PROPERTY_LIFECYCLE = {
@@ -35,7 +36,7 @@ STATIC_PROPERTY_LIFECYCLE = {
     "flavor_update_policy": "in_place",
     "key_name": "replace",
     "networks": "in_place",
-    "security_groups": "in_place",
+    "security_groups": "replace",
     "name": "in_place",
 }
 LIFECYCLE_PROPERTIES = {"image", "flavor"} | set(STATIC_PROPERTY_LIFECYCLE)
@@ -79,8 +80,10 @@ def lifecycle_classification(image_update_policy=SAFE_IMAGE_UPDATE_POLICY,
             for name in LIFECYCLE_PROPERTIES}
 
 
-def template_errors(template, fixture):
+def template_errors(template, fixture, schema_fixture=None):
     errors = []
+    if schema_fixture is None:
+        schema_fixture = load(SCHEMA_FIXTURE)
     if template.get("heat_template_version") != "2021-04-16":
         errors.append("unexpected Heat template version")
     parameters = template.get("parameters", {})
@@ -132,6 +135,29 @@ def template_errors(template, fixture):
         errors.append("fixture output contract is incomplete or unexpected")
     if fixture.get("expected_lifecycle") != lifecycle_classification():
         errors.append("fixture lifecycle classification is incomplete or misleading")
+    source = schema_fixture.get("source", {})
+    schema_properties = schema_fixture.get("properties", {})
+    schema_driven = {"name", "image_update_policy", "flavor_update_policy", "key_name",
+                     "networks", "security_groups"}
+    expected_source = {
+        "repository": "openstack/heat",
+        "path": "heat/engine/resources/openstack/nova/server.py",
+        "revision": HEAT_SCHEMA_REVISION,
+    }
+    if source != expected_source:
+        errors.append("Nova server property schema fixture must use the pinned Heat source")
+    if set(schema_properties) != schema_driven | {"image", "flavor"} or any(
+            not isinstance(value, bool) for value in schema_properties.values()):
+        errors.append("Nova server property schema fixture is incomplete or invalid")
+    else:
+        schema_lifecycle = {name: "in_place" if schema_properties[name] else "replace"
+                            for name in schema_driven}
+        for name, expected in schema_lifecycle.items():
+            if STATIC_PROPERTY_LIFECYCLE.get(name) != expected:
+                errors.append(f"{name} lifecycle classification disagrees with the pinned Heat schema")
+        for name in ("image", "flavor"):
+            if not schema_properties[name]:
+                errors.append(f"Heat schema no longer allows updating {name}; review its policy classification")
     return errors
 
 
@@ -152,7 +178,7 @@ def revision_action(current_digest, desired_digest_value, *, delete=False):
 
 def validate(template_path=TEMPLATE, fixture_path=FIXTURE):
     template, fixture = load(template_path), load(fixture_path)
-    errors = template_errors(template, fixture)
+    errors = template_errors(template, fixture, load(SCHEMA_FIXTURE))
     if errors:
         raise ValueError("; ".join(errors))
     desired = desired_digest(template, fixture["parameters"])

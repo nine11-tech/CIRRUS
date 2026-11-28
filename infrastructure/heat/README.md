@@ -8,10 +8,12 @@ not duplicate those resources.
 Every host-specific value is a parameter. Image, network, keypair and each flavor
 also declare Heat custom constraints (`glance.image`, `neutron.network`,
 `nova.keypair`, `nova.flavor`). Every server explicitly uses
-`image_update_policy: REBUILD_PRESERVE_EPHEMERAL` and
+`image_update_policy: REBUILD` and
 `flavor_update_policy: RESIZE`. An image change rebuilds the image-backed root
-filesystem; PostgreSQL and Kafka data stored there is not persistent. This issue
-has no Cinder/data-volume, backup or restore path.
+filesystem and loses PostgreSQL/Kafka data stored there. Security-group and
+keypair changes replace each guest and likewise delete root-disk data. The target
+libvirt driver does not support `REBUILD_PRESERVE_EPHEMERAL`. This issue has no
+Cinder/data-volume, backup or restore path.
 
 Address outputs use `get_attr` with `networks/<network_id>/0`; no address is
 hard-coded. `make heat-template` validates the template, fixture outputs,

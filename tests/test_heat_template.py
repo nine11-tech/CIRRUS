@@ -13,6 +13,7 @@ class HeatTemplateTests(unittest.TestCase):
     def setUp(self):
         self.template = checks.load(checks.TEMPLATE)
         self.fixture = checks.load(checks.FIXTURE)
+        self.schema_fixture = checks.load(checks.SCHEMA_FIXTURE)
 
     def test_repository_template_and_fixture_pass(self):
         result = checks.validate()
@@ -55,23 +56,23 @@ class HeatTemplateTests(unittest.TestCase):
     def test_missing_image_update_policy_is_rejected(self):
         changed = deepcopy(self.template)
         del changed["resources"]["control"]["properties"]["image_update_policy"]
-        self.assertIn("control.image_update_policy must be set explicitly to 'REBUILD_PRESERVE_EPHEMERAL'",
+        self.assertIn("control.image_update_policy must be set explicitly to 'REBUILD'",
                       checks.template_errors(changed, self.fixture))
 
     def test_unsafe_image_update_policy_is_rejected(self):
         changed = deepcopy(self.template)
         changed["resources"]["general_worker"]["properties"]["image_update_policy"] = "REPLACE"
-        self.assertIn("general_worker.image_update_policy must be 'REBUILD_PRESERVE_EPHEMERAL', not 'REPLACE'",
+        self.assertIn("general_worker.image_update_policy must be 'REBUILD', not 'REPLACE'",
                       checks.template_errors(changed, self.fixture))
 
     def test_invalid_and_wrong_case_image_update_policy_is_rejected(self):
-        for policy in ("sometimes", "rebuild", ""):
+        for policy in ("sometimes", "rebuild", "REBUILD_PRESERVE_EPHEMERAL", ""):
             with self.subTest(policy=policy):
                 changed = deepcopy(self.template)
                 changed["resources"]["recognition_worker"]["properties"]["image_update_policy"] = policy
                 self.assertIn(
                     "recognition_worker.image_update_policy must be "
-                    f"'REBUILD_PRESERVE_EPHEMERAL', not '{policy}'",
+                    f"'REBUILD', not '{policy}'",
                               checks.template_errors(changed, self.fixture))
 
     def test_every_server_explicitly_sets_resize_flavor_policy(self):
@@ -88,6 +89,25 @@ class HeatTemplateTests(unittest.TestCase):
         replacement["resources"]["general_worker"]["properties"]["flavor_update_policy"] = "REPLACE"
         self.assertIn("general_worker.flavor_update_policy must be 'RESIZE', not 'REPLACE'",
                       checks.template_errors(replacement, self.fixture))
+
+    def test_image_updates_use_supported_rebuild_policy(self):
+        for name in checks.SERVERS:
+            self.assertEqual(self.template["resources"][name]["properties"]["image_update_policy"],
+                             "REBUILD")
+
+    def test_security_group_lifecycle_matches_pinned_heat_schema(self):
+        self.assertFalse(self.schema_fixture["properties"]["security_groups"])
+        self.assertEqual(checks.lifecycle_classification()["security_groups"], "replace")
+        changed = deepcopy(self.schema_fixture)
+        changed["properties"]["security_groups"] = True
+        errors = checks.template_errors(self.template, self.fixture, changed)
+        self.assertIn("security_groups lifecycle classification disagrees with the pinned Heat schema", errors)
+
+    def test_schema_fixture_must_match_pinned_heat_revision(self):
+        changed = deepcopy(self.schema_fixture)
+        changed["source"]["revision"] = "0" * 40
+        self.assertIn("Nova server property schema fixture must use the pinned Heat source",
+                      checks.template_errors(self.template, self.fixture, changed))
 
     def test_required_custom_constraints_are_declared(self):
         for name, constraint in checks.CONSTRAINTS.items():
@@ -117,7 +137,7 @@ class HeatTemplateTests(unittest.TestCase):
     def test_lifecycle_classification_is_static_and_policy_derived(self):
         classification = checks.lifecycle_classification()
         self.assertEqual(set(classification), checks.LIFECYCLE_PROPERTIES)
-        self.assertEqual(classification["image"], "rebuild_preserve_ephemeral")
+        self.assertEqual(classification["image"], "rebuild")
         self.assertEqual(checks.property_lifecycle("image", "REBUILD"), "rebuild")
         self.assertEqual(checks.property_lifecycle("image", "REPLACE"), "replace")
         self.assertEqual(checks.property_lifecycle("flavor", flavor_update_policy="RESIZE"), "resize")
@@ -137,7 +157,7 @@ class HeatTemplateTests(unittest.TestCase):
 
     def test_fixture_misleading_lifecycle_claim_is_rejected(self):
         fixture = deepcopy(self.fixture)
-        fixture["expected_lifecycle"]["image"] = "rebuild"
+        fixture["expected_lifecycle"]["image"] = "replace"
         self.assertIn("fixture lifecycle classification is incomplete or misleading",
                       checks.template_errors(self.template, fixture))
 
