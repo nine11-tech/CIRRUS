@@ -138,6 +138,19 @@ class SwiftTerraformContractTests(unittest.TestCase):
             (module / "decoy.tf").write_text("public_read = false\n")
             self.assertIn("contract must explicitly remain private", contract.validate(module))
 
+    def test_private_flag_rejects_expressions_that_evaluate_to_true(self):
+        expressions = ("false || true", "false ? false : true")
+        for expression in expressions:
+            with self.subTest(expression=expression), tempfile.TemporaryDirectory() as temp:
+                module = Path(temp)
+                for source_file in contract.MODULE.glob("*.tf"):
+                    payload = source_file.read_text()
+                    if source_file.name == "outputs.tf":
+                        payload = payload.replace("public_read               = false",
+                                                  f"public_read = {expression}")
+                    (module / source_file.name).write_text(payload)
+                self.assertIn("contract must explicitly remain private", contract.validate(module))
+
     def test_resource_implementation_is_deferred(self):
         with tempfile.TemporaryDirectory() as temp:
             module = Path(temp)
@@ -151,7 +164,12 @@ class SwiftTerraformContractTests(unittest.TestCase):
     def test_modules_data_json_and_override_files_are_rejected(self):
         cases = {
             "module": ('extra.tf', 'module "x" { source = "./x" }\n'),
+            "module_no_space": ('extra.tf', 'module"x" { source = "./x" }\n'),
             "data": ('extra.tf', 'data "openstack_identity_auth_scope_v3" "x" {}\n'),
+            "data_unquoted_labels": ('extra.tf', 'data terraform_remote_state s {}\n'),
+            "resource_unquoted_labels": ('extra.tf', 'resource terraform_data x {}\n'),
+            "provider": ('extra.tf', 'provider "openstack" {}\n'),
+            "provider_unquoted_label": ('extra.tf', 'provider openstack {}\n'),
             "json": ('extra.tf.json', '{}\n'),
             "override": ('versions_override.tf', 'terraform { required_version = ">= 1.0" }\n'),
         }
@@ -178,6 +196,28 @@ class SwiftTerraformContractTests(unittest.TestCase):
                 module = Path(temp)
                 (module / "main.tf").write_text(source.replace(original, replacement, 1))
                 self.assertTrue(contract.validate(module))
+
+    def test_required_validation_text_elsewhere_cannot_replace_variable_guard(self):
+        with tempfile.TemporaryDirectory() as temp:
+            module = Path(temp)
+            source = "\n".join(path.read_text() for path in contract.MODULE.glob("*.tf"))
+            source = source.replace(
+                'condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", var.photo_container_name))',
+                "condition = true",
+            )
+            source += '\nlocals { decoy = "can(regex(\"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$\", var.photo_container_name))" }\n'
+            (module / "main.tf").write_text(source)
+            self.assertTrue(any("photo_container_name" in error for error in contract.validate(module)))
+
+    def test_missing_variable_is_reported(self):
+        with tempfile.TemporaryDirectory() as temp:
+            module = Path(temp)
+            for source_file in contract.MODULE.glob("*.tf"):
+                payload = source_file.read_text()
+                if source_file.name == "variables.tf":
+                    payload = payload.replace('variable "cloud_name"', 'variable "other_name"', 1)
+                (module / source_file.name).write_text(payload)
+            self.assertTrue(any("cloud_name" in error for error in contract.validate(module)))
 
 
 if __name__ == "__main__":
