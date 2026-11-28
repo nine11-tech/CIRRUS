@@ -36,7 +36,9 @@ already running, and at most one host-check client runs. The lock is
 `/tmp/cirrus-compose-<uid>/cirrus-<id>.up.lock`, the same whatever `CIRRUS_LOCAL_DIR` or
 `TMPDIR` is set to. If the lock stays held for 5 seconds by something that is not a running
 start (for example a handle on the lock file passed down to `make`), the start stops with an
-error instead of waiting forever.
+error instead of waiting forever. Whatever the lock file says, a start waits at most
+`CIRRUS_LOCK_TIMEOUT` seconds (default: `CIRRUS_WAIT_TIMEOUT` plus 300), then stops before
+Docker; retry once the other start has finished.
 
 `CIRRUS_LOCAL_DIR`, if set, must be an absolute path; a relative one is refused before
 anything starts.
@@ -191,8 +193,9 @@ half is left for the OS, the editor and the browser.
 - The one-shot allowance covers one host-check client: parallel `make check-kafka-host`
   runs wait for each other, and each uses its own random topic.
 - `CIRRUS_PROFILE_BUDGET_MIB` can only lower the budget (a whole number from 1 to 4096).
-  `CIRRUS_WAIT_TIMEOUT` is a whole number of seconds from 1 to 86400. Other values, including
-  a variable set to an empty string, stop the runner before it calls Docker.
+  `CIRRUS_WAIT_TIMEOUT` and `CIRRUS_LOCK_TIMEOUT` are whole numbers of seconds from 1 to
+  86400. Other values, including a variable set to an empty string, stop the runner before
+  it calls Docker.
 
 | Profile | Limits counted |
 | --- | --- |

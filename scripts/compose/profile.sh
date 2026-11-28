@@ -73,6 +73,15 @@ in_range "$BUDGET_MIB" 1 "$MAX_BUDGET_MIB" \
   || fail "CIRRUS_PROFILE_BUDGET_MIB must be a whole number of MiB from 1 to $MAX_BUDGET_MIB, got '$BUDGET_MIB'"
 in_range "$WAIT" 1 86400 \
   || fail "CIRRUS_WAIT_TIMEOUT must be a whole number of seconds from 1 to 86400, got '$WAIT'"
+# Longest a start waits for another start of this checkout to release the lock: by default
+# the other start's own health wait plus 5 minutes for pulling and creating containers.
+if [ -n "${CIRRUS_LOCK_TIMEOUT+set}" ]; then
+  LOCK_TIMEOUT="$CIRRUS_LOCK_TIMEOUT"
+  in_range "$LOCK_TIMEOUT" 1 86400 \
+    || fail "CIRRUS_LOCK_TIMEOUT must be a whole number of seconds from 1 to 86400, got '$LOCK_TIMEOUT'"
+else
+  LOCK_TIMEOUT=$((WAIT + 300))
+fi
 
 # One project per checkout, so two clones on one machine never share a stack.
 CHECKOUT_ID="$(python3 -c 'import hashlib, sys; print(hashlib.sha256(sys.argv[1].encode()).hexdigest()[:8])' "$ROOT")"
@@ -97,7 +106,10 @@ DEV_PROJECT="cirrus-$CHECKOUT_ID"
 # it waits it reads the lock file: if the start named there is not running for 5 seconds, the
 # holder is not a start and it stops with a clear error instead of waiting forever. A start is
 # named by its process ID and that process's start time, so an unrelated process that has the
-# same ID (reused, or written in by someone else) does not count as the start.
+# same ID (reused) does not count as the start.
+# The record is only a hint: any process of this user can write the file, and no portable call
+# says which process holds a flock. So the wait also has a deadline, LOCK_TIMEOUT seconds
+# from when it starts, whatever the record says. A start that reaches it stops before Docker.
 LOCK_BASE=/tmp
 LOCK_FILE="$LOCK_BASE/cirrus-compose-$(id -u)/$DEV_PROJECT.up.lock"
 
@@ -117,7 +129,7 @@ if [ "$needs_lock" = yes ] && ! holds_up_lock; then
   fi
   exec python3 -c '
 import fcntl, os, secrets, stat, subprocess, sys, time
-lock_file, script = sys.argv[1:3]
+lock_file, script, timeout = sys.argv[1:4]
 # How long the lock may stay held with no running start named in it before this start gives
 # up. A start names itself within microseconds of taking the lock.
 ORPHAN_SECONDS = 5
@@ -182,7 +194,12 @@ if not try_lock():
     print(f"waiting for another make up-* or check-kafka-host of this checkout to finish ({lock_file})...",
           file=sys.stderr, flush=True)
     orphaned_since = None
+    deadline = time.monotonic() + int(timeout)
     while not try_lock():
+        if time.monotonic() > deadline:
+            sys.exit(f"FAIL: the start lock {lock_file} is still held after {timeout} s. If "
+                     f"another make up-* or check-kafka-host of this checkout is still running, "
+                     f"let it finish and retry, or raise CIRRUS_LOCK_TIMEOUT.")
         if holder_is_running():
             orphaned_since = None
         elif orphaned_since is None:
@@ -205,8 +222,8 @@ for name in ("CIRRUS_UP_LOCK_FD", "CIRRUS_UP_LOCK_HELD"):
     os.environ.pop(name, None)
 os.environ["CIRRUS_UP_LOCK_TOKEN"] = token
 os.environ["CIRRUS_UP_LOCK_PID"] = str(os.getpid())
-os.execvp("bash", ["bash", script, *sys.argv[3:]])
-' "$LOCK_FILE" "$ROOT/scripts/compose/profile.sh" "$@"
+os.execvp("bash", ["bash", script, *sys.argv[4:]])
+' "$LOCK_FILE" "$ROOT/scripts/compose/profile.sh" "$LOCK_TIMEOUT" "$@"
 fi
 
 server="$(docker version --format '{{.Server.Version}}' 2>/dev/null)" \

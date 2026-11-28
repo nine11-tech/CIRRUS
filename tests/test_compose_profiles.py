@@ -12,6 +12,7 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import tempfile
 import textwrap
 import time
@@ -108,6 +109,16 @@ LIMITS = {
     'smoke-events': (['smoke'], '402653184'),
     'smoke-kafka-host': (['smoke'], '402653184'),
 }
+
+
+def started_at(pid):
+    """A process's start time as the runner records it (see profile.sh)."""
+    stat_file = Path(f'/proc/{pid}/stat')
+    if Path('/proc/self').is_dir():
+        return stat_file.read_bytes().rsplit(b')', 1)[1].split()[19].decode()
+    out = subprocess.run(['ps', '-o', 'lstart=', '-p', str(pid)], capture_output=True, text=True,
+                         env={'LC_ALL': 'C', 'PATH': os.environ['PATH']}, check=True).stdout
+    return '_'.join(out.split())
 
 
 class RunnerTestCase(unittest.TestCase):
@@ -373,9 +384,10 @@ class BudgetAndEngineTests(RunnerTestCase):
     def test_oversized_or_invalid_numbers_are_refused_before_docker(self):
         cases = [('CIRRUS_PROFILE_BUDGET_MIB', v) for v in
                  ('99999999999999999999', '9223372036854775808', '00004096', '4097', '0', '-1', '1e3')]
-        cases += [('CIRRUS_WAIT_TIMEOUT', v) for v in ('99999999999999999999', '0', '86401', '1.5')]
+        cases += [(name, v) for name in ('CIRRUS_WAIT_TIMEOUT', 'CIRRUS_LOCK_TIMEOUT')
+                  for v in ('99999999999999999999', '0', '86401', '1.5')]
         # Set but empty is an error too, not a silent fallback to the default.
-        cases += [('CIRRUS_PROFILE_BUDGET_MIB', ''), ('CIRRUS_WAIT_TIMEOUT', '')]
+        cases += [('CIRRUS_PROFILE_BUDGET_MIB', ''), ('CIRRUS_WAIT_TIMEOUT', ''), ('CIRRUS_LOCK_TIMEOUT', '')]
         for name, value in cases:
             self.log.unlink(missing_ok=True)
             result, calls = self.run_script('up', 'data', **{name: value})
@@ -543,6 +555,55 @@ class BudgetAndEngineTests(RunnerTestCase):
                 self.assertLess(time.monotonic() - started, 30)
                 self.assertFalse(any(' up ' in f'{c} ' for c in self.calls()), self.calls())
 
+    def test_a_live_process_named_with_its_start_time_but_not_holding_the_lock_is_bounded(self):
+        # The record names a running process with its real start time, but that process never
+        # took the lock: a wrapper keeps the locked handle. The record cannot tell this apart
+        # from a genuine start, so the wait deadline stops the start, before any Docker call.
+        lock_file = self.lock_file()
+        bystander = subprocess.Popen(['sleep', '120'])
+        self.addCleanup(self.stop, bystander)
+        lock_file.write_text(f'{bystander.pid} token {started_at(bystander.pid)}\n')
+        shared = os.open(lock_file, os.O_RDWR)
+        fcntl.flock(shared, fcntl.LOCK_EX)
+        process = subprocess.Popen(['bash', '-c', f'bash {self.script} up data; exit $?'],
+                                   cwd=self.root, env=self.env(CIRRUS_LOCK_TIMEOUT='3'),
+                                   pass_fds=(shared,), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   text=True, start_new_session=True)
+        os.close(shared)
+        self.addCleanup(self.stop, process)
+        started = time.monotonic()
+        _, stderr = process.communicate(timeout=60)
+        elapsed = time.monotonic() - started
+        self.assertEqual(process.returncode, 1, stderr)
+        self.assertIn('is still held after 3 s', stderr)
+        # It was the deadline, not the check of the named process, that stopped it.
+        self.assertNotIn('not by a running start', stderr)
+        self.assertGreaterEqual(elapsed, 3)
+        self.assertLess(elapsed, 30)
+        self.assertEqual(self.calls(), [])
+
+    def test_a_start_waits_no_longer_than_the_lock_timeout(self):
+        # Even a genuine start is waited for only up to the deadline; the second start then
+        # stops before Docker and the first finishes normally.
+        first = subprocess.Popen(['bash', str(self.script), 'up', 'data'], cwd=self.root,
+                                 env=self.env(FAKE_UP_SLEEP='8'), stdout=subprocess.PIPE,
+                                 stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, first)
+        deadline = time.monotonic() + 30
+        while not any(' up --detach' in c for c in self.calls()):
+            self.assertLess(time.monotonic(), deadline, 'the first start never reached up')
+            time.sleep(0.1)
+        calls_before = len(self.calls())
+        second = subprocess.run(['bash', str(self.script), 'up', 'events'], cwd=self.root,
+                                env=self.env(CIRRUS_LOCK_TIMEOUT='2'), capture_output=True,
+                                text=True, timeout=60)
+        self.assertEqual(second.returncode, 1, second.stderr)
+        self.assertIn('is still held after 2 s', second.stderr)
+        self.assertEqual(len(self.calls()), calls_before)
+        _, first_err = first.communicate(timeout=60)
+        self.assertEqual(first.returncode, 0, first_err)
+        self.assertEqual(len([c for c in self.calls() if ' up --detach' in c]), 1)
+
     def test_a_start_holding_the_lock_longer_than_five_seconds_is_waited_for(self):
         # A genuine start that is still running is waited for, however long it takes, and the
         # waiting start proceeds once it has finished.
@@ -567,34 +628,61 @@ class BudgetAndEngineTests(RunnerTestCase):
         ups = [c for c in self.calls() if ' up --detach' in c]
         self.assertEqual(len(ups), 2, ups)
 
-    def test_runner_tests_never_touch_the_real_checkout(self):
-        # The relative-directory and lock-record tests run against their disposable checkout:
-        # a directory of that name in the real checkout and the real checkout's start lock
-        # record stay exactly as they were.
-        real_dir = ROOT / 'relative-local'
-        real_lock = self.lock_path('cirrus-' + hashlib.sha256(str(ROOT).encode()).hexdigest()[:8])
-        # Whatever is already there is only read; what is not there is made here and removed.
-        if not real_dir.exists():
-            real_dir.mkdir()
-            self.addCleanup(shutil.rmtree, real_dir)
-            (real_dir / 'sentinel').write_text('keep\n')
-        if not real_lock.exists():
-            real_lock.parent.mkdir(mode=0o700, exist_ok=True)
-            real_lock.write_text('12345 active-holder 0\n')
-            self.addCleanup(real_lock.unlink, missing_ok=True)
+    NESTED = ('DevStackTests.test_relative_local_dir_is_refused_before_docker',
+              'BudgetAndEngineTests.test_a_locked_handle_kept_by_a_parent_is_refused_not_waited_on',
+              'BudgetAndEngineTests.test_a_copied_or_stale_lock_token_does_not_let_both_in')
+
+    def test_runner_tests_never_touch_the_checkout_they_run_from(self):
+        # The relative-directory and lock-record tests run from a disposable outer checkout
+        # that stands in for the developer's: it has a relative-local directory with a sentinel
+        # file, and its start lock is really held, with a record, as by a running start. After
+        # the tests pass, and after they fail, all of it is exactly as it was. Nothing here
+        # touches the real checkout or its lock.
+        outer = self.tmp / 'outer'
+        for part in (*CHECKOUT_FILES, 'tests/test_compose_profiles.py'):
+            source = ROOT / part
+            (shutil.copytree if source.is_dir() else shutil.copy)(source, outer / part)
+        sentinel = outer / 'relative-local/sentinel'
+        sentinel.parent.mkdir()
+        sentinel.write_text('keep\n')
+        outer_lock = self.lock_path('cirrus-' + hashlib.sha256(str(outer).encode()).hexdigest()[:8])
+        outer_lock.parent.mkdir(mode=0o700, exist_ok=True)
+        held = os.open(outer_lock, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+        self.addCleanup(outer_lock.unlink, missing_ok=True)
+        self.addCleanup(os.close, held)
+        fcntl.flock(held, fcntl.LOCK_EX)
+        os.write(held, f'{os.getpid()} active-holder {started_at(os.getpid())}\n'.encode())
+
         def snapshot():
-            return ({p.name: p.read_bytes() for p in real_dir.iterdir() if p.is_file()},
-                    sorted(p.name for p in real_dir.iterdir()), real_lock.read_bytes())
+            return (sorted(p.relative_to(outer / 'relative-local').as_posix()
+                           for p in (outer / 'relative-local').rglob('*')),
+                    sentinel.read_bytes(), outer_lock.read_bytes(), os.stat(outer_lock).st_ino)
         before = snapshot()
-        suite = unittest.TestSuite([
-            DevStackTests('test_relative_local_dir_is_refused_before_docker'),
-            BudgetAndEngineTests('test_a_locked_handle_kept_by_a_parent_is_refused_not_waited_on'),
-            BudgetAndEngineTests('test_a_copied_or_stale_lock_token_does_not_let_both_in'),
-        ])
-        result = unittest.TestResult()
-        suite.run(result)
-        self.assertTrue(result.wasSuccessful(), result.failures + result.errors)
-        self.assertEqual(snapshot(), before)
+        self.assertEqual(before[3], os.fstat(held).st_ino)
+        # In "fail" mode each nested test fails at its first assertEqual, which comes after it
+        # has run the script, so its cleanup runs after a failure.
+        runner = textwrap.dedent('''\
+            import sys, unittest
+            sys.path.insert(0, 'tests')
+            import test_compose_profiles as m
+            if sys.argv[1] == 'fail':
+                m.RunnerTestCase.assertEqual = lambda self, *args, **kwargs: self.fail('forced failure')
+            suite = unittest.defaultTestLoader.loadTestsFromNames(sys.argv[2:], m)
+            result = unittest.TextTestRunner(verbosity=2).run(suite)
+            print('RESULT', result.testsRun, len(result.failures) + len(result.errors))
+            ''')
+        for mode, failed in (('pass', 0), ('fail', len(self.NESTED))):
+            with self.subTest(mode):
+                nested = subprocess.run([sys.executable, '-c', runner, mode, *self.NESTED], cwd=outer,
+                                        env=dict(os.environ, TMPDIR=str(self.tmp)),
+                                        capture_output=True, text=True, timeout=300)
+                self.assertIn(f'RESULT {len(self.NESTED)} {failed}', nested.stdout, nested.stderr)
+                self.assertEqual(snapshot(), before)
+                # The lock is still the one this test holds: no other handle can take it.
+                probe = os.open(outer_lock, os.O_RDWR)
+                with self.assertRaises(BlockingIOError):
+                    fcntl.flock(probe, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                os.close(probe)
 
     def test_a_restarted_start_whose_lock_file_changed_stops(self):
         process = self.start_as(f'echo "$$ other" > {self.lock_file()}; export CIRRUS_UP_LOCK_PID=$$',
