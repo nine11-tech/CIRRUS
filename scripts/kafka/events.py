@@ -112,14 +112,21 @@ def catalogue_problems(data=None):
         # The keys are not unique per event, so compaction would drop events.
         problems.append('cleanup.policy must be "delete"')
     retention = config['retention.ms']
-    if not WHOLE.fullmatch(retention) or not MINUTE_MS <= int(retention) <= YEAR_MS:
+    if not _whole_at_most(retention, YEAR_MS) or int(retention) < MINUTE_MS:
         problems.append(f'retention.ms must be whole milliseconds from {MINUTE_MS} (one minute) '
                         f'to {YEAR_MS} (365 days), without leading zeros')
     min_isr = config['min.insync.replicas']
-    if not WHOLE.fullmatch(min_isr) or int(min_isr) > data['replication_factor']:
+    if not _whole_at_most(min_isr, data['replication_factor']):
         # With acks=all, a minimum above the replica count makes every write fail.
         problems.append('min.insync.replicas must be a whole number from 1 to replication_factor')
     return problems
+
+
+def _whole_at_most(text, limit):
+    """Whole number without leading zeros, at most limit. Length is checked first:
+    int() refuses more than 4,300 digits, and no longer text can be in range anyway."""
+    return (WHOLE.fullmatch(text) is not None and len(text) <= len(str(limit))
+            and int(text) <= limit)
 
 
 def _positive_int(value):
