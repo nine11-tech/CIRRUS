@@ -32,3 +32,5 @@ If an account is unavailable, resolve its repository access and rerun; canonical
 [S01-01 scope and individual work packages (draft)](S01-01-scope-and-work-packages.md).
 
 [S01-07 foundation acceptance (local evidence; review pending)](S01-07-foundation-acceptance.md).
+
+[S01-15 group registration and calendar](S01-15-registration-and-calendar.md).
