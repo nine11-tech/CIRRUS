@@ -36,19 +36,19 @@ status = "approved"
 
 [cloud.devstack]
 current = "master@1d2fc21b6d234a059956719bb06dc53f03b249be"
-target = "TBD"
-note = "Candidate branch stable/2026.1; exact commit pinned after S01-13 validates Swift and Heat."
+target = "stable/2026.1@da2f4d73f5ad74fc8ecfbe15bd7e20f6b0982dbb"
+note = "Immutable S01-13 specification pin; live clean-install evidence is deferred to S02-17."
 evidence = "#89, S01-13"
 owner = "R2"
-status = "tbd"
+status = "candidate"
 
 [cloud.heat]
 current = "not installed"
-target = "TBD"
-note = "DevStack plugin on the branch/commit matching DevStack."
+target = "stable/2026.1@93d92b631af81b93b539af8c3366769f77f3c7ab"
+note = "Immutable Heat plugin pin paired with the DevStack 2026.1 specification."
 evidence = "#89, S01-13"
 owner = "R2"
-status = "tbd"
+status = "candidate"
 
 [cloud.python-openstackclient]
 current = "10.4.0"
