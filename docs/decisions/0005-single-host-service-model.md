@@ -18,15 +18,17 @@ Nova hosts three k3s guests: a 4 GiB/2-vCPU server, a 6 GiB/2-vCPU general worke
 and an 8 GiB/4-vCPU recognition worker. DevStack and its host receive 9 GiB; 5 GiB
 stays protected, and the remaining 2 GiB is unallocated margin. Four vCPUs are
 reserved for Ubuntu and OpenStack, so the eight guest vCPUs do not rely on CPU
-overcommit. The RAM gate uses at least 32,528 MiB visible inside Linux, not the
-nominal VM size: the 27 GiB planned allocation then leaves at least 15% visible
-headroom. This is a planning ceiling, not measured runtime proof. S01-18 must
+overcommit. The proposed RAM gate uses at least 32,768 MiB visible inside Linux, not the
+nominal VM size: the 27 GiB planned allocation then leaves the full 5 GiB reserve
+and at least 15% visible headroom. This is a proposed budget, not team approval or
+measured runtime proof. S01-18 must
 re-check both budgets before deployment and reduce workloads rather than consume
 the reserve.
 
 PostgreSQL and one Kafka broker run as self-managed stateful workloads on the
-general worker with persistent volumes. Those volumes survive pod restarts and a
-reboot of the same VM, but the initial single-node design does not claim survival
+general worker with planned local-path volumes on the Nova guest root disk. These are
+intended to survive pod restarts and a reboot of the same VM, but have not been tested;
+the initial single-node design does not claim survival
 of VM deletion or replacement. Before replacement, synthetic demo data is exported
 to private Swift; later backup/restore and replicated-storage work must provide the
 real recovery evidence. APIs, UI, notifications and observability also use that
@@ -34,7 +36,8 @@ worker. Its 6 GiB envelope and the recognition worker's 8 GiB envelope include k
 and workload overhead but remain provisional until S01-18 measures idle use and an
 S01-04/S04-09 model peak. Recognition may scale only within that measured capacity.
 The k3s server is not used for application workloads. This single physical failure
-domain cannot establish infrastructure HA.
+domain cannot establish infrastructure HA. The operations plan records provisional
+per-workload allowances and single-replica/concurrency assumptions for measurement.
 
 Pinned model weights originate in a private Swift container with immutable revision
 and SHA-256 metadata. An init step verifies and caches them on ephemeral recognition

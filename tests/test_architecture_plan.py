@@ -11,6 +11,11 @@ spec = importlib.util.spec_from_file_location(
 )
 checks = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checks)
+preflight_spec = importlib.util.spec_from_file_location(
+    "preflight", ROOT / "scripts/checks/preflight.py"
+)
+preflight = importlib.util.module_from_spec(preflight_spec)
+preflight_spec.loader.exec_module(preflight)
 
 
 class ArchitecturePlanTests(unittest.TestCase):
@@ -43,7 +48,7 @@ class ArchitecturePlanTests(unittest.TestCase):
         plan = deepcopy(self.plan)
         plan["host"]["reserved_headroom_ram_gib"] = 4
         self.assertIn(
-            "protected RAM reserve must cover at least 15% of minimum visible RAM",
+            "protected RAM reserve must be at least 5 GiB",
             self.validate(plan),
         )
 
@@ -103,6 +108,50 @@ class ArchitecturePlanTests(unittest.TestCase):
             "minimum visible RAM exceeds the configured OpenStack VM RAM",
             self.validate(plan),
         )
+
+    def test_protected_reserve_and_minimum_capacity(self):
+        plan = deepcopy(self.plan)
+        plan["host"]["minimum_visible_ram_mib"] = 32767
+        self.assertIn("minimum visible RAM must cover planned allocation and protected reserve", self.validate(plan))
+        plan["host"]["host_and_devstack_vcpus"] = 1
+        self.assertIn("Ubuntu and DevStack require at least 4 reserved vCPUs", self.validate(plan))
+        for index in range(3):
+            plan = deepcopy(self.plan)
+            plan["guests"][index]["ram_gib"] = 1
+            self.assertTrue(any("requires at least" in error for error in self.validate(plan)))
+            plan = deepcopy(self.plan)
+            plan["guests"][index]["vcpus"] = 1
+            self.assertTrue(any("requires at least" in error for error in self.validate(plan)))
+
+    def test_malformed_names_and_justifications_are_rejected(self):
+        for collection in ("guests", "components"):
+            for value in ([], {}, None, " "):
+                with self.subTest(collection=collection, value=value):
+                    plan = deepcopy(self.plan)
+                    plan[collection][0]["name"] = value
+                    self.assertTrue(any("names must be nonempty strings" in e for e in self.validate(plan)))
+        for value in (None, [], 1, "  "):
+            plan = deepcopy(self.plan)
+            plan["components"][0]["reason"] = value
+            self.assertTrue(any("incomplete component classification" in e for e in self.validate(plan)))
+
+    def test_unexpected_component_is_rejected(self):
+        plan = deepcopy(self.plan)
+        plan["components"].append({"name": "unexpected"})
+        self.assertIn("unexpected components: unexpected", self.validate(plan))
+
+    def test_proposed_readiness_gate_matches_plan_and_rejects_old_host(self):
+        budget = json.loads((ROOT / "config/host-readiness-s01-16-proposed.json").read_text())
+        host = self.plan["host"]
+        self.assertEqual(budget["minimum_vcpus"], host["openstack_vm_vcpus"])
+        self.assertEqual(budget["minimum_memory_mib"], host["minimum_visible_ram_mib"])
+        self.assertEqual(budget["control_plane_reserved_memory_mib"], host["host_and_devstack_ram_gib"] * 1024)
+        self.assertEqual(budget["nova_guest_reserved_memory_mib"], sum(g["ram_gib"] for g in self.plan["guests"]) * 1024)
+        profile = json.loads((ROOT / "tests/fixtures/host-readiness/capable.json").read_text())
+        self.assertEqual(preflight.evaluate(profile, budget)["status"], "BLOCKED")
+        profile["vcpu_count"] = 12
+        profile["memory_total_mib"] = 32768
+        self.assertEqual(preflight.evaluate(profile, budget)["status"], "READY")
 
 
 if __name__ == "__main__":

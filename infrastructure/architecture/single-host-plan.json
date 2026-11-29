@@ -4,7 +4,7 @@
     "physical_ram_gib": 64,
     "physical_cpu_threads": 16,
     "openstack_vm_ram_gib": 34,
-    "minimum_visible_ram_mib": 32528,
+    "minimum_visible_ram_mib": 32768,
     "openstack_vm_vcpus": 12,
     "host_and_devstack_vcpus": 4,
     "host_and_devstack_ram_gib": 9,

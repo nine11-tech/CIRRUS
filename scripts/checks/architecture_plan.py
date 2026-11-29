@@ -29,6 +29,11 @@ EXPECTED_GUESTS = {
     "cirrus-general": "stateful-and-api-worker",
     "cirrus-recognition": "recognition-worker",
 }
+MINIMUM_GUESTS = {
+    "cirrus-control": (4, 2),
+    "cirrus-general": (6, 2),
+    "cirrus-recognition": (8, 4),
+}
 
 
 def positive_whole(value):
@@ -45,6 +50,8 @@ def validate(path=PLAN):
     if not isinstance(components, list) or not all(isinstance(item, dict) for item in components):
         return ["components must be a list of objects"]
     names = [item.get("name") for item in components]
+    if not all(isinstance(name, str) and name.strip() for name in names):
+        return ["component names must be nonempty strings"]
     if len(names) != len(set(names)):
         errors.append("component names must be unique")
     missing = set(EXPECTED_COMPONENTS) - set(names)
@@ -58,7 +65,9 @@ def validate(path=PLAN):
         expected = EXPECTED_COMPONENTS.get(name)
         if not expected:
             continue
-        if (item.get("model"), item.get("placement")) != expected or not item.get("reason"):
+        reason = item.get("reason")
+        if ((item.get("model"), item.get("placement")) != expected
+                or not isinstance(reason, str) or not reason.strip()):
             errors.append(f"incomplete component classification: {item.get('name')}")
     host = data.get("host", {})
     guests = data.get("guests", [])
@@ -66,6 +75,8 @@ def validate(path=PLAN):
         return errors + ["host must be an object"]
     if not isinstance(guests, list) or not all(isinstance(item, dict) for item in guests):
         return errors + ["guests must be a list of objects"]
+    if not all(isinstance(item.get("name"), str) and item["name"].strip() for item in guests):
+        return errors + ["guest names must be nonempty strings"]
 
     numeric_host_fields = (
         "physical_ram_gib", "physical_cpu_threads", "openstack_vm_ram_gib",
@@ -86,6 +97,18 @@ def validate(path=PLAN):
     if len(guest_map) != len(guests) or guest_map != EXPECTED_GUESTS:
         errors.append("k3s plan must contain exactly the named control, general and recognition guests")
 
+    if positive_whole(host.get("host_and_devstack_vcpus")) and host["host_and_devstack_vcpus"] < 4:
+        errors.append("Ubuntu and DevStack require at least 4 reserved vCPUs")
+    if positive_whole(host.get("host_and_devstack_ram_gib")) and host["host_and_devstack_ram_gib"] < 9:
+        errors.append("Ubuntu and DevStack require at least 9 GiB RAM")
+    if positive_whole(host.get("reserved_headroom_ram_gib")) and host["reserved_headroom_ram_gib"] < 5:
+        errors.append("protected RAM reserve must be at least 5 GiB")
+    for item in guests:
+        minimum = MINIMUM_GUESTS.get(item["name"])
+        if minimum and positive_whole(item.get("ram_gib")) and positive_whole(item.get("vcpus")):
+            if item["ram_gib"] < minimum[0] or item["vcpus"] < minimum[1]:
+                errors.append(f"{item['name']} requires at least {minimum[0]} GiB RAM and {minimum[1]} vCPUs")
+
     if not invalid_host and not invalid_guests:
         guest_ram = sum(item["ram_gib"] for item in guests)
         allocated_ram = guest_ram + host["host_and_devstack_ram_gib"]
@@ -95,10 +118,10 @@ def validate(path=PLAN):
             errors.append(f"RAM budget exceeds {available_ram} GiB, requires {protected_ram} GiB")
         visible_ram = host["minimum_visible_ram_mib"]
         allocated_mib = allocated_ram * 1024
+        if visible_ram < protected_ram * 1024:
+            errors.append("minimum visible RAM must cover planned allocation and protected reserve")
         if allocated_mib > visible_ram * 0.85:
             errors.append("minimum visible RAM must retain at least 15% after planned allocation")
-        if host["reserved_headroom_ram_gib"] * 1024 < visible_ram * 0.15:
-            errors.append("protected RAM reserve must cover at least 15% of minimum visible RAM")
         if visible_ram > available_ram * 1024:
             errors.append("minimum visible RAM exceeds the configured OpenStack VM RAM")
         if available_ram > host["physical_ram_gib"]:
