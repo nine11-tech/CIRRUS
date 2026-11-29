@@ -40,3 +40,17 @@ jobs:
           persist-credentials: false
       # The gate must pass the passing fixture and fail each invalid case on the right check.
       - run: make ci-fixtures
+  kafka-broker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install locked contract tools and Kafka client
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock -r tests/kafka/requirements.lock
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      # S02-11: valid and invalid events through a throwaway broker from the pinned image.
+      - run: make kafka-check
