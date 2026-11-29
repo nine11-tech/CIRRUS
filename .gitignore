@@ -34,3 +34,5 @@ coverage/
 *.onnx
 *.safetensors
 *.pt
+*.qcow2
+*.img
