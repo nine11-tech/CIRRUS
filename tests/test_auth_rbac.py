@@ -31,12 +31,36 @@ class AuthHTTPTests(unittest.TestCase):
         demo = demo_validator()
         teacher = demo.validate(demo_credential('teacher'))
         admin = demo.validate(demo_credential('admin'))
+        self.invalid_identities = {
+            'human-string': replace(admin, human='false'),
+            'human-integer': replace(admin, human=1),
+            'roles-string': replace(teacher, roles='teacher'),
+            'roles-integer-item': replace(teacher, roles=frozenset({'teacher', 1})),
+            'roles-unknown': replace(teacher, roles=frozenset({'teacher', 'owner'})),
+            'self-string': replace(teacher, self_permissions='auth.self.read auth.access-check'),
+            'project-string': replace(admin, project_permissions='students.manage'),
+            'project-map': replace(admin, project_permissions={'students.manage': False}),
+            'module-list': replace(teacher, module_permissions=[MODULE]),
+            'module-key': replace(teacher, module_permissions={1: frozenset({'students.read'})}),
+            'module-string-grant': replace(teacher, module_permissions={MODULE: 'prefix.students.read'}),
+            'module-nested-grant': replace(teacher, module_permissions={MODULE: frozenset({('students.read',)})}),
+            'module-unknown-grant': replace(teacher, module_permissions={MODULE: frozenset({'unknown'})}),
+            'project-id': replace(teacher, project_id=1),
+            'empty-subject': replace(teacher, subject_id=''),
+            'invalid-identity-type': {'subject_id': teacher.subject_id},
+        }
+        invalid_credentials = {
+            demo_credential(profile): identity for profile, identity in self.invalid_identities.items()
+        }
         extras = {
             'teacher-no-grant': replace(teacher, module_permissions={MODULE: frozenset()}),
             'teacher-no-self': replace(teacher, self_permissions=frozenset()),
             'teacher-project-grant': replace(teacher, project_permissions=frozenset({'students.manage'})),
             'teacher-cross-module-grant': replace(teacher,
-                                                  module_permissions={CROSS_MODULE: frozenset({'students.read'})}),
+                                                  module_permissions={**teacher.module_permissions,
+                                                                      CROSS_MODULE: frozenset({'students.read'})}),
+            'worker': replace(teacher, roles=frozenset({'worker'}), human=False,
+                              module_permissions={MODULE: frozenset({'attendance.read'})}),
             'admin-no-grant': replace(admin, project_permissions=frozenset(),
                                       module_permissions={MODULE: frozenset({'students.manage'})}),
             'admin-other-project': replace(admin, project_id=OTHER_PROJECT),
@@ -62,12 +86,19 @@ class AuthHTTPTests(unittest.TestCase):
                     raise RuntimeError('private dependency detail ' + credential)
                 if credential == demo_credential('validator-invalid-identity'):
                     return replace(teacher, subject_id='bad identity')
+                if credential in invalid_credentials:
+                    return invalid_credentials[credential]
                 return demo.validate(credential) or extra_validator.validate(credential)
 
         modules = {
             MODULE: Scope(PROJECT, MODULE),
             OTHER_MODULE: Scope(PROJECT, OTHER_MODULE),
             CROSS_MODULE: Scope(OTHER_PROJECT, CROSS_MODULE),
+        }
+        self.invalid_notification_scopes = {
+            'bad-delegates-string': Scope(PROJECT, MODULE, teacher.subject_id, 'prefix-synthetic-delegate'),
+            'bad-delegates-item': Scope(PROJECT, MODULE, teacher.subject_id, frozenset({1})),
+            'bad-recipient': Scope(PROJECT, MODULE, 1),
         }
 
         def read_module(identity, params, _body):
@@ -78,21 +109,34 @@ class AuthHTTPTests(unittest.TestCase):
             self.effects.append(('create', identity.subject_id))
             return 201, {name: body[name] for name in STUDENT}
 
-        def read_notification(identity, _params, _body):
+        def read_roster(identity, params, _body):
+            self.effects.append(('roster', identity.subject_id))
+            return 200, {
+                'module_id': params['module_id'], 'snapshot_id': 'synthetic-roster',
+                'roster_version': 1, 'source_id': 'synthetic-source',
+                'captured_at': '2026-01-01T00:00:00Z', 'students': [STUDENT],
+                'official': True, 'current': True,
+            }
+
+        def read_notification(identity, params, _body):
             self.effects.append(('notification', identity.subject_id))
             return 200, {
-                'notification_id': 'synthetic-notification', 'session_id': 'synthetic-session',
+                'notification_id': params['notification_id'], 'session_id': 'synthetic-session',
                 'finalization_id': 'synthetic-finalization', 'status': 'queued',
             }
 
+        notification_scopes = {
+            'synthetic-notification': Scope(PROJECT, MODULE, teacher.subject_id, frozenset({'synthetic-delegate'})),
+            **self.invalid_notification_scopes,
+        }
         self.server = auth_server(('127.0.0.1', 0), Validator(), modules.get, extra_operations=(
             Operation('students', 'GET', '/modules/{module_id}', read_module,
                       lambda params: modules.get(params['module_id'])),
             Operation('students', 'POST', '/students', create_student, lambda _params: Scope(PROJECT)),
+            Operation('students', 'GET', '/modules/{module_id}/rosters/current', read_roster,
+                      lambda params: modules.get(params['module_id'])),
             Operation('notifications', 'GET', '/requests/{notification_id}', read_notification,
-                      lambda params: Scope(PROJECT, MODULE, teacher.subject_id,
-                                           frozenset({'synthetic-delegate'}))
-                      if params['notification_id'] == 'synthetic-notification' else None),
+                      lambda params: notification_scopes.get(params['notification_id'])),
         ))
         thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
         thread.start()
@@ -166,6 +210,18 @@ class AuthHTTPTests(unittest.TestCase):
         self.assertEqual((status, body['module_id']), (200, MODULE))
         self.assertEqual(self.effects, [('read', 'synthetic-teacher')])
 
+    def test_me_exposes_only_granted_modules_in_the_verified_project(self):
+        profile = 'teacher-cross-module-grant'
+        status, body, headers = self.request(profile=profile)
+        self.assertEqual((status, body), (200, {
+            'subject_id': 'synthetic-teacher', 'project_id': PROJECT,
+            'roles': ['teacher'], 'module_ids': [MODULE],
+        }))
+        self.assertNotIn(demo_credential(profile), repr((body, headers)))
+        self.assert_error(self.request(MODULE_PATH + CROSS_MODULE, profile=profile), 403, 'forbidden')
+        self.assertEqual(self.request(MODULE_PATH + MODULE, profile=profile)[0], 200)
+        self.assertEqual(self.effects, [('read', 'synthetic-teacher')])
+
     def test_teacher_cannot_read_another_module_or_project(self):
         for module in (OTHER_MODULE, CROSS_MODULE):
             self.assert_error(self.request(MODULE_PATH + module, profile='teacher'), 403, 'forbidden')
@@ -219,6 +275,37 @@ class AuthHTTPTests(unittest.TestCase):
         self.assert_error(self.request(profile='teacher-no-self'), 403, 'forbidden')
         self.assertEqual(self.effects, [])
 
+    def test_access_check_evaluates_its_self_action_only_on_assigned_modules(self):
+        for module, expected in ((MODULE, True), (OTHER_MODULE, False), (CROSS_MODULE, False)):
+            with self.subTest(module=module):
+                result = self.request(CHECK, profile='teacher-cross-module-grant',
+                                      body={'module_id': module, 'action': 'auth.access-check'})
+                self.assertEqual(result[:2], (200, {'allowed': expected}))
+        self.assert_error(self.request(CHECK, profile='teacher-no-self',
+                                       body={'module_id': MODULE, 'action': 'auth.access-check'}), 403, 'forbidden')
+        self.assertEqual(self.effects, [])
+
+    def test_demo_teacher_roster_grant_is_module_scoped(self):
+        for module, expected in ((MODULE, True), (OTHER_MODULE, False), (CROSS_MODULE, False)):
+            with self.subTest(module=module):
+                result = self.request(CHECK, profile='teacher',
+                                      body={'module_id': module, 'action': 'students.roster.read'})
+                self.assertEqual(result[:2], (200, {'allowed': expected}))
+        self.assertEqual(self.effects, [])
+        for module in (OTHER_MODULE, CROSS_MODULE):
+            self.assert_error(self.request(MODULE_PATH + module + '/rosters/current', profile='teacher'),
+                              403, 'forbidden')
+        self.assertEqual(self.effects, [])
+        self.assertEqual(self.request(MODULE_PATH + MODULE + '/rosters/current', profile='teacher')[0], 200)
+        self.assertEqual(self.effects, [('roster', 'synthetic-teacher')])
+
+    def test_worker_keeps_only_eligible_operation_access(self):
+        self.assertEqual(self.request(profile='worker')[0], 200)
+        result = self.request(CHECK, profile='worker', body={'module_id': MODULE, 'action': 'attendance.read'})
+        self.assertEqual(result[:2], (200, {'allowed': True}))
+        self.assert_error(self.request(MODULE_PATH + MODULE, profile='worker'), 403, 'forbidden')
+        self.assertEqual(self.effects, [])
+
     def test_access_check_enforces_headers_closed_schema_and_correlation(self):
         body = {'module_id': MODULE, 'action': 'students.read'}
         for changed in (dict(body, correlation_id='different'), dict(body, subject_id='synthetic-admin'),
@@ -263,6 +350,23 @@ class AuthHTTPTests(unittest.TestCase):
         for path in (ME, MODULE_PATH + MODULE):
             self.assert_error(self.request(path, profile='validator-invalid-identity'), 503, 'dependency_unavailable')
         self.assertEqual(self.effects, [])
+
+    def test_malformed_validator_grants_never_reach_protected_handlers(self):
+        for profile in self.invalid_identities:
+            for path, body in ((ME, None), (MODULE_PATH + MODULE, None), (CREATE, STUDENT),
+                               (CHECK, {'module_id': MODULE, 'action': 'students.read'})):
+                with self.subTest(profile=profile, path=path):
+                    result = self.request(path, profile=profile, body=body)
+                    self.assert_error(result, 503, 'dependency_unavailable')
+                    self.assertNotIn(demo_credential(profile), repr(result))
+                    self.assertEqual(self.effects, [])
+
+    def test_malformed_recipient_scope_never_reaches_protected_handler(self):
+        for suffix in self.invalid_notification_scopes:
+            with self.subTest(suffix=suffix):
+                result = self.request(NOTIFICATION.rsplit('/', 1)[0] + '/' + suffix, profile='delegate')
+                self.assert_error(result, 503, 'dependency_unavailable')
+                self.assertEqual(self.effects, [])
 
 
 if __name__ == '__main__':

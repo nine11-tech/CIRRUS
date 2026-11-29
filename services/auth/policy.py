@@ -1,7 +1,7 @@
 """Trusted Keystone context and contract-driven authorization for application APIs."""
 from dataclasses import dataclass, field
 import re
-from typing import Mapping, Protocol
+from typing import Protocol
 
 BEARER = re.compile(r'Bearer +([A-Za-z0-9._~+/\-]+=*)', re.ASCII | re.IGNORECASE)
 MAX_AUTHORIZATION = 8192
@@ -17,7 +17,7 @@ class Identity:
     human: bool
     self_permissions: frozenset[str] = frozenset()
     project_permissions: frozenset[str] = frozenset()
-    module_permissions: Mapping[str, frozenset[str]] = field(default_factory=dict)
+    module_permissions: dict[str, frozenset[str]] = field(default_factory=dict)
 
     @property
     def effective_roles(self) -> frozenset[str]:

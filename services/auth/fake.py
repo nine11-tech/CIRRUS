@@ -35,7 +35,9 @@ def demo_credential(profile):
 def demo_validator():
     self_permissions = frozenset({'auth.self.read', 'auth.access-check'})
     teacher = Identity('synthetic-teacher', PROJECT, frozenset({'teacher'}), True, self_permissions,
-                       module_permissions={MODULE: frozenset({'students.read', 'attendance.read'})})
+                       module_permissions={MODULE: frozenset({
+                           'students.read', 'attendance.read', 'students.roster.read',
+                       })})
     admin = Identity('synthetic-admin', PROJECT, frozenset({'admin'}), True, self_permissions,
                      project_permissions=frozenset({'students.manage'}),
                      module_permissions={MODULE: frozenset({'students.read'})})

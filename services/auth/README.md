@@ -7,8 +7,8 @@ authority. The application has no account store, passwords or token issuing.
 
 | Operation | Authorization and response |
 |---|---|
-| `GET /api/v1/auth/me` | Requires `auth.self.read`. Returns the verified subject ID, project ID, contract roles and module IDs. |
-| `POST /api/v1/auth/access-checks` | Requires `auth.access-check`. Takes the contract's `module_id` and `action`; returns `{"allowed": true}` or `{"allowed": false}` for module-scoped grants. This check is advisory. A resource service checks current access on each request. |
+| `GET /api/v1/auth/me` | Requires `auth.self.read`. Returns the verified subject ID, project ID, contract roles and assigned module IDs that resolve to the verified project. |
+| `POST /api/v1/auth/access-checks` | Requires the caller's `auth.access-check` self grant to invoke. Takes the contract's `module_id` and `action` and returns `{"allowed": true}` or `{"allowed": false}`. Checking `auth.access-check` evaluates the self grant for an assigned module in the caller's project. Resource actions use their contract rules and grants. |
 
 Both operations require a valid `X-Correlation-ID`. The POST also requires a
 valid `Idempotency-Key` header. It performs a fresh read-only check with no
@@ -22,8 +22,11 @@ contract controls field names, accepted actions, and role names.
 The HTTP adapter parses one Bearer credential and passes it to
 `TokenValidator.validate`. The adapter returns the current verified
 `Identity` for one Keystone subject and scoped project. Only that identity can
-supply roles and action grants. Client identity, role, project and module
-headers have no effect on the decision.
+supply roles and action grants. The HTTP boundary requires a boolean human
+flag, contract IDs, frozensets of known roles and permissions, and a dictionary
+of module IDs to permission frozensets. It also validates recipient IDs and
+delegated subject collections returned by trusted resource resolvers. Client
+identity, role, project and module headers have no effect on the decision.
 
 Services can reuse `Identity`, `Scope`, `allows` and the HTTP `Operation`
 binding in `services.auth`. The owning service resolves the actual target
@@ -31,8 +34,8 @@ module and project from its records, or uses its configured administration
 project for project-level operations. The gate consumes the OpenAPI
 `x-authorization` rule and checks the required action alongside the role
 and trusted resource scope. The notification status gate adds recipient or
-delegation checks for teachers. The advisory access check takes no resource ID,
-so it can report a module grant without deciding resource-level access.
+delegation checks for teachers. The advisory access check reports module grants.
+Each resource request independently enforces operation and recipient scope.
 
 - A `teacher` needs the specified action on the assigned module in the scoped project.
 - An `admin` needs explicit grants. Students and module creation require a human
@@ -46,7 +49,8 @@ so it can report a module grant without deciding resource-level access.
 With a valid correlation header, **401** means the bearer credential is
 missing, malformed, unknown, expired or revoked. **403** means the authenticated
 subject lacks an eligible role, required action, or target scope. Malformed
-requests return **400**. Validation dependency failures return **503** and the
+requests return **400**. Malformed identity or scope data and validation
+dependency failures return **503** and the
 protected handler is never called. Errors carry only the contract code and
 correlation ID, and credentials are excluded from responses and request logs.
 
@@ -74,7 +78,7 @@ The fake adapter has deterministic `teacher`, `admin`, `student`, `expired`
 and `revoked` profiles. Other credentials are unknown. These public synthetic
 profiles use a fixed clock and require zero service secrets. The test suite
 uses the same HTTP adapter with trusted synthetic resource resolvers and
-effects for Students module reads, administrator-only student creation and
+effects for Students module and current roster reads, administrator-only student creation and
 Notifications status reads. The standalone command serves the two Auth routes.
 
 ```sh

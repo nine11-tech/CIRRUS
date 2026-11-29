@@ -1,6 +1,6 @@
 """Small HTTP adapter for the S01-08 Auth API and reusable protected operations."""
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import re
@@ -18,11 +18,55 @@ ERROR_CODES = {
 ID_SCHEMA = contracts.validator({'$ref': 'https://cirrus.invalid/contracts/common/v1.json#/$defs/Id'})
 ME_ROLES = frozenset(contracts.http_spec('auth')['paths']['/me']['get']['responses']['200']
                      ['content']['application/json']['schema']['properties']['roles']['items']['enum'])
+IDENTITY_ROLES = ME_ROLES | {'student'}
+RESOURCE_SERVICES = ('students', 'attendance', 'recognition', 'notifications')
+AUTH_RULES = tuple(
+    operation['x-authorization']
+    for service in ('auth', *RESOURCE_SERVICES)
+    for methods in contracts.http_spec(service)['paths'].values()
+    for operation in methods.values()
+)
+PERMISSIONS = frozenset(rule['required_permission'] for rule in AUTH_RULES)
+MODULE_RULES = tuple(rule for rule in AUTH_RULES if rule.get('module_scope_required'))
 
 
 class RequestError(Exception):
     def __init__(self, status):
         self.status = status
+
+
+def valid_id(value):
+    return type(value) is str and ID_SCHEMA.is_valid(value)
+
+
+def valid_string_set(values, valid_item):
+    return type(values) is frozenset and all(type(item) is str and valid_item(item) for item in values)
+
+
+def verified_identity(identity):
+    if (type(identity) is not Identity or type(identity.human) is not bool
+            or not valid_id(identity.subject_id) or not valid_id(identity.project_id)
+            or not valid_string_set(identity.roles, IDENTITY_ROLES.__contains__)
+            or not valid_string_set(identity.self_permissions, PERMISSIONS.__contains__)
+            or not valid_string_set(identity.project_permissions, PERMISSIONS.__contains__)
+            or type(identity.module_permissions) is not dict):
+        raise RequestError(503)
+    # Validate a request-local snapshot so later updates to the validator's grants
+    # cannot change the values after validation.
+    module_permissions = identity.module_permissions.copy()
+    if not all(valid_id(module_id) and valid_string_set(grants, PERMISSIONS.__contains__)
+               for module_id, grants in module_permissions.items()):
+        raise RequestError(503)
+    return replace(identity, module_permissions=module_permissions)
+
+
+def verified_scope(scope):
+    if (type(scope) is not Scope or not valid_id(scope.project_id)
+            or (scope.module_id is not None and not valid_id(scope.module_id))
+            or (scope.recipient_id is not None and not valid_id(scope.recipient_id))
+            or not valid_string_set(scope.delegated_subjects, valid_id)):
+        raise RequestError(503)
+    return scope
 
 
 @dataclass(frozen=True)
@@ -49,39 +93,45 @@ class Operation:
             raise ValueError('Protected operation requires a trusted scope resolver')
 
 
-def current_identity(identity, _params, _body):
-    return 200, {
-        'subject_id': identity.subject_id,
-        'project_id': identity.project_id,
-        'roles': sorted(identity.effective_roles & ME_ROLES),
-        'module_ids': sorted(identity.module_permissions),
-    }
-
-
-def module_access(resolve_module):
-    module_rules = tuple(
-        operation['x-authorization']
-        for service in ('students', 'attendance', 'recognition', 'notifications')
-        for methods in contracts.http_spec(service)['paths'].values()
-        for operation in methods.values()
-        if operation['x-authorization'].get('module_scope_required')
-    )
-
-    def check(identity, _params, body):
-        scope = resolve_module(body['module_id'])
-        allowed = scope is not None and any(
-            rule['required_permission'] == body['action'] and allows(identity, rule, scope)
-            for rule in module_rules
-        )
-        return 200, {'allowed': allowed}
-
-    return check
+def module_scope(resolve_module, identity, module_id):
+    scope = resolve_module(module_id)
+    if scope is None:
+        return None
+    scope = verified_scope(scope)
+    if scope.project_id == identity.project_id and scope.module_id == module_id:
+        return scope
 
 
 def auth_operations(resolve_module):
+    def current_identity(identity, _params, _body):
+        return 200, {
+            'subject_id': identity.subject_id,
+            'project_id': identity.project_id,
+            'roles': sorted(identity.effective_roles & ME_ROLES),
+            'module_ids': sorted(
+                module_id for module_id in identity.module_permissions
+                if module_scope(resolve_module, identity, module_id) is not None
+            ),
+        }
+
+    def module_access(identity, _params, body):
+        module_id = body['module_id']
+        scope = module_scope(resolve_module, identity, module_id)
+        if scope is None:
+            return 200, {'allowed': False}
+        action = body['action']
+        if action == 'auth.access-check':
+            allowed = module_id in identity.module_permissions and allows(identity, access_check_rule)
+        else:
+            allowed = any(rule['required_permission'] == action and allows(identity, rule, scope)
+                          for rule in MODULE_RULES)
+        return 200, {'allowed': allowed}
+
+    access_check = Operation('auth', 'POST', '/access-checks', module_access)
+    access_check_rule = access_check.contract['x-authorization']
     return (
         Operation('auth', 'GET', '/me', current_identity),
-        Operation('auth', 'POST', '/access-checks', module_access(resolve_module)),
+        access_check,
     )
 
 
@@ -153,10 +203,7 @@ def make_handler(validator, operations):
             identity = authenticate(self.headers.get_all('Authorization', ()), validator)
             if identity is None:
                 raise RequestError(401)
-            if not isinstance(identity, Identity) or not (
-                ID_SCHEMA.is_valid(identity.subject_id) and ID_SCHEMA.is_valid(identity.project_id)
-            ):
-                raise RequestError(503)
+            identity = verified_identity(identity)
 
             params = match.groupdict()
             for parameter in route.contract['parameters']:
@@ -171,6 +218,8 @@ def make_handler(validator, operations):
             scope = route.resolve_scope(params) if route.resolve_scope else None
             if route.resolve_scope and scope is None:
                 raise RequestError(404)
+            if scope is not None:
+                scope = verified_scope(scope)
             if not allows(
                 identity, route.contract['x-authorization'], scope,
                 teacher_recipient=route.contract['operationId'] == 'getNotificationStatus',
