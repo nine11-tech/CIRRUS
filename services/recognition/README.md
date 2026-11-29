@@ -1,6 +1,9 @@
 # services/recognition
-SCAFFOLDED — Hugging Face inference worker; model selection pending.
-No runnable implementation or passing deployment is implied.
+
+[CPU baseline](../../docs/operations/recognition-baseline.md) provides S02-09
+synthetic detection, alignment, embedding extraction and provenance reports.
+Recognition worker integration and final model selection remain planned.
+YuNet and SFace are provisional CPU baseline candidates.
 
 S01-08 [OpenAPI v1](../../contracts/http/v1/recognition.openapi.json) describes jobs
 and protected identity proposals. See [event ownership and pending team decisions](../../contracts/README.md).
