@@ -16,3 +16,9 @@ the adapter's invalid-input boundaries. No OpenStack credentials, provider or
 API are used. CI downloads Terraform from HashiCorp's official release site and
 verifies the pinned SHA-256 before running the same check. Passing this contract
 check does not claim that containers were provisioned or deployed.
+
+`network-image/` contains the S02-16 private Neutron network, restricted bootstrap
+SSH group and checksum-gated Glance image module. It uses `filesha256` (lowercase
+hexadecimal) and enforces canonical RFC1918 `/24` subnets plus `/24` through `/32`
+admin CIDRs. It is schema-validated but has not been applied. Swift container
+resources remain a separate S02-02 deliverable.

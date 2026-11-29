@@ -1,4 +1,4 @@
-.PHONY: setup preflight lint pins swift-contract test test-postgresql validate ci ci-fixtures sample-repro clean
+.PHONY: setup preflight lint pins swift-contract network-image-plan test test-postgresql validate ci ci-fixtures sample-repro clean
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -9,7 +9,9 @@ pins:
 	python3 -B scripts/checks/pins.py
 swift-contract:
 	python3 -B scripts/checks/swift_contract.py
-validate: lint pins swift-contract
+network-image-plan:
+	python3 -B scripts/checks/network_image_plan.py
+validate: lint pins swift-contract network-image-plan
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 test:
