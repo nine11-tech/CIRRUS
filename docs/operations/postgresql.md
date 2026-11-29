@@ -1,5 +1,105 @@
 # S01-09 — Migrations et tests PostgreSQL locaux
 
+## S02-06 — runner, fixtures et audit (base isolée)
+
+`database/migrate.py` applique dans cet ordre fixe : `students/001_initial.sql`,
+`attendance/001_initial.sql`, `students/002_sensitive_audit.sql`. Le runner
+exige `--database` explicite et utilise `psql -X -1 -v ON_ERROR_STOP=1` : chaque
+migration et son entrée d'historique sont atomiques. La table d'historique
+`cirrus_migrations.history` contient le chemin, le SHA-256 du fichier original,
+l'opération et l'horodatage. Un second passage ne change rien. Une dérive de
+checksum, un schéma préexistant sans historique ou une erreur SQL arrête le
+runner. Ne pas lancer deux runners simultanément sur la même base. Le manifeste
+S01-09 `database/apply.sql` reste disponible pour référence historique, mais
+le runner est désormais la voie approuvée pour les nouvelles bases.
+
+Pour une base **neuve et isolée**, créée explicitement par son propriétaire :
+
+```sh
+python3 -B database/migrate.py apply --database NOM_BASE_ISOLEE
+python3 -B database/migrate.py apply --database NOM_BASE_ISOLEE
+make test-postgresql
+```
+
+La connexion `psql` doit être fournie via une configuration PostgreSQL locale
+maîtrisée (rôle, socket et authentification) ; aucune chaîne de connexion ni
+secret n'est embarqué. Pour les tests, `make test-postgresql` crée exclusivement
+ses clusters et sockets temporaires privés, sans TCP ni Docker. Il faut Linux/WSL,
+un utilisateur non root et `initdb`, `pg_ctl`, `psql` (PostgreSQL 18 testé ici).
+`tests/fixtures/postgresql/s02_seed.sql` charge les identifiants SYN fixes, les
+inscriptions, les snapshots et un changement d'inscription audité. Il est réservé
+aux transactions de test annulées par `ROLLBACK` ; sa répétabilité consiste à
+rejouer une transaction neuve, jamais à écraser une ligne existante. Les doublons
+et clés étrangères erronées échouent selon les contraintes S01-09.
+
+La migration S02-06 journalise les UPDATE/DELETE des étudiants, modules,
+inscriptions et références Swift du schéma `students`. La ligne contient le sujet
+applicatif vérifié (`actor_id`), le rôle de connexion (`database_role`), l'action,
+la ressource, l'heure serveur, la corrélation et seulement l'état avant/après
+pour une inscription. Aucun nom, objet Swift, secret ou donnée biométrique n'y
+figure. Le trigger écrit dans la même transaction ; une erreur d'audit annule la
+mutation. `students.audit_context` est privé et lié au PID et à l'ID de la
+transaction ; modifier `cirrus.actor_id` ou un autre paramètre de session ne peut
+pas créer de contexte. Une transaction sans contexte échoue avant de modifier
+les données.
+
+**Frontière de confiance à intégrer avec S02-04/S02-05 :** le service Students
+valide le jeton Keystone et l'autorisation `students.manage` pour la ressource,
+obtient le `subject_id` du résultat vérifié et non d'un en-tête utilisateur,
+ouvre une transaction, appelle
+`students.bind_verified_actor(subject_id, correlation_id)`, effectue la mutation
+puis commit. Le rôle de service reçoit `USAGE` sur `students`, uniquement les
+droits métier requis et `EXECUTE` sur cette fonction. Il ne reçoit aucun droit
+d'écriture sur `audit_context` ni `sensitive_audit`. La fonction est révoquée de
+`PUBLIC` ; seul le propriétaire migrateur peut accorder `EXECUTE` au rôle de
+service désigné. Les connexions applicatives doivent utiliser une authentification
+PostgreSQL réelle et un secret hors dépôt. Les tests privés utilisent `trust`
+uniquement sur leur socket jetable. Le code Auth/Students qui prouve le sujet
+Keystone n'est pas encore dans `dev` : le test du rôle de service vérifie la
+persistance du sujet fourni par ce chemin de confiance, pas l'authentification
+Keystone elle-même. La vue `attendance.decision_audit` reste distincte.
+
+Une ancienne base S01-09 sans historique est refusée sans modification. Pour
+l'adopter, créer **deux copies isolées** sur la même version PostgreSQL : une
+copie fidèle de la base ancienne et une base de référence neuve construite avec
+`database/apply.sql`. Vérifier la provenance de la référence, les propriétaires,
+les grants et les données de la copie ancienne. Exécuter ensuite, uniquement
+sur ces copies jetables :
+
+```sh
+python3 -B database/migrate.py baseline-s01-09 --database COPIE_ANCIENNE --reference-database REFERENCE_NEUVE
+python3 -B database/migrate.py apply --database COPIE_ANCIENNE
+```
+
+La commande compare les schémas `students` et `attendance` par `pg_dump
+--schema-only` (sans propriétaire ni commentaires, et hors lignes aléatoires
+`\\restrict`) puis inscrit atomiquement les deux empreintes S01-09 si et seulement
+si les définitions sont identiques. Une différence exige une migration corrective
+explicite. La référence doit provenir des fichiers S01-09 approuvés ; la commande
+ne peut pas prouver seule cette provenance ni la validité des données existantes.
+Refaire la comparaison et les contrôles avant toute proposition d'adoption d'une
+base persistante. Le runner `apply` ne baseline jamais automatiquement. Les
+lignes privées de `audit_context` ne constituent
+pas l'historique d'audit ; leur purge sur une base persistante doit être cadrée
+avec le provisionnement des rôles et la politique de rétention avant déploiement.
+
+Le rollback est limité à `students/002_sensitive_audit.sql` et échoue si une
+seule ligne d'audit historique existe. Il laisse les migrations initiales et
+leurs données intactes. À exécuter **uniquement sur une base de test jetable** :
+
+```sh
+python3 -B database/migrate.py rollback-audit --database NOM_BASE_ISOLEE
+python3 -B database/migrate.py apply --database NOM_BASE_ISOLEE
+```
+
+Les opérations restent dans l'historique ; le rollback puis la réapplication
+ajoutent deux entrées. Si le rollback échoue, consulter le message SQL et ne pas
+supprimer les lignes historiques. Tests exacts :
+`CIRRUS_POSTGRES_TESTS=1 PYTHONPATH=tests python3 -B -m unittest
+tests.test_postgresql_migrations_audit -v`, `make test-postgresql`,
+`make validate`, `make test`, `git diff --check`. Le test d'injection d'erreur
+vérifie que `psql -1` n'abandonne aucun objet partiellement créé.
+
 Le [schéma et les ERD](../architecture/postgresql-schema.md) décrivent les règles
 et leurs limites. Les [migrations](../../database/apply.sql) ne contiennent aucune
 donnée. Les [fixtures](../../tests/fixtures/postgresql/base.sql) sont synthétiques.
