@@ -1040,6 +1040,148 @@ class DevStackTests(RunnerTestCase):
             self.assertEqual(calls, [], args)
 
 
+class PasswordFailureTests(RunnerTestCase):
+    def setUp(self):
+        super().setUp()
+        self.secret = self.local / self.dev_project / 'dev/postgres-password'
+        self.secret.parent.mkdir(parents=True, mode=0o700)
+
+    def fault(self, source):
+        """Inject a fault only into the runner's password subprocess."""
+        # Isolate each injection so Python cannot reuse bytecode from another subtest.
+        source_dir = Path(tempfile.mkdtemp(dir=self.tmp))
+        (source_dir / 'sitecustomize.py').write_text(
+            'import os, secrets, sys, tempfile\n'
+            'if sys.argv[0] == "-" and sys.argv[1:2] == [os.environ["TEST_SECRET_FILE"]]:\n'
+            '    def injected_failure(*args, **kwargs):\n'
+            '        raise PermissionError(13, "synthetic private error detail")\n'
+            + textwrap.indent(textwrap.dedent(source).strip(), '    ') + '\n'
+        )
+        return {'PYTHONPATH': str(source_dir), 'TEST_SECRET_FILE': str(self.secret)}
+
+    def assert_stops(self, message, **env):
+        result, calls = self.run_script('up', 'data', **env)
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertEqual(result.stderr, f'FAIL: {message}\n')
+        self.assertFalse(any(' up ' in f' {call} ' for call in calls), calls)
+
+    def assert_existing_failure(self, message, **env):
+        self.secret.write_bytes(b'kept\n')
+        self.secret.chmod(0o644)
+        self.assert_stops(message, **env)
+        self.assertEqual(self.secret.read_bytes(), b'kept\n')
+        self.assertEqual(self.secret.stat().st_mode & 0o777, 0o644)
+        self.assertEqual(list(self.secret.parent.iterdir()), [self.secret])
+
+    def assert_creation_failure(self, message, source):
+        self.assert_stops(message, **self.fault(source))
+        self.assertEqual(list(self.secret.parent.iterdir()), [])
+
+    def test_permission_inspection_failures_preserve_existing_password(self):
+        for target, message in (
+            ('stat', 'cannot read the permissions of the database password directory'),
+            ('lstat', 'cannot read the permissions of postgres-password'),
+            ('fstat', 'cannot read the permissions of postgres-password'),
+        ):
+            with self.subTest(target=target):
+                self.assert_existing_failure(
+                    message, **self.fault(f'os.{target} = injected_failure'))
+
+    def test_valid_existing_password_never_invokes_generation(self):
+        self.secret.write_bytes(b'kept\n')
+        self.secret.chmod(0o644)
+        fault = self.fault('''
+            def observe_generation(*args):
+                with open(os.environ["TEST_SECRET_FILE"] + ".generation", "w"):
+                    pass
+                raise RuntimeError("synthetic private error detail")
+            secrets.token_urlsafe = observe_generation
+        ''')
+        result, calls = self.run_script('up', 'data', FAKE_VOLUME_EXISTS='1', **fault)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(any(' up ' in f' {call} ' for call in calls), calls)
+        self.assertEqual(list(self.secret.parent.iterdir()), [self.secret])
+        self.assertEqual(self.secret.read_bytes(), b'kept\n')
+        self.assertEqual(self.secret.stat().st_mode & 0o777, 0o644)
+
+    def test_symlink_to_public_password_is_refused(self):
+        target = self.tmp / 'public-file'
+        target.write_bytes(b'kept\n')
+        target.chmod(0o644)
+        self.secret.symlink_to(target)
+        self.assert_stops('postgres-password must be a regular file')
+        self.assertEqual(self.secret.readlink(), target)
+        self.assertEqual(target.read_bytes(), b'kept\n')
+        self.assertEqual(target.stat().st_mode & 0o777, 0o644)
+
+    def test_dangling_symlink_is_refused(self):
+        target = self.tmp / 'absent-file'
+        self.secret.symlink_to(target)
+        self.assert_stops('postgres-password must be a regular file', FAKE_VOLUME_EXISTS='1')
+        self.assertEqual(self.secret.readlink(), target)
+        self.assertFalse(target.exists())
+
+    def test_nonregular_password_is_refused_without_opening(self):
+        for create in (Path.mkdir, os.mkfifo):
+            with self.subTest(create=create.__name__):
+                create(self.secret)
+                original = self.secret.lstat()
+                self.assert_stops('postgres-password must be a regular file',
+                                  **self.fault('os.open = injected_failure'))
+                self.assertEqual(self.secret.lstat(), original)
+                if self.secret.is_dir():
+                    self.secret.rmdir()
+                else:
+                    self.secret.unlink()
+
+    def test_symlink_substituted_before_open_is_refused(self):
+        self.secret.write_bytes(b'kept\n')
+        target = self.tmp / 'public-file'
+        target.write_bytes(b'outside\n')
+        target.chmod(0o644)
+        self.assert_stops('cannot read postgres-password', **self.fault('''
+            real_open = os.open
+            def replace_before_open(path, *args, **kwargs):
+                if path == sys.argv[1]:
+                    os.rename(path, path + ".original")
+                    os.symlink(os.path.join(os.environ["TMPDIR"], "public-file"), path)
+                return real_open(path, *args, **kwargs)
+            os.open = replace_before_open
+        '''))
+        self.assertEqual(self.secret.readlink(), target)
+        self.assertEqual(target.read_bytes(), b'outside\n')
+        self.assertEqual(self.secret.with_suffix('.original').read_bytes(), b'kept\n')
+
+    def test_directory_chmod_failure_preserves_existing_password(self):
+        fake = self.tmp / 'bin/chmod'
+        fake.write_text('#!/bin/sh\necho "synthetic private error detail" >&2\nexit 1\n')
+        fake.chmod(0o755)
+        self.assert_existing_failure('cannot set permissions on the database password directory')
+
+    def test_password_generation_failure_creates_no_file(self):
+        self.assert_creation_failure('cannot generate the database password', '''
+            def generation_failure(*args):
+                raise RuntimeError("synthetic private error detail")
+            secrets.token_urlsafe = generation_failure
+        ''')
+
+    def test_mkstemp_failure_creates_no_file(self):
+        self.assert_creation_failure('cannot create a temporary database password file',
+                                     'tempfile.mkstemp = injected_failure')
+
+    def test_temporary_file_chmod_failure_cleans_up(self):
+        self.assert_creation_failure('cannot set permissions on the temporary database password file',
+                                     'os.fchmod = injected_failure')
+
+    def test_temporary_file_ignored_chmod_cleans_up(self):
+        self.assert_creation_failure('cannot set permissions on the temporary database password file',
+                                     'os.fchmod = lambda *args: None')
+
+    def test_publish_failure_cleans_up(self):
+        self.assert_creation_failure('cannot publish the database password file',
+                                     'os.link = injected_failure')
+
+
 class ComposeFileTests(unittest.TestCase):
     def services(self, text):
         block = text.split('\nservices:\n', 1)[1]

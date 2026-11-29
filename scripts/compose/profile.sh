@@ -271,18 +271,16 @@ volume_exists() {
 # Some filesystems ignore chmod (for example a Windows drive under WSL, /mnt/c), so the
 # permissions are read back, and the runner stops if the password could not stay private.
 ensure_secret() {
-  (umask 077 && mkdir -p "$CIRRUS_SECRETS_DIR")
-  chmod 700 "$CIRRUS_SECRETS_DIR"
+  (umask 077 && mkdir -p "$CIRRUS_SECRETS_DIR") 2>/dev/null \
+    || fail "cannot create the database password directory"
+  chmod 700 "$CIRRUS_SECRETS_DIR" 2>/dev/null \
+    || fail "cannot set permissions on the database password directory"
   python3 - "$CIRRUS_SECRETS_DIR/postgres-password" <<'PY'
 import os, secrets, stat, sys, tempfile
 path = sys.argv[1]
 directory = os.path.dirname(path)
 
-def private(target, mask, wanted):
-    try:
-        info = os.stat(target)
-    except OSError as error:
-        sys.exit(f"FAIL: cannot read the permissions of {target}: {error.strerror}")
+def private(info, target, mask, wanted):
     mode = stat.S_IMODE(info.st_mode)
     if mode & mask or info.st_uid != os.geteuid():
         sys.exit(
@@ -292,24 +290,75 @@ def private(target, mask, wanted):
             f"Clone the repository inside the Linux filesystem (for example ~/), or set "
             f"CIRRUS_LOCAL_DIR to a directory there.")
 
-private(directory, 0o077, "0700")
-if not os.path.lexists(path):
-    fd, tmp = tempfile.mkstemp(dir=directory)
+def inspect_password():
     try:
+        return os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError:
+        sys.exit("FAIL: cannot read the permissions of postgres-password")
+
+def create_password():
+    try:
+        generated = secrets.token_urlsafe(32)
+    except Exception:
+        sys.exit("FAIL: cannot generate the database password")
+    try:
+        fd, tmp = tempfile.mkstemp(dir=directory)
+    except OSError:
+        sys.exit("FAIL: cannot create a temporary database password file")
+    try:
+        operation = "write the temporary database password file"
         with os.fdopen(fd, 'w') as f:
-            f.write(secrets.token_urlsafe(32) + '\n')
-        os.chmod(tmp, 0o644)
-        os.link(tmp, path)
-    except FileExistsError:
-        pass
+            f.write(generated + '\n')
+            f.flush()
+            operation = "set permissions on the temporary database password file"
+            os.fchmod(f.fileno(), 0o644)
+            if stat.S_IMODE(os.fstat(f.fileno()).st_mode) != 0o644:
+                sys.exit(f"FAIL: cannot {operation}")
+        operation = "publish the database password file"
+        try:
+            os.link(tmp, path)
+        except FileExistsError:
+            pass  # Another creator won. Validate its file before using it.
+    except OSError:
+        sys.exit(f"FAIL: cannot {operation}")
     finally:
-        os.unlink(tmp)
-private(path, 0o022, "0644 or stricter")
+        try:
+            os.unlink(tmp)
+        except OSError:
+            sys.exit("FAIL: cannot remove the temporary database password file")
+
 try:
-    with open(path, newline='') as f:
+    directory_info = os.stat(directory)
+except OSError:
+    sys.exit("FAIL: cannot read the permissions of the database password directory")
+private(directory_info, directory, 0o077, "0700")
+
+info = inspect_password()
+if info is None:
+    create_password()
+    info = inspect_password()
+    if info is None:
+        sys.exit("FAIL: postgres-password disappeared during creation")
+if not stat.S_ISREG(info.st_mode):
+    sys.exit("FAIL: postgres-password must be a regular file")
+
+# Refuse a symlink substituted after lstat. Nonblocking open also avoids waiting on a
+# substituted FIFO. Check the opened file before reading any bytes.
+try:
+    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), newline='') as f:
+        try:
+            opened = os.fstat(f.fileno())
+        except OSError:
+            sys.exit("FAIL: cannot read the permissions of postgres-password")
+        if (not stat.S_ISREG(opened.st_mode)
+                or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)):
+            sys.exit("FAIL: postgres-password changed while opening it")
+        private(opened, path, 0o022, "0644 or stricter")
         content = f.read()
-except (OSError, UnicodeError) as error:
-    sys.exit(f"FAIL: cannot read {path}: {error}")
+except (OSError, UnicodeError):
+    sys.exit("FAIL: cannot read postgres-password")
 # Only one final "\n" is removed; everything else is checked as written. str.splitlines()
 # would also drop a trailing \v, \x1e, \r and other separators, so it is not used.
 password = content[:-1] if content.endswith('\n') else content
@@ -425,7 +474,9 @@ case "$action" in
     fi
 
     # A new password must never be paired with an existing database: it would not match.
-    if [ ! -s "$CIRRUS_SECRETS_DIR/postgres-password" ] && volume_exists "$volume"; then
+    db_file="$CIRRUS_SECRETS_DIR/postgres-password"
+    # Leave symlinks (including dangling ones) for ensure_secret to reject.
+    if [ ! -L "$db_file" ] && [ ! -s "$db_file" ] && volume_exists "$volume"; then
       hint="Restore the file"
       if [ -n "${CIRRUS_LOCAL_DIR:-}" ] && [ -s "$LOCAL/dev/postgres-password" ]; then
         hint="If the older shared file $LOCAL/dev/postgres-password belongs to this checkout, copy it there"
