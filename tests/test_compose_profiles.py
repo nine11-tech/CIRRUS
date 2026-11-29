@@ -1052,7 +1052,7 @@ class PasswordFailureTests(RunnerTestCase):
         source_dir = Path(tempfile.mkdtemp(dir=self.tmp))
         (source_dir / 'sitecustomize.py').write_text(
             'import os, secrets, sys, tempfile\n'
-            'if sys.argv[0] == "-" and sys.argv[1:2] == [os.environ["TEST_SECRET_FILE"]]:\n'
+            'if sys.argv[0] in ("-", "-c") and sys.argv[1:2] == [os.environ["TEST_SECRET_FILE"]]:\n'
             '    def injected_failure(*args, **kwargs):\n'
             '        raise PermissionError(13, "synthetic private error detail")\n'
             + textwrap.indent(textwrap.dedent(source).strip(), '    ') + '\n'
@@ -1114,6 +1114,73 @@ class PasswordFailureTests(RunnerTestCase):
         self.assertEqual(target.read_bytes(), b'kept\n')
         self.assertEqual(target.stat().st_mode & 0o777, 0o644)
 
+    def test_hard_link_to_external_password_is_refused_unchanged(self):
+        target = self.tmp / 'external-password'
+        content = b'synthetic-password\n'
+        target.write_bytes(content)
+        target.chmod(0o644)
+        os.link(target, self.secret)
+        original = target.lstat()
+        self.assertEqual(original.st_nlink, 2)
+
+        self.assert_stops('postgres-password must have exactly one hard link')
+
+        for filename in (target, self.secret):
+            with self.subTest(filename=filename):
+                current = filename.lstat()
+                self.assertEqual((current.st_dev, current.st_ino), (original.st_dev, original.st_ino))
+                self.assertEqual(current.st_mode, original.st_mode)
+                self.assertEqual(current.st_nlink, 2)
+                self.assertEqual(filename.read_bytes(), content)
+
+    def test_concurrent_password_validation_waits_for_publication_cleanup(self):
+        # Run the password subprocess directly so the outer checkout lock does not
+        # serialize the two calls before they reach the password directory.
+        source = self.script.read_text().split("<<'PY'\n", 1)[1].split('\nPY\n', 1)[0]
+        command = [sys.executable, '-c', source, str(self.secret)]
+        publisher_fault = self.fault('''
+            real_link = os.link
+            def pause_after_link(source, destination):
+                real_link(source, destination)
+                print("published", flush=True)
+                input()
+            os.link = pause_after_link
+        ''')
+        # Keep stdin available to resume the publisher after the contender blocks.
+        publisher = subprocess.Popen(command, env=self.env(**publisher_fault), stdin=subprocess.PIPE,
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, publisher)
+        self.assertTrue(select.select([publisher.stdout], [], [], 10)[0])
+        self.assertEqual(publisher.stdout.readline(), 'published\n')
+        published = self.secret.stat()
+        self.assertEqual(published.st_nlink, 2)
+
+        contender_fault = self.fault('''
+            import fcntl
+            real_flock = fcntl.flock
+            def observe_contention(fd, operation):
+                try:
+                    real_flock(fd, operation | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    print("waiting", flush=True)
+                    real_flock(fd, operation)
+            fcntl.flock = observe_contention
+        ''')
+        contender = subprocess.Popen(command, env=self.env(**contender_fault),
+                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(self.stop, contender)
+        self.assertTrue(select.select([contender.stdout], [], [], 10)[0])
+        self.assertEqual(contender.stdout.readline(), 'waiting\n')
+
+        _, stderr = publisher.communicate(input='\n', timeout=10)
+        self.assertEqual(publisher.returncode, 0, stderr)
+        _, stderr = contender.communicate(timeout=10)
+        self.assertEqual(contender.returncode, 0, stderr)
+        self.assertEqual(list(self.secret.parent.iterdir()), [self.secret])
+        final = self.secret.stat()
+        self.assertEqual(final.st_ino, published.st_ino)
+        self.assertEqual(final.st_nlink, 1)
+
     def test_dangling_symlink_is_refused(self):
         target = self.tmp / 'absent-file'
         self.secret.symlink_to(target)
@@ -1126,8 +1193,14 @@ class PasswordFailureTests(RunnerTestCase):
             with self.subTest(create=create.__name__):
                 create(self.secret)
                 original = self.secret.lstat()
-                self.assert_stops('postgres-password must be a regular file',
-                                  **self.fault('os.open = injected_failure'))
+                self.assert_stops('postgres-password must be a regular file', **self.fault('''
+                    real_open = os.open
+                    def refuse_password_open(path, *args, **kwargs):
+                        if path == sys.argv[1]:
+                            return injected_failure()
+                        return real_open(path, *args, **kwargs)
+                    os.open = refuse_password_open
+                '''))
                 self.assertEqual(self.secret.lstat(), original)
                 if self.secret.is_dir():
                     self.secret.rmdir()

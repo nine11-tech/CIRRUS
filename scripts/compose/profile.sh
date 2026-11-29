@@ -276,7 +276,7 @@ ensure_secret() {
   chmod 700 "$CIRRUS_SECRETS_DIR" 2>/dev/null \
     || fail "cannot set permissions on the database password directory"
   python3 - "$CIRRUS_SECRETS_DIR/postgres-password" <<'PY'
-import os, secrets, stat, sys, tempfile
+import fcntl, os, secrets, stat, sys, tempfile
 path = sys.argv[1]
 directory = os.path.dirname(path)
 
@@ -335,6 +335,14 @@ except OSError:
     sys.exit("FAIL: cannot read the permissions of the database password directory")
 private(directory_info, directory, 0o077, "0700")
 
+# Hold the directory lock until this subprocess exits. A concurrent validator must
+# wait for the publisher to unlink its temporary name before checking the link count.
+try:
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    fcntl.flock(directory_fd, fcntl.LOCK_EX)
+except OSError:
+    sys.exit("FAIL: cannot lock the database password directory")
+
 info = inspect_password()
 if info is None:
     create_password()
@@ -355,6 +363,8 @@ try:
         if (not stat.S_ISREG(opened.st_mode)
                 or (opened.st_dev, opened.st_ino) != (info.st_dev, info.st_ino)):
             sys.exit("FAIL: postgres-password changed while opening it")
+        if opened.st_nlink != 1:
+            sys.exit("FAIL: postgres-password must have exactly one hard link")
         private(opened, path, 0o022, "0644 or stricter")
         content = f.read()
 except (OSError, UnicodeError):
