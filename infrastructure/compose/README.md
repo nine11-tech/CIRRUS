@@ -70,19 +70,20 @@ is still running. To keep the old data, from the checkout that ran the first ver
    database stops 60 seconds after it starts; each probe may take at most 2 more seconds:
    ```sh
    image=postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
-   docker run -d --name cirrus-legacy-check -v cirrus_postgres-data:/var/lib/postgresql "$image"
    legacy=failed
-   deadline=$(($(date +%s) + 60))
-   while [ "$(date +%s)" -lt "$deadline" ]; do
-     if docker exec cirrus-legacy-check pg_isready -q -t 2 -h 127.0.0.1; then legacy=ready; break; fi
-     sleep 1
-   done
-   if [ "$legacy" = ready ]; then
-     ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' cirrus-legacy-check)"
-     docker exec -i cirrus-legacy-check sh -c 'PGPASSWORD="$(cat)" psql -h "$1" -U cirrus -d cirrus -c "select 1"' \
-       sh "$ip" < "$legacy_password" && legacy=ok
+   if probe=$(docker run -d -v cirrus_postgres-data:/var/lib/postgresql "$image"); then
+     deadline=$(($(date +%s) + 60))
+     while [ "$(date +%s)" -lt "$deadline" ]; do
+       if docker exec "$probe" pg_isready -q -t 2 -h 127.0.0.1; then legacy=ready; break; fi
+       sleep 1
+     done
+     if [ "$legacy" = ready ] &&
+       ip=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$probe") && [ -n "$ip" ]; then
+       docker exec -i "$probe" sh -c 'PGPASSWORD="$(cat)" psql -h "$1" -U cirrus -d cirrus -c "select 1"' \
+         sh "$ip" < "$legacy_password" && legacy=ok
+     fi
+     docker stop "$probe" && docker rm -v "$probe" || legacy=failed
    fi
-   docker rm -f cirrus-legacy-check
    echo "old database check: $legacy"   # must say "ok"
    ```
    If it does not say `ok`, step 4 refuses to run. `password authentication failed` means
@@ -139,7 +140,7 @@ directory still get one password each.
 - It is created in one atomic step, so two starts at the same time get the same password.
 - `make down` never creates one.
 - The file must hold exactly one line, without surrounding spaces or control characters
-  (such as NUL). An empty or changed file stops `make up-*` and nothing is modified.
+  (such as NUL). An empty or malformed file stops `make up-*` and nothing is modified.
 - The runner reads the permissions back. If the directory is not private (0700, owned by
   you) or the file can be written by others, it stops before starting anything. This
   happens on filesystems that ignore Linux permissions, such as a Windows drive under WSL
@@ -194,7 +195,7 @@ half is left for the OS, the editor and the browser.
   runs wait for each other, and each uses its own random topic.
 - `CIRRUS_PROFILE_BUDGET_MIB` can only lower the budget (a whole number from 1 to 4096).
   `CIRRUS_WAIT_TIMEOUT` and `CIRRUS_LOCK_TIMEOUT` are whole numbers of seconds from 1 to
-  86400. Other values, including a variable set to an empty string, stop the runner before
+  86400. Leading zeros are decimal (for example, `08` means eight seconds). Other values, including a variable set to an empty string, stop the runner before
   it calls Docker.
 
 | Profile | Limits counted |

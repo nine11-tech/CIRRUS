@@ -73,6 +73,7 @@ in_range "$BUDGET_MIB" 1 "$MAX_BUDGET_MIB" \
   || fail "CIRRUS_PROFILE_BUDGET_MIB must be a whole number of MiB from 1 to $MAX_BUDGET_MIB, got '$BUDGET_MIB'"
 in_range "$WAIT" 1 86400 \
   || fail "CIRRUS_WAIT_TIMEOUT must be a whole number of seconds from 1 to 86400, got '$WAIT'"
+WAIT=$((10#$WAIT))
 # Longest a start waits for another start of this checkout to release the lock: by default
 # the other start's own health wait plus 5 minutes for pulling and creating containers.
 if [ -n "${CIRRUS_LOCK_TIMEOUT+set}" ]; then
@@ -191,15 +192,19 @@ def try_lock():
         return False
 
 if not try_lock():
+    deadline = time.monotonic() + int(timeout)
     print(f"waiting for another make up-* or check-kafka-host of this checkout to finish ({lock_file})...",
           file=sys.stderr, flush=True)
     orphaned_since = None
-    deadline = time.monotonic() + int(timeout)
-    while not try_lock():
-        if time.monotonic() > deadline:
+    while True:
+        acquired = try_lock()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
             sys.exit(f"FAIL: the start lock {lock_file} is still held after {timeout} s. If "
                      f"another make up-* or check-kafka-host of this checkout is still running, "
                      f"let it finish and retry, or raise CIRRUS_LOCK_TIMEOUT.")
+        if acquired:
+            break
         if holder_is_running():
             orphaned_since = None
         elif orphaned_since is None:
@@ -210,7 +215,7 @@ if not try_lock():
                      f"file was probably passed down from a parent process (for example make or "
                      f"a shell), which still holds it. Close that handle or end that process, "
                      f"then retry.")
-        time.sleep(0.2)
+        time.sleep(min(0.2, remaining))
 token = secrets.token_hex(16)
 os.ftruncate(fd, 0)
 me = started_at(os.getpid())

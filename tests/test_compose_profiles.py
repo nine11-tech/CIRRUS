@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
 import signal
 import subprocess
@@ -581,6 +582,60 @@ class BudgetAndEngineTests(RunnerTestCase):
         self.assertGreaterEqual(elapsed, 3)
         self.assertLess(elapsed, 30)
         self.assertEqual(self.calls(), [])
+
+    def test_release_after_deadline_refuses_before_docker(self):
+        with self.lock_file().open('a+') as holder:
+            fcntl.flock(holder, fcntl.LOCK_EX)
+            waiter = subprocess.Popen(['bash', str(self.script), 'up', 'data'], cwd=self.root,
+                                      env=self.env(CIRRUS_LOCK_TIMEOUT='1'), text=True,
+                                      stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+            self.addCleanup(self.stop, waiter)
+            self.assertTrue(select.select([waiter.stderr], [], [], 15)[0])
+            self.assertIn('waiting for another', waiter.stderr.readline())
+            waiter.send_signal(signal.SIGSTOP)
+            try:
+                time.sleep(1.2)
+                fcntl.flock(holder, fcntl.LOCK_UN)
+            finally:
+                waiter.send_signal(signal.SIGCONT)
+            _, error = waiter.communicate(timeout=15)
+        self.assertEqual(waiter.returncode, 1, error)
+        self.assertIn('after 1 s', error)
+        self.assertEqual(self.calls(), [])
+
+    def test_migration_only_logs_in_to_its_own_probe_with_a_network_address(self):
+        guide = (ROOT / 'infrastructure/compose/README.md').read_text()
+        step = guide.split('3. Check that the old database', 1)[1].split('```sh', 1)[1].split('```', 1)[0]
+        shell = """
+docker() {
+    echo "$*" >> "$FAKE_LOG"
+    case "$1" in
+        run) [ "$failure" != run ] && echo test-probe ;;
+        inspect) [ "$failure" != inspect ] ;;
+        *) return 0 ;;
+    esac
+}
+"""
+        for failure in ('run', 'inspect', 'empty-address'):
+            with self.subTest(failure=failure):
+                self.log.unlink(missing_ok=True)
+                result = subprocess.run(['bash', '-c', shell + step], cwd=self.root,
+                                        env=self.env(failure=failure), capture_output=True, text=True, timeout=5)
+                self.assertNotIn('old database check: ok', result.stdout)
+                calls = self.calls()
+                self.assertTrue(calls[0].startswith('run '))
+                if failure == 'run':
+                    self.assertEqual(len(calls), 1)
+                else:
+                    self.assertFalse(any(c.startswith('exec -i ') for c in calls), calls)
+                    self.assertEqual(calls[-2:], ['stop test-probe', 'rm -v test-probe'])
+
+    def test_health_timeout_with_leading_zero_is_decimal(self):
+        for value in ('08', '010'):
+            with self.subTest(value=value):
+                result, calls = self.run_script('up', 'data', CIRRUS_WAIT_TIMEOUT=value)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertTrue(any(c.endswith(f'--wait-timeout {int(value)}') for c in calls), calls)
 
     def test_a_start_waits_no_longer_than_the_lock_timeout(self):
         # Even a genuine start is waited for only up to the deadline; the second start then
