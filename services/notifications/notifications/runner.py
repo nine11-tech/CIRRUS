@@ -13,6 +13,7 @@ wait for the next input event once the broker is back.
 
 Retries with backoff and alerting are S03-05; here a failure stops the loop.
 """
+import math
 import time
 
 from . import handlers, store
@@ -32,15 +33,28 @@ class CommitFailed(RuntimeError):
 
 
 def commit(c, group, message):
-    """Commit one record's offset and wait; stop unless the broker confirms every partition."""
+    """Commit one record's offset and wait. Stop unless the broker confirms exactly this
+    record: one result, for its topic and partition, at offset + 1 (the next to read), with
+    no error. An empty result, or one about another partition or offset, is not a confirmation."""
+    expected = (message.topic(), message.partition(), message.offset() + 1)
     try:
         results = c.commit(message=message, asynchronous=False)
     except Exception as error:
         raise CommitFailed(f'{group}: offset {message.offset()} not committed: {error}') from error
-    errors = [tp for tp in results or [] if tp.error is not None]
-    if results is None or errors:
-        detail = ', '.join(f'{tp.topic}[{tp.partition}]: {tp.error}' for tp in errors) or 'no result'
-        raise CommitFailed(f'{group}: offset {message.offset()} not committed ({detail})')
+    got = [(tp.topic, tp.partition, tp.offset, tp.error) for tp in results or []]
+    if got != [(*expected, None)]:
+        detail = ', '.join(f'{t}[{p}]@{o}' + (f': {e}' if e is not None else '') for t, p, o, e in got)
+        raise CommitFailed(f'{group}: offset {message.offset()} not committed; expected '
+                           f'{expected[0]}[{expected[1]}]@{expected[2]}, broker returned {detail or "nothing"}')
+
+
+def check_retry_seconds(value):
+    """The idle outbox retry interval: a finite number of seconds above zero. Zero or less
+    would resend on every empty poll; NaN or infinity would never resend."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
+            or value <= 0:
+        raise ValueError(f'outbox_retry_seconds must be a finite number above 0, not {value!r}')
+    return value
 
 
 def producer(kafka, bootstrap):
@@ -88,6 +102,7 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
         from_beginning=False, log=print, outbox_retry_seconds=OUTBOX_RETRY_SECONDS):
     """Consume until no record arrives for `idle_seconds` after every group has its partitions
     (None: forever). Returns how many records ended in each outcome."""
+    check_retry_seconds(outbox_retry_seconds)
     p = producer(kafka, bootstrap)
     assigned = set()
     last_record = time.monotonic()

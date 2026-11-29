@@ -72,7 +72,22 @@ def connect(path):
     conn.execute('PRAGMA foreign_keys = ON')
     conn.execute('PRAGMA journal_mode = WAL')
     conn.executescript(SCHEMA)
+    migrate(conn)
     return conn
+
+
+def migrate(conn):
+    """Bring a database made by an earlier S02-13 version up to SCHEMA. `CREATE TABLE IF NOT
+    EXISTS` leaves an existing table as it was, so new columns are added here.
+
+    - quarantine.reason (added for binding mismatches): the first version quarantined only
+      a reused event ID with other content, so its rows are `content_changed`.
+    """
+    with transaction(conn):  # IMMEDIATE: two services opening the file at once migrate once.
+        columns = {row['name'] for row in conn.execute('PRAGMA table_info(quarantine)')}
+        if 'reason' not in columns:
+            conn.execute("ALTER TABLE quarantine ADD COLUMN reason TEXT NOT NULL DEFAULT 'content_changed' "
+                         "CHECK (reason IN ('content_changed', 'binding_mismatch'))")
 
 
 @contextmanager

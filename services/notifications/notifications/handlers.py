@@ -94,13 +94,12 @@ def dispatch(conn, event, now):
     payload = event['payload']
     recipient = payload['finalized_by']
     notification_id = stable_id('ntf', payload['finalization_id'], recipient, CHANNEL)
-    existing = conn.execute('SELECT * FROM requests WHERE finalization_id = ? '
-                            'AND recipient_id = ? AND channel = ?',
-                            (payload['finalization_id'], recipient, CHANNEL)).fetchone()
-    if existing is not None:
-        # Another event for this finalization: the same request, or one that contradicts it.
-        same = (existing['session_id'], existing['module_id']) == (payload['session_id'], payload['module_id'])
-        return ('duplicate' if same else 'conflict'), existing['notification_id']
+    existing = bound_requests(conn, payload['finalization_id'], CHANNEL)
+    if existing:
+        # Another event for this finalization: the same request, or one that contradicts it
+        # (another teacher, session or module).
+        kind = 'duplicate' if matches(existing, recipient, payload) else 'conflict'
+        return kind, existing[0]['notification_id']
     conn.execute('INSERT INTO requests (notification_id, finalization_id, recipient_id, channel, session_id, '
                  "module_id, correlation_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
                  (notification_id, payload['finalization_id'], recipient, CHANNEL, payload['session_id'],
@@ -130,6 +129,18 @@ def dispatch(conn, event, now):
 BINDING = ('finalization_id', 'recipient_id', 'channel', 'session_id', 'module_id')
 
 
+def bound_requests(conn, finalization_id, channel):
+    """Every request already recorded for this finalization and channel. A finalization is
+    bound to one teacher, session and module, whichever event or request recorded it first."""
+    return conn.execute('SELECT * FROM requests WHERE finalization_id = ? AND channel = ? '
+                        'ORDER BY created_at, notification_id', (finalization_id, channel)).fetchall()
+
+
+def matches(rows, recipient_id, payload):
+    want = (recipient_id, payload['session_id'], payload['module_id'])
+    return all((row['recipient_id'], row['session_id'], row['module_id']) == want for row in rows)
+
+
 def deliver(conn, event, now):
     """notification.requested -> one in-app inbox entry; the request becomes `sent`.
     Nothing is written unless the event matches the stored request in every bound field."""
@@ -140,13 +151,12 @@ def deliver(conn, event, now):
         if any(stored[field] != payload[field] for field in BINDING):
             return 'conflict', notification_id
     else:
-        same_target = conn.execute('SELECT notification_id FROM requests WHERE finalization_id = ? '
-                                   'AND recipient_id = ? AND channel = ?',
-                                   (payload['finalization_id'], payload['recipient_id'],
-                                    payload['channel'])).fetchone()
-        if same_target is not None:
-            # Another request already covers this finalization, recipient and channel.
-            return 'duplicate', same_target['notification_id']
+        same_target = bound_requests(conn, payload['finalization_id'], payload['channel'])
+        if same_target:
+            # Another request already covers this finalization: delivered under that ID if it
+            # agrees on teacher, session and module, quarantined if it contradicts them.
+            kind = 'duplicate' if matches(same_target, payload['recipient_id'], payload) else 'conflict'
+            return kind, same_target[0]['notification_id']
         conn.execute('INSERT INTO requests (notification_id, finalization_id, recipient_id, channel, session_id, '
                      "module_id, correlation_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
                      (notification_id, payload['finalization_id'], payload['recipient_id'], payload['channel'],

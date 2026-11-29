@@ -111,6 +111,22 @@ class DispatchTests(StoreCase):
         reasons = {r['reason'] for r in self.conn.execute('SELECT reason FROM quarantine')}
         self.assertEqual(reasons, {'binding_mismatch'})
 
+    def test_a_second_event_for_the_same_finalization_by_another_teacher_is_quarantined(self):
+        # A finalization is made by one teacher: another finalized_by is a contradiction,
+        # not a second recipient.
+        self.dispatch(terminal_event())
+        other = terminal_event()
+        other['event_id'] = 'synthetic-other-teacher-event'
+        other['payload']['finalized_by'] = 'synthetic-other-teacher'
+        self.assertEqual(self.dispatch(other).kind, 'conflict')
+        counts = self.counts()
+        self.assertEqual((counts['requests'], counts['outbox'], counts['receipts'], counts['quarantine']),
+                         (1, 1, 1, 1))
+        self.assertEqual([r['recipient_id'] for r in self.conn.execute('SELECT recipient_id FROM requests')],
+                         ['synthetic-reviewer'])
+        self.assertEqual(self.conn.execute('SELECT reason FROM quarantine').fetchone()['reason'],
+                         'binding_mismatch')
+
     def test_invalid_records_have_no_effect_and_go_to_the_dlq(self):
         invalid = (FIXTURES / 'invalid/attendance.generated.missing-correlation.json').read_bytes()
         cases = {'schema_invalid': invalid, 'malformed': b'{not json'}
@@ -194,6 +210,28 @@ class DeliveryTests(StoreCase):
         self.assertEqual(outcome.kind, 'duplicate')
         self.assertEqual(self.counts()['inbox'], 1)
 
+    def test_a_request_with_another_id_that_contradicts_the_finalization_is_quarantined(self):
+        # Another notification ID for the same finalization, with another teacher, session or
+        # module: not a duplicate of the delivered request, and nothing is written.
+        self.dispatch(terminal_event())
+        self.deliver_outbox()
+        stored = [dict(r) for r in self.conn.execute('SELECT * FROM requests')]
+        for field in ('recipient_id', 'session_id', 'module_id'):
+            with self.subTest(field):
+                other = json.loads((FIXTURES / 'valid/notification.requested.json').read_text())
+                other['event_id'] = f'synthetic-other-{field}'
+                other['payload'].update({'notification_id': f'synthetic-other-{field}',
+                                         field: f'synthetic-other-{field}'})
+                outcome = self.handle(handlers.DELIVERY, *record(other, 'notification.requested'))
+                self.assertEqual(outcome.kind, 'conflict')
+                self.assertEqual([dict(r) for r in self.conn.execute('SELECT * FROM requests')], stored)
+                self.assertEqual(self.counts()['inbox'], 1)
+        receipts = self.conn.execute('SELECT COUNT(*) FROM receipts WHERE consumer = ?',
+                                     (handlers.DELIVERY,)).fetchone()[0]
+        self.assertEqual(receipts, 1)  # Only the genuine delivery.
+        reasons = [r['reason'] for r in self.conn.execute('SELECT reason FROM quarantine')]
+        self.assertEqual(reasons, ['binding_mismatch'] * 3)
+
     def test_a_request_from_outside_dispatch_is_delivered_once(self):
         event = json.loads((FIXTURES / 'valid/notification.requested.json').read_text())
         kinds = [self.handle(handlers.DELIVERY, *record(event, 'notification.requested')).kind for _ in range(2)]
@@ -229,6 +267,48 @@ class DeliveryTests(StoreCase):
         outcome = self.handle(handlers.DELIVERY, b'synthetic-session', invalid)
         self.assertEqual((outcome.kind, outcome.dlq.failure_code), ('rejected', 'unsupported_version'))
         self.assertEqual(outcome.dlq.dlq_topic, 'notification.requested.notifications-delivery.dlq')
+
+
+REASON_COLUMN = ("    reason           TEXT NOT NULL CHECK (reason IN ('content_changed', "
+                 "'binding_mismatch')),\n")
+
+
+class MigrationTests(StoreCase):
+    """A database written by the first S02-13 version, whose quarantine had no reason column."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = str(Path(tmp.name) / 'notifications.db')
+        self.assertIn(REASON_COLUMN, store.SCHEMA)
+        old = sqlite3.connect(self.path)
+        old.executescript(store.SCHEMA.replace(REASON_COLUMN, ''))
+        old.execute('INSERT INTO quarantine VALUES (?, ?, ?, ?, ?, ?, ?)',
+                    (handlers.DISPATCH, 'synthetic-old-event', '0' * 64, 'attendance.generated', 0, 7, NOW))
+        old.commit()
+        old.close()
+        self.conn = store.connect(self.path)
+        self.addCleanup(self.conn.close)
+        self.offset = 100
+
+    def test_the_old_quarantine_row_is_kept_as_content_changed(self):
+        store.connect(self.path).close()  # Opening again changes nothing.
+        rows = [dict(r) for r in self.conn.execute('SELECT * FROM quarantine')]
+        self.assertEqual(rows, [{'consumer': handlers.DISPATCH, 'event_id': 'synthetic-old-event',
+                                 'content_hash': '0' * 64, 'source_topic': 'attendance.generated',
+                                 'source_partition': 0, 'source_offset': 7, 'received_at': NOW,
+                                 'reason': 'content_changed'}])
+
+    def test_a_new_conflict_is_quarantined_after_the_upgrade(self):
+        self.dispatch(terminal_event())
+        other = terminal_event()
+        other['event_id'] = 'synthetic-contradiction'
+        other['payload']['session_id'] = 'synthetic-other-session'
+        self.assertEqual(self.dispatch(other).kind, 'conflict')
+        reasons = [r['reason'] for r in self.conn.execute('SELECT reason FROM quarantine ORDER BY source_offset')]
+        self.assertEqual(reasons, ['content_changed', 'binding_mismatch'])
+        with self.assertRaises(sqlite3.IntegrityError):  # The added column keeps its CHECK.
+            self.conn.execute("UPDATE quarantine SET reason = 'synthetic-other'")
 
 
 class FakeMessage:
@@ -373,11 +453,31 @@ class RunnerTests(StoreCase):
         self.assertEqual(len(store.unpublished(self.conn)), 1)
         self.assertTrue(any('1 outbox rows unsent' in line for line in lines), lines)
 
+    def test_outbox_retry_interval_must_be_finite_and_above_zero(self):
+        # 0 or less would resend on every empty poll; NaN or infinity would never resend.
+        for value in (0, -1, 0.0, float('nan'), float('inf'), True, '5', None):
+            with self.subTest(value=value):
+                kafka = FakeKafka(self.messages(None))
+                with self.assertRaises(ValueError):
+                    runner.run(kafka, 'fake:9092', self.conn, groups=(handlers.DISPATCH,), idle_seconds=0,
+                               outbox_retry_seconds=value, log=lambda line: None)
+                self.assertEqual((kafka.commits, kafka.produced), ([], []))
+
     def test_an_unconfirmed_offset_commit_stops_processing(self):
         results = {
             'partition error': lambda m: [mock.Mock(topic=m.topic(), partition=0, error='NOT_COORDINATOR')],
             'no result': lambda m: None,
             'exception': lambda m: (_ for _ in ()).throw(RuntimeError('broker gone')),
+            # Only one result for this record's topic and partition at offset + 1 confirms it.
+            'empty result': lambda m: [],
+            'another partition': lambda m: [mock.Mock(topic=m.topic(), partition=1,
+                                                      offset=m.offset() + 1, error=None)],
+            'another topic': lambda m: [mock.Mock(topic='notification.requested', partition=0,
+                                                  offset=m.offset() + 1, error=None)],
+            'the same offset, not the next': lambda m: [mock.Mock(topic=m.topic(), partition=0,
+                                                                  offset=m.offset(), error=None)],
+            'an extra result': lambda m: [mock.Mock(topic=m.topic(), partition=0, offset=m.offset() + 1,
+                                                    error=None)] * 2,
         }
         for name, result in results.items():
             with self.subTest(name):
