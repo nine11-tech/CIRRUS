@@ -14,6 +14,15 @@ jobs:
           fetch-depth: 0
       - name: Validate available Python baseline
         run: python3 -c 'import sys; assert sys.version_info >= (3,12)'
+      - name: Install checksum-pinned Terraform CLI
+        run: |
+          terraform_version=1.17.1
+          terraform_sha256=4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
+          curl -fsSLo "$RUNNER_TEMP/terraform.zip" "https://releases.hashicorp.com/terraform/${terraform_version}/terraform_${terraform_version}_linux_amd64.zip"
+          printf '%s  %s\n' "$terraform_sha256" "$RUNNER_TEMP/terraform.zip" | sha256sum --check -
+          mkdir -p "$RUNNER_TEMP/terraform"
+          unzip -q "$RUNNER_TEMP/terraform.zip" -d "$RUNNER_TEMP/terraform"
+          echo "$RUNNER_TEMP/terraform" >> "$GITHUB_PATH"
       - name: Install locked contract validation tools
         run: |
           python3 -m venv .venv

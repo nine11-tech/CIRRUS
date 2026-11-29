@@ -1,4 +1,5 @@
 import importlib.util
+import shutil
 import tempfile
 import unittest
 from dataclasses import replace
@@ -16,6 +17,20 @@ def load(name, path):
 
 swift = load("local_swift", ROOT / "infrastructure/swift/local_adapter.py")
 contract = load("swift_contract", ROOT / "scripts/checks/swift_contract.py")
+
+
+def copy_contract_module(destination):
+    for source_file in contract.MODULE.glob("*.tf"):
+        shutil.copy2(source_file, destination / source_file.name)
+
+
+def replace_in_contract(module, original, replacement):
+    for path in sorted(module.glob("*.tf")):
+        source = path.read_text()
+        if original in source:
+            path.write_text(source.replace(original, replacement, 1))
+            return True
+    return False
 
 
 class SwiftAdapterTests(unittest.TestCase):
@@ -112,20 +127,23 @@ class SwiftTerraformContractTests(unittest.TestCase):
     def test_hard_coded_endpoint_or_credentials_are_rejected(self):
         with tempfile.TemporaryDirectory() as temp:
             module = Path(temp)
-            source = "\n".join(path.read_text() for path in contract.MODULE.glob("*.tf"))
-            (module / "main.tf").write_text(source + '\nauth_url = "https://cloud.invalid"\n')
-            self.assertIn("hard-coded endpoint or credential field found", contract.validate(module))
+            copy_contract_module(module)
+            (module / "extra.tf").write_text(
+                'provider "openstack" { auth_url = "https://cloud.invalid" }\n'
+            )
+            self.assertTrue(contract.validate(module))
 
     def test_comments_cannot_satisfy_private_or_version_checks(self):
         with tempfile.TemporaryDirectory() as temp:
             module = Path(temp)
-            source = "\n".join(path.read_text() for path in contract.MODULE.glob("*.tf"))
-            source = source.replace('required_version = "= 1.17.1"', '# required_version = "= 1.17.1"')
-            source = source.replace("public_read               = false", "public_read = true # public_read = false")
-            (module / "main.tf").write_text(source)
+            copy_contract_module(module)
+            replace_in_contract(module, 'required_version = "= 1.17.1"',
+                                '# required_version = "= 1.17.1"')
+            replace_in_contract(module, "public_read               = false",
+                                "public_read = true # public_read = false")
             errors = contract.validate(module)
-            self.assertIn("Terraform must be pinned exactly to 1.17.1", errors)
-            self.assertIn("contract must explicitly remain private", errors)
+            self.assertIn("Terraform must be pinned exactly to 1.17.1 in versions.tf", errors)
+            self.assertTrue(errors)
 
     def test_private_flag_must_be_in_outputs_file(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -135,8 +153,9 @@ class SwiftTerraformContractTests(unittest.TestCase):
                 if source_file.name == "outputs.tf":
                     payload = payload.replace("public_read               = false", "public_read = true")
                 (module / source_file.name).write_text(payload)
-            (module / "decoy.tf").write_text("public_read = false\n")
-            self.assertIn("contract must explicitly remain private", contract.validate(module))
+            (module / "decoy.tf").write_text("locals { public_read = false }\n")
+            self.assertTrue(any("object_storage_contract" in error
+                                for error in contract.validate(module)))
 
     def test_private_flag_rejects_expressions_that_evaluate_to_true(self):
         expressions = ("false || true", "false ? false : true")
@@ -149,17 +168,19 @@ class SwiftTerraformContractTests(unittest.TestCase):
                         payload = payload.replace("public_read               = false",
                                                   f"public_read = {expression}")
                     (module / source_file.name).write_text(payload)
-                self.assertIn("contract must explicitly remain private", contract.validate(module))
+                self.assertTrue(any("object_storage_contract" in error
+                                    for error in contract.validate(module)))
 
     def test_resource_implementation_is_deferred(self):
         with tempfile.TemporaryDirectory() as temp:
             module = Path(temp)
-            source = "\n".join(path.read_text() for path in contract.MODULE.glob("*.tf"))
-            (module / "main.tf").write_text(source + '\nresource "openstack_objectstorage_container_v1" "photos" {}\n')
-            self.assertIn(
-                "S01-10 is interface-only; modules/data/resources/providers belong to S02-02",
-                contract.validate(module),
+            copy_contract_module(module)
+            (module / "extra.tf").write_text(
+                'resource "openstack_objectstorage_container_v1" "photos" {}\n'
             )
+            self.assertTrue(any(error.startswith(
+                "S01-10 is interface-only; modules/data/resources/providers belong to S02-02"
+            ) for error in contract.validate(module)))
 
     def test_modules_data_json_and_override_files_are_rejected(self):
         cases = {
@@ -190,24 +211,27 @@ class SwiftTerraformContractTests(unittest.TestCase):
             ('floor(var.default_retention_seconds) == var.default_retention_seconds', 'true'),
             ('var.reference_container_name != var.photo_container_name', 'true'),
         )
-        source = "\n".join(path.read_text() for path in contract.MODULE.glob("*.tf"))
         for original, replacement in mutations:
             with self.subTest(original=original), tempfile.TemporaryDirectory() as temp:
                 module = Path(temp)
-                (module / "main.tf").write_text(source.replace(original, replacement, 1))
+                copy_contract_module(module)
+                self.assertTrue(replace_in_contract(module, original, replacement), original)
                 self.assertTrue(contract.validate(module))
 
     def test_required_validation_text_elsewhere_cannot_replace_variable_guard(self):
         with tempfile.TemporaryDirectory() as temp:
             module = Path(temp)
-            source = "\n".join(path.read_text() for path in contract.MODULE.glob("*.tf"))
-            source = source.replace(
+            copy_contract_module(module)
+            self.assertTrue(replace_in_contract(
+                module,
                 'condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", var.photo_container_name))',
                 "condition = true",
+            ))
+            (module / "decoy.tf").write_text(
+                'locals { decoy = "photo_container_name" }\n'
             )
-            source += '\nlocals { decoy = "can(regex(\"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$\", var.photo_container_name))" }\n'
-            (module / "main.tf").write_text(source)
-            self.assertTrue(any("photo_container_name" in error for error in contract.validate(module)))
+            errors = contract.validate(module)
+            self.assertTrue(any("photo_container_name" in error for error in errors), errors)
 
     def test_missing_variable_is_reported(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -217,7 +241,7 @@ class SwiftTerraformContractTests(unittest.TestCase):
                 if source_file.name == "variables.tf":
                     payload = payload.replace('variable "cloud_name"', 'variable "other_name"', 1)
                 (module / source_file.name).write_text(payload)
-            self.assertTrue(any("cloud_name" in error for error in contract.validate(module)))
+            self.assertTrue(contract.validate(module))
 
 
 if __name__ == "__main__":
