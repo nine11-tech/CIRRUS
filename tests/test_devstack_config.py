@@ -131,6 +131,40 @@ class DevStackConfigTests(unittest.TestCase):
                 errors = validator.check_text(changed, REVISIONS)
                 self.assertTrue(any("unsupported local.conf syntax" in error for error in errors), errors)
 
+    def test_file_reader_rejects_non_lf_and_non_ascii_record_boundaries(self):
+        malformed = []
+        for separator in ("\f", "\r", "\v", "\u2028"):
+            malformed.append((
+                f"comment separator {separator!r}",
+                CONFIG.replace(
+                    "enable_service s-proxy",
+                    f"# note{separator}enable_service s-proxy",
+                    1,
+                ).encode("utf-8"),
+            ))
+        for separator in ("\f", "\u0085", "\u3000"):
+            malformed.append((
+                f"command separator {separator!r}",
+                (CONFIG + f"{separator}#;disable_all_services\n").encode("utf-8"),
+            ))
+
+        for label, config_bytes in malformed:
+            with self.subTest(case=label), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                bundle = root / "infrastructure/devstack"
+                bundle.mkdir(parents=True)
+                (bundle / "local.conf.example").write_bytes(config_bytes)
+                (bundle / "revisions.env").write_bytes(
+                    (ROOT / "infrastructure/devstack/revisions.env").read_bytes()
+                )
+                errors = validator.check(root)
+                self.assertTrue(any("printable ASCII and LF" in error for error in errors), errors)
+
+    def test_check_text_rejects_non_ascii_characters(self):
+        changed = CONFIG.replace("enable_service s-proxy", "# note\u2028enable_service s-proxy", 1)
+        self.assertTrue(any("printable ASCII and LF" in error
+                            for error in validator.check_text(changed, REVISIONS)))
+
     def test_plain_variable_references_and_template_sections_remain_supported(self):
         self.assertTrue(validator.supported_line("[[local|localrc]]"))
         self.assertTrue(validator.supported_line("DATABASE_PASSWORD=$ADMIN_PASSWORD"))

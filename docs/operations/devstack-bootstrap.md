@@ -34,8 +34,12 @@ explicit disables; and Heat services are applied later when plugin settings are 
 configurations fail. A passing offline validator means the committed specification is complete, not
 that a populated local configuration is safe or that DevStack was installed.
 
-The specification accepts only the syntax used by the committed template: blank/comment lines,
-one exact `[[local|localrc]]` section at column 0, uppercase `NAME=value` assignments with a
+The validator reads the template as bytes and accepts only printable ASCII plus LF line breaks.
+It rejects CR, tabs, control characters, and Unicode separators rather than allowing Python's
+Unicode-aware line splitting or whitespace rules to differ from DevStack's `awk`/Bash behavior.
+Blank lines and comments (optionally preceded by ASCII spaces) are supported. The specification
+then accepts only the syntax used by the committed template: one exact `[[local|localrc]]` section
+at column 0, uppercase `NAME=value` assignments with a
 single-token literal value or plain `$NAME`
 references, service commands with lowercase service names, `disable_all_services`, and the pinned
 Heat plugin command. It rejects service-list assignments, negated/comma-separated/expanded service

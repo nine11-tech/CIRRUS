@@ -27,6 +27,24 @@ PLUGIN_COMMAND = re.compile(r"enable_plugin heat (\S+) ([0-9a-f]{40})\Z")
 PLAIN_REFERENCE = re.compile(r"\$[A-Z_][A-Z0-9_]*")
 
 
+def supported_ascii_text(content, label):
+    """Decode only printable ASCII plus LF, matching DevStack's record split."""
+    if isinstance(content, bytes):
+        try:
+            content = content.decode("ascii")
+        except UnicodeDecodeError as exc:
+            raise ValueError(f"{label} must contain only printable ASCII and LF line breaks") from exc
+    elif not isinstance(content, str):
+        raise ValueError(f"{label} must be text or bytes")
+    try:
+        content.encode("ascii")
+    except UnicodeEncodeError as exc:
+        raise ValueError(f"{label} must contain only printable ASCII and LF line breaks") from exc
+    if any(char != "\n" and not " " <= char <= "~" for char in content):
+        raise ValueError(f"{label} must contain only printable ASCII and LF line breaks")
+    return content
+
+
 def assignment_value_is_safe(value):
     """Accept literal values and plain $NAME references, never shell programs."""
     if any(token in value for token in (";", "&", "|", "`", "$(", "${")):
@@ -54,10 +72,10 @@ def supported_line(line):
 
 
 def assignments(text):
+    text = supported_ascii_text(text, "revisions.env")
     values = {}
-    for raw in text.splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
+    for line in text.split("\n"):
+        if not line or line.lstrip(" ").startswith("#"):
             continue
         match = ASSIGNMENT.fullmatch(line)
         if match:
@@ -66,14 +84,20 @@ def assignments(text):
 
 
 def check_text(config, revisions):
+    try:
+        config = supported_ascii_text(config, "local.conf.example")
+        revisions = supported_ascii_text(revisions, "revisions.env")
+    except ValueError as exc:
+        return [str(exc)]
+
     errors = []
     values = {}
     pins = assignments(revisions)
     section_seen = False
     first_meaningful = True
     config_lines = []
-    for raw in config.splitlines():
-        if not raw.strip() or raw.lstrip().startswith("#"):
+    for raw in config.split("\n"):
+        if not raw or raw.lstrip(" ").startswith("#"):
             continue
         if first_meaningful:
             first_meaningful = False
@@ -160,7 +184,7 @@ def check(root=ROOT):
     missing = [str(path.relative_to(root)) for path in (template, revisions) if not path.is_file()]
     if missing:
         return ["missing " + path for path in missing]
-    return check_text(template.read_text(encoding="utf-8"), revisions.read_text(encoding="utf-8"))
+    return check_text(template.read_bytes(), revisions.read_bytes())
 
 
 if __name__ == "__main__":
