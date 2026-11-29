@@ -101,6 +101,11 @@ class CatalogueTests(unittest.TestCase):
             'compaction': (setting('cleanup.policy', 'compact'), 'cleanup.policy'),
             'min.insync.replicas 0': (setting('min.insync.replicas', '0'), 'min.insync.replicas'),
             'min.insync.replicas leading zero': (setting('min.insync.replicas', '01'), 'min.insync.replicas'),
+            # int() refuses more than 4,300 digits; these must be diagnostics, not ValueError.
+            'retention 4,301 digits': (setting('retention.ms', '9' * 4301), 'retention.ms'),
+            'retention one digit too long': (setting('retention.ms', '100000000000'), 'retention.ms'),
+            'min.insync.replicas 4,301 digits': (setting('min.insync.replicas', '9' * 4301),
+                                                 'min.insync.replicas'),
         }
         for name, (change, message) in cases.items():
             with self.subTest(name):
