@@ -1,4 +1,4 @@
-# S01-08 validation tools only. Full transitive pins, including Python <3.13 typing-extensions.
+# Contract-validation tools. Full transitive pins, including Python <3.13 typing-extensions.
 # Hashes from the exact PyPI releases; multiple wheels/sdists permit platform selection.
 # Actual CPU/runtime verification is recorded separately; hashes are not compatibility evidence.
 attrs==26.1.0 \
@@ -145,3 +145,14 @@ rpds-py==2026.9.1 \
 typing-extensions==4.15.0 \
     --hash=sha256:0cea48d173cc12fa28ecabc3b837ea3cf6f38c6d1136f85cbaaf598984861466 \
     --hash=sha256:f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548
+lark==1.3.1 \
+    --hash=sha256:c629b661023a014c37da873b4ff58a817398d12635d3bbb2c5a03be7fe5d1e12 \
+    --hash=sha256:b426a7a6d6d53189d318f2b6236ab5d6429eaf09259f1ca33eb716eed10d2905
+python-hcl2==8.2.0 \
+    --hash=sha256:00a213df1b33e4d69b607b2f0a6a0a21f2c0df2d69ad6a2cb3d5af468f17a087 \
+    --hash=sha256:88b615c2cea920090e4a8d869d8aa7ccb3658a9bd48e75a4b76fa6685e2ce657
+# Regex wheels cover the CI/local Linux x86_64 CPython baselines; the sdist is also hash-pinned.
+regex==2026.11.25 \
+    --hash=sha256:d3c40add70ae031f1b4922f30c4ecdc32db3adaa80f4c1ea1129fe1f43e881df \
+    --hash=sha256:2e15e2991c4bcb5e52cbdd4660c60fc73d805671aa70b4cf5800167ed5e1caf9 \
+    --hash=sha256:d3ea8d9698f13f3fd08c65f9bed0bb07bcfff80b61dfa14d86b8cc398f886588

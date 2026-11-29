@@ -7,6 +7,8 @@ import shutil
 import subprocess
 import tempfile
 
+import hcl2
+
 
 ROOT = Path(__file__).resolve().parents[2]
 MODULE = ROOT / "infrastructure/terraform/swift-contract"
@@ -19,6 +21,7 @@ VERSION_FILE = re.compile(
     r'\A[ \n]*terraform[ \n]*\{[ \n]*required_version[ \t]*=[ \t]*'
     r'"= 1\.17\.1"[ \n]*\}[ \n]*\Z'
 )
+ALLOWED_BLOCKS = {"terraform", "variable", "output"}
 EXPECTED_OUTPUT = {
     "cloud_name": "contract-validation",
     "photo_container_name": "cirrus-photos",
@@ -80,6 +83,73 @@ def _has_forbidden_configuration(configuration):
     return False
 
 
+def _label(value):
+    """Decode python-hcl2's quoted block-label keys without accepting expressions."""
+    if value.startswith('"'):
+        try:
+            decoded = json.loads(value)
+        except ValueError:
+            return None
+        return decoded if isinstance(decoded, str) else None
+    return value
+
+
+def _labeled_blocks(document, block_type):
+    for block in document.get(block_type, []):
+        if not isinstance(block, dict):
+            continue
+        for raw_label, body in block.items():
+            if raw_label == "__is_block__":
+                continue
+            yield _label(raw_label), body
+
+
+def _unlabeled_blocks(document, block_type):
+    for block in document.get(block_type, []):
+        if isinstance(block, dict):
+            yield {key: value for key, value in block.items() if key != "__is_block__"}
+
+
+def _preflight_hcl(files):
+    """Parse and restrict HCL before Terraform can initialize or evaluate anything."""
+    errors = []
+    documents = []
+    for path in files:
+        try:
+            with path.open(encoding="utf-8") as source:
+                document = hcl2.load(source)
+        except Exception as error:
+            return [f"cannot safely parse Terraform HCL in {path.name}: {type(error).__name__}"]
+        unknown = set(document) - ALLOWED_BLOCKS
+        if unknown:
+            errors.append(
+                f"{INTERFACE_ERROR}; unsupported Terraform blocks in {path.name}: "
+                + ", ".join(sorted(unknown))
+            )
+        documents.append(document)
+
+    terraform_blocks = [block for doc in documents for block in _unlabeled_blocks(doc, "terraform")]
+    if (len(terraform_blocks) != 1
+            or set(terraform_blocks[0]) - {"required_version", "__is_block__"}
+            or terraform_blocks[0].get("required_version") != '"= 1.17.1"'):
+        errors.append(f"Terraform must be pinned exactly to {TERRAFORM_VERSION} in versions.tf")
+
+    variables = [item for doc in documents for item in _labeled_blocks(doc, "variable")]
+    variable_names = [name for name, _ in variables]
+    if len(variable_names) != len(set(variable_names)) or set(variable_names) != REQUIRED_VARIABLES:
+        errors.append("Swift Terraform module must declare exactly the four required variables")
+    for name, body in variables:
+        if name == "cloud_name" and "default" in body:
+            errors.append("cloud_name must not have a default")
+
+    outputs = [item for doc in documents for item in _labeled_blocks(doc, "output")]
+    output_names = [name for name, _ in outputs]
+    if (len(output_names) != len(set(output_names))
+            or set(output_names) != {"object_storage_contract"}):
+        errors.append("Swift Terraform module must expose only object_storage_contract")
+    return errors
+
+
 def validate(module=MODULE, terraform=None):
     errors = []
     files = sorted(module.glob("*.tf"))
@@ -109,6 +179,7 @@ def validate(module=MODULE, terraform=None):
         exact_version_pin = False
     if not exact_version_pin:
         errors.append(f"Terraform must be pinned exactly to {TERRAFORM_VERSION} in versions.tf")
+    errors.extend(_preflight_hcl(files))
     if errors:
         return errors
 
@@ -179,6 +250,39 @@ def validate(module=MODULE, terraform=None):
         ).get("object_storage_contract") or {}
         if output.get("value") != EXPECTED_OUTPUT:
             errors.append("planned object_storage_contract must match the private S01-10 interface")
+        non_default_variables = (
+            ("photo_container_name", "p1"),
+            ("reference_container_name", "r1"),
+            ("default_retention_seconds", "1"),
+        )
+        non_default_plan = _run_plan(terraform, work, env, non_default_variables)
+        if non_default_plan is None or non_default_plan.returncode:
+            errors.append("Terraform must accept valid non-default Swift contract inputs")
+        else:
+            non_default_shown = _run(terraform, [
+                "show", "-json", "contract.tfplan",
+            ], work, env)
+            try:
+                non_default_data = (
+                    json.loads(non_default_shown.stdout)
+                    if non_default_shown and non_default_shown.returncode == 0 else {}
+                )
+            except ValueError:
+                non_default_data = {}
+            non_default_output = (
+                (non_default_data.get("planned_values") or {}).get("outputs") or {}
+            ).get("object_storage_contract") or {}
+            expected_non_default = {
+                **EXPECTED_OUTPUT,
+                "photo_container_name": "p1",
+                "reference_container_name": "r1",
+                "default_retention_seconds": 1,
+            }
+            if non_default_output.get("value") != expected_non_default:
+                errors.append(
+                    "planned object_storage_contract must preserve valid non-default inputs "
+                    "and keep public_read false"
+                )
         if errors:
             return errors
 

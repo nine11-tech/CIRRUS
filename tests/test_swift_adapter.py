@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from dataclasses import replace
 from pathlib import Path
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -153,12 +154,12 @@ class SwiftTerraformContractTests(unittest.TestCase):
                 if source_file.name == "outputs.tf":
                     payload = payload.replace("public_read               = false", "public_read = true")
                 (module / source_file.name).write_text(payload)
-            (module / "decoy.tf").write_text("locals { public_read = false }\n")
             self.assertTrue(any("object_storage_contract" in error
                                 for error in contract.validate(module)))
 
     def test_private_flag_rejects_expressions_that_evaluate_to_true(self):
-        expressions = ("false || true", "false ? false : true")
+        expressions = ("false || true", "false ? false : true",
+                       'var.default_retention_seconds != 86400')
         for expression in expressions:
             with self.subTest(expression=expression), tempfile.TemporaryDirectory() as temp:
                 module = Path(temp)
@@ -168,8 +169,84 @@ class SwiftTerraformContractTests(unittest.TestCase):
                         payload = payload.replace("public_read               = false",
                                                   f"public_read = {expression}")
                     (module / source_file.name).write_text(payload)
-                self.assertTrue(any("object_storage_contract" in error
-                                    for error in contract.validate(module)))
+                errors = contract.validate(module)
+                self.assertIn(
+                    "planned object_storage_contract must preserve valid non-default inputs "
+                    "and keep public_read false",
+                    errors,
+                )
+
+    def test_valid_non_default_inputs_must_flow_to_exact_private_output(self):
+        for original, replacement in (
+            ("photo_container_name      = var.photo_container_name",
+             'photo_container_name      = "cirrus-photos"'),
+            ("reference_container_name  = var.reference_container_name",
+             'reference_container_name  = "cirrus-references"'),
+        ):
+            with self.subTest(original=original), tempfile.TemporaryDirectory() as temp:
+                module = Path(temp)
+                copy_contract_module(module)
+                self.assertTrue(replace_in_contract(module, original, replacement))
+                self.assertIn(
+                    "planned object_storage_contract must preserve valid non-default inputs "
+                    "and keep public_read false",
+                    contract.validate(module),
+                )
+
+    def test_network_capable_configuration_is_rejected_before_terraform_runs(self):
+        with tempfile.TemporaryDirectory() as temp:
+            module = Path(temp)
+            copy_contract_module(module)
+            (module / "remote.tf").write_text(
+                'data "terraform_remote_state" "external" {\n'
+                '  backend = "http"\n'
+                '  config = { address = "http://127.0.0.1:9/state" }\n'
+                '}\n'
+            )
+            with patch.object(contract, "_terraform_version") as version:
+                errors = contract.validate(module)
+            self.assertTrue(any("unsupported Terraform blocks" in error for error in errors), errors)
+            version.assert_not_called()
+
+    def test_locals_and_cloud_name_defaults_are_rejected(self):
+        cases = (
+            ("local.tf", 'locals { password = "synthetic" }\n', "unsupported Terraform blocks"),
+            ("variables.tf", 'variable "cloud_name" {\n  type = string\n  default = "synthetic"\n}\n',
+             "cloud_name must not have a default"),
+        )
+        for filename, payload, expected in cases:
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as temp:
+                module = Path(temp)
+                copy_contract_module(module)
+                if filename == "variables.tf":
+                    (module / filename).write_text(payload)
+                else:
+                    (module / filename).write_text(payload)
+                self.assertTrue(any(expected in error for error in contract.validate(module)))
+
+    def test_extra_variable_output_and_tfvars_are_rejected_explicitly(self):
+        cases = (
+            ("extra.tf", 'variable "extra" {\n  type = string\n  default = "x"\n}\n',
+             "exactly the four required variables"),
+            ("extra.tf", 'output "extra" {\n  value = "x"\n}\n',
+             "expose only object_storage_contract"),
+            ("terraform.tfvars", 'cloud_name = "other"\n',
+             "Implicit Terraform variable files are forbidden"),
+        )
+        for filename, payload, expected in cases:
+            with self.subTest(filename=filename), tempfile.TemporaryDirectory() as temp:
+                module = Path(temp)
+                copy_contract_module(module)
+                (module / filename).write_text(payload)
+                self.assertTrue(any(expected in error for error in contract.validate(module)))
+
+    def test_cli_version_is_checked_and_tf_environment_is_cleared(self):
+        with patch.object(contract, "_terraform_version", return_value="1.15.5"):
+            errors = contract.validate()
+        self.assertEqual(errors, ["Terraform CLI 1.17.1 is required for the Swift contract check"])
+
+        with patch.dict("os.environ", {"TF_WORKSPACE": "unexpected", "TF_VAR_cloud_name": "leak"}):
+            self.assertEqual(contract.validate(), [])
 
     def test_resource_implementation_is_deferred(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -227,9 +304,6 @@ class SwiftTerraformContractTests(unittest.TestCase):
                 'condition     = can(regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$", var.photo_container_name))',
                 "condition = true",
             ))
-            (module / "decoy.tf").write_text(
-                'locals { decoy = "photo_container_name" }\n'
-            )
             errors = contract.validate(module)
             self.assertTrue(any("photo_container_name" in error for error in errors), errors)
 
