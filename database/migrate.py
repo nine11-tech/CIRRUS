@@ -16,8 +16,10 @@ MIGRATIONS = (
     'students/001_initial.sql',
     'attendance/001_initial.sql',
     'students/002_sensitive_audit.sql',
+    'students/003_enrollment_identity_truncate.sql',
 )
-AUDIT = MIGRATIONS[-1]
+AUDIT = MIGRATIONS[2]
+AUDIT_HARDENING = MIGRATIONS[3]
 HISTORY = """CREATE SCHEMA IF NOT EXISTS cirrus_migrations;
 CREATE TABLE IF NOT EXISTS cirrus_migrations.history (
     event_id bigint GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
@@ -97,17 +99,27 @@ def apply(database, psql='psql', migrations=MIGRATIONS):
 
 def rollback_audit(database, psql='psql'):
     rows = history(database, psql)
-    if not rows or rows[-1][0] != AUDIT or rows[-1][2] != 'apply':
-        raise RuntimeError('Only the latest applied audit migration can be rolled back')
-    checksum = file_sql(AUDIT)[1]
-    if rows[-1][1] != checksum:
-        raise RuntimeError('Checksum drift: ' + AUDIT)
+    if not rows or rows[-1][2] != 'apply' or rows[-1][0] not in (AUDIT, AUDIT_HARDENING):
+        raise RuntimeError('Only the latest applied audit migrations can be rolled back')
+    current = rows[-1][0]
+    if rows[-1][1] != file_sql(current)[1]:
+        raise RuntimeError('Checksum drift: ' + current)
+    if current == AUDIT_HARDENING and not any(
+        name == AUDIT and operation == 'apply' for name, _, operation in rows
+    ):
+        raise RuntimeError('Audit hardening has no applied 002 predecessor')
+    if current == AUDIT_HARDENING:
+        audit_rows = [(checksum, operation) for name, checksum, operation in rows if name == AUDIT]
+        if not audit_rows or audit_rows[-1] != (file_sql(AUDIT)[1], 'apply'):
+            raise RuntimeError('Checksum drift or missing applied 002 audit migration')
     script = ("DO $$ BEGIN IF EXISTS (SELECT 1 FROM students.sensitive_audit) THEN "
               "RAISE EXCEPTION 'Historical audit rows make rollback irreversible'; "
-              "END IF; END $$;\n" +
-              (ROOT / 'rollback/students/002_sensitive_audit.sql').read_text() +
-              '\nINSERT INTO cirrus_migrations.history(migration, checksum, operation) VALUES '
-              f"({literal(AUDIT)}, {literal(checksum)}, 'rollback');")
+              "END IF; END $$;\n")
+    for name in ((AUDIT_HARDENING, AUDIT) if current == AUDIT_HARDENING else (AUDIT,)):
+        checksum = file_sql(name)[1]
+        script += (ROOT / 'rollback' / name).read_text() + '\n'
+        script += ('INSERT INTO cirrus_migrations.history(migration, checksum, operation) VALUES '
+                   f"({literal(name)}, {literal(checksum)}, 'rollback');\n")
     result = subprocess.run([psql, '-X', '-qAt', '-1', '-v', 'ON_ERROR_STOP=1',
                              '--dbname', database], input=script, text=True,
                             capture_output=True, timeout=60)

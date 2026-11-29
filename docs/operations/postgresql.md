@@ -3,7 +3,8 @@
 ## S02-06 — runner, fixtures et audit (base isolée)
 
 `database/migrate.py` applique dans cet ordre fixe : `students/001_initial.sql`,
-`attendance/001_initial.sql`, `students/002_sensitive_audit.sql`. Le runner
+`attendance/001_initial.sql`, `students/002_sensitive_audit.sql`,
+`students/003_enrollment_identity_truncate.sql`. Le runner
 exige `--database` explicite et utilise `psql -X -1 -v ON_ERROR_STOP=1` : chaque
 migration et son entrée d'historique sont atomiques. La table d'historique
 `cirrus_migrations.history` contient le chemin, le SHA-256 du fichier original,
@@ -32,7 +33,7 @@ aux transactions de test annulées par `ROLLBACK` ; sa répétabilité consiste 
 rejouer une transaction neuve, jamais à écraser une ligne existante. Les doublons
 et clés étrangères erronées échouent selon les contraintes S01-09.
 
-La migration S02-06 journalise les UPDATE/DELETE des étudiants, modules,
+Les migrations S02-06 journalisent les UPDATE/DELETE des étudiants, modules,
 inscriptions et références Swift du schéma `students`. La ligne contient le sujet
 applicatif vérifié (`actor_id`), le rôle de connexion (`database_role`), l'action,
 la ressource, l'heure serveur, la corrélation et seulement l'état avant/après
@@ -42,6 +43,15 @@ mutation. `students.audit_context` est privé et lié au PID et à l'ID de la
 transaction ; modifier `cirrus.actor_id` ou un autre paramètre de session ne peut
 pas créer de contexte. Une transaction sans contexte échoue avant de modifier
 les données.
+
+L'identité d'une inscription est `(module_id, resource_id)` ; `resource_id`
+reste l'ID étudiant. `module_id` est NULL pour les autres actions et pour les
+anciennes lignes créées par `002`, conservées telles quelles. La migration `003`
+est additive et n'altère pas le fichier ni l'empreinte de `002`. Elle refuse
+`TRUNCATE` sur les quatre tables métier auditées et sur `sensitive_audit`, y
+compris `TRUNCATE ... CASCADE`, via des triggers `BEFORE TRUNCATE`. Le propriétaire
+ou un superutilisateur peut modifier les triggers ; cette protection exige donc
+une séparation effective des rôles et des sauvegardes adaptées.
 
 **Frontière de confiance à intégrer avec S02-04/S02-05 :** le service Students
 valide le jeton Keystone et l'autorisation `students.manage` pour la ressource,
@@ -77,13 +87,35 @@ La commande compare les schémas `students` et `attendance` par `pg_dump
 si les définitions sont identiques. Une différence exige une migration corrective
 explicite. La référence doit provenir des fichiers S01-09 approuvés ; la commande
 ne peut pas prouver seule cette provenance ni la validité des données existantes.
-Refaire la comparaison et les contrôles avant toute proposition d'adoption d'une
-base persistante. Le runner `apply` ne baseline jamais automatiquement. Les
-lignes privées de `audit_context` ne constituent
-pas l'historique d'audit ; leur purge sur une base persistante doit être cadrée
-avec le provisionnement des rôles et la politique de rétention avant déploiement.
+**Limite de confiance non résolue :** si la cible et la référence fournie ont la
+même dérive, la commande accepte cette dérive. Ne pas utiliser cette procédure
+pour adopter une base partagée ou persistante avant le correctif ci-dessous et
+une revue manuelle. Une référence arbitraire ne démontre pas le schéma canonique.
+Le runner `apply` ne baseline jamais automatiquement. Les
+lignes privées de `audit_context` ne constituent pas l'historique d'audit. Elles
+contiennent néanmoins acteur, corrélation, rôle et instant de liaison pour chaque
+transaction liée, sans expiration actuelle. R3 et R4 doivent approuver une durée
+bornée et un opérateur de purge ; la purge doit exclure les transactions encore
+actives, y compris les longues transactions, et couvrir la conservation des
+sauvegardes. Aucun job DELETE n'est mis en place sans politique validée.
 
-Le rollback est limité à `students/002_sensitive_audit.sql` et échoue si une
+**Proposition d'issue de suivi — baseline (propriétaire R3, revue R5) :**
+« Construire une référence S01-09 canonique dans un cluster PostgreSQL jetable
+indépendant, avec les deux fichiers `001` approuvés et leurs SHA-256 ; comparer
+la cible et toute référence fournie à cette construction avant d'écrire
+l'historique. Refuser une dérive identique des deux côtés, une version PostgreSQL
+incompatible et toute référence non vérifiée. Tester cible conforme avec données
+préservées, dérive cible seule, dérive commune, historique existant et échec
+partiel sans adoption. Ne jamais créer ou supprimer une base dans un cluster
+partagé. »
+
+**Proposition d'issue de suivi — rétention du contexte (propriétaire R3, revue R4) :**
+« Définir durée, base légale, accès, sauvegardes et propriétaire de
+`students.audit_context`. Implémenter ensuite une purge bornée des seules
+transactions terminées, prouver par tests concurrents qu'une transaction active
+garde son contexte et que l'audit reste atomique. »
+
+Le rollback retire `003` puis `002` dans une transaction unique, et échoue si une
 seule ligne d'audit historique existe. Il laisse les migrations initiales et
 leurs données intactes. À exécuter **uniquement sur une base de test jetable** :
 
