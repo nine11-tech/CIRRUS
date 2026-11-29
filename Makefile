@@ -1,18 +1,24 @@
-.PHONY: setup preflight lint pins network-image-plan test test-postgresql validate ci ci-fixtures sample-repro clean \
+.PHONY: setup preflight devstack-config lint pins swift-contract network-image-plan \
+	test test-postgresql validate ci ci-fixtures sample-repro kafka-check clean \
 	up-data up-events up-full down smoke-data smoke-events smoke-full check-kafka-host
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
 	python3 scripts/checks/preflight.py
+devstack-config:
+	python3 scripts/checks/devstack_config.py
 lint:
 	python3 -m compileall -q scripts tests
 pins:
 	python3 -B scripts/checks/pins.py
+swift-contract:
+	python3 -B scripts/checks/swift_contract.py
 network-image-plan:
 	python3 -B scripts/checks/network_image_plan.py
-validate: lint pins network-image-plan
+validate: lint pins swift-contract devstack-config network-image-plan
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
+	python3 scripts/kafka/events.py
 test:
 	python3 -m unittest discover -s tests -v
 test-postgresql:
@@ -21,6 +27,8 @@ ci:
 	python3 scripts/checks/ci_gate.py
 ci-fixtures:
 	python3 scripts/checks/ci_fixtures.py
+kafka-check:
+	python3 scripts/kafka/broker_check.py --start-broker
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 up-data up-events up-full:
