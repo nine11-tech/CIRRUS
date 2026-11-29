@@ -1,4 +1,4 @@
-.PHONY: setup preflight lint pins test test-postgresql validate ci ci-fixtures sample-repro clean \
+.PHONY: setup preflight lint pins network-image-plan test test-postgresql validate ci ci-fixtures sample-repro clean \
 	up-data up-events up-full down smoke-data smoke-events smoke-full check-kafka-host
 setup:
 	bash scripts/bootstrap/setup.sh
@@ -8,7 +8,9 @@ lint:
 	python3 -m compileall -q scripts tests
 pins:
 	python3 -B scripts/checks/pins.py
-validate: lint pins
+network-image-plan:
+	python3 -B scripts/checks/network_image_plan.py
+validate: lint pins network-image-plan
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 test:

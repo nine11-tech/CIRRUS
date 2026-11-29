@@ -1,0 +1,10 @@
+{
+  "cloud_name": "fixture-cloud",
+  "network_name": "cirrus-private",
+  "subnet_cidr": "10.20.0.0/24",
+  "admin_cidr": "192.0.2.0/23",
+  "image_name": "ubuntu-24.04-minimal-amd64-fixture",
+  "image_path": "/fixture/ubuntu-24.04-minimal-amd64.qcow2",
+  "image_sha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "calculated_image_sha256": "2222222222222222222222222222222222222222222222222222222222222222"
+}

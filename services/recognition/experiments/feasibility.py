@@ -57,7 +57,8 @@ def fetch_file(url, destination, sha256, size):
         partial.unlink(missing_ok=True)
 
 
-def artifacts(download=False):
+def artifacts(download=False, cache=None):
+    cache = CACHE if cache is None else Path(cache)
     lock = json.loads((HERE / 'models.lock.json').read_text())
     selected = {model['id']: model for model in lock['models'] if model['id'] in lock['selected']}
     if set(selected) != set(lock['selected']):
@@ -66,11 +67,11 @@ def artifacts(download=False):
         if len(model['revision']) != 40 or any(c not in '0123456789abcdef' for c in model['revision']):
             raise ValueError('Model revision must be a full commit SHA')
         base = f"https://huggingface.co/{model['repository']}/resolve/{model['revision']}/"
-        model['path'] = CACHE / model['filename']
+        model['path'] = cache / model['filename']
         for filename, sha, size in (
                 (model['filename'], model['sha256'], model['size_bytes']),
                 (model['id'] + '.LICENSE', model['license_sha256'], model['license_size_bytes'])):
-            destination = CACHE / filename
+            destination = cache / filename
             if download:
                 fetch_file(base + ('LICENSE' if filename.endswith('.LICENSE') else filename),
                            destination, sha, size)
