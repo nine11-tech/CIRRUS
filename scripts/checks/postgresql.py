@@ -171,4 +171,4 @@ if __name__ == '__main__':
     env = dict(os.environ, CIRRUS_POSTGRES_TESTS='1')
     raise SystemExit(subprocess.call(
         [sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests',
-         '-p', 'test_postgresql_schema.py', '-v'], cwd=ROOT, env=env))
+         '-p', 'test_postgresql_*.py', '-v'], cwd=ROOT, env=env))

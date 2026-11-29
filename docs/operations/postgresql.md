@@ -14,15 +14,18 @@ neuve. Chaque fichier est transactionnel et échoue au premier problème.
 `database/apply.sql` utilise des chemins psql `\ir` relatifs au manifeste :
 
 1. `migrations/students/001_initial.sql`.
-2. `migrations/attendance/001_initial.sql`.
+2. `migrations/students/002_mutation_receipts.sql`.
+3. `migrations/attendance/001_initial.sql`.
 
-Cet ordre est le bootstrap local à deux schémas. Aucun des deux fichiers ne dépend
-de l'autre : dans des bases séparées, chaque propriétaire applique uniquement sa
-migration avec `psql -X -v ON_ERROR_STOP=1 -f CHEMIN_MIGRATION` et une connexion à
-sa base neuve. La création de rôles/credentials et la configuration des connexions
-de production restent au provisionnement ultérieur.
+Cet ordre est le bootstrap local à deux schémas. Les migrations Students sont
+indépendantes d'Attendance. En bases séparées, chaque propriétaire applique ses
+fichiers dans l'ordre avec `psql -X -v ON_ERROR_STOP=1 -f CHEMIN_MIGRATION`.
+Si Students est déjà en version 001, appliquer uniquement la migration additive
+002, qui crée les reçus d'idempotence sans modifier les instantanés existants.
+La création de rôles et la configuration des connexions de production restent
+au provisionnement ultérieur.
 
-Ne jamais exécuter ces fichiers sur une base utilisateur existante. Le moyen
+Réserver le manifeste de bootstrap à une base de test vide. Le moyen
 recommandé pour cette issue est le test isolé ci-dessous. Pour une exécution
 manuelle, créer au préalable une base de test vide dédiée, vérifier que sa création
 a réussi puis employer `psql -X --dbname=cirrus_s01_09_review -v ON_ERROR_STOP=1
@@ -68,9 +71,10 @@ Aucune migration de production ni intervention sur une telle base n'est exécut�
 Prérequis : environnement Linux/WSL du dépôt, utilisateur non root, Python 3.12+,
 GNU Make et outils serveur/client PostgreSQL (`initdb`, `pg_ctl`, `psql`). Le script
 cherche d'abord le répertoire de `pg_config --bindir`, puis PATH. Le client seul
-ne suffit pas. Aucune dépendance Python tierce, téléchargement ou installation
-n'est réalisé. Le rapport enregistre la version exacte du serveur utilisé ;
-aucune plage de compatibilité SQL ou image CPU n'est certifiée ici.
+ne suffit pas. Installer les dépendances verrouillées selon le
+[guide Students](../../services/students/README.md) avant de lancer la suite.
+Le harnais ne télécharge et n'installe rien. Le rapport enregistre la version
+exacte du serveur utilisé.
 
 ```sh
 # Si les outils PostgreSQL 18 sont installés dans ce répertoire :
@@ -82,7 +86,8 @@ git diff --check
 ```
 
 Équivalent du test PostgreSQL : `python3 -B scripts/checks/postgresql.py`.
-Le script active uniquement [la suite S01-09](../../tests/test_postgresql_schema.py).
+Le script active [la suite S01-09](../../tests/test_postgresql_schema.py) et
+[l'acceptation HTTP Students](../../tests/test_postgresql_students.py).
 Sans cette activation, `make test` exécute les contrôles statiques et marque les
 tests d'intégration PostgreSQL comme ignorés ; ce n'est pas une preuve SQL.
 
@@ -91,9 +96,10 @@ avec `initdb`. Il n'utilise aucun DSN fourni par l'utilisateur, ignore les varia
 PG ambiantes et `.psqlrc`, n'ouvre aucun port TCP et utilise son propre socket Unix
 privé. L'authentification trust est limitée à ce socket temporaire ; l'accès host
 est rejeté. Une nouvelle base `cirrus_schema_test` est créée exclusivement dans
-ce cluster. Les migrations sont appliquées puis chaque test charge les fixtures
-dans une transaction qui est annulée. Les contre-exemples exigent un SQLSTATE
-précis ; une erreur imprévue échoue au test.
+ce cluster. Les migrations sont appliquées au démarrage. Les cas S01-09 chargent leurs
+fixtures dans des transactions annulées. Students vérifie les commits réels
+avec des connexions distinctes et un serveur HTTP de test sur loopback. Les
+contre-exemples S01-09 exigent un SQLSTATE précis.
 
 Les tests de `PostgreSQLConcurrencyTests` et de `PostgreSQLFlagReviewTests`
 utilisent chacun un autre cluster
