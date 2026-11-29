@@ -197,7 +197,8 @@ if not try_lock():
           file=sys.stderr, flush=True)
     orphaned_since = None
     while True:
-        acquired = try_lock()
+        # Scheduling can also delay us between the clock check and the flock syscall.
+        acquired = time.monotonic() < deadline and try_lock()
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             sys.exit(f"FAIL: the start lock {lock_file} is still held after {timeout} s. If "
