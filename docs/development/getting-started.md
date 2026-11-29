@@ -1,7 +1,8 @@
 # Local foundation workflow
 Use Linux, WSL2 Linux, or a Linux guest on macOS. Foundation prerequisites: Git, Bash, GNU Make,
 Python 3.12+ with venv/pip. Windows native shells are not the supported command environment.
-S01-08 contract checks require locked validation tools; install them before validation:
+Contract validation checks, including the S01-08 schemas and S01-10 Terraform
+interface preflight, require the locked tools; install them before validation:
 
 ```sh
 python3 -m venv .venv

@@ -90,9 +90,11 @@ identifiers, labels or numbers. Syntax and denylist checks are not general DLP;
 authorized publishers, minimization and R4 review remain necessary. No real photos,
 embeddings or secrets are used by these checks.
 
-Tools use exact transitive versions and PyPI SHA-256 hashes in
-[requirements.lock](../tests/contracts/requirements.lock). The lock includes the
-typing-extensions dependency needed by referencing on Python 3.12. Published
+Contract tools use exact versions and PyPI SHA-256 hashes in
+[requirements.lock](../tests/contracts/requirements.lock). This shared lock also
+includes the HCL2 parser used to reject non-interface Terraform configuration
+before Terraform runs. It includes the typing-extensions dependency needed by
+referencing on Python 3.12. Published
 wheel hashes do not establish target CPU compatibility; actual runs are separate
 evidence. No optional format extras: the checker validates date-time values with
 Python's parser plus the schema's restricted UTC-Z pattern.
