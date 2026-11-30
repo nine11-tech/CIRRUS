@@ -153,6 +153,20 @@ class ArchitecturePlanTests(unittest.TestCase):
         profile["memory_total_mib"] = 32768
         self.assertEqual(preflight.evaluate(profile, budget)["status"], "READY")
 
+    def test_physical_host_and_vm_minimums_and_host_headroom(self):
+        cases = (
+            ("physical_cpu_threads", 12, "physical host CPU threads must be at least 16"),
+            ("physical_ram_gib", 34, "physical host RAM (GiB) must be at least 64"),
+            ("openstack_vm_ram_gib", 32, "DevStack VM RAM (GiB) must be at least 34"),
+            ("openstack_vm_ram_gib", 35, "physical host must retain at least 30 GiB nominal RAM outside the VM"),
+            ("openstack_vm_vcpus", 13, "physical host must retain at least 4 CPU threads outside the VM"),
+        )
+        for field, value, message in cases:
+            with self.subTest(field=field, value=value):
+                plan = deepcopy(self.plan)
+                plan["host"][field] = value
+                self.assertIn(message, self.validate(plan))
+
 
 if __name__ == "__main__":
     unittest.main()

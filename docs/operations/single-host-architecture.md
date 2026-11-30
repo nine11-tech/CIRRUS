@@ -23,8 +23,10 @@ The planned allocations consume 27 GiB. Linux must report at least 32,768 MiB us
 inside the VM to retain both the full 5 GiB reserve and at least 15% headroom; nominal VM RAM is
 not accepted as evidence. The VM uses 12 of the laptop's 16 hardware threads, and
 the Nova guests use eight of those 12 vCPUs, leaving four for Ubuntu and OpenStack
-without overcommit. The 64 GiB physical laptop still retains 30 GiB for Windows and
-the hypervisor outside the VM.
+without overcommit. The validator requires at least 64 GiB and 16 threads on the
+physical host, a VM of at least 34 GiB, and nominal headroom of 30 GiB and four
+threads outside the VM. These are planning constraints, not measurements of free
+Windows memory or a guarantee of CPU isolation.
 
 The 6 GiB general-worker envelope includes one PostgreSQL instance, one Kafka
 broker, the APIs/UI, observability and k3s overhead. The 8 GiB recognition envelope

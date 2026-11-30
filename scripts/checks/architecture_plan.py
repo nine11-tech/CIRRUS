@@ -93,6 +93,14 @@ def validate(path=PLAN):
     if invalid_guests:
         errors.append("guest RAM and vCPU values must be positive whole numbers: " + ", ".join(invalid_guests))
 
+    for field, minimum, label in (
+        ("physical_ram_gib", 64, "physical host RAM (GiB)"),
+        ("physical_cpu_threads", 16, "physical host CPU threads"),
+        ("openstack_vm_ram_gib", 34, "DevStack VM RAM (GiB)"),
+    ):
+        if positive_whole(host.get(field)) and host[field] < minimum:
+            errors.append(f"{label} must be at least {minimum}")
+
     guest_map = {item.get("name"): item.get("role") for item in guests}
     if len(guest_map) != len(guests) or guest_map != EXPECTED_GUESTS:
         errors.append("k3s plan must contain exactly the named control, general and recognition guests")
@@ -126,6 +134,8 @@ def validate(path=PLAN):
             errors.append("minimum visible RAM exceeds the configured OpenStack VM RAM")
         if available_ram > host["physical_ram_gib"]:
             errors.append("OpenStack VM RAM exceeds physical host RAM")
+        if host["physical_ram_gib"] - available_ram < 30:
+            errors.append("physical host must retain at least 30 GiB nominal RAM outside the VM")
 
         guest_vcpus = sum(item["vcpus"] for item in guests)
         required_vcpus = guest_vcpus + host["host_and_devstack_vcpus"]
@@ -133,6 +143,8 @@ def validate(path=PLAN):
             errors.append("guest and DevStack vCPU budget exceeds the OpenStack VM allocation")
         if host["openstack_vm_vcpus"] > host["physical_cpu_threads"]:
             errors.append("OpenStack VM vCPUs exceed physical CPU threads")
+        if host["physical_cpu_threads"] - host["openstack_vm_vcpus"] < 4:
+            errors.append("physical host must retain at least 4 CPU threads outside the VM")
     return errors
 
 
