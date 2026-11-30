@@ -1078,8 +1078,8 @@ class PasswordFailureTests(RunnerTestCase):
         self.assertEqual(list(self.secret.parent.iterdir()), [])
 
     def test_permission_inspection_failures_preserve_existing_password(self):
-        # The directory and the file are both read with lstat (never following a link), so
-        # each lstat failure is injected for one path only.
+        # The directory and the file are both read with lstat and fstat (never following a
+        # link), so each failure is injected for one of them only.
         lstat_fails_for = '''
             real_lstat = os.lstat
             def lstat_fails_for_target(path, *args, **kwargs):
@@ -1088,12 +1088,24 @@ class PasswordFailureTests(RunnerTestCase):
                 return real_lstat(path, *args, **kwargs)
             os.lstat = lstat_fails_for_target
         '''
+        fstat_fails_for = '''
+            import stat
+            real_fstat = os.fstat
+            def fstat_fails_for_kind(fd):
+                if stat.{kind}(real_fstat(fd).st_mode):
+                    injected_failure()
+                return real_fstat(fd)
+            os.fstat = fstat_fails_for_kind
+        '''
         for target, message, source in (
             ('directory lstat', 'cannot read the permissions of the database password directory',
              lstat_fails_for.format(target='os.path.dirname(os.environ["TEST_SECRET_FILE"])')),
             ('file lstat', 'cannot read the permissions of postgres-password',
-             lstat_fails_for.format(target='os.environ["TEST_SECRET_FILE"]')),
-            ('fstat', 'cannot read the permissions of postgres-password', 'os.fstat = injected_failure'),
+             lstat_fails_for.format(target='"postgres-password"')),
+            ('directory fstat', 'cannot read the permissions of the database password directory',
+             fstat_fails_for.format(kind='S_ISDIR')),
+            ('file fstat', 'cannot read the permissions of postgres-password',
+             fstat_fails_for.format(kind='S_ISREG')),
         ):
             with self.subTest(target=target):
                 self.log.unlink(missing_ok=True)
@@ -1152,8 +1164,8 @@ class PasswordFailureTests(RunnerTestCase):
         command = [sys.executable, '-c', source, str(self.secret)]
         publisher_fault = self.fault('''
             real_link = os.link
-            def pause_after_link(source, destination):
-                real_link(source, destination)
+            def pause_after_link(*args, **kwargs):
+                real_link(*args, **kwargs)
                 print("published", flush=True)
                 input()
             os.link = pause_after_link
@@ -1208,7 +1220,7 @@ class PasswordFailureTests(RunnerTestCase):
                 self.assert_stops('postgres-password must be a regular file', **self.fault('''
                     real_open = os.open
                     def refuse_password_open(path, *args, **kwargs):
-                        if path == sys.argv[1]:
+                        if path == "postgres-password":
                             return injected_failure()
                         return real_open(path, *args, **kwargs)
                     os.open = refuse_password_open
@@ -1226,11 +1238,12 @@ class PasswordFailureTests(RunnerTestCase):
         target.chmod(0o644)
         self.assert_stops('cannot read postgres-password', **self.fault('''
             real_open = os.open
-            def replace_before_open(path, *args, **kwargs):
-                if path == sys.argv[1]:
-                    os.rename(path, path + ".original")
-                    os.symlink(os.path.join(os.environ["TMPDIR"], "public-file"), path)
-                return real_open(path, *args, **kwargs)
+            def replace_before_open(path, *args, dir_fd=None, **kwargs):
+                if path == "postgres-password":
+                    os.rename(path, path + ".original", src_dir_fd=dir_fd, dst_dir_fd=dir_fd)
+                    os.symlink(os.path.join(os.environ["TMPDIR"], "public-file"), path,
+                               dir_fd=dir_fd)
+                return real_open(path, *args, dir_fd=dir_fd, **kwargs)
             os.open = replace_before_open
         '''))
         self.assertEqual(self.secret.readlink(), target)
@@ -1275,8 +1288,14 @@ class PasswordFailureTests(RunnerTestCase):
         ''')
 
     def test_mkstemp_failure_creates_no_file(self):
-        self.assert_creation_failure('cannot create a temporary database password file',
-                                     'tempfile.mkstemp = injected_failure')
+        self.assert_creation_failure('cannot create a temporary database password file', '''
+            real_open = os.open
+            def creation_fails(path, flags, *args, **kwargs):
+                if flags & os.O_CREAT:
+                    injected_failure()
+                return real_open(path, flags, *args, **kwargs)
+            os.open = creation_fails
+        ''')
 
     def test_temporary_file_chmod_failure_cleans_up(self):
         self.assert_creation_failure('cannot set permissions on the temporary database password file',
@@ -1289,6 +1308,78 @@ class PasswordFailureTests(RunnerTestCase):
     def test_publish_failure_cleans_up(self):
         self.assert_creation_failure('cannot publish the database password file',
                                      'os.link = injected_failure')
+
+
+    # Replace the password directory with another private directory (or a link to one) at
+    # a chosen moment. The open call that triggers the swap still goes ahead.
+    SWAP = '''
+        import shutil
+        real_open = os.open
+        def swap_then_open(path, flags, *args, **kwargs):
+            if {when}:
+                directory = os.path.dirname(os.environ["TEST_SECRET_FILE"])
+                os.rename(directory, directory + ".moved")
+                replacement = os.environ["TEST_REPLACEMENT"]
+                if replacement.endswith("link"):
+                    os.mkdir(replacement[:-len("link")], 0o700)
+                    os.symlink(replacement[:-len("link")], directory)
+                else:
+                    os.mkdir(directory, 0o700)
+                    {populate}
+                os.open = real_open
+            return real_open(path, flags, *args, **kwargs)
+        os.open = swap_then_open
+    '''
+    CHANGED = ('the database password directory was moved or replaced while in use. '
+               'Nothing was started. Check who else can change it, then run the command again.')
+
+    def assert_swap_refused(self, when, populate='pass', existing=False):
+        for kind in ('directory', 'link'):
+            with self.subTest(replacement=kind):
+                directory = self.secret.parent
+                moved = directory.with_name(directory.name + '.moved')
+                target = self.tmp / 'replacement'
+                for leftover in (moved, target, directory):
+                    if leftover.is_symlink():
+                        leftover.unlink()
+                    elif leftover.exists():
+                        shutil.rmtree(leftover)
+                directory.mkdir(mode=0o700)
+                if existing:
+                    self.secret.write_bytes(b'kept\n')
+                    self.secret.chmod(0o644)
+                self.log.unlink(missing_ok=True)
+                replacement = str(target) + ('link' if kind == 'link' else '')
+                self.assert_stops(self.CHANGED, FAKE_VOLUME_EXISTS='1' if existing else '',
+                                  TEST_REPLACEMENT=replacement,
+                                  **self.fault(self.SWAP.format(when=when, populate=populate)))
+                # Nothing was written through the new path; the verified directory kept its
+                # one password file and no temporary name.
+                new_files = sorted(p.name for p in (target if kind == 'link' else directory).iterdir())
+                if populate != 'pass' and kind == 'directory':
+                    self.assertEqual(new_files, ['postgres-password'])
+                    self.assertEqual(self.secret.read_bytes(), b'other\n')
+                else:
+                    self.assertEqual(new_files, [])
+                self.assertEqual(sorted(p.name for p in moved.iterdir()), ['postgres-password'])
+                if existing:
+                    self.assertEqual((moved / 'postgres-password').read_bytes(), b'kept\n')
+
+    def test_directory_swapped_before_it_is_opened_is_refused(self):
+        self.assert_swap_refused('flags & os.O_DIRECTORY', existing=True)
+
+    def test_directory_swapped_during_creation_cannot_redirect_the_password(self):
+        self.assert_swap_refused('flags & os.O_CREAT')
+
+    def test_directory_swapped_after_the_password_is_read_is_refused(self):
+        # The replacement holds a valid password of its own, so only the final identity
+        # check can tell that Docker Compose would read a different file.
+        populate = '''
+                    with open(os.path.join(directory, "postgres-password"), "w") as f:
+                        f.write("other\\n")
+                    os.chmod(os.path.join(directory, "postgres-password"), 0o644)'''
+        self.assert_swap_refused('path == "postgres-password" and not flags & os.O_CREAT',
+                                 populate=populate.strip(), existing=True)
 
 
 class ComposeFileTests(unittest.TestCase):

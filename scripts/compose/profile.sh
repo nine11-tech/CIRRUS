@@ -280,9 +280,13 @@ ensure_secret() {
   chmod 700 "$CIRRUS_SECRETS_DIR" 2>/dev/null \
     || fail "cannot set permissions on the database password directory"
   python3 - "$CIRRUS_SECRETS_DIR/postgres-password" <<'PY'
-import fcntl, os, secrets, stat, sys, tempfile
+import errno, fcntl, os, secrets, stat, sys
 path = sys.argv[1]
-directory = os.path.dirname(path)
+directory, NAME = os.path.split(path)
+
+# Every file operation below is relative to one opened, verified and locked directory
+# handle, so renaming or replacing the directory path mid-run cannot redirect them. The
+# path is checked again at the end, because Docker Compose later reads the file by path.
 
 def private(info, target, mask, wanted):
     mode = stat.S_IMODE(info.st_mode)
@@ -294,9 +298,13 @@ def private(info, target, mask, wanted):
             f"Clone the repository inside the Linux filesystem (for example ~/), or set "
             f"CIRRUS_LOCAL_DIR to a directory there.")
 
+def changed():
+    sys.exit("FAIL: the database password directory was moved or replaced while in use. "
+             "Nothing was started. Check who else can change it, then run the command again.")
+
 def inspect_password():
     try:
-        return os.lstat(path)
+        return os.lstat(NAME, dir_fd=directory_fd)
     except FileNotFoundError:
         return None
     except OSError:
@@ -307,8 +315,10 @@ def create_password():
         generated = secrets.token_urlsafe(32)
     except Exception:
         sys.exit("FAIL: cannot generate the database password")
+    tmp = f".{NAME}.{secrets.token_hex(8)}"
     try:
-        fd, tmp = tempfile.mkstemp(dir=directory)
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                     dir_fd=directory_fd)
     except OSError:
         sys.exit("FAIL: cannot create a temporary database password file")
     try:
@@ -322,14 +332,15 @@ def create_password():
                 sys.exit(f"FAIL: cannot {operation}")
         operation = "publish the database password file"
         try:
-            os.link(tmp, path)
+            os.link(tmp, NAME, src_dir_fd=directory_fd, dst_dir_fd=directory_fd,
+                    follow_symlinks=False)
         except FileExistsError:
             pass  # Another creator won. Validate its file before using it.
     except OSError:
         sys.exit(f"FAIL: cannot {operation}")
     finally:
         try:
-            os.unlink(tmp)
+            os.unlink(tmp, dir_fd=directory_fd)
         except OSError:
             sys.exit("FAIL: cannot remove the temporary database password file")
 
@@ -340,15 +351,26 @@ except OSError:
 # lstat, not stat: a symbolic link put in place after the shell's check is refused too.
 if not stat.S_ISDIR(directory_info.st_mode):
     sys.exit("FAIL: the database password directory must be a real directory, not a symbolic link")
-private(directory_info, directory, 0o077, "0700")
 
 # Hold the directory lock until this subprocess exits. A concurrent validator must
 # wait for the publisher to unlink its temporary name before checking the link count.
 try:
     directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+except OSError as error:
+    if error.errno in (errno.ELOOP, errno.ENOTDIR):
+        changed()  # Replaced by a link or a file since the lstat above.
+    sys.exit("FAIL: cannot lock the database password directory")
+try:
     fcntl.flock(directory_fd, fcntl.LOCK_EX)
 except OSError:
     sys.exit("FAIL: cannot lock the database password directory")
+try:
+    locked = os.fstat(directory_fd)
+except OSError:
+    sys.exit("FAIL: cannot read the permissions of the database password directory")
+if (locked.st_dev, locked.st_ino) != (directory_info.st_dev, directory_info.st_ino):
+    changed()
+private(locked, directory, 0o077, "0700")
 
 info = inspect_password()
 if info is None:
@@ -362,7 +384,8 @@ if not stat.S_ISREG(info.st_mode):
 # Refuse a symlink substituted after lstat. Nonblocking open also avoids waiting on a
 # substituted FIFO. Check the opened file before reading any bytes.
 try:
-    with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), newline='') as f:
+    with os.fdopen(os.open(NAME, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK,
+                           dir_fd=directory_fd), newline='') as f:
         try:
             opened = os.fstat(f.fileno())
         except OSError:
@@ -384,6 +407,16 @@ if not password or password != password.strip() or not password.isprintable():
              f"or control characters (such as NUL). "
              f"Nothing was changed. Restore the file, or, if the database holds nothing you need, "
              f"delete the file and the database volume.")
+
+# Docker Compose reads the password by path: that path must still lead, without links,
+# to the locked directory and the file just checked.
+try:
+    now_directory, now_file = os.lstat(directory), os.lstat(path)
+except OSError:
+    changed()
+if ((now_directory.st_dev, now_directory.st_ino) != (locked.st_dev, locked.st_ino)
+        or (now_file.st_dev, now_file.st_ino) != (opened.st_dev, opened.st_ino)):
+    changed()
 PY
 }
 
