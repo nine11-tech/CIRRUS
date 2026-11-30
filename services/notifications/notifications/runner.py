@@ -48,12 +48,21 @@ def commit(c, group, message):
                            f'{expected[0]}[{expected[1]}]@{expected[2]}, broker returned {detail or "nothing"}')
 
 
+MAX_OUTBOX_RETRY_SECONDS = 3600
+
+
 def check_retry_seconds(value):
-    """The idle outbox retry interval: a finite number of seconds above zero. Zero or less
-    would resend on every empty poll; NaN or infinity would never resend."""
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) \
-            or value <= 0:
-        raise ValueError(f'outbox_retry_seconds must be a finite number above 0, not {value!r}')
+    """The idle outbox retry interval: a number of seconds above 0 and at most one hour. Zero
+    or less would resend on every empty poll; NaN, infinity or a huge value would never resend.
+    Integers are compared without converting them to float, so 10**400 cannot overflow."""
+    numeric = isinstance(value, (int, float)) and not isinstance(value, bool)
+    if not numeric or (isinstance(value, float) and not math.isfinite(value)) \
+            or not 0 < value <= MAX_OUTBOX_RETRY_SECONDS:
+        # repr() of an integer with more than 4,300 digits raises, so a huge one is not printed.
+        huge = isinstance(value, int) and not isinstance(value, bool) and abs(value) >= 10 ** 20
+        shown = 'a very large integer' if huge else repr(value)
+        raise ValueError(f'outbox_retry_seconds must be a number of seconds above 0 and at most '
+                         f'{MAX_OUTBOX_RETRY_SECONDS}, not {shown}')
     return value
 
 

@@ -13,6 +13,7 @@ SQLite is the MVP's local adapter. The service's PostgreSQL schema and role (S01
 pattern) replace it when the service is deployed; the constraints stay the same.
 """
 from contextlib import contextmanager
+import re
 import sqlite3
 
 SCHEMA = """
@@ -72,7 +73,11 @@ def connect(path):
     conn.execute('PRAGMA foreign_keys = ON')
     conn.execute('PRAGMA journal_mode = WAL')
     conn.executescript(SCHEMA)
-    migrate(conn)
+    try:
+        migrate(conn)
+    except BaseException:
+        conn.close()
+        raise
     return conn
 
 
@@ -88,6 +93,56 @@ def migrate(conn):
         if 'reason' not in columns:
             conn.execute("ALTER TABLE quarantine ADD COLUMN reason TEXT NOT NULL DEFAULT 'content_changed' "
                          "CHECK (reason IN ('content_changed', 'binding_mismatch'))")
+        if not _reason_is_constrained(conn):
+            _rebuild_quarantine(conn)
+
+
+class IncompatibleDatabase(RuntimeError):
+    """The database has a shape this version cannot use safely; nothing was changed."""
+
+
+REASONS = ('content_changed', 'binding_mismatch')
+QUARANTINE_COLUMNS = re.search(r'CREATE TABLE IF NOT EXISTS quarantine \((.*?)\n\);', SCHEMA, re.S).group(1)
+
+
+def _reason_is_constrained(conn):
+    """Whether the table itself refuses a missing or unknown reason. Checked by behavior,
+    inside a savepoint that is always rolled back, so any table definition that enforces
+    NOT NULL and the CHECK passes, however it was written."""
+    for reason in (None, 'synthetic-unknown-reason'):
+        conn.execute('SAVEPOINT reason_probe')
+        try:
+            conn.execute('INSERT INTO quarantine (consumer, event_id, content_hash, source_topic, '
+                         'source_partition, source_offset, reason, received_at) '
+                         "VALUES ('probe', 'probe', 'probe', 'probe', -1, -1, ?, 'probe')", (reason,))
+        except sqlite3.IntegrityError:
+            accepted = False
+        else:
+            accepted = True
+        finally:
+            conn.execute('ROLLBACK TO reason_probe')
+            conn.execute('RELEASE reason_probe')
+        if accepted:
+            return False
+    return True
+
+
+def _rebuild_quarantine(conn):
+    """Recreate the quarantine table with SCHEMA's constraints and copy every row, but only if
+    every row already has a valid reason: a missing or unknown reason is not guessed."""
+    placeholders = ', '.join('?' for _ in REASONS)
+    invalid = conn.execute(f'SELECT COUNT(*) FROM quarantine WHERE reason IS NULL '
+                           f'OR reason NOT IN ({placeholders})', REASONS).fetchone()[0]
+    if invalid:
+        raise IncompatibleDatabase(
+            f'quarantine.reason allows missing or unknown values, and {invalid} row(s) have one. '
+            f'This version needs one of {", ".join(REASONS)}. Nothing was changed; set each row\'s '
+            f'reason by hand (or remove the rows), then start again.')
+    conn.execute(f'CREATE TABLE quarantine_rebuilt ({QUARANTINE_COLUMNS}\n)')
+    names = 'consumer, event_id, content_hash, source_topic, source_partition, source_offset, reason, received_at'
+    conn.execute(f'INSERT INTO quarantine_rebuilt ({names}) SELECT {names} FROM quarantine')
+    conn.execute('DROP TABLE quarantine')
+    conn.execute('ALTER TABLE quarantine_rebuilt RENAME TO quarantine')
 
 
 @contextmanager

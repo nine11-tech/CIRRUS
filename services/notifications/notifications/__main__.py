@@ -14,7 +14,11 @@ def main(argv=None):
     except ImportError:
         raise SystemExit('confluent-kafka is not installed: '
                          'python3 -m pip install --require-hashes -r tests/kafka/requirements.lock')
-    runner.run(kafka, args.bootstrap, store.connect(args.db))
+    try:
+        conn = store.connect(args.db)
+    except store.IncompatibleDatabase as error:
+        raise SystemExit(f'FAIL: {args.db}: {error}')
+    runner.run(kafka, args.bootstrap, conn)
 
 
 if __name__ == '__main__':

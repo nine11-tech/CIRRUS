@@ -202,13 +202,16 @@ class DeliveryTests(StoreCase):
         events.contracts.validator(schema['responses']['200']['content']['application/json']['schema']).validate(body)
 
     def test_a_request_with_another_id_for_the_same_target_is_not_delivered_twice(self):
+        # Same finalization, teacher, session and module, but a notification ID dispatch never
+        # recorded: not a second delivery, and no receipt.
         self.dispatch(terminal_event())
         self.deliver_outbox()
         other = json.loads((FIXTURES / 'valid/notification.requested.json').read_text())
         other['payload'].update(finalization_id='synthetic-finalization', notification_id='synthetic-other')
         outcome = self.handle(handlers.DELIVERY, *record(other, 'notification.requested'))
-        self.assertEqual(outcome.kind, 'duplicate')
+        self.assertEqual(outcome.kind, 'conflict')
         self.assertEqual(self.counts()['inbox'], 1)
+        self.assertEqual(self.counts()['requests'], 1)
 
     def test_a_request_with_another_id_that_contradicts_the_finalization_is_quarantined(self):
         # Another notification ID for the same finalization, with another teacher, session or
@@ -232,11 +235,79 @@ class DeliveryTests(StoreCase):
         reasons = [r['reason'] for r in self.conn.execute('SELECT reason FROM quarantine')]
         self.assertEqual(reasons, ['binding_mismatch'] * 3)
 
-    def test_a_request_from_outside_dispatch_is_delivered_once(self):
+    def test_a_request_dispatch_never_recorded_is_quarantined(self):
+        # S01-08: only notifications-dispatch produces notification.requested, and it records
+        # the request before the event can be published. An event without one is not trusted.
         event = json.loads((FIXTURES / 'valid/notification.requested.json').read_text())
         kinds = [self.handle(handlers.DELIVERY, *record(event, 'notification.requested')).kind for _ in range(2)]
-        self.assertEqual(kinds, ['created', 'duplicate'])
-        self.assertEqual(store.request_status(self.conn, 'synthetic-notification')['status'], 'sent')
+        self.assertEqual(kinds, ['conflict', 'conflict'])
+        counts = self.counts()
+        self.assertEqual((counts['requests'], counts['inbox'], counts['receipts']), (0, 0, 0))
+        self.assertIsNone(store.request_status(self.conn, 'synthetic-notification'))
+
+    def test_a_forged_request_first_cannot_block_the_genuine_one(self):
+        # A schema-valid request arrives before the genuine one, with the genuine event ID and
+        # business binding but another notification ID. It must not take the event ID's
+        # receipt: the genuine event, arriving next (also after reopening the database),
+        # still delivers.
+        for reopen in (False, True):
+            with self.subTest(reopen=reopen):
+                self.conn.close()
+                self.path = str(Path(self.path).with_name(f'reopen-{reopen}.db'))
+                self.conn = store.connect(self.path)
+                self.dispatch(terminal_event())
+                (row,) = store.unpublished(self.conn)
+                genuine = json.loads(row['value'])
+                forged = json.loads(row['value'])
+                forged['payload']['notification_id'] = 'synthetic-forged-notification'
+                self.assertEqual(self.handle(handlers.DELIVERY, *record(forged, 'notification.requested')).kind,
+                                 'conflict')
+                if reopen:
+                    self.conn.close()
+                    self.conn = store.connect(self.path)
+                outcome = self.handle(handlers.DELIVERY, row['record_key'], row['value'])
+                self.assertEqual(outcome.kind, 'created')
+                self.assertEqual(store.request_status(self.conn, genuine['payload']['notification_id'])['status'],
+                                 'sent')
+                self.assertEqual(self.counts()['inbox'], 1)
+                reasons = [r['reason'] for r in self.conn.execute('SELECT reason FROM quarantine')]
+                self.assertEqual(reasons, ['binding_mismatch'])
+        self.addCleanup(self.conn.close)
+
+    def test_an_event_id_not_derived_from_the_notification_is_quarantined(self):
+        self.dispatch(terminal_event())
+        (row,) = store.unpublished(self.conn)
+        other = json.loads(row['value'])
+        other['event_id'] = 'synthetic-other-event-id'
+        self.assertEqual(self.handle(handlers.DELIVERY, *record(other, 'notification.requested')).kind, 'conflict')
+        self.assertEqual((self.counts()['inbox'], self.counts()['receipts']), (0, 1))  # Dispatch's only.
+        self.assertEqual(self.handle(handlers.DELIVERY, row['record_key'], row['value']).kind, 'created')
+
+    def test_legacy_requests_that_disagree_on_a_finalization_are_never_delivered(self):
+        # An earlier version could record two requests for one finalization with different
+        # teachers. Neither is delivered: both are quarantined until resolved by hand.
+        event = terminal_event()
+        payload = event['payload']
+        values = []
+        for recipient in ('synthetic-reviewer', 'synthetic-other-teacher'):
+            nid = handlers.stable_id('ntf', payload['finalization_id'], recipient, handlers.CHANNEL)
+            self.conn.execute('INSERT INTO requests (notification_id, finalization_id, recipient_id, channel, '
+                              "session_id, module_id, correlation_id, status, created_at) "
+                              "VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+                              (nid, payload['finalization_id'], recipient, handlers.CHANNEL, payload['session_id'],
+                               payload['module_id'], event['correlation_id'], NOW))
+            requested = json.loads((FIXTURES / 'valid/notification.requested.json').read_text())
+            requested['event_id'] = handlers.stable_id('nreq', nid)
+            requested['payload'].update(notification_id=nid, recipient_id=recipient,
+                                        finalization_id=payload['finalization_id'],
+                                        session_id=payload['session_id'], module_id=payload['module_id'])
+            values.append(requested)
+        for requested in values:
+            with self.subTest(recipient=requested['payload']['recipient_id']):
+                outcome = self.handle(handlers.DELIVERY, *record(requested, 'notification.requested'))
+                self.assertEqual(outcome.kind, 'conflict')
+        statuses = {r['status'] for r in self.conn.execute('SELECT status FROM requests')}
+        self.assertEqual((statuses, self.counts()['inbox']), ({'queued'}, 0))
 
     def test_a_request_that_does_not_match_the_stored_one_changes_nothing(self):
         # Same notification ID as the queued request, but other references: not delivered, the
@@ -247,8 +318,7 @@ class DeliveryTests(StoreCase):
         stored = dict(self.conn.execute('SELECT * FROM requests').fetchone())
         for field in ('session_id', 'module_id', 'finalization_id', 'recipient_id'):
             with self.subTest(field):
-                forged = json.loads(row['value'])
-                forged['event_id'] = f'synthetic-forged-{field}'
+                forged = json.loads(row['value'])  # Keeps the genuine event ID.
                 forged['payload'][field] = f'synthetic-other-{field}'
                 key, value = record(forged, 'notification.requested')
                 self.assertEqual(self.handle(handlers.DELIVERY, key, value).kind, 'conflict')
@@ -309,6 +379,51 @@ class MigrationTests(StoreCase):
         self.assertEqual(reasons, ['content_changed', 'binding_mismatch'])
         with self.assertRaises(sqlite3.IntegrityError):  # The added column keeps its CHECK.
             self.conn.execute("UPDATE quarantine SET reason = 'synthetic-other'")
+
+
+class IncompatibleQuarantineTests(unittest.TestCase):
+    """A quarantine table whose reason column exists but is nullable and has no CHECK."""
+    LOOSE = "    reason           TEXT,\n"
+
+    def make(self, *reasons):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / 'notifications.db'
+        self.assertIn(REASON_COLUMN, store.SCHEMA)
+        db = sqlite3.connect(path)
+        db.executescript(store.SCHEMA.replace(REASON_COLUMN, self.LOOSE))
+        for offset, reason in enumerate(reasons):
+            db.execute('INSERT INTO quarantine (consumer, event_id, content_hash, source_topic, source_partition, '
+                       'source_offset, reason, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                       (handlers.DISPATCH, f'synthetic-{offset}', '0' * 64, 'attendance.generated', 0, offset,
+                        reason, NOW))
+        db.commit()
+        db.close()
+        return path
+
+    def test_valid_rows_are_kept_and_the_constraints_restored(self):
+        path = self.make('content_changed', 'binding_mismatch')
+        conn = store.connect(path)
+        self.addCleanup(conn.close)
+        rows = [(r['event_id'], r['reason']) for r in conn.execute('SELECT * FROM quarantine ORDER BY source_offset')]
+        self.assertEqual(rows, [('synthetic-0', 'content_changed'), ('synthetic-1', 'binding_mismatch')])
+        for reason in (None, 'synthetic-unknown'):
+            with self.subTest(reason=reason), self.assertRaises(sqlite3.IntegrityError):
+                conn.execute("INSERT INTO quarantine VALUES ('c', 'e', 'h', 't', 0, 99, ?, 'now')", (reason,))
+        store.connect(path).close()  # Opening again changes nothing.
+        self.assertEqual(conn.execute('SELECT COUNT(*) FROM quarantine').fetchone()[0], 2)
+
+    def test_rows_without_a_valid_reason_stop_the_service_unchanged(self):
+        for reasons in ((None,), ('content_changed', 'synthetic-unknown')):
+            with self.subTest(reasons=reasons):
+                path = self.make(*reasons)
+                with self.assertRaisesRegex(store.IncompatibleDatabase, 'Nothing was changed'):
+                    store.connect(path)
+                check = sqlite3.connect(path)
+                self.assertEqual(len(check.execute('SELECT * FROM quarantine').fetchall()), len(reasons))
+                self.assertIn('reason           TEXT,', check.execute(
+                    "SELECT sql FROM sqlite_master WHERE name = 'quarantine'").fetchone()[0])
+                check.close()
 
 
 class FakeMessage:
@@ -455,10 +570,12 @@ class RunnerTests(StoreCase):
 
     def test_outbox_retry_interval_must_be_finite_and_above_zero(self):
         # 0 or less would resend on every empty poll; NaN or infinity would never resend.
-        for value in (0, -1, 0.0, float('nan'), float('inf'), True, '5', None):
+        # 10**400 overflows math.isfinite(); 10**5000 cannot even be printed with repr().
+        for value in (0, -1, 0.0, float('nan'), float('inf'), True, '5', None, 3601, 3600.5,
+                      10 ** 400, -(10 ** 400), 10 ** 5000):
             with self.subTest(value=value):
                 kafka = FakeKafka(self.messages(None))
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(ValueError, 'outbox_retry_seconds must be'):
                     runner.run(kafka, 'fake:9092', self.conn, groups=(handlers.DISPATCH,), idle_seconds=0,
                                outbox_retry_seconds=value, log=lambda line: None)
                 self.assertEqual((kafka.commits, kafka.produced), ([], []))

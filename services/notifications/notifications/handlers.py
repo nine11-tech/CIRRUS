@@ -143,24 +143,30 @@ def matches(rows, recipient_id, payload):
 
 def deliver(conn, event, now):
     """notification.requested -> one in-app inbox entry; the request becomes `sent`.
-    Nothing is written unless the event matches the stored request in every bound field."""
+
+    Trust boundary: in S01-08, `notification.requested` is produced only by
+    notifications-dispatch, and dispatch is this service, writing the same database. Dispatch
+    records the request and its outbox event in one transaction before the event can be
+    published, so a genuine event always finds its request here. Delivery therefore accepts
+    only an event that
+    - names a request dispatch recorded (its notification ID is in `requests`);
+    - carries the event ID dispatch derives from that notification ID;
+    - agrees with that request, and with every request of the same finalization, on
+      finalization, recipient, channel, session and module.
+    Anything else is a conflict: quarantined with no effect and no receipt, so it can never
+    reserve an event ID or a notification that the genuine event needs later."""
     payload = event['payload']
     notification_id = payload['notification_id']
     stored = conn.execute('SELECT * FROM requests WHERE notification_id = ?', (notification_id,)).fetchone()
-    if stored is not None:
-        if any(stored[field] != payload[field] for field in BINDING):
-            return 'conflict', notification_id
-    else:
-        same_target = bound_requests(conn, payload['finalization_id'], payload['channel'])
-        if same_target:
-            # Another request already covers this finalization: delivered under that ID if it
-            # agrees on teacher, session and module, quarantined if it contradicts them.
-            kind = 'duplicate' if matches(same_target, payload['recipient_id'], payload) else 'conflict'
-            return kind, same_target[0]['notification_id']
-        conn.execute('INSERT INTO requests (notification_id, finalization_id, recipient_id, channel, session_id, '
-                     "module_id, correlation_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
-                     (notification_id, payload['finalization_id'], payload['recipient_id'], payload['channel'],
-                      payload['session_id'], payload['module_id'], event['correlation_id'], now))
+    if stored is None or event['event_id'] != stable_id('nreq', notification_id):
+        return 'conflict', notification_id
+    if any(stored[field] != payload[field] for field in BINDING):
+        return 'conflict', notification_id
+    # Requests made by an earlier version may bind one finalization to several teachers,
+    # sessions or modules. None of them is delivered until that is resolved by hand.
+    if not matches(bound_requests(conn, payload['finalization_id'], payload['channel']),
+                   payload['recipient_id'], payload):
+        return 'conflict', notification_id
     inserted = conn.execute('INSERT OR IGNORE INTO inbox (notification_id, recipient_id, session_id, module_id, '
                             'finalization_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
                             (notification_id, payload['recipient_id'], payload['session_id'],
