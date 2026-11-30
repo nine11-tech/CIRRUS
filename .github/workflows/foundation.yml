@@ -54,3 +54,5 @@ jobs:
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       # S02-11: valid and invalid events through a throwaway broker from the pinned image.
       - run: make kafka-check
+      # S02-14: a synthetic upload from stub storage through the broker to a stub recognizer.
+      - run: make storage-kafka-ai-check

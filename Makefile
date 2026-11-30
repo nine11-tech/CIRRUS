@@ -1,4 +1,4 @@
-.PHONY: setup preflight devstack-config lint pins swift-contract network-image-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check clean
+.PHONY: setup preflight devstack-config lint pins swift-contract network-image-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check storage-kafka-ai-check clean
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -27,6 +27,8 @@ ci-fixtures:
 	python3 scripts/checks/ci_fixtures.py
 kafka-check:
 	python3 scripts/kafka/broker_check.py --start-broker
+storage-kafka-ai-check:
+	python3 tests/integration/storage_kafka_ai.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 clean:
