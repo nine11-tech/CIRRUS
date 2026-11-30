@@ -271,6 +271,10 @@ volume_exists() {
 # Some filesystems ignore chmod (for example a Windows drive under WSL, /mnt/c), so the
 # permissions are read back, and the runner stops if the password could not stay private.
 ensure_secret() {
+  # A symbolic link here would let mkdir, chmod and the checks below act on a directory
+  # elsewhere, and the password would be written there.
+  [ ! -L "$CIRRUS_SECRETS_DIR" ] \
+    || fail "the database password directory must be a real directory, not a symbolic link"
   (umask 077 && mkdir -p "$CIRRUS_SECRETS_DIR") 2>/dev/null \
     || fail "cannot create the database password directory"
   chmod 700 "$CIRRUS_SECRETS_DIR" 2>/dev/null \
@@ -330,15 +334,18 @@ def create_password():
             sys.exit("FAIL: cannot remove the temporary database password file")
 
 try:
-    directory_info = os.stat(directory)
+    directory_info = os.lstat(directory)
 except OSError:
     sys.exit("FAIL: cannot read the permissions of the database password directory")
+# lstat, not stat: a symbolic link put in place after the shell's check is refused too.
+if not stat.S_ISDIR(directory_info.st_mode):
+    sys.exit("FAIL: the database password directory must be a real directory, not a symbolic link")
 private(directory_info, directory, 0o077, "0700")
 
 # Hold the directory lock until this subprocess exits. A concurrent validator must
 # wait for the publisher to unlink its temporary name before checking the link count.
 try:
-    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY)
+    directory_fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     fcntl.flock(directory_fd, fcntl.LOCK_EX)
 except OSError:
     sys.exit("FAIL: cannot lock the database password directory")

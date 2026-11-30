@@ -1078,14 +1078,26 @@ class PasswordFailureTests(RunnerTestCase):
         self.assertEqual(list(self.secret.parent.iterdir()), [])
 
     def test_permission_inspection_failures_preserve_existing_password(self):
-        for target, message in (
-            ('stat', 'cannot read the permissions of the database password directory'),
-            ('lstat', 'cannot read the permissions of postgres-password'),
-            ('fstat', 'cannot read the permissions of postgres-password'),
+        # The directory and the file are both read with lstat (never following a link), so
+        # each lstat failure is injected for one path only.
+        lstat_fails_for = '''
+            real_lstat = os.lstat
+            def lstat_fails_for_target(path, *args, **kwargs):
+                if os.fspath(path) == {target}:
+                    injected_failure()
+                return real_lstat(path, *args, **kwargs)
+            os.lstat = lstat_fails_for_target
+        '''
+        for target, message, source in (
+            ('directory lstat', 'cannot read the permissions of the database password directory',
+             lstat_fails_for.format(target='os.path.dirname(os.environ["TEST_SECRET_FILE"])')),
+            ('file lstat', 'cannot read the permissions of postgres-password',
+             lstat_fails_for.format(target='os.environ["TEST_SECRET_FILE"]')),
+            ('fstat', 'cannot read the permissions of postgres-password', 'os.fstat = injected_failure'),
         ):
             with self.subTest(target=target):
-                self.assert_existing_failure(
-                    message, **self.fault(f'os.{target} = injected_failure'))
+                self.log.unlink(missing_ok=True)
+                self.assert_existing_failure(message, **self.fault(source))
 
     def test_valid_existing_password_never_invokes_generation(self):
         self.secret.write_bytes(b'kept\n')
@@ -1224,6 +1236,30 @@ class PasswordFailureTests(RunnerTestCase):
         self.assertEqual(self.secret.readlink(), target)
         self.assertEqual(target.read_bytes(), b'outside\n')
         self.assertEqual(self.secret.with_suffix('.original').read_bytes(), b'kept\n')
+
+    def test_symlinked_password_directory_is_refused_untouched(self):
+        # The password directory replaced by a link to another directory of yours: nothing is
+        # chmod-ed or written through the link, and Docker is never called.
+        for mode in (0o755, 0o700):
+            with self.subTest(mode=oct(mode)):
+                elsewhere = self.tmp / f'elsewhere-{mode:o}'
+                elsewhere.mkdir(mode=mode)
+                elsewhere.chmod(mode)
+                link = self.local / self.dev_project / 'dev'
+                if link.is_symlink():
+                    link.unlink()
+                else:
+                    link.rmdir()  # The empty password directory this class's setUp made.
+                link.symlink_to(elsewhere)
+                self.log.unlink(missing_ok=True)
+                result, calls = self.run_script('up', 'data')
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertIn('must be a real directory, not a symbolic link', result.stderr)
+                self.assertNotIn('Traceback', result.stderr)
+                self.assertFalse(any(' up ' in f'{c} ' for c in calls), calls)
+                self.assertEqual(list(elsewhere.iterdir()), [])
+                self.assertEqual(elsewhere.stat().st_mode & 0o777, mode)
+                self.assertTrue(link.is_symlink())
 
     def test_directory_chmod_failure_preserves_existing_password(self):
         fake = self.tmp / 'bin/chmod'
