@@ -1,8 +1,10 @@
-.PHONY: setup preflight devstack-config lint pins swift-contract network-image-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check clean
+.PHONY: setup preflight architecture-plan devstack-config lint pins swift-contract network-image-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check clean
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
 	python3 scripts/checks/preflight.py
+architecture-plan:
+	python3 -B scripts/checks/architecture_plan.py
 devstack-config:
 	python3 scripts/checks/devstack_config.py
 lint:
@@ -13,7 +15,7 @@ swift-contract:
 	python3 -B scripts/checks/swift_contract.py
 network-image-plan:
 	python3 -B scripts/checks/network_image_plan.py
-validate: lint pins swift-contract devstack-config network-image-plan
+validate: lint pins architecture-plan swift-contract devstack-config network-image-plan
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 	python3 scripts/kafka/events.py
