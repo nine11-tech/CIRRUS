@@ -37,5 +37,7 @@ Local containers: `make up-data`, `make up-events` or `make up-full` start a rol
 [infrastructure/kafka/README.md](../../infrastructure/kafka/README.md) describes the topic catalogue and the consumer-side event check.
 `make validate` checks the catalogue against the contracts offline. `make kafka-check` sends valid and invalid events through a throwaway
 broker from the pinned image; it needs Docker and the Kafka client lock (`tests/kafka/requirements.lock`) installed in the venv.
+`make storage-kafka-ai-check` (S02-14) replays a synthetic upload from stub storage through the same kind of throwaway broker
+to a stub recognizer ([tests/integration](../../tests/integration/README.md)); its offline twin runs in `make test`.
 
 make clean removes Python caches only. .env and local credentials remain ignored. Inspect git diff before every commit.
