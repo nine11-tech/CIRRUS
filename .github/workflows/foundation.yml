@@ -84,6 +84,8 @@ jobs:
       - run: make kafka-check
       # S02-13: the same terminal event twice, a restart and a replay give one notification.
       - run: make notifications-check
+      # S02-14: a synthetic upload from stub storage through the broker to a stub recognizer.
+      - run: make storage-kafka-ai-check
   compose-smoke:
     # S01-14: start each Compose profile from the pinned images and compare the smoke
     # output with tests/fixtures/compose; then check Kafka's host listener.
