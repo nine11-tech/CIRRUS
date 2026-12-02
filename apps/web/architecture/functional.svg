@@ -1,0 +1,174 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg aria-labelledby="title description" xmlns="http://www.w3.org/2000/svg" width="1664" height="1180" viewBox="0 0 1664 1180" role="img">
+  <title id="title">Functional architecture</title>
+  <desc id="description">Planned architecture. Teacher photo upload, recognition, human review and official P/A export</desc>
+  <rect stroke-width="1.2" id="page" x="0" y="0" width="1664" height="1180" rx="0" fill="#f4f7fb" stroke="none" />
+  <rect stroke-width="1.2" id="header" x="0" y="0" width="1664" height="108" rx="0" fill="#152944" stroke="none" />
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="34" y="29" fill="#a9cffc">CIRRUS  /  S01-17</text>
+  <text font-family="DejaVu Sans" font-size="31" font-weight="700" x="34" y="70" fill="#ffffff">Functional architecture</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="35" y="93" fill="#d4e3f7">Teacher photo upload, recognition, human review and official P/A export</text>
+  <rect stroke-width="1.2" id="status" x="1320" y="28" width="310" height="39" rx="10" fill="#fff3d9" stroke="none" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="1329" y="51" fill="#815011">PLANNED ARCHITECTURE • NOT DEPLOYED</text>
+  <rect stroke-width="1.2" id="teacher-web" x="34" y="131" width="380" height="90" rx="10" fill="#ffffff" stroke="#c9d6e6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="49" y="162" fill="#17253d">Teacher web interface</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="400" x="49" y="187" fill="#405573">Select roster • upload • review • export</text>
+  <rect stroke-width="1.2" id="gateway" x="518" y="131" width="380" height="90" rx="10" fill="#eaf2ff" stroke="#a8c4ed" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="533" y="162" fill="#17253d">API Gateway</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="533" y="185" fill="#405573">Planned REST entry point • placement unspecified</text>
+  <rect stroke-width="1.2" id="keystone" x="1164" y="131" width="464" height="90" rx="10" fill="#eaf2ff" stroke="#a8c4ed" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="1179" y="162" fill="#17253d">OpenStack Keystone</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="400" x="1179" y="187" fill="#405573">IAM and scoped authorization • outside Kubernetes</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="teacher-to-api" d="M 414 174 L 518 174" fill="none" stroke="#205bb7" />
+  <polygon points="518,174 509,178 509,170" fill="#205bb7" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="439" y="163" fill="#205bb7">REST</text>
+  <rect stroke-width="1.2" id="application" x="34" y="248" width="1112" height="536" rx="10" fill="#ffffff" stroke="#c9d6e6" />
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="54" y="276" fill="#205bb7">APPLICATION SERVICES</text>
+  <rect stroke-width="1.2" id="storage-area" x="1164" y="248" width="464" height="536" rx="10" fill="#edf2f8" stroke="none" />
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="1180" y="276" fill="#087969">DATA AND OBJECT STORAGE</text>
+  <rect stroke-width="1.2" id="auth" x="58" y="306" width="245" height="102" rx="10" fill="#ffffff" stroke="#c9d6e6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="73" y="337" fill="#17253d">auth</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="400" x="73" y="362" fill="#405573">Keystone-backed sessions</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="400" x="73" y="384" fill="#405573">Scoped role enforcement</text>
+  <rect stroke-width="1.2" id="students" x="58" y="566" width="245" height="146" rx="10" fill="#ffffff" stroke="#c9d6e6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="73" y="597" fill="#17253d">students</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="400" x="73" y="622" fill="#405573">Student and enrollment data</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="400" x="73" y="644" fill="#405573">Official roster snapshots</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="400" x="73" y="666" fill="#405573">Reference photo metadata</text>
+  <rect stroke-width="1.2" id="attendance" x="401" y="338" width="395" height="375" rx="10" fill="#eaf2ff" stroke="#aac7ed" />
+  <text font-family="DejaVu Sans" font-size="22" font-weight="700" x="417" y="374" fill="#17253d">attendance</text>
+  <text font-family="DejaVu Sans" font-size="16" font-weight="700" x="417" y="404" fill="#17253d">1–2  Set up session and upload</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="417" y="425" fill="#405573">Bind the official roster snapshot; write photo to Swift.</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="417" y="444" fill="#405573">Record the Swift reference and schedule processing.</text>
+  <text font-family="DejaVu Sans" font-size="16" font-weight="700" x="417" y="481" fill="#17253d">4  Reconcile against the official roster</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="417" y="502" fill="#405573">Fetch the protected result; propose P and flag issues.</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="417" y="521" fill="#405573">Incomplete or failed recognition blocks finalization.</text>
+  <rect stroke-width="1.2" id="review" x="412" y="536" width="372" height="96" rx="10" fill="#fff3d9" stroke="#e6c783" />
+  <text font-family="DejaVu Sans" font-size="16" font-weight="700" x="424" y="561" fill="#815011">5  Mandatory teacher review</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="424" y="583" fill="#405573">Resolve flags and confirm each absence with a reason.</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="424" y="601" fill="#405573">Bind review to the current roster, result and revision.</text>
+  <text font-family="DejaVu Sans" font-size="16" font-weight="700" x="417" y="663" fill="#17253d">6  Finalize and export P/A CSV</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="417" y="685" fill="#405573">Record the audited decision; export finalized rows.</text>
+  <rect stroke-width="1.2" id="recognition" x="871" y="474" width="252" height="124" rx="10" fill="#ffffff" stroke="#c9d6e6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="886" y="505" fill="#17253d">recognition</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="886" y="530" fill="#405573">3  YuNet + SFace — CPU inference</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="400" x="886" y="552" fill="#405573">Persist jobs and results</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="400" x="886" y="574" fill="#405573">Expose protected results</text>
+  <rect stroke-width="1.2" id="notifications" x="871" y="641" width="252" height="107" rx="10" fill="#ffffff" stroke="#c9d6e6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="886" y="672" fill="#17253d">notifications</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="886" y="696" fill="#405573">Dispatch requests</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="886" y="718" fill="#405573">Deliver in-app (v1 proposal)</text>
+  <rect stroke-width="1.2" id="swift" x="1180" y="299" width="432" height="142" rx="10" fill="#e7f6f2" stroke="#98cabc" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="1195" y="330" fill="#17253d">Private OpenStack Swift</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="1195" y="354" fill="#405573">Session and reference photos • Hugging Face weights</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="1195" y="376" fill="#405573">Keystone-scoped object access • outside Kubernetes</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="1195" y="398" fill="#405573">Photos stay in private objects.</text>
+  <rect stroke-width="1.2" id="postgresql" x="1180" y="464" width="432" height="295" rx="10" fill="#ffffff" stroke="#a4c9c1" />
+  <text font-family="DejaVu Sans" font-size="21" font-weight="700" x="1196" y="500" fill="#17253d">PostgreSQL</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="1196" y="528" fill="#087969">Structured records and Swift object IDs</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="1196" y="557" fill="#405573">students  •  enrollments and official roster snapshots</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="1196" y="589" fill="#405573">recognition  •  jobs and detailed result records</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="1196" y="621" fill="#405573">attendance  •  session, review, final P/A and audit</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="1196" y="653" fill="#405573">notifications  •  requests and delivery status</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="1196" y="699" fill="#405573">Separate service schemas and roles.</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="1196" y="719" fill="#405573">No cross-service SQL writes. Keystone owns identity.</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="gateway-auth" d="M 548 221 L 548 237 L 280 237 L 280 306" fill="none" stroke="#205bb7" />
+  <polygon points="280,306 276,297 284,297" fill="#205bb7" />
+  <path stroke-width="2.4" stroke-linejoin="round" id="gateway-attendance" d="M 599 221 L 599 338" fill="none" stroke="#205bb7" />
+  <polygon points="599,338 595,329 603,329" fill="#205bb7" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="613" y="313" fill="#205bb7">Session actions and CSV</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="gateway-students" d="M 528 221 L 528 229 L 45 229 L 45 594 L 58 594" fill="none" stroke="#205bb7" />
+  <polygon points="58,594 49,598 49,590" fill="#205bb7" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="57" y="535" fill="#205bb7">Official roster lookup (REST)</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="57" y="554" fill="#205bb7">GET /modules/{module_id}/rosters/current</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="gateway-recognition" d="M 868 221 L 868 237 L 1102 237 L 1102 474" fill="none" stroke="#205bb7" />
+  <polygon points="1102,474 1098,465 1106,465" fill="#205bb7" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="879" y="319" fill="#205bb7">Scoped job / result reads</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="auth-keystone" d="M 303 332 L 322 332 L 322 290 L 595 290 M 603 290 L 996 290 L 996 241 M 996 233 L 996 173 L 1164 173" fill="none" stroke="#205bb7" />
+  <polygon points="1164,173 1155,177 1155,169" fill="#205bb7" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="762" y="281" fill="#205bb7">Scoped IAM</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="attendance-swift" d="M 796 414 L 829 414 L 829 380 L 1098 380 M 1106 380 L 1180 380" fill="none" stroke="#087969" />
+  <polygon points="1180,380 1171,384 1171,376" fill="#087969" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="873" y="367" fill="#087969">Write session photo</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="recognition-swift" d="M 987 474 L 987 420 L 1098 420 M 1106 420 L 1180 420" fill="none" stroke="#087969" />
+  <polygon points="1180,420 1171,424 1171,416" fill="#087969" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="997" y="440" fill="#087969">Swift read</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="gateway-notifications" d="M 898 200 L 992 200 M 1000 200 L 1134 200 L 1134 376 M 1134 384 L 1134 416 M 1134 424 L 1134 653 L 1123 653" fill="none" stroke="#205bb7" />
+  <polygon points="1123,653 1132,649 1132,657" fill="#205bb7" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="1123" y="609" text-anchor="end" fill="#205bb7">Notification status (REST)</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="1123" y="622" text-anchor="end" fill="#205bb7">GET /requests/{notification_id}</text>
+  <text font-family="DejaVu Sans" font-size="11" font-weight="700" x="1123" y="635" text-anchor="end" fill="#205bb7">Teachers: recipient or explicitly delegated scope</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="attendance-recognition" d="M 796 533 L 871 533" fill="none" stroke="#205bb7" />
+  <polygon points="871,533 862,537 862,529" fill="#205bb7" />
+  <text font-family="DejaVu Sans" font-size="11" font-weight="700" text-anchor="middle" fill="#205bb7"><tspan x="833.5" y="474">GET</tspan> <tspan x="833.5" y="489">protected</tspan> <tspan x="833.5" y="504">result</tspan> <tspan x="833.5" y="519">(REST)</tspan></text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="attendance-students" d="M 401 655 L 303 655" fill="none" stroke="#205bb7" />
+  <polygon points="303,655 312,651 312,659" fill="#205bb7" />
+  <text font-family="DejaVu Sans" font-size="11" font-weight="700" x="307" y="623" fill="#205bb7">GET official</text>
+  <text font-family="DejaVu Sans" font-size="11" font-weight="700" x="307" y="640" fill="#205bb7">roster (REST)</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="owned-data" d="M 1146 725 L 1180 725" fill="none" stroke="#087969" />
+  <polygon points="1180,725 1171,729 1171,721" fill="#087969" />
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="57" y="765" fill="#405573">Protected REST reads check module and action scope. Attendance reads the roster and results through service APIs.</text>
+  <rect stroke-width="1.2" id="kafka" x="34" y="802" width="1594" height="317" rx="10" fill="#ffffff" stroke="#c9d6e6" />
+  <text font-family="DejaVu Sans" font-size="21" font-weight="700" x="53" y="837" fill="#17253d">Kafka events and consumer failure paths</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="53" y="863" fill="#405573">Versioned envelopes carry correlation IDs, references and limited metadata. Photo bytes and embeddings stay out of events.</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="60" y="896" fill="#6943ad">PRODUCER</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="324" y="896" fill="#6943ad">BUSINESS TOPIC</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="664" y="896" fill="#6943ad">CONSUMER GROUP</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="1021" y="896" fill="#a0354a">CONSUMER DEAD-LETTER TOPIC</text>
+  <rect stroke-width="1.2" id="event-row-0" x="50" y="908" width="1562" height="36" rx="5" fill="#f7f3fc" stroke="none" />
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="60" y="929" fill="#17253d">attendance after Swift write</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="324" y="929" fill="#6943ad">photo.stored</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="664" y="929" fill="#17253d">recognition</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="1021" y="929" fill="#a0354a">photo.stored.recognition.dlq</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="event-0-0" d="M 271 926 L 307 926" fill="none" stroke="#6943ad" />
+  <polygon points="307,926 298,930 298,922" fill="#6943ad" />
+  <path stroke-width="2.4" stroke-linejoin="round" id="event-0-1" d="M 604 926 L 644 926" fill="none" stroke="#6943ad" />
+  <polygon points="644,926 635,930 635,922" fill="#6943ad" />
+  <path stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 4" id="event-0-2" d="M 952 926 L 1002 926" fill="none" stroke="#a0354a" />
+  <polygon points="1002,926 993,930 993,922" fill="#a0354a" />
+  <rect stroke-width="1.2" id="event-row-1" x="50" y="951" width="1562" height="36" rx="5" fill="#fbf9fe" stroke="none" />
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="60" y="972" fill="#17253d">recognition</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="324" y="972" fill="#6943ad">recognition.completed</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="664" y="972" fill="#17253d">attendance</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="1021" y="972" fill="#a0354a">recognition.completed.attendance.dlq</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="event-1-0" d="M 271 969 L 307 969" fill="none" stroke="#6943ad" />
+  <polygon points="307,969 298,973 298,965" fill="#6943ad" />
+  <path stroke-width="2.4" stroke-linejoin="round" id="event-1-1" d="M 604 969 L 644 969" fill="none" stroke="#6943ad" />
+  <polygon points="644,969 635,973 635,965" fill="#6943ad" />
+  <path stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 4" id="event-1-2" d="M 952 969 L 1002 969" fill="none" stroke="#a0354a" />
+  <polygon points="1002,969 993,973 993,965" fill="#a0354a" />
+  <rect stroke-width="1.2" id="event-row-2" x="50" y="994" width="1562" height="36" rx="5" fill="#f7f3fc" stroke="none" />
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="60" y="1015" fill="#17253d">attendance after finalization</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="324" y="1015" fill="#6943ad">attendance.generated</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="664" y="1015" fill="#17253d">notifications-dispatch</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="1021" y="1015" fill="#a0354a">attendance.generated.notifications-dispatch.dlq</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="event-2-0" d="M 271 1012 L 307 1012" fill="none" stroke="#6943ad" />
+  <polygon points="307,1012 298,1016 298,1008" fill="#6943ad" />
+  <path stroke-width="2.4" stroke-linejoin="round" id="event-2-1" d="M 604 1012 L 644 1012" fill="none" stroke="#6943ad" />
+  <polygon points="644,1012 635,1016 635,1008" fill="#6943ad" />
+  <path stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 4" id="event-2-2" d="M 952 1012 L 1002 1012" fill="none" stroke="#a0354a" />
+  <polygon points="1002,1012 993,1016 993,1008" fill="#a0354a" />
+  <rect stroke-width="1.2" id="event-row-3" x="50" y="1037" width="1562" height="36" rx="5" fill="#fbf9fe" stroke="none" />
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="60" y="1058" fill="#17253d">notifications dispatch</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="324" y="1058" fill="#6943ad">notification.requested</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="664" y="1058" fill="#17253d">notifications-delivery</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="1021" y="1058" fill="#a0354a">notification.requested.notifications-delivery.dlq</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="event-3-0" d="M 271 1055 L 307 1055" fill="none" stroke="#6943ad" />
+  <polygon points="307,1055 298,1059 298,1051" fill="#6943ad" />
+  <path stroke-width="2.4" stroke-linejoin="round" id="event-3-1" d="M 604 1055 L 644 1055" fill="none" stroke="#6943ad" />
+  <polygon points="644,1055 635,1059 635,1051" fill="#6943ad" />
+  <path stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 4" id="event-3-2" d="M 952 1055 L 1002 1055" fill="none" stroke="#a0354a" />
+  <polygon points="1002,1055 993,1059 993,1051" fill="#a0354a" />
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="53" y="1099" fill="#a0354a">Invalid input or exhausted retry → minimized delivery.failed envelope on the consumer DLQ.</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="legend-0" d="M 52 1149 L 94 1149" fill="none" stroke="#205bb7" />
+  <polygon points="94,1149 85,1153 85,1145" fill="#205bb7" />
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="105" y="1152" fill="#405573">REST requests and Keystone IAM</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="legend-1" d="M 367 1149 L 409 1149" fill="none" stroke="#6943ad" />
+  <polygon points="409,1149 400,1153 400,1145" fill="#6943ad" />
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="420" y="1152" fill="#405573">Kafka events</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="legend-2" d="M 626 1149 L 668 1149" fill="none" stroke="#087969" />
+  <polygon points="668,1149 659,1153 659,1145" fill="#087969" />
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="679" y="1152" fill="#405573">Storage access (Swift / PostgreSQL)</text>
+  <path stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 4" id="legend-3" d="M 1050 1149 L 1092 1149" fill="none" stroke="#a0354a" />
+  <polygon points="1092,1149 1083,1153 1083,1145" fill="#a0354a" />
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="1103" y="1152" fill="#405573">Consumer failure → Kafka DLQ</text>
+</svg>

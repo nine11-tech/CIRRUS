@@ -4,6 +4,29 @@ S01-05 uses a read-only probe to separate host capacity from later DevStack depl
 The budget is stored in `config/host-readiness-budget.json` and remains provisional until S01-18
 records the team-approved powerful-PC allocation.
 
+The default S01-05 budget predates the S01-16 proposal: its READY result does not
+establish readiness for that architecture. To evaluate the proposed 12-vCPU,
+32,768 MiB visible-RAM plan, use the separate S01-16 budget below. Its 9 GiB
+DevStack and 18 GiB guest reservations leave at least 5 GiB at the minimum;
+the 15% test remains active. The 100 GiB disk threshold is provisional, not a
+validated sizing for images, volumes, model cache, snapshots and backup.
+
+On the resized target, measure the current free space on the physical disk backing
+the VM, convert to GiB, and replace the example value before running:
+
+```sh
+mkdir -p .local
+python3 scripts/checks/preflight.py --budget config/host-readiness-s01-16-proposed.json \
+  --physical-free-gib 114 --enforce --output .local/s01-16-readiness.json
+```
+
+Inspect the sanitized report's observed vCPU and Linux-visible total RAM, effective
+storage and planned headroom. Confirm VMware's configured allocation separately:
+the Linux probe cannot prove that VMware is configured with exactly 34 GiB. Record
+the actual date, physical free-space source and results; do not publish the example
+value as a new measurement. S01-18 must approve the budget and confirm the machine,
+owner and integration lead. No resize, live probe or deployment is asserted here.
+
 Run the local host probe from the repository root:
 
 ```sh

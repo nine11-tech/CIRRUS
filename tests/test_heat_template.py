@@ -109,6 +109,25 @@ class HeatTemplateTests(unittest.TestCase):
         self.assertIn("Nova server property schema fixture must use the pinned Heat source",
                       checks.template_errors(self.template, self.fixture, changed))
 
+    def test_schema_fixture_requires_exactly_the_expected_boolean_properties(self):
+        missing = deepcopy(self.schema_fixture)
+        del missing["properties"]["name"]
+        self.assertIn("Nova server property schema fixture is incomplete or invalid",
+                      checks.template_errors(self.template, self.fixture, missing))
+        malformed = deepcopy(self.schema_fixture)
+        malformed["properties"]["name"] = "true"
+        self.assertIn("Nova server property schema fixture is incomplete or invalid",
+                      checks.template_errors(self.template, self.fixture, malformed))
+
+    def test_heat_schema_must_allow_image_and_flavor_updates(self):
+        for field in ("image", "flavor"):
+            with self.subTest(field=field):
+                changed = deepcopy(self.schema_fixture)
+                changed["properties"][field] = False
+                errors = checks.template_errors(self.template, self.fixture, changed)
+                self.assertIn(f"Heat schema no longer allows updating {field}; review its policy classification",
+                              errors)
+
     def test_required_custom_constraints_are_declared(self):
         for name, constraint in checks.CONSTRAINTS.items():
             self.assertIn({constraint: {}}, self.template["parameters"][name]["constraints"])

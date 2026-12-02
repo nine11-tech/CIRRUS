@@ -1,7 +1,8 @@
 # Local foundation workflow
 Use Linux, WSL2 Linux, or a Linux guest on macOS. Foundation prerequisites: Git, Bash, GNU Make,
 Python 3.12+ with venv/pip. Windows native shells are not the supported command environment.
-S01-08 contract checks require locked validation tools; install them before validation:
+Contract validation checks, including the S01-08 schemas and S01-10 Terraform
+interface preflight, require the locked tools; install them before validation:
 
 ```sh
 python3 -m venv .venv
@@ -29,5 +30,14 @@ Health now means foundation validation. API/database/cluster health checks will 
 - tests: `python3 -m unittest discover -s tests`, and at least one test must actually run (all skipped counts as none).
 
 `make ci-fixtures` proves the gate: it must pass a synthetic project and fail each deliberately invalid copy on the right check ([fixtures](../../tests/fixtures/ci/)).
+
+Local containers: `make up-data`, `make up-events` or `make up-full` start a role profile and `make smoke-<profile>` checks it; see the [Compose README](../../infrastructure/compose/README.md).
+
+## Kafka topics and broker check (S02-11)
+[infrastructure/kafka/README.md](../../infrastructure/kafka/README.md) describes the topic catalogue and the consumer-side event check.
+`make validate` checks the catalogue against the contracts offline. `make kafka-check` sends valid and invalid events through a throwaway
+broker from the pinned image; it needs Docker and the Kafka client lock (`tests/kafka/requirements.lock`) installed in the venv.
+`make storage-kafka-ai-check` (S02-14) replays a synthetic upload from stub storage through the same kind of throwaway broker
+to a stub recognizer ([tests/integration](../../tests/integration/README.md)); its offline twin runs in `make test`.
 
 make clean removes Python caches only. .env and local credentials remain ignored. Inspect git diff before every commit.
