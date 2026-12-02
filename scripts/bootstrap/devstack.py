@@ -2,6 +2,7 @@
 
 import argparse
 from dataclasses import dataclass
+import importlib.util
 import ipaddress
 import json
 import os
@@ -15,10 +16,16 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 TEMPLATE = ROOT / "infrastructure/devstack/local.conf.example"
+REVISIONS = ROOT / "infrastructure/devstack/revisions.env"
+CONFIG_CHECKER = ROOT / "scripts/checks/devstack_config.py"
 DEVSTACK_REPOSITORY = "https://opendev.org/openstack/devstack"
 HEAT_REPOSITORY = "https://opendev.org/openstack/heat"
 REVISION = re.compile(r"[0-9a-f]{40}\Z")
-REQUIRED = ("DEVSTACK_DIR", "DEVSTACK_REVISION", "HEAT_REVISION", "HOST_IP", "ADMIN_PASSWORD")
+REQUIRED = ("DEVSTACK_DIR", "HOST_IP", "ADMIN_PASSWORD")
+
+_spec = importlib.util.spec_from_file_location("devstack_config", CONFIG_CHECKER)
+devstack_config = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(devstack_config)
 
 
 class BootstrapError(Exception):
@@ -34,14 +41,26 @@ class Settings:
     admin_value: str
 
 
-def load_settings(environment):
+def load_settings(environment, revision_file=REVISIONS):
     missing = [name for name in REQUIRED if not environment.get(name)]
     if missing:
         raise BootstrapError("missing required settings: " + ", ".join(missing))
+    try:
+        revision_text = revision_file.read_text(encoding="ascii")
+        pins = devstack_config.assignments(revision_text)
+    except (OSError, ValueError) as error:
+        raise BootstrapError(f"cannot load reviewed DevStack pins: {error}") from None
+    invalid = devstack_config.check_text(TEMPLATE.read_bytes(), revision_text)
+    if invalid:
+        raise BootstrapError("committed DevStack configuration is invalid: " + "; ".join(invalid))
+    for variable, key in (("DEVSTACK_REVISION", "DEVSTACK_REVISION"),
+                          ("HEAT_REVISION", "HEAT_REVISION")):
+        if environment.get(variable) and environment[variable] != pins.get(key):
+            raise BootstrapError(f"{variable} must match the reviewed pin in revisions.env")
     settings = Settings(
         devstack_dir=Path(environment["DEVSTACK_DIR"]).expanduser(),
-        devstack_revision=environment["DEVSTACK_REVISION"],
-        heat_revision=environment["HEAT_REVISION"],
+        devstack_revision=pins.get("DEVSTACK_REVISION", ""),
+        heat_revision=pins.get("HEAT_REVISION", ""),
         host_ip=environment["HOST_IP"],
         admin_value=environment["ADMIN_PASSWORD"],
     )
@@ -64,12 +83,8 @@ def load_settings(environment):
 
 def render_local_conf(template, settings):
     lines = template.splitlines()
-    meaningful = [line for line in lines if line.strip() and not line.lstrip().startswith("#")]
-    if not meaningful or meaningful[0] != "[[local|localrc]]":
-        raise BootstrapError("local.conf template must begin with [[local|localrc]]")
     rendered = []
-    host_count = credential_count = heat_count = 0
-    data_dir_present = False
+    host_count = credential_count = 0
     for line in lines:
         if line == "HOST_IP=REPLACE_WITH_LOCAL_LINUX_GUEST_IP":
             rendered.append("HOST_IP=" + settings.host_ip)
@@ -77,35 +92,58 @@ def render_local_conf(template, settings):
         elif line == "ADMIN_PASSWORD=REPLACE_WITH_GENERATED_LOCAL_SECRET":
             rendered.append("ADMIN_PASSWORD=" + settings.admin_value)
             credential_count += 1
-        elif line.startswith("# enable_plugin heat "):
-            rendered.append(f"enable_plugin heat {HEAT_REPOSITORY} {settings.heat_revision}")
-            heat_count += 1
         else:
             rendered.append(line)
-            if line.startswith("DATA_DIR="):
-                data_dir_present = True
-    if (host_count, credential_count, heat_count) != (1, 1, 1):
-        raise BootstrapError("local.conf template must contain exactly one host, password and Heat placeholder")
-    if not data_dir_present:
-        insert_at = next((i + 1 for i, line in enumerate(rendered)
-                          if line.startswith("SERVICE_PASSWORD=")), len(rendered))
-        rendered.insert(insert_at, "DATA_DIR=/opt/stack/data")
-    return "\n".join(rendered) + "\n"
+    if (host_count, credential_count) != (1, 1):
+        raise BootstrapError("local.conf template must contain exactly one host and password placeholder")
+    result = "\n".join(rendered) + "\n"
+    normalized = result.replace("HOST_IP=" + settings.host_ip,
+                               "HOST_IP=REPLACE_WITH_LOCAL_LINUX_GUEST_IP", 1)
+    normalized = normalized.replace("ADMIN_PASSWORD=" + settings.admin_value,
+                                    "ADMIN_PASSWORD=REPLACE_WITH_GENERATED_LOCAL_SECRET", 1)
+    failures = devstack_config.check_text(normalized, REVISIONS.read_text(encoding="ascii"))
+    if failures:
+        detail = "; ".join(failures).replace(settings.admin_value, "[REDACTED]")
+        raise BootstrapError("rendered DevStack configuration is invalid: " + detail)
+    return result
 
 
-def command(runner, args, *, cwd=None, environment=None, sensitive_value=None):
+def _redact_log(path, sensitive_value):
+    """Redact the private install log after the streamed process exits."""
+    os.chmod(path, 0o600)
+    if sensitive_value:
+        content = Path(path).read_bytes()
+        redacted = content.replace(sensitive_value.encode("utf-8"), b"[REDACTED]")
+        if redacted != content:
+            Path(path).write_bytes(redacted)
+
+
+def command(runner, args, *, cwd=None, environment=None, sensitive_value=None, log_path=None):
     if environment is None:
         environment = os.environ.copy()
     environment.pop("ADMIN_PASSWORD", None)
     try:
-        result = runner(args, cwd=cwd, env=environment, text=True,
-                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
+        if log_path:
+            os.chmod(log_path, 0o600)
+            with open(log_path, "ab") as log:
+                result = runner(args, cwd=cwd, env=environment, text=True,
+                                stdout=log, stderr=subprocess.STDOUT, check=False)
+            if getattr(result, "stdout", None):
+                with open(log_path, "ab") as log:
+                    log.write(result.stdout.encode("utf-8"))
+        else:
+            result = runner(args, cwd=cwd, env=environment, text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
     except OSError as error:
         raise BootstrapError(f"cannot run {Path(args[0]).name}: {error.strerror or 'execution failed'}") from None
     output = result.stdout or ""
-    if sensitive_value:
-        output = output.replace(sensitive_value, "[REDACTED]")
+    if log_path:
+        _redact_log(log_path, sensitive_value)
     if result.returncode:
+        if log_path:
+            raise BootstrapError(f"{Path(args[0]).name} failed with exit code {result.returncode}; see private log: {log_path}")
+        if sensitive_value:
+            output = output.replace(sensitive_value, "[REDACTED]")
         detail = output.strip().splitlines()
         suffix = f": {detail[-1]}" if detail else ""
         raise BootstrapError(f"{Path(args[0]).name} failed with exit code {result.returncode}{suffix}")
@@ -114,7 +152,8 @@ def command(runner, args, *, cwd=None, environment=None, sensitive_value=None):
 
 def ensure_checkout(settings, expected_config, runner):
     path = settings.devstack_dir
-    if not path.exists():
+    created = not path.exists()
+    if created:
         path.parent.mkdir(parents=True, exist_ok=True)
         command(runner, ["git", "clone", "--no-checkout", DEVSTACK_REPOSITORY, str(path)])
     if not path.is_dir() or not (path / ".git").exists():
@@ -122,26 +161,47 @@ def ensure_checkout(settings, expected_config, runner):
     origin = command(runner, ["git", "-C", str(path), "remote", "get-url", "origin"]).strip()
     if origin.rstrip("/") != DEVSTACK_REPOSITORY:
         raise BootstrapError("DEVSTACK_DIR origin must be the official DevStack repository")
-    status = command(runner, ["git", "-C", str(path), "status", "--porcelain", "--untracked-files=all"])
+    if created:
+        command(runner, ["git", "-C", str(path), "fetch", "--depth=1", "origin",
+                         settings.devstack_revision])
+        command(runner, ["git", "-C", str(path), "checkout", "--detach",
+                         settings.devstack_revision])
+    status = command(runner, ["git", "-C", str(path), "status", "--porcelain", "-z",
+                              "--untracked-files=all"])
     allowed_untracked = {"local.conf", ".cirrus-bootstrap-state.json"}
     dirty = []
-    for row in status.splitlines():
-        name = row[3:].strip()
-        if name not in allowed_untracked:
+    records = status.split("\0")
+    index = 0
+    while index < len(records):
+        row = records[index]
+        index += 1
+        if not row:
+            continue
+        state, name = row[:2], row[3:]
+        if "R" in state or "C" in state:
+            index += 1
+            dirty.append(name)
+        elif state != "??" or name not in allowed_untracked:
             dirty.append(name)
         elif name == "local.conf" and (not (path / name).is_file()
-                                       or (path / name).read_text(encoding="utf-8") != expected_config):
+                                        or (path / name).is_symlink()
+                                        or (path / name).read_text(encoding="utf-8") != expected_config):
             dirty.append(name)
     if dirty:
         raise BootstrapError("DevStack checkout has local changes; inspect before bootstrap: "
                              + ", ".join(dirty))
-    try:
-        head = command(runner, ["git", "-C", str(path), "rev-parse", "HEAD"]).strip()
-    except BootstrapError:
-        head = ""
+    head = command(runner, ["git", "-C", str(path), "rev-parse", "HEAD"]).strip()
     if head != settings.devstack_revision:
-        command(runner, ["git", "-C", str(path), "fetch", "--depth=1", "origin",
-                         settings.devstack_revision])
+        try:
+            present = runner(["git", "-C", str(path), "cat-file", "-e",
+                              settings.devstack_revision + "^{commit}"], cwd=None,
+                             env=os.environ.copy(), text=True, stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, check=False)
+        except OSError as error:
+            raise BootstrapError(f"cannot inspect pinned commit: {error.strerror or 'execution failed'}") from None
+        if present.returncode:
+            command(runner, ["git", "-C", str(path), "fetch", "--depth=1", "origin",
+                             settings.devstack_revision])
         command(runner, ["git", "-C", str(path), "checkout", "--detach",
                          settings.devstack_revision])
         head = command(runner, ["git", "-C", str(path), "rev-parse", "HEAD"]).strip()
@@ -216,12 +276,19 @@ def bootstrap(settings, template_text, *, runner=subprocess.run, user_id=None, w
         raise BootstrapError("pinned DevStack checkout is missing executable stack.sh")
     child_environment = os.environ.copy()
     child_environment.pop("ADMIN_PASSWORD", None)
-    output = command(runner, ["./stack.sh"], cwd=settings.devstack_dir,
-                     environment=child_environment, sensitive_value=settings.admin_value)
-    if output:
-        print(output, end="" if output.endswith("\n") else "\n")
+    try:
+        descriptor, log_name = tempfile.mkstemp(
+            prefix=settings.devstack_dir.name + "-cirrus-stack-", suffix=".log",
+            dir=settings.devstack_dir.parent,
+        )
+        os.close(descriptor)
+    except OSError as error:
+        raise BootstrapError(f"cannot create private stack log: {error.strerror or 'creation failed'}") from None
+    command(runner, ["./stack.sh"], cwd=settings.devstack_dir,
+            environment=child_environment, sensitive_value=settings.admin_value,
+            log_path=Path(log_name))
     write_state(settings)
-    return "DevStack bootstrap completed; secret-free pin state recorded"
+    return "DevStack bootstrap completed; secret-free pin state recorded; stack output: " + log_name
 
 
 def main(argv=None):

@@ -1,14 +1,28 @@
-# SCAFFOLDED template; NOT install-ready. Do not run stack.sh from this file.
-# Exact DevStack/Heat revisions must be locked and tested first (S01-05/06).
+# CIRRUS S01-13 single-host DevStack configuration template.
+# Copy to the ignored file `local.conf`, replace every placeholder locally, and
+# use only with the immutable DevStack revision in revisions.env.
 [[local|localrc]]
-# Replace placeholders in ignored local.conf; never commit populated values.
+
+# Local-only values. Never commit the populated local.conf.
 HOST_IP=REPLACE_WITH_LOCAL_LINUX_GUEST_IP
 ADMIN_PASSWORD=REPLACE_WITH_GENERATED_LOCAL_SECRET
 DATABASE_PASSWORD=$ADMIN_PASSWORD
 RABBIT_PASSWORD=$ADMIN_PASSWORD
 SERVICE_PASSWORD=$ADMIN_PASSWORD
-DATA_DIR=/opt/stack/data
-# Standard DevStack baseline supplies Keystone/Nova/Neutron/Glance.
-# Swift must explicitly be enabled; Heat requires a matching pinned plugin.
+# Make the six required OpenStack services explicit instead of relying on
+# changing upstream defaults. Placement and OVN are required by Nova/Neutron.
+enable_service key
+enable_service n-api n-cpu n-cond n-sch n-novnc n-api-meta
+enable_service placement-api placement-client
+enable_service g-api
+enable_service ovn-controller ovn-northd ovs-vswitchd ovsdb-server
+enable_service q-svc q-ovn-agent
 enable_service s-proxy s-object s-container s-account
-# enable_plugin heat https://opendev.org/openstack/heat REPLACE_WITH_TESTED_COMMIT
+
+# Heat's pinned plugin enables h-eng, h-api and h-api-cfn.
+enable_plugin heat https://opendev.org/openstack/heat 93d92b631af81b93b539af8c3366769f77f3c7ab
+
+# A single replica is intentional for the resource-constrained single host.
+SWIFT_REPLICAS=1
+DEST=/opt/stack
+DATA_DIR=/opt/stack/data

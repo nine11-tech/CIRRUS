@@ -1,8 +1,10 @@
 import importlib.util
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from types import SimpleNamespace
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,8 +23,6 @@ class DevStackBootstrapTests(unittest.TestCase):
         self.devstack_dir = Path(self.temp.name) / "devstack"
         self.environment = {
             "DEVSTACK_DIR": str(self.devstack_dir),
-            "DEVSTACK_REVISION": "1" * 40,
-            "HEAT_REVISION": "2" * 40,
             "HOST_IP": "192.0.2.10",
             ("ADMIN_" + "PASSWORD"): "CirrusFixture123456",
         }
@@ -87,9 +87,85 @@ class DevStackBootstrapTests(unittest.TestCase):
     def test_rendered_config_uses_pins_and_secret_without_emitting_it(self):
         rendered = bootstrapper.render_local_conf(TEMPLATE, self.settings())
         self.assertIn("HOST_IP=192.0.2.10", rendered)
-        self.assertIn("enable_plugin heat https://opendev.org/openstack/heat " + "2" * 40, rendered)
+        self.assertIn("enable_plugin heat https://opendev.org/openstack/heat "
+                      + self.settings().heat_revision, rendered)
         self.assertIn("DATA_DIR=/opt/stack/data", rendered)
         self.assertNotIn("REPLACE_WITH", rendered)
+
+    def test_rendered_config_is_checked_for_all_required_services(self):
+        unsafe = TEMPLATE.replace("enable_service n-api n-cpu n-cond n-sch n-novnc n-api-meta\n", "")
+        with self.assertRaisesRegex(bootstrapper.BootstrapError, "Nova missing required services"):
+            bootstrapper.render_local_conf(unsafe, self.settings())
+
+    def _local_devstack_origin(self):
+        origin = Path(self.temp.name) / "origin"
+        origin.mkdir()
+        subprocess.run(["git", "init", "-q", str(origin)], check=True)
+        subprocess.run(["git", "-C", str(origin), "config", "user.name", "CIRRUS test"], check=True)
+        subprocess.run(["git", "-C", str(origin), "config", "user.email", "test@example.invalid"], check=True)
+        stack = origin / "stack.sh"
+        stack.write_text("#!/bin/sh\necho local-stack\n", encoding="utf-8")
+        stack.chmod(0o700)
+        subprocess.run(["git", "-C", str(origin), "add", "stack.sh"], check=True)
+        subprocess.run(["git", "-C", str(origin), "commit", "-qm", "fixture"], check=True)
+        commit = subprocess.run(["git", "-C", str(origin), "rev-parse", "HEAD"],
+                                check=True, capture_output=True, text=True).stdout.strip()
+        return origin, commit
+
+    def _settings_for_local_commit(self, commit):
+        current = self.settings()
+        return bootstrapper.Settings(
+            self.devstack_dir, commit, current.heat_revision, current.host_ip, current.admin_value,
+        )
+
+    def test_fresh_real_git_clone_checks_out_before_cleanliness_and_runs_stack(self):
+        origin, commit = self._local_devstack_origin()
+        settings = self._settings_for_local_commit(commit)
+        stack_calls = []
+
+        def runner(args, **kwargs):
+            if args[0] == "sudo":
+                return SimpleNamespace(returncode=0, stdout="")
+            if args == ["./stack.sh"]:
+                stack_calls.append(args)
+                return SimpleNamespace(returncode=0, stdout="local-stack\n" + self.credential_value)
+            return subprocess.run(args, **kwargs)
+
+        with patch.object(bootstrapper, "DEVSTACK_REPOSITORY", str(origin)):
+            result = bootstrapper.bootstrap(
+                settings, TEMPLATE, runner=runner, user_id=1000,
+                which=lambda _name: "/usr/bin/test-tool",
+            )
+        self.assertEqual(len(stack_calls), 1)
+        self.assertIn("completed", result)
+        self.assertEqual(subprocess.run(["git", "-C", str(self.devstack_dir), "rev-parse", "HEAD"],
+                                        check=True, capture_output=True, text=True).stdout.strip(), commit)
+        logs = list(Path(self.temp.name).glob("devstack-cirrus-stack-*.log"))
+        self.assertEqual(len(logs), 1)
+        self.assertEqual(logs[0].stat().st_mode & 0o777, 0o600)
+        log_text = logs[0].read_text(encoding="utf-8")
+        self.assertIn("local-stack", log_text)
+        self.assertNotIn(self.credential_value, log_text)
+
+    def test_existing_clean_real_git_checkout_is_accepted(self):
+        origin, commit = self._local_devstack_origin()
+        subprocess.run(["git", "clone", "-q", "--no-checkout", str(origin), str(self.devstack_dir)], check=True)
+        subprocess.run(["git", "-C", str(self.devstack_dir), "checkout", "-q", "--detach", commit], check=True)
+        settings = self._settings_for_local_commit(commit)
+        with patch.object(bootstrapper, "DEVSTACK_REPOSITORY", str(origin)):
+            bootstrapper.ensure_checkout(settings, "", subprocess.run)
+        clean = subprocess.run(["git", "-C", str(self.devstack_dir), "status", "--porcelain"],
+                               check=True, capture_output=True, text=True).stdout
+        self.assertEqual(clean, "")
+
+    def test_dirty_existing_real_git_checkout_is_refused(self):
+        origin, commit = self._local_devstack_origin()
+        subprocess.run(["git", "clone", "-q", str(origin), str(self.devstack_dir)], check=True)
+        (self.devstack_dir / "stack.sh").write_text("#!/bin/sh\necho altered\n", encoding="utf-8")
+        settings = self._settings_for_local_commit(commit)
+        with patch.object(bootstrapper, "DEVSTACK_REPOSITORY", str(origin)):
+            with self.assertRaisesRegex(bootstrapper.BootstrapError, "local changes"):
+                bootstrapper.ensure_checkout(settings, "", subprocess.run)
 
     def test_bootstrap_is_private_and_idempotent_with_stubbed_commands(self):
         first = bootstrapper.bootstrap(self.settings(), TEMPLATE, runner=self.runner, user_id=1000,
@@ -120,16 +196,14 @@ class DevStackBootstrapTests(unittest.TestCase):
 
     def test_dirty_checkout_is_refused_before_checkout_or_stack(self):
         def dirty_runner(args, **kwargs):
-            if args[:2] == ["git", "clone"]:
-                self.devstack_dir.mkdir(parents=True)
-                (self.devstack_dir / ".git").mkdir()
-                return SimpleNamespace(returncode=0, stdout="")
             if "remote" in args:
                 return SimpleNamespace(returncode=0, stdout=bootstrapper.DEVSTACK_REPOSITORY + "\n")
             if "status" in args:
-                return SimpleNamespace(returncode=0, stdout=" M stack.sh\n")
+                return SimpleNamespace(returncode=0, stdout=" M stack.sh\0")
             self.fail("bootstrap ran a command after detecting a dirty checkout")
 
+        self.devstack_dir.mkdir()
+        (self.devstack_dir / ".git").mkdir()
         with self.assertRaisesRegex(bootstrapper.BootstrapError, "local changes"):
             bootstrapper.bootstrap(self.settings(), TEMPLATE, runner=dirty_runner, user_id=1000,
                                    which=lambda _name: "/usr/bin/stub")
@@ -148,6 +222,32 @@ class DevStackBootstrapTests(unittest.TestCase):
             bootstrapper.command(failed, ["stack.sh"], sensitive_value=self.credential_value)
         self.assertNotIn(self.credential_value, str(caught.exception))
         self.assertIn("[REDACTED]", str(caught.exception))
+
+    def test_install_failure_keeps_a_private_redacted_log_path(self):
+        (self.devstack_dir / ".git").mkdir(parents=True)
+        (self.devstack_dir / "stack.sh").write_text("#!/bin/sh\n", encoding="utf-8")
+        (self.devstack_dir / "stack.sh").chmod(0o700)
+
+        def failed_runner(args, **kwargs):
+            if args[0] == "sudo":
+                return SimpleNamespace(returncode=0, stdout="")
+            if args == ["./stack.sh"]:
+                return SimpleNamespace(returncode=1,
+                                       stdout="install failed " + self.credential_value)
+            return self.runner(args, **kwargs)
+
+        # Use a completed, clean fake checkout so this test isolates stack logging.
+        self.head = self.settings().devstack_revision
+        with self.assertRaises(bootstrapper.BootstrapError) as caught:
+            bootstrapper.bootstrap(self.settings(), TEMPLATE, runner=failed_runner, user_id=1000,
+                                   which=lambda _name: "/usr/bin/stub")
+        message = str(caught.exception)
+        self.assertIn("see private log", message)
+        self.assertNotIn(self.credential_value, message)
+        log_path = Path(message.rsplit(" ", 1)[-1])
+        self.assertEqual(log_path.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(self.credential_value, log_path.read_text(encoding="utf-8"))
+        self.assertIn("[REDACTED]", log_path.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":
