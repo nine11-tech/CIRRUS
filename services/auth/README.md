@@ -17,6 +17,34 @@ contract controls field names, accepted actions, and role names.
 
 [OpenAPI Auth v1](../../contracts/http/v1/auth.openapi.json) · [HTTP authorization and scope](../../contracts/README.md#http-errors-concurrency-and-human-review)
 
+## Delivery scope and issue #22
+
+PR #106 is related to [issue #22](https://github.com/nine11-tech/CIRRUS/issues/22)
+and delivers the canonical S02-04 auth/RBAC scope. It does not close the broader
+deliverable line currently recorded on that issue.
+
+The two S02-04 acceptance criteria are exercised by synthetic HTTP requests:
+allowed and denied requests use the fake Keystone validator; restricted
+operations distinguish 401 from 403 and do not return privileged credentials.
+The standalone service serves the two Auth routes listed above. Protected
+Students and Notifications handlers in the tests are synthetic fixtures for
+the reusable authorization guard, not implementations of those services.
+
+| Deliverable mentioned in issue #22 | Tracking and boundary |
+|---|---|
+| Application authentication and scoped RBAC | S02-04 / PR #106: Auth routes, reusable guard, fake validator and HTTP regression evidence. |
+| Students, modules and PostgreSQL roster import | [S02-05 / #23](https://github.com/nine11-tech/CIRRUS/issues/23); not delivered or closed by this PR. |
+| Migrations, fixtures, sensitive-edit audit and rollback | [S02-06 / #24](https://github.com/nine11-tech/CIRRUS/issues/24); not delivered or closed by this PR. |
+| Attendance service and official-roster reconciliation | [S03-01 / #38](https://github.com/nine11-tech/CIRRUS/issues/38); not delivered or closed by this PR. |
+
+The [canonical roadmap](../../roadmap.html#s02-04) assigns Students and migrations
+to separate issues and does not expand S02-04 into those implementations.
+Keep #22 open until maintainers reconcile its broad deliverable line with that
+tracking. No roadmap acceptance criterion, dependency or ownership is changed.
+Real Keystone validation and deployment remain integration work.
+
+See the [integration evidence](../../docs/evidence/sprint-2/S02-04.md).
+
 ## Trusted identity and authorization
 
 The HTTP adapter parses one Bearer credential and passes it to

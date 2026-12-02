@@ -1,0 +1,6 @@
+profile=data
+server_version_num=180007
+encoding=UTF8 timezone=UTC
+roster=SYN-001:P,SYN-002:A,SYN-003:P
+present=2 absent=1
+status=ok
