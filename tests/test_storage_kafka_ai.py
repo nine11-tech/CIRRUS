@@ -168,10 +168,25 @@ class UploadFailureTests(unittest.TestCase):
                 self.assert_no_photo_stored(p, p.upload(), 'storage_failed')
 
     def test_writes_that_cannot_be_confirmed(self):
-        for fault in ('truncated', 'wrong_etag', 'corrupted', 'wrong_object', 'no_reference', 'lost_after_write'):
+        for fault in ('truncated', 'wrong_etag', 'corrupted', 'wrong_object', 'no_reference', 'lost_after_write',
+                      'readback_timeout', 'readback_unavailable'):
             with self.subTest(fault=fault):
                 p = Pipeline(faults={'synthetic-photo-ok': fault})
                 self.assert_no_photo_stored(p, p.upload(), 'storage_unconfirmed')
+
+    def test_read_back_errors_do_not_escape_the_upload(self):
+        # A network client's timeout or lost connection on the read-back is not a
+        # SwiftAdapterError; it must still end as an unconfirmed upload, not an exception.
+        for fault, error in pipeline.StorageStub.READBACK_ERRORS.items():
+            with self.subTest(fault=fault):
+                p = Pipeline(faults={'synthetic-photo-ok': fault})
+                with self.assertRaises(error):
+                    p.storage.fetch(p.storage.adapter.upload(
+                        container=pipeline.CONTAINER, object_id='synthetic-photo-ok', content=CONTENT,
+                        actor=pipeline.UPLOADER, retention_seconds=60), actor=pipeline.UPLOADER)
+                p = Pipeline(faults={'synthetic-photo-ok': fault})
+                self.assert_no_photo_stored(p, p.upload(), 'storage_unconfirmed')
+                self.assertEqual(p.storage.reads, [('synthetic-photo-ok', pipeline.UPLOADER)])
 
     def test_storage_rejects_the_object(self):
         p = Pipeline()
@@ -345,6 +360,37 @@ class ConfluentBrokerTests(unittest.TestCase):
         with self.assertRaises(pipeline.CommitFailed):
             broker.commit(pipeline.FakeMessage(PHOTO, 2, 7, b'k', b'v'))
 
+    def fake_kafka(self, *, assign):
+        closed = []
+
+        class Consumer:
+            def __init__(self, config):
+                pass
+
+            def subscribe(self, topics, on_assign):
+                if assign:
+                    on_assign(self, [])
+
+            def poll(self, timeout):
+                return None
+
+            def close(self):
+                closed.append(True)
+        return type('Kafka', (), {'Consumer': Consumer}), closed
+
+    def test_consume_without_assignment_stops_within_the_bound(self):
+        kafka, closed = self.fake_kafka(assign=False)
+        broker = pipeline.ConfluentBroker(kafka, 'unused', idle_seconds=0.01, assign_seconds=0.05)
+        with self.assertRaisesRegex(RuntimeError, 'no partitions assigned within 0.05 s'):
+            list(broker.consume(PHOTO, 'synthetic-group'))
+        self.assertEqual(closed, [True])
+
+    def test_consume_after_assignment_ends_when_idle(self):
+        kafka, closed = self.fake_kafka(assign=True)
+        broker = pipeline.ConfluentBroker(kafka, 'unused', idle_seconds=0.01, assign_seconds=0.05)
+        self.assertEqual(list(broker.consume(PHOTO, 'synthetic-group')), [])
+        self.assertEqual(closed, [True])
+
     def test_watermarks_retry_only_retriable_errors(self):
         class Error:
             def __init__(self, retriable, code):
@@ -424,6 +470,26 @@ class BrokerCheckTests(unittest.TestCase):
         for name, args in cases.items():
             with self.subTest(name):
                 self.assertEqual(len(pipeline.check_records(*args)), 1)
+
+        # Records that agree with each other but not with the upload are still reported:
+        # each is compared with the binding and correlation ID the upload was made with.
+        def both(**fields):
+            photo_event, result_event = json.loads(stored[0][1]), deepcopy(result)
+            for name, value in fields.items():
+                for event in (photo_event, result_event):
+                    (event if name == 'correlation_id' else event['payload'])[name] = value
+            return [events.encode(PHOTO, photo_event)], [events.encode(RESULT, result_event)]
+        module_changed = json.loads(stored[0][1])
+        module_changed['payload']['module_id'] = 'synthetic-other'
+        for name, (photo_records, result_records), expected in (
+                ('session in both', both(session_id='synthetic-other'), 2),
+                ('snapshot in both', both(snapshot_id='synthetic-other'), 2),
+                ('roster version in both', both(roster_version=2), 2),
+                ('correlation in both', both(correlation_id='synthetic-other'), 2),
+                ('module in photo.stored', ([events.encode(PHOTO, module_changed)], results), 1)):
+            with self.subTest(name):
+                problems = pipeline.check_records(photo_records, result_records, [], [CONTENT])
+                self.assertEqual(len(problems), expected, problems)
 
     def test_replay_finds_a_photo_stored_from_a_failed_upload(self):
         """check_records itself: an extra photo.stored record is reported."""

@@ -76,9 +76,13 @@ class StorageStub:
     Faults: unavailable, timeout and denied raise; truncated stores fewer bytes; wrong_etag
     reports another ETag; corrupted stores other bytes but reports the ETag of the bytes sent;
     wrong_object stores under another name and returns that reference;
-    no_reference returns nothing; lost_after_write acknowledges, then the object is gone."""
+    no_reference returns nothing; lost_after_write acknowledges, then the object is gone;
+    readback_timeout and readback_unavailable store the object, then the uploader's read-back
+    raises TimeoutError or ConnectionError (as a network client would)."""
     FAULTS = ('unavailable', 'timeout', 'denied', 'truncated', 'wrong_etag', 'corrupted',
-              'wrong_object', 'no_reference', 'lost_after_write')
+              'wrong_object', 'no_reference', 'lost_after_write', 'readback_timeout',
+              'readback_unavailable')
+    READBACK_ERRORS = {'readback_timeout': TimeoutError, 'readback_unavailable': ConnectionError}
 
     def __init__(self, *, faults=None, clock=time.time):
         unknown = set((faults or {}).values()) - set(self.FAULTS)
@@ -116,6 +120,9 @@ class StorageStub:
 
     def fetch(self, ref, *, actor):
         self.reads.append((ref.object_id, actor))
+        error = self.READBACK_ERRORS.get(self.faults.get(ref.object_id))
+        if error is not None and actor == UPLOADER:
+            raise error(f'synthetic storage read-back {error.__name__}')
         stored = self._refs.get((ref.container, ref.object_id))
         if stored is None:
             raise swift.ObjectNotFound('object not found')
@@ -195,7 +202,8 @@ class UploadCoordinator:
             return False
         try:
             return self.storage.fetch(ref, actor=UPLOADER) == content
-        except swift.SwiftAdapterError:
+        # A read-back that times out or loses its connection confirms nothing either.
+        except (swift.SwiftAdapterError, OSError):
             return False
 
     def _event(self, binding, photo_id, correlation_id, etag):
@@ -376,8 +384,9 @@ class ConfluentBroker:
     QUIET = {'log_level': 3}
     FLUSH_SECONDS = 30
 
-    def __init__(self, kafka, bootstrap, *, idle_seconds=5):
+    def __init__(self, kafka, bootstrap, *, idle_seconds=5, assign_seconds=60):
         self.kafka, self.bootstrap, self.idle_seconds = kafka, bootstrap, idle_seconds
+        self.assign_seconds = assign_seconds
         self._producer = None
         self._consumer = None
 
@@ -397,17 +406,21 @@ class ConfluentBroker:
 
     def consume(self, topic, group):
         """Records not yet committed by the group, until none arrives for idle_seconds after
-        the partitions are assigned."""
+        the partitions are assigned. No assignment within assign_seconds stops the check."""
         c = self.kafka.Consumer({'bootstrap.servers': self.bootstrap, 'group.id': group,
                                  'enable.auto.commit': False, 'auto.offset.reset': 'earliest', **self.QUIET})
         assigned_at = []
         c.subscribe([topic], on_assign=lambda _c, _p: assigned_at.append(time.monotonic()))
         self._consumer = c
         last = None
+        subscribed = time.monotonic()
         try:
             while True:
                 message = c.poll(0.5)
                 if message is None:
+                    if not assigned_at and time.monotonic() - subscribed >= self.assign_seconds:
+                        raise RuntimeError(f'{group}: no partitions assigned within '
+                                           f'{self.assign_seconds} s')
                     last = last or (assigned_at[0] if assigned_at else None)
                     if last is not None and time.monotonic() - last >= self.idle_seconds:
                         return
@@ -539,10 +552,18 @@ def replay(broker, *, log=print, now=events.utc_now, make_id=events.new_id):
     return problems
 
 
+def stored_correlation():
+    """The correlation ID replay() gives the one upload expected to succeed."""
+    index = next(i for i, case in enumerate(uploads(), start=1) if case[4] == 'stored')
+    return f'synthetic-correlation-{index}'
+
+
 def check_records(stored, results, dlq, seen):
-    """Exactly one photo.stored (the confirmed upload) and one recognition.completed carrying
-    its correlation and binding; recognition read the bytes that were uploaded."""
+    """Exactly one photo.stored (the confirmed upload) and one recognition.completed, both
+    carrying the correlation ID and binding the upload was made with; recognition read the
+    bytes that were uploaded."""
     problems = []
+    correlation = stored_correlation()
     keys = [key for key, _ in stored]
     if keys != [STORED.encode()]:
         problems.append(f'photo.stored keys {keys}, expected only {STORED!r}')
@@ -555,6 +576,11 @@ def check_records(stored, results, dlq, seen):
         problems.append(f'photo.stored object_ref {ref} is not the confirmed object')
     if CONTENT in stored[0][1]:
         problems.append('photo.stored carries the photo bytes')
+    if event.event['correlation_id'] != correlation:
+        problems.append('photo.stored correlation ID is not the upload\'s')
+    for field, value in {**BINDING, 'photo_id': STORED}.items():
+        if event.event['payload'][field] != value:
+            problems.append(f'photo.stored {field} differs from the upload')
     if seen != [CONTENT]:
         problems.append(f'recognizer saw {len(seen)} photos, expected the uploaded bytes once')
     if len(results) != 1:
@@ -563,11 +589,11 @@ def check_records(stored, results, dlq, seen):
     if not isinstance(completed, events.Accepted):
         return problems + ['recognition.completed record does not pass the consumer check']
     payload = completed.event['payload']
-    if completed.event['correlation_id'] != event.event['correlation_id']:
+    if completed.event['correlation_id'] != correlation:
         problems.append('recognition.completed lost the upload correlation ID')
     for field in ('session_id', 'snapshot_id', 'roster_version'):
-        if payload[field] != event.event['payload'][field]:
-            problems.append(f'recognition.completed {field} differs from photo.stored')
+        if payload[field] != BINDING[field]:
+            problems.append(f'recognition.completed {field} differs from the upload')
     if dlq:
         problems.append(f'{len(dlq)} DLQ records, expected none')
     return problems
