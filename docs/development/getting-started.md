@@ -31,6 +31,8 @@ Health now means foundation validation. API/database/cluster health checks will 
 
 `make ci-fixtures` proves the gate: it must pass a synthetic project and fail each deliberately invalid copy on the right check ([fixtures](../../tests/fixtures/ci/)).
 
+Local containers: `make up-data`, `make up-events` or `make up-full` start a role profile and `make smoke-<profile>` checks it; see the [Compose README](../../infrastructure/compose/README.md).
+
 ## Kafka topics and broker check (S02-11)
 [infrastructure/kafka/README.md](../../infrastructure/kafka/README.md) describes the topic catalogue and the consumer-side event check.
 `make validate` checks the catalogue against the contracts offline. `make kafka-check` sends valid and invalid events through a throwaway

@@ -36,3 +36,6 @@ coverage/
 *.pt
 *.qcow2
 *.img
+# S02-13 local notifications database (SQLite and its WAL files)
+services/notifications/*.db
+services/notifications/*.db-*

@@ -1,8 +1,13 @@
-.PHONY: setup preflight devstack-config lint pins swift-contract network-image-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check storage-kafka-ai-check clean
+.PHONY: setup preflight architecture-plan devstack-config lint pins swift-contract \
+	network-image-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
+	notifications-check storage-kafka-ai-check clean up-data up-events up-full down smoke-data \
+	smoke-events smoke-full check-kafka-host
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
 	python3 scripts/checks/preflight.py
+architecture-plan:
+	python3 -B scripts/checks/architecture_plan.py
 devstack-config:
 	python3 scripts/checks/devstack_config.py
 lint:
@@ -13,7 +18,7 @@ swift-contract:
 	python3 -B scripts/checks/swift_contract.py
 network-image-plan:
 	python3 -B scripts/checks/network_image_plan.py
-validate: lint pins swift-contract devstack-config network-image-plan
+validate: lint pins architecture-plan swift-contract devstack-config network-image-plan
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 	python3 scripts/kafka/events.py
@@ -27,9 +32,19 @@ ci-fixtures:
 	python3 scripts/checks/ci_fixtures.py
 kafka-check:
 	python3 scripts/kafka/broker_check.py --start-broker
+notifications-check:
+	python3 services/notifications/broker_check.py
 storage-kafka-ai-check:
 	python3 tests/integration/storage_kafka_ai.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
+up-data up-events up-full:
+	bash scripts/compose/profile.sh up $(@:up-%=%)
+down:
+	bash scripts/compose/profile.sh down
+smoke-data smoke-events smoke-full:
+	bash scripts/compose/profile.sh smoke $(@:smoke-%=%)
+check-kafka-host:
+	bash scripts/compose/profile.sh check-kafka-host
 clean:
 	find scripts tests -type d -name __pycache__ -exec rm -rf {} +

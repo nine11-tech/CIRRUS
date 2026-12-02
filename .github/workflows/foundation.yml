@@ -54,5 +54,29 @@ jobs:
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       # S02-11: valid and invalid events through a throwaway broker from the pinned image.
       - run: make kafka-check
+      # S02-13: the same terminal event twice, a restart and a replay give one notification.
+      - run: make notifications-check
       # S02-14: a synthetic upload from stub storage through the broker to a stub recognizer.
       - run: make storage-kafka-ai-check
+  compose-smoke:
+    # S01-14: start each Compose profile from the pinned images and compare the smoke
+    # output with tests/fixtures/compose; then check Kafka's host listener.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # A non-default host port, so the published port, Kafka's advertised address and
+      # the host check are tested together.
+      CIRRUS_KAFKA_PORT: "29092"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Smoke-test each profile on its own, then together
+        run: make smoke-data smoke-events smoke-full
+      - name: Start the events profile
+        run: make up-events
+      - name: Produce and consume through localhost:29092 from the host network
+        run: make check-kafka-host
+      - name: Stop the development stack
+        if: always()
+        run: make down
