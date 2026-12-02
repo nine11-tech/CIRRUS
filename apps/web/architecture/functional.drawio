@@ -283,6 +283,23 @@
         <mxCell id="text-57" value="Swift read" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#087969;fontStyle=1;" connectable="0">
           <mxGeometry as="geometry" x="963" y="180" width="74" height="17" />
         </mxCell>
+        <mxCell id="gateway-notifications" edge="1" parent="1" source="gateway" target="notifications" style="edgeStyle=none;rounded=0;html=0;strokeColor=#205bb7;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;jumpStyle=gap;jumpSize=8;exitX=1.00000000;exitY=0.76666667;exitPerimeter=0;entryX=1.00000000;entryY=0.11214953;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1134" y="200" />
+              <mxPoint x="1134" y="653" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="notification-status-label" value="Notification status (REST)" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=right;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="788" y="348" width="301" height="17" />
+        </mxCell>
+        <mxCell id="notification-status-endpoint" value="GET /requests/{notification_id}" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=right;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="788" y="361" width="301" height="17" />
+        </mxCell>
+        <mxCell id="notification-status-scope" value="Teachers: recipient or explicitly delegated scope" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=right;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=11;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="788" y="375" width="301" height="16" />
+        </mxCell>
         <mxCell id="attendance-recognition" edge="1" parent="1" source="attendance" target="recognition" style="edgeStyle=none;rounded=0;html=0;strokeColor=#205bb7;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;exitX=1.00000000;exitY=0.52000000;exitPerimeter=0;entryX=0.00000000;entryY=0.47580645;entryPerimeter=0;">
           <mxGeometry as="geometry" relative="1" />
         </mxCell>

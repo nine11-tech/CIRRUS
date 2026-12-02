@@ -92,6 +92,11 @@
   <path stroke-width="2.4" stroke-linejoin="round" id="recognition-swift" d="M 987 474 L 987 420 L 1098 420 M 1106 420 L 1180 420" fill="none" stroke="#087969" />
   <polygon points="1180,420 1171,424 1171,416" fill="#087969" />
   <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="997" y="440" fill="#087969">Swift read</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="gateway-notifications" d="M 898 200 L 992 200 M 1000 200 L 1134 200 L 1134 376 M 1134 384 L 1134 416 M 1134 424 L 1134 653 L 1123 653" fill="none" stroke="#205bb7" />
+  <polygon points="1123,653 1132,649 1132,657" fill="#205bb7" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="1123" y="609" text-anchor="end" fill="#205bb7">Notification status (REST)</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="1123" y="622" text-anchor="end" fill="#205bb7">GET /requests/{notification_id}</text>
+  <text font-family="DejaVu Sans" font-size="11" font-weight="700" x="1123" y="635" text-anchor="end" fill="#205bb7">Teachers: recipient or explicitly delegated scope</text>
   <path stroke-width="2.4" stroke-linejoin="round" id="attendance-recognition" d="M 796 533 L 871 533" fill="none" stroke="#205bb7" />
   <polygon points="871,533 862,537 862,529" fill="#205bb7" />
   <text font-family="DejaVu Sans" font-size="11" font-weight="700" text-anchor="middle" fill="#205bb7"><tspan x="833.5" y="474">GET</tspan> <tspan x="833.5" y="489">protected</tspan> <tspan x="833.5" y="504">result</tspan> <tspan x="833.5" y="519">(REST)</tspan></text>
