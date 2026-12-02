@@ -14,6 +14,15 @@ jobs:
           fetch-depth: 0
       - name: Validate available Python baseline
         run: python3 -c 'import sys; assert sys.version_info >= (3,12)'
+      - name: Install checksum-pinned Terraform CLI
+        run: |
+          terraform_version=1.17.1
+          terraform_sha256=4638628058e71a55212b1c563712eac03b902128f40740f3dc8174df12135061
+          curl -fsSLo "$RUNNER_TEMP/terraform.zip" "https://releases.hashicorp.com/terraform/${terraform_version}/terraform_${terraform_version}_linux_amd64.zip"
+          printf '%s  %s\n' "$terraform_sha256" "$RUNNER_TEMP/terraform.zip" | sha256sum --check -
+          mkdir -p "$RUNNER_TEMP/terraform"
+          unzip -q "$RUNNER_TEMP/terraform.zip" -d "$RUNNER_TEMP/terraform"
+          echo "$RUNNER_TEMP/terraform" >> "$GITHUB_PATH"
       - name: Install locked contract validation tools
         run: |
           python3 -m venv .venv
@@ -59,3 +68,41 @@ jobs:
         run: |
           terraform -chdir=infrastructure/terraform/swift-containers validate
           terraform -chdir=infrastructure/terraform/swift-containers test
+  kafka-broker:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install locked contract tools and Kafka client
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock -r tests/kafka/requirements.lock
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      # S02-11: valid and invalid events through a throwaway broker from the pinned image.
+      - run: make kafka-check
+      # S02-13: the same terminal event twice, a restart and a replay give one notification.
+      - run: make notifications-check
+  compose-smoke:
+    # S01-14: start each Compose profile from the pinned images and compare the smoke
+    # output with tests/fixtures/compose; then check Kafka's host listener.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      # A non-default host port, so the published port, Kafka's advertised address and
+      # the host check are tested together.
+      CIRRUS_KAFKA_PORT: "29092"
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Smoke-test each profile on its own, then together
+        run: make smoke-data smoke-events smoke-full
+      - name: Start the events profile
+        run: make up-events
+      - name: Produce and consume through localhost:29092 from the host network
+        run: make check-kafka-host
+      - name: Stop the development stack
+        if: always()
+        run: make down

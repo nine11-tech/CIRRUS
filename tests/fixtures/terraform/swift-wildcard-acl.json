@@ -1,8 +1,6 @@
 {
   "containers": {
-    "wildcard": {
-      "name": "cirrus-wildcard",
-      "read_acl": "*:*"
-    }
+    "photos": {"name": "cirrus-photos", "read_acl": "*:*"},
+    "references": {"name": "cirrus-references"}
   }
 }

@@ -1,10 +1,10 @@
 {
   "containers": {
-    "student_photos": {
-      "name": "cirrus-student-photos"
+    "photos": {
+      "name": "cirrus-photos"
     },
-    "attendance_photos": {
-      "name": "cirrus-attendance-photos"
+    "references": {
+      "name": "cirrus-references"
     }
   }
 }

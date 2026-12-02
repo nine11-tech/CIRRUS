@@ -12,17 +12,19 @@ variable "containers" {
     write_acl = optional(string, "")
   }))
   default = {
-    student_photos = {
-      name = "cirrus-student-photos"
+    photos = {
+      name = "cirrus-photos"
     }
-    attendance_photos = {
-      name = "cirrus-attendance-photos"
+    references = {
+      name = "cirrus-references"
     }
   }
 
   validation {
     condition = (
-      length(var.containers) > 0 &&
+      contains(keys(var.containers), "photos") &&
+      contains(keys(var.containers), "references") &&
+      length(distinct([for container in values(var.containers) : container.name])) == length(var.containers) &&
       alltrue([
         for container in values(var.containers) :
         can(regex("^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$", container.name)) &&
@@ -31,11 +33,25 @@ variable "containers" {
           length(acl) <= 512 &&
           (acl == "" ? true : alltrue([
             for entry in split(",", acl) :
-            can(regex("^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}:([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|\\*)|\\*:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[A-Za-z][A-Za-z0-9_-]{0,63})$", trimspace(entry)))
+            can(regex("^([0-9a-f]{32}:([0-9a-f]{32}|\\*)|\\*:[0-9a-f]{32}|[A-Za-z][A-Za-z0-9_-]{0,63})$", trimspace(entry)))
           ]))
         ])
       ])
     )
-    error_message = "containers must have safe lowercase names and ACLs limited to Keystone project/user UUIDs or role names; public ACLs are forbidden."
+    error_message = "containers must include photos and references with distinct safe names; ACLs allow only compact Keystone IDs or role names, never public ACLs."
+  }
+}
+
+variable "default_retention_seconds" {
+  description = "Shared S01-10 object-retention default; Terraform exposes it but does not configure per-object expiry."
+  type        = number
+  default     = 86400
+
+  validation {
+    condition = (
+      var.default_retention_seconds > 0 &&
+      floor(var.default_retention_seconds) == var.default_retention_seconds
+    )
+    error_message = "Retention must be a positive whole number of seconds."
   }
 }

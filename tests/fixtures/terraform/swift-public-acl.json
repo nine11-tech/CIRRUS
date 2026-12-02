@@ -1,8 +1,6 @@
 {
   "containers": {
-    "public": {
-      "name": "cirrus-public",
-      "read_acl": ".r:*,.rlistings"
-    }
+    "photos": {"name": "cirrus-photos", "read_acl": ".r:*,.rlistings"},
+    "references": {"name": "cirrus-references"}
   }
 }

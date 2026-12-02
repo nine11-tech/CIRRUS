@@ -2,11 +2,17 @@
 
 `infrastructure/terraform/swift-containers/` manages CIRRUS object-storage
 containers independently from the network/image module. The defaults create
-`cirrus-student-photos` and `cirrus-attendance-photos`; empty Swift ACLs leave
+`cirrus-photos` and `cirrus-references`, matching the S01-10 storage contract;
+empty Swift ACLs leave
 access restricted to the owning project. The module refuses public/referrer ACLs
-and unscoped wildcards. If sharing is later required, only scoped Keystone project
-UUID, user UUID, or role ACL entries are accepted. `force_destroy = false` avoids
+and unscoped wildcards. If sharing is later required, only scoped 32-hex Keystone
+project/user IDs or role ACL entries are accepted, matching Keystone's actual
+unhyphenated IDs. Container names must be unique. `force_destroy = false` avoids
 deleting container contents as a side effect of Terraform destroy.
+
+`default_retention_seconds` is passed through in the Terraform output contract for
+the Swift adapter; it is not a container-level expiry configured by this module.
+The object adapter applies and verifies the object retention policy.
 
 The OpenStack provider is pinned to 3.4.0 with the repository-reviewed checksums.
 Supply only a protected `clouds.yaml` entry name via a local ignored variable file

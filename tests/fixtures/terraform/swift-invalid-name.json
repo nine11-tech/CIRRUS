@@ -1,7 +1,6 @@
 {
   "containers": {
-    "bad": {
-      "name": "../outside"
-    }
+    "photos": {"name": "../outside"},
+    "references": {"name": "cirrus-references"}
   }
 }

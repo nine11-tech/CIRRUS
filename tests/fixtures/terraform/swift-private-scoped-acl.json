@@ -1,9 +1,12 @@
 {
   "containers": {
-    "restricted": {
-      "name": "cirrus-restricted",
-      "read_acl": "12345678-1234-1234-1234-123456789abc:*",
+    "photos": {
+      "name": "cirrus-photos",
+      "read_acl": "77b8f82565f14814bece56e50c4c240f:*",
       "write_acl": "member"
+    },
+    "references": {
+      "name": "cirrus-references"
     }
   }
 }
