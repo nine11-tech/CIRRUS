@@ -15,7 +15,9 @@ on the revised functional diagram on December 2, 2026. [S01-16 issue](https://gi
 | Functional | [Draw.io](../../apps/web/architecture/functional.drawio) | [SVG](../../apps/web/architecture/functional.svg) | `apps/web/architecture/functional.png` (3328 × 2360) |
 | Deployment | [Draw.io](../../apps/web/architecture/deployment.drawio) | [SVG](../../apps/web/architecture/deployment.svg) | `apps/web/architecture/deployment.png` (3328 × 2112) |
 
-This evidence file is the fifth proposed versioned deliverable.
+This evidence file is the fifth original versioned deliverable.
+The sixth deliverable is the Kafka diagram drift guard
+([test](../test_architecture_diagram.py)), contributed through PR #113.
 
 ## Acceptance traceability
 
@@ -68,7 +70,7 @@ editable source and SVG are byte-for-byte unchanged in the R5 correction.
 5. Native PNG export worked at 200%.
 6. Native exports matched their source diagrams.
 
-## R5 native Draw.io verification — 2026-12-02
+## Native Draw.io verification after the R5 corrections — 2026-12-02
 
 R1 manually verified the corrected functional diagram in the working
 tree based on integration commit
@@ -116,10 +118,74 @@ These checks cover the R5 working-tree corrections on integration commit
 | Whitespace and evidence links | `git diff --check` passed and local evidence links resolved. |
 | Artifact and credential checks | The five S01-17 deliverables returned zero audit findings. The raw repository audit reported 61 findings outside those files. The CI credential gate passed with the existing allowlist. Both PNGs are ignored and untracked. |
 
+## Independent peer reviews — 2026-12-02
+
+Both reviewers formally approved revision
+`e45aca353d0552474c96857727f0d45ff241093e`.
+
+- R5 (Ismail): Kafka topics, DLQs, platform placement,
+  Notifications REST correction and evidence consistency.
+  [Formal approval](https://github.com/nine11-tech/CIRRUS/pull/112#pullrequestreview-6152016893).
+- R2 (Khalid): OpenStack topology, Nova resource budgets,
+  provisioning ownership and planned/not-deployed scope.
+  R2 confirmed all 92 functional and 75 deployment source
+  labels are present in their paired SVG exports.
+  [Formal approval](https://github.com/nine11-tech/CIRRUS/pull/112#pullrequestreview-6159684921).
+
+## Kafka diagram drift guard
+
+PR #113 adds `tests/test_architecture_diagram.py`, which
+compares the functional Draw.io and SVG Kafka tables
+against `infrastructure/kafka/topics.json`.
+
+The test covers producers, topics, consumer groups and DLQs,
+including missing, unexpected and incorrect rows.
+
+R1 formally approved the implementation at
+`09e67dc796a5ed1b68f444c202e76e34dbb884c5`.
+[Review](https://github.com/nine11-tech/CIRRUS/pull/113#pullrequestreview-6159912029).
+
+PR #113 was merged into the architecture branch at
+`c79aaf7363878d613fc26b6e346ee845ffa1103e`.
+The only added file was the 182-line drift guard.
+All eight hosted Foundation checks passed on that revision.
+
+## Integrated local validation — 2026-12-02
+
+The architecture branch was synchronized and merged with
+`dev` at `08b7cbd2bbc98f1bed32f018c2d776ef823b79bc`,
+which includes PR #111's storage-Kafka-AI integration test.
+
+Integration commit:
+`7c15b6e2e8a2d4e21d60ddf176678b3775bcf128`.
+
+| Check | Observed result |
+| --- | --- |
+| Integration merge | Passed without conflicts. |
+| Effective contribution | Exactly six S01-17 files. |
+| Original deliverable integrity | All five original deliverables remained unchanged relative to e45aca3 before this evidence update. |
+| Diagram integrity | Both Draw.io sources and both SVG exports remain unchanged. |
+| Whitespace | Passed. |
+| Local test execution | Passed, with 53 skipped tests. Exact total was not captured in the supplied terminal excerpt. |
+| CI gate | Locks, lint, secrets and tests passed. |
+
+The earlier 578-test and 611-test results remain historical
+validation records, not the latest integrated test count.
+
 ## Acceptance status
 
-Final acceptance remains pending S01-16 dependency confirmation,
-independent peer review and hosted CI for the corrected revision.
-R1's fresh native functional verification is complete. The
-diagrams describe planned architecture. Runtime deployment verification
-remains pending.
+R1's native Draw.io verification is complete.
+R2 and R5 formally approved the unchanged diagram revision.
+The additional Kafka drift guard received separate R1 approval.
+
+Final acceptance remains pending:
+
+- Hosted CI for the final integrated revision.
+- Reviewer confirmation of the integrated revision.
+- S01-16 dependency confirmation (issue #16 was OPEN
+  at the latest verification).
+
+The diagrams describe planned architecture.
+Runtime deployment verification remains pending.
+
+Keep issue #17 open until all acceptance gates pass.
