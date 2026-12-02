@@ -1,6 +1,7 @@
 .PHONY: setup preflight architecture-plan devstack-config lint pins swift-contract \
-	network-image-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check clean \
-	up-data up-events up-full down smoke-data smoke-events smoke-full check-kafka-host
+	network-image-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
+	notifications-check clean up-data up-events up-full down smoke-data smoke-events smoke-full \
+	check-kafka-host
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -31,6 +32,8 @@ ci-fixtures:
 	python3 scripts/checks/ci_fixtures.py
 kafka-check:
 	python3 scripts/kafka/broker_check.py --start-broker
+notifications-check:
+	python3 services/notifications/broker_check.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 up-data up-events up-full:
