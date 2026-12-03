@@ -3,6 +3,7 @@
 - [ERD, tables, intégrité, frontières et décisions en attente](../docs/architecture/postgresql-schema.md).
 - [Ordre des migrations et tests locaux isolés](../docs/operations/postgresql.md).
 - [Manifeste psql pour une base neuve](apply.sql).
+- [Runner S02-06 avec historique et rollback limité](migrate.py).
 
 Migrations numérotées et transactionnelles par service. Aucun service de
 production, aucune donnée réelle, aucune écriture interservices. Les fixtures
