@@ -1,19 +1,24 @@
 import type {
-  ModuleListing, RecognitionJob, ReviewSubmission, ReviewView, SavedReview, SessionRoster,
+  RecognitionJob, ReviewSubmission, ReviewView, SavedReview, SessionRoster,
 } from "../../api/demo-contract.js";
 import type {
   AttendanceSession, AttendanceStatus, DemoApiError, DemoApiResponse, DetectionResolution,
   FinalizedAttendance, HumanReviewDecision, Student,
 } from "../../api/types.js";
+import type { CurrentOfficialRoster } from "../../api/teacher-setup-contract.js";
 import type { StoredRecognitionCaseName } from "../../mocks/fixtures.js";
+
+export interface ModuleScreen {
+  step: "modules";
+  listing: readonly { id: string; name: string }[] | null;
+  selectedModuleId?: string;
+  selection?: { moduleId: string; sessions: readonly AttendanceSession[] };
+}
 
 export type ReplayScreen =
   | { step: "sign-in" }
-  | {
-      step: "modules";
-      listing: ModuleListing | null;
-      selection?: { moduleId: string; sessions: readonly AttendanceSession[] };
-    }
+  | ModuleScreen
+  | { step: "current-roster"; previous: ModuleScreen; roster: CurrentOfficialRoster | null }
   | { step: "roster"; context: SessionRoster }
   | { step: "sample"; context: SessionRoster; caseName?: StoredRecognitionCaseName }
   | { step: "recognition"; context: SessionRoster; caseName: StoredRecognitionCaseName; job: RecognitionJob }

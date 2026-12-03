@@ -2,6 +2,7 @@ import {
   DecodeError, readFinalizeRequest, readReviewSubmission, text,
 } from "../api/demo-contract.js";
 import type { FinalizeRequest, RecognitionJob, SavedReview } from "../api/demo-contract.js";
+import type { CurrentOfficialRoster } from "../api/teacher-setup-contract.js";
 import type {
   AttendanceSession, DemoOperation, Module, OperationGrant, Project, RecognitionResult,
   SimulatedIdentity,
@@ -10,11 +11,12 @@ import {
   assembleFinalization, checkReview, checkReviewBinding, DemoFailure, makeReviewView,
   reconcileRecognition, sameReviewBinding, serializeAttendance, validateRecognition,
 } from "./attendance-rules.js";
-import { loadSyntheticFixtures } from "./fixtures.js";
+import { exampleOfficialRoster, loadSyntheticFixtures } from "./fixtures.js";
 
 interface StateOptions {
   readonly clock?: () => string;
   readonly issueHandle?: () => string;
+  readonly currentRoster?: CurrentOfficialRoster | null;
 }
 
 const identities: readonly SimulatedIdentity[] = [
@@ -33,19 +35,28 @@ const teacherGrants: readonly DemoOperation[] = [
 export function createAttendanceState({
   clock = () => "2026-01-01T10:00:00Z",
   issueHandle = () => globalThis.crypto.randomUUID(),
+  currentRoster,
 }: StateOptions = {}) {
   let fixtures = loadSyntheticFixtures();
   const project: Project = { id: "synthetic-project", name: "Synthetic project" };
   const module: Module = { id: fixtures.roster.moduleId, projectId: project.id, name: "Synthetic module" };
 
-  function grantsFor(subjectId: string, operations: readonly DemoOperation[]): OperationGrant[] {
+  const otherProjectModule: Module = {
+    id: "synthetic-cross-project-module", projectId: "synthetic-other-project", name: "Synthetic cross-project module",
+  };
+  const modules = [module, otherProjectModule];
+
+  function grantsFor(
+    subjectId: string, operations: readonly DemoOperation[], target = module,
+  ): OperationGrant[] {
     return operations.map((operation) => ({
-      subjectId, projectId: project.id, moduleId: module.id, operation,
+      subjectId, projectId: target.projectId, moduleId: target.id, operation,
     }));
   }
 
   const grants = [
     ...grantsFor("synthetic-reviewer", teacherGrants),
+    ...grantsFor("synthetic-reviewer", rosterRead, otherProjectModule),
     ...grantsFor("synthetic-review-only", reviewOnly),
     ...grantsFor("synthetic-auditor", [...rosterRead, "audit.read"]),
   ];
@@ -70,10 +81,10 @@ export function createAttendanceState({
     return identity;
   }
 
-  function hasGrant(identity: SimulatedIdentity, operation: DemoOperation, moduleId: string): boolean {
-    return grants.some((grant) =>
-      grant.subjectId === identity.id && grant.projectId === module.projectId &&
-      grant.moduleId === moduleId && grant.operation === operation,
+  function hasGrant(identity: SimulatedIdentity, operation: DemoOperation, target: Module): boolean {
+    return target.projectId === project.id && grants.some((grant) =>
+      grant.subjectId === identity.id && grant.projectId === target.projectId &&
+      grant.moduleId === target.id && grant.operation === operation,
     );
   }
 
@@ -86,7 +97,7 @@ export function createAttendanceState({
     const { session, roster } = fixtures;
     if (sessionId !== session.sessionId || session.moduleId !== roster.moduleId ||
         session.snapshotId !== roster.id || session.rosterVersion !== roster.version ||
-        !hasGrant(identity, operation, roster.moduleId)) {
+        !hasGrant(identity, operation, module)) {
       forbidden();
     }
     return identity;
@@ -162,16 +173,56 @@ export function createAttendanceState({
       return null;
     },
 
+    scopedIdentity(handle: string | null) {
+      const identity = actor(handle);
+      return {
+        subject_id: identity.id,
+        project_id: project.id,
+        roles: [identity.demoRole === "administrator" ? "admin" : "teacher"],
+        module_ids: modules.filter((target) => grants.some((grant) =>
+          grant.subjectId === identity.id && grant.projectId === project.id &&
+          grant.moduleId === target.id && target.projectId === project.id,
+        )).map(({ id }) => id),
+      };
+    },
+
+    authorizedModules(handle: string | null) {
+      const identity = actor(handle);
+      return { items: modules.filter((target) => hasGrant(identity, "module.read", target))
+        .map(({ id, name }) => ({ module_id: id, module_name: name })) };
+    },
+
+    currentOfficialRoster(handle: string | null, moduleId: string) {
+      const identity = actor(handle);
+      const target = modules.find(({ id }) => id === moduleId);
+      if (!target || !hasGrant(identity, "roster.read", target)) forbidden();
+
+      const roster = currentRoster === undefined ? exampleOfficialRoster(fixtures.roster) : currentRoster;
+      if (!roster || roster.moduleId !== target.id) {
+        throw new DemoFailure("not_found", "The current roster is unavailable.", 404);
+      }
+      return {
+        module_id: roster.moduleId,
+        snapshot_id: roster.id,
+        roster_version: roster.version,
+        source_id: roster.sourceId,
+        captured_at: roster.capturedAt,
+        students: roster.students.map(({ id, name }) => ({ student_id: id, student_name: name })),
+        official: true,
+        current: true,
+      };
+    },
+
     modules(handle: string | null) {
       const identity = actor(handle);
-      return hasGrant(identity, "module.read", module.id)
+      return hasGrant(identity, "module.read", module)
         ? { projects: [{ ...project }], modules: [{ ...module }] }
         : { projects: [], modules: [] };
     },
 
     sessions(handle: string | null, moduleId: string) {
       const identity = actor(handle);
-      if (moduleId !== module.id || !hasGrant(identity, "session.read", module.id)) {
+      if (moduleId !== module.id || !hasGrant(identity, "session.read", module)) {
         forbidden();
       }
       return [sessionSummary()];
@@ -299,7 +350,7 @@ export function createAttendanceState({
 
     reset(handle: string | null) {
       const identity = requireSession(handle, fixtures.session.sessionId, "attendance.review");
-      if (!hasGrant(identity, "recognition.submit", fixtures.roster.moduleId)) {
+      if (!hasGrant(identity, "recognition.submit", module)) {
         forbidden();
       }
       fixtures = loadSyntheticFixtures();
