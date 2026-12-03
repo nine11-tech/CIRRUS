@@ -1,6 +1,7 @@
 import importlib.util
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from types import SimpleNamespace
@@ -248,6 +249,102 @@ class DevStackBootstrapTests(unittest.TestCase):
         self.assertEqual(log_path.stat().st_mode & 0o777, 0o600)
         self.assertNotIn(self.credential_value, log_path.read_text(encoding="utf-8"))
         self.assertIn("[REDACTED]", log_path.read_text(encoding="utf-8"))
+
+    def test_real_subprocess_logs_redact_before_disk_on_success_failure_and_interruption(self):
+        for outcome in ("success", "failure", "interruption"):
+            with self.subTest(outcome=outcome):
+                log = Path(self.temp.name) / (outcome + ".log")
+                log.touch(mode=0o600)
+                code = ("import os,sys; "
+                        "assert 'ADMIN_PASSWORD' not in os.environ; "
+                        "os.write(1, b'x'*8190 + sys.argv[1].encode() + b' diagnostic\\n'); "
+                        "sys.exit(int(sys.argv[2]))")
+
+                def runner(args, **kwargs):
+                    result = subprocess.run(args, **kwargs)
+                    if outcome == "interruption":
+                        raise KeyboardInterrupt
+                    return result
+
+                arguments = [sys.executable, "-c", code, self.credential_value,
+                             "1" if outcome == "failure" else "0"]
+                with patch.dict(bootstrapper.os.environ, {self.credential_key: self.credential_value}):
+                    if outcome == "interruption":
+                        with self.assertRaises(KeyboardInterrupt):
+                            bootstrapper.command(runner, arguments, sensitive_value=self.credential_value,
+                                                 log_path=log)
+                    elif outcome == "failure":
+                        with self.assertRaisesRegex(bootstrapper.BootstrapError, "private log"):
+                            bootstrapper.command(runner, arguments, sensitive_value=self.credential_value,
+                                                 log_path=log)
+                    else:
+                        bootstrapper.command(runner, arguments, sensitive_value=self.credential_value,
+                                             log_path=log)
+                data = log.read_bytes()
+                self.assertNotIn(self.credential_value.encode(), data)
+                self.assertIn(b"[REDACTED] diagnostic", data)
+                self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+
+    def test_partial_secret_on_interruption_is_redacted(self):
+        log = Path(self.temp.name) / "partial.log"
+        log.touch(mode=0o600)
+
+        def interrupted(_args, **kwargs):
+            kwargs["stdout"].write(self.credential_value[:8].encode())
+            raise KeyboardInterrupt
+
+        with self.assertRaises(KeyboardInterrupt):
+            bootstrapper.command(interrupted, ["fixture"], sensitive_value=self.credential_value,
+                                 log_path=log)
+        self.assertEqual(log.read_bytes(), b"[REDACTED]")
+
+    def test_sigint_during_real_subprocess_preserves_only_redacted_log(self):
+        log = Path(self.temp.name) / "signal.log"
+        log.touch(mode=0o600)
+        child = ("import os,signal,sys,time; "
+                 "os.write(1, sys.argv[1].encode() + b' signal-diagnostic\\n'); "
+                 "os.kill(os.getppid(), signal.SIGINT); time.sleep(20)")
+        parent = """
+import importlib.util, pathlib, subprocess, sys
+spec = importlib.util.spec_from_file_location('fixture_bootstrap', sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+try:
+    module.command(subprocess.run, [sys.executable, '-c', sys.argv[4], sys.argv[3]],
+                   sensitive_value=sys.argv[3], log_path=pathlib.Path(sys.argv[2]))
+except KeyboardInterrupt:
+    sys.exit(0)
+sys.exit(1)
+"""
+        result = subprocess.run(
+            [sys.executable, "-c", parent, str(ROOT / "scripts/bootstrap/devstack.py"),
+             str(log), self.credential_value, child], capture_output=True, timeout=10,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(self.credential_value.encode(), log.read_bytes())
+        self.assertIn(b"[REDACTED] signal-diagnostic", log.read_bytes())
+
+    def test_commit_probe_excludes_admin_credential(self):
+        (self.devstack_dir / ".git").mkdir(parents=True)
+        settings = self.settings()
+        probed = []
+
+        def runner(args, **kwargs):
+            self.assertNotIn(self.credential_key, kwargs["env"])
+            if "remote" in args:
+                return SimpleNamespace(returncode=0, stdout=bootstrapper.DEVSTACK_REPOSITORY)
+            if "status" in args:
+                return SimpleNamespace(returncode=0, stdout="")
+            if "cat-file" in args:
+                probed.append(True)
+                return SimpleNamespace(returncode=0, stdout="")
+            if "rev-parse" in args:
+                return SimpleNamespace(returncode=0, stdout=settings.devstack_revision if probed else "0" * 40)
+            return SimpleNamespace(returncode=0, stdout="")
+
+        with patch.dict(bootstrapper.os.environ, {self.credential_key: self.credential_value}):
+            bootstrapper.ensure_checkout(settings, "", runner)
+        self.assertTrue(probed)
 
 
 if __name__ == "__main__":

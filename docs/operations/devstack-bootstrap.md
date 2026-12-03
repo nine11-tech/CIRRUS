@@ -51,7 +51,9 @@ automatically.
 
 The generated `local.conf`, completion record and install log are mode `0600`.
 The admin password is removed from the child environment, redacted from the saved
-log, and omitted from completion state and diagnostics. The log is written as
+log before output reaches disk, and omitted from completion state and diagnostics.
+Streaming redaction uses bounded memory and also protects interrupted runs.
+The log is written as
 `stack.sh` runs; failures report its path. A successful matching rerun skips
 `stack.sh`.
 

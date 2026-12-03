@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -108,37 +109,70 @@ def render_local_conf(template, settings):
     return result
 
 
-def _redact_log(path, sensitive_value):
-    """Redact the private install log after the streamed process exits."""
-    os.chmod(path, 0o600)
-    if sensitive_value:
-        content = Path(path).read_bytes()
-        redacted = content.replace(sensitive_value.encode("utf-8"), b"[REDACTED]")
-        if redacted != content:
-            Path(path).write_bytes(redacted)
+def child_environment(environment=None):
+    result = dict(os.environ if environment is None else environment)
+    result.pop("ADMIN_PASSWORD", None)
+    return result
+
+
+def logged_command(runner, args, cwd, environment, sensitive_value, log_path):
+    """Pipe output through bounded redaction before any bytes reach disk."""
+    sensitive_bytes = (sensitive_value or "").encode("utf-8")
+    read_fd, write_fd = os.pipe()
+    failures = []
+
+    def consume():
+        try:
+            with os.fdopen(read_fd, "rb", buffering=0) as source, open(log_path, "ab") as log:
+                pending = b""
+                while chunk := source.read(8192):
+                    pending += chunk
+                    while pending:
+                        position = pending.find(sensitive_bytes) if sensitive_bytes else -1
+                        if position >= 0:
+                            log.write(pending[:position] + b"[REDACTED]")
+                            pending = pending[position + len(sensitive_bytes):]
+                        else:
+                            count = (max(0, len(pending) - len(sensitive_bytes) + 1)
+                                     if sensitive_bytes else len(pending))
+                            log.write(pending[:count])
+                            pending = pending[count:]
+                            break
+                    log.flush()
+                # An interrupted writer may leave a prefix of the secret.
+                if sensitive_bytes and pending and sensitive_bytes.startswith(pending):
+                    pending = b"[REDACTED]"
+                log.write(pending)
+        except OSError as error:
+            failures.append(error)
+
+    os.chmod(log_path, 0o600)
+    consumer = threading.Thread(target=consume)
+    consumer.start()
+    try:
+        with os.fdopen(write_fd, "wb", buffering=0) as output:
+            result = runner(args, cwd=cwd, env=environment, text=True,
+                            stdout=output, stderr=subprocess.STDOUT, check=False)
+            if getattr(result, "stdout", None):
+                output.write(result.stdout.encode("utf-8"))
+    finally:
+        consumer.join()
+    if failures:
+        raise failures[0]
+    return result
 
 
 def command(runner, args, *, cwd=None, environment=None, sensitive_value=None, log_path=None):
-    if environment is None:
-        environment = os.environ.copy()
-    environment.pop("ADMIN_PASSWORD", None)
+    environment = child_environment(environment)
     try:
         if log_path:
-            os.chmod(log_path, 0o600)
-            with open(log_path, "ab") as log:
-                result = runner(args, cwd=cwd, env=environment, text=True,
-                                stdout=log, stderr=subprocess.STDOUT, check=False)
-            if getattr(result, "stdout", None):
-                with open(log_path, "ab") as log:
-                    log.write(result.stdout.encode("utf-8"))
+            result = logged_command(runner, args, cwd, environment, sensitive_value, log_path)
         else:
             result = runner(args, cwd=cwd, env=environment, text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, check=False)
     except OSError as error:
         raise BootstrapError(f"cannot run {Path(args[0]).name}: {error.strerror or 'execution failed'}") from None
     output = result.stdout or ""
-    if log_path:
-        _redact_log(log_path, sensitive_value)
     if result.returncode:
         if log_path:
             raise BootstrapError(f"{Path(args[0]).name} failed with exit code {result.returncode}; see private log: {log_path}")
@@ -195,7 +229,7 @@ def ensure_checkout(settings, expected_config, runner):
         try:
             present = runner(["git", "-C", str(path), "cat-file", "-e",
                               settings.devstack_revision + "^{commit}"], cwd=None,
-                             env=os.environ.copy(), text=True, stdout=subprocess.PIPE,
+                             env=child_environment(), text=True, stdout=subprocess.PIPE,
                              stderr=subprocess.STDOUT, check=False)
         except OSError as error:
             raise BootstrapError(f"cannot inspect pinned commit: {error.strerror or 'execution failed'}") from None
