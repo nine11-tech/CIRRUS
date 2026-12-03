@@ -26,7 +26,8 @@ class SwiftContainerPlanTests(unittest.TestCase):
         plan = planner.mock_plan({})
         self.assertEqual(plan, planner.mock_plan(planner.load("swift-private-valid.json")))
         self.assertEqual(set(plan["containers"]), {"photos", "references"})
-        self.assertEqual(plan["default_retention_seconds"], 86400)
+        self.assertEqual(plan["default_retention_seconds"],
+                         contract_defaults["default_retention_seconds"])
         self.assertEqual(planner.DEFAULT_CONTAINERS["photos"]["name"],
                          contract_defaults["photo_container_name"])
         self.assertEqual(planner.DEFAULT_CONTAINERS["references"]["name"],

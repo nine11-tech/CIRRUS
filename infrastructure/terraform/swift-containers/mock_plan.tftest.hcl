@@ -23,6 +23,14 @@ run "private_defaults" {
   }
 
   assert {
+    condition = alltrue([
+      for container in values(openstack_objectstorage_container_v1.private) :
+      container.container_read == "" && container.container_write == "" && container.force_destroy == false
+    ])
+    error_message = "Every default container must have empty ACLs and refuse destructive content removal"
+  }
+
+  assert {
     condition     = output.object_storage_contract.photo_container_name == "cirrus-photos"
     error_message = "S01-10 photo container name must be preserved"
   }
