@@ -16,6 +16,11 @@ WORKER_ACTOR = "recognition-worker"
 OUTCOMES = frozenset(("completed", "incomplete", "failed"))
 
 
+def _stable_id(kind: str, photo_id: str) -> str:
+    """Keep one logical job/result identity across process restarts."""
+    return sha256(f"{kind}:{photo_id}".encode("utf-8")).hexdigest()[:32]
+
+
 class ImageAdapter(Protocol):
     def resolve(self, object_ref: dict) -> object:
         ...
@@ -73,7 +78,12 @@ class RecognitionWorker:
         digest = sha256(events.compact(payload)).hexdigest()
         if photo_id in self.jobs:
             kind = "duplicate" if self.jobs[photo_id] == digest else "conflict"
-            return WorkerDecision((), kind=kind, photo_id=photo_id)
+            if kind == "duplicate":
+                return WorkerDecision((), kind=kind, photo_id=photo_id)
+            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+                                      offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
+            return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
+                                  "schema_invalid", kind="conflict", photo_id=photo_id)
         try:
             ref = self.storage.resolve(payload["object_ref"])
             image = self.storage.fetch(ref, actor=self.actor)
@@ -110,8 +120,8 @@ class RecognitionWorker:
             "correlation_id": source["correlation_id"],
             "occurred_at": self.now(),
             "payload": {
-                "result_id": self.make_id(),
-                "job_id": self.make_id(),
+                "result_id": _stable_id("result", payload["photo_id"]),
+                "job_id": _stable_id("job", payload["photo_id"]),
                 "session_id": payload["session_id"],
                 "snapshot_id": payload["snapshot_id"],
                 "roster_version": payload["roster_version"],

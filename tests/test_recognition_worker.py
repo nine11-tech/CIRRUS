@@ -145,7 +145,42 @@ class RecognitionWorkerTests(unittest.TestCase):
         changed_key, changed_value = self.record(changed)
         conflict = process_message(worker, broker, Message(changed_key, changed_value))
         self.assertEqual((duplicate.kind, conflict.kind), ("duplicate", "conflict"))
-        self.assertEqual(broker.published, list(first.records))
+        self.assertEqual(broker.published, [*first.records, *conflict.records])
+        self.assertEqual(conflict.records[0][0], "photo.stored.recognition.dlq")
+        failed = json.loads(conflict.records[0][2])
+        events.contracts.validate_producer_event("delivery.failed", failed)
+        self.assertEqual(failed["correlation_id"], "synthetic-correlation")
+        self.assertEqual(failed["payload"]["failure_code"], "schema_invalid")
+
+    def test_restart_keeps_logical_job_and_result_ids(self):
+        key, value = self.record()
+        first = RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids())
+        restarted = RecognitionWorker(Adapter(), lambda image: "completed",
+                                      make_id=lambda: "different-generated-id")
+        class CommitFails(Broker):
+            def commit(self, message):
+                raise OSError("simulated crash before offset commit")
+
+        broker = CommitFails()
+        with self.assertRaises(OSError):
+            process_message(first, broker, Message(key, value))
+        self.assertEqual(len(broker.published), 1)
+        before = json.loads(broker.published[0][2])
+        after = json.loads(process_message(restarted, Broker(), Message(key, value)).records[0][2])
+        for field in ("job_id", "result_id"):
+            self.assertEqual(before["payload"][field], after["payload"][field])
+
+    def test_unconfirmed_conflict_dlq_does_not_commit(self):
+        worker = RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids())
+        key, value = self.record()
+        process_message(worker, Broker(), Message(key, value))
+        changed = photo_event()
+        changed["payload"]["roster_version"] = 2
+        changed_key, changed_value = self.record(changed)
+        broker = Broker(confirmed=False)
+        with self.assertRaises(DeliveryNotConfirmed):
+            process_message(worker, broker, Message(changed_key, changed_value))
+        self.assertEqual(broker.committed, [])
 
     def test_recognizer_bug_does_not_commit(self):
         def broken(_image):

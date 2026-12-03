@@ -263,7 +263,13 @@ class RecognitionStub:
         known = self.jobs.get(payload['photo_id'])
         if known is not None:
             # One logical job per photo (S01-08). The same photo with other content is not reprocessed.
-            return Outcome('duplicate' if known == digest else 'conflict', photo_id=payload['photo_id'])
+            if known == digest:
+                return Outcome('duplicate', photo_id=payload['photo_id'])
+            failed = events.dlq_event(PHOTO, event, 'schema_invalid', now=self.now,
+                                      make_id=self.make_id, **position)
+            dead_letter = self._dead_letter(failed, 'schema_invalid')
+            return Outcome('conflict', dead_letter.records, photo_id=payload['photo_id'],
+                           failure_code='schema_invalid')
         try:
             ref = self.storage.resolve(payload['object_ref'])
             content = self.storage.fetch(ref, actor=RECOGNIZER)

@@ -275,6 +275,8 @@ class RecognitionTests(unittest.TestCase):
         p.broker.send([(PHOTO, key, value), (PHOTO, *events.encode(PHOTO, other))])
         self.assertEqual(p.recognize(), stats(completed=1, conflict=1))
         self.assertEqual(len(p.results()), 1)
+        self.assertEqual(len(p.dlq()), 1)
+        self.assertEqual(p.dlq()[0]['payload']['failure_code'], 'schema_invalid')
 
     def test_invalid_records_go_to_the_dlq_without_recognition(self):
         p, key, value = self.stored_record()
