@@ -8,7 +8,9 @@ import json
 import os
 from pathlib import Path
 import re
+import select
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -120,12 +122,25 @@ def logged_command(runner, args, cwd, environment, sensitive_value, log_path):
     sensitive_bytes = (sensitive_value or "").encode("utf-8")
     read_fd, write_fd = os.pipe()
     failures = []
+    producer_done = threading.Event()
 
     def consume():
         try:
             with os.fdopen(read_fd, "rb", buffering=0) as source, open(log_path, "ab") as log:
                 pending = b""
-                while chunk := source.read(8192):
+                idle_after_exit = 0
+                while True:
+                    ready, _, _ = select.select([source], [], [], 0.1)
+                    if not ready:
+                        if producer_done.is_set():
+                            idle_after_exit += 1
+                            if idle_after_exit >= 3:
+                                break
+                        continue
+                    chunk = source.read(8192)
+                    if not chunk:
+                        break
+                    idle_after_exit = 0
                     pending += chunk
                     while pending:
                         position = pending.find(sensitive_bytes) if sensitive_bytes else -1
@@ -139,10 +154,15 @@ def logged_command(runner, args, cwd, environment, sensitive_value, log_path):
                             pending = pending[count:]
                             break
                     log.flush()
-                # An interrupted writer may leave a prefix of the secret.
-                if sensitive_bytes and pending and sensitive_bytes.startswith(pending):
-                    pending = b"[REDACTED]"
+                # A stopped writer may leave a secret prefix after ordinary trailing bytes.
+                if sensitive_bytes:
+                    upper = min(len(sensitive_bytes) - 1, len(pending))
+                    for length in range(upper, 0, -1):
+                        if pending.endswith(sensitive_bytes[:length]):
+                            pending = pending[:-length] + b"[REDACTED]"
+                            break
                 log.write(pending)
+                log.flush()
         except OSError as error:
             failures.append(error)
 
@@ -150,12 +170,39 @@ def logged_command(runner, args, cwd, environment, sensitive_value, log_path):
     consumer = threading.Thread(target=consume)
     consumer.start()
     try:
-        with os.fdopen(write_fd, "wb", buffering=0) as output:
-            result = runner(args, cwd=cwd, env=environment, text=True,
-                            stdout=output, stderr=subprocess.STDOUT, check=False)
-            if getattr(result, "stdout", None):
-                output.write(result.stdout.encode("utf-8"))
+        if runner is subprocess.run:
+            try:
+                process = subprocess.Popen(
+                    args, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
+                    stdout=write_fd, stderr=subprocess.STDOUT, start_new_session=True,
+                )
+            finally:
+                os.close(write_fd)
+            try:
+                returncode = process.wait()
+            except KeyboardInterrupt:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                    process.wait()
+                raise
+            result = subprocess.CompletedProcess(args, returncode)
+        else:
+            with os.fdopen(write_fd, "wb", buffering=0) as output:
+                result = runner(args, cwd=cwd, env=environment, text=True,
+                                stdout=output, stderr=subprocess.STDOUT, check=False)
+                if getattr(result, "stdout", None):
+                    output.write(result.stdout.encode("utf-8"))
     finally:
+        producer_done.set()
         consumer.join()
     if failures:
         raise failures[0]

@@ -6,6 +6,22 @@ private `local.conf`, validates the rendered settings, safely checks out DevStac
 and invokes `stack.sh` as the regular DevStack user. Local command tests do not
 install OpenStack or prove a working deployment; live evidence belongs to S02-17.
 
+## Configuration rules (S01-13)
+
+The accepted `local.conf` subset is deliberately smaller than shell syntax. Files
+must contain printable ASCII with LF line endings, exactly one
+`[[local|localrc]]` section, comments or blank lines, and only `NAME=value`
+assignments whose values are one token or plain `$NAME` references. Service
+commands use lowercase service names, and the Heat plugin line must use the exact
+repository and full commit SHA from `revisions.env`.
+
+Service-list assignments such as `ENABLED_SERVICES` and `DISABLED_SERVICES`,
+shell expansions (`$(...)` and `${...}`), control operators, `eval`, `unset`, and
+`export` are rejected in `local.conf`. Do not add shell syntax or broaden this
+grammar without extending the validator's model and its negative tests first.
+The shell `export` commands in the operator examples below configure the
+bootstrap process environment; they are not `local.conf` directives.
+
 ## Before running
 
 Use only the designated disposable Ubuntu VM/host. DevStack changes host services

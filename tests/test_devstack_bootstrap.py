@@ -1,8 +1,11 @@
 import importlib.util
+import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -168,6 +171,18 @@ class DevStackBootstrapTests(unittest.TestCase):
             with self.assertRaisesRegex(bootstrapper.BootstrapError, "local changes"):
                 bootstrapper.ensure_checkout(settings, "", subprocess.run)
 
+    def test_renamed_real_git_checkout_reports_only_the_new_path(self):
+        origin, commit = self._local_devstack_origin()
+        subprocess.run(["git", "clone", "-q", str(origin), str(self.devstack_dir)], check=True)
+        subprocess.run(["git", "-C", str(self.devstack_dir), "mv", "stack.sh", "renamed.sh"],
+                       check=True)
+        settings = self._settings_for_local_commit(commit)
+        with patch.object(bootstrapper, "DEVSTACK_REPOSITORY", str(origin)):
+            with self.assertRaisesRegex(bootstrapper.BootstrapError, "local changes") as caught:
+                bootstrapper.ensure_checkout(settings, "", subprocess.run)
+        self.assertIn("renamed.sh", str(caught.exception))
+        self.assertNotIn("stack.sh", str(caught.exception))
+
     def test_bootstrap_is_private_and_idempotent_with_stubbed_commands(self):
         first = bootstrapper.bootstrap(self.settings(), TEMPLATE, runner=self.runner, user_id=1000,
                                        which=lambda _name: "/usr/bin/stub")
@@ -194,6 +209,16 @@ class DevStackBootstrapTests(unittest.TestCase):
             bootstrapper.ensure_local_conf(
                 self.devstack_dir, bootstrapper.render_local_conf(TEMPLATE, self.settings()))
         self.assertEqual((self.devstack_dir / "local.conf").read_text(encoding="utf-8"), "user data\n")
+
+    def test_symlinked_local_config_is_refused_without_modifying_target(self):
+        self.devstack_dir.mkdir()
+        target = Path(self.temp.name) / "outside.conf"
+        target.write_text("preserve this file\n", encoding="utf-8")
+        (self.devstack_dir / "local.conf").symlink_to(target)
+        with self.assertRaisesRegex(bootstrapper.BootstrapError, "symbolic link"):
+            bootstrapper.ensure_local_conf(
+                self.devstack_dir, bootstrapper.render_local_conf(TEMPLATE, self.settings()))
+        self.assertEqual(target.read_text(encoding="utf-8"), "preserve this file\n")
 
     def test_dirty_checkout_is_refused_before_checkout_or_stack(self):
         def dirty_runner(args, **kwargs):
@@ -290,13 +315,32 @@ class DevStackBootstrapTests(unittest.TestCase):
         log.touch(mode=0o600)
 
         def interrupted(_args, **kwargs):
-            kwargs["stdout"].write(self.credential_value[:8].encode())
+            kwargs["stdout"].write(b"diagnostic " + self.credential_value[:15].encode())
             raise KeyboardInterrupt
 
         with self.assertRaises(KeyboardInterrupt):
             bootstrapper.command(interrupted, ["fixture"], sensitive_value=self.credential_value,
                                  log_path=log)
-        self.assertEqual(log.read_bytes(), b"[REDACTED]")
+        self.assertEqual(log.read_bytes(), b"diagnostic [REDACTED]")
+
+    def test_real_subprocess_does_not_wait_for_background_child_holding_log_pipe(self):
+        log = Path(self.temp.name) / "background.log"
+        log.touch(mode=0o600)
+        pid_file = Path(self.temp.name) / "background.pid"
+        script = (
+            "import subprocess,sys; "
+            "child=subprocess.Popen([sys.executable,'-c','import time;time.sleep(30)']); "
+            "open(sys.argv[1],'w').write(str(child.pid))"
+        )
+        start = time.monotonic()
+        bootstrapper.command(subprocess.run, [sys.executable, "-c", script, str(pid_file)],
+                             sensitive_value=self.credential_value, log_path=log)
+        elapsed = time.monotonic() - start
+        try:
+            os.kill(int(pid_file.read_text(encoding="ascii")), signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+        self.assertLess(elapsed, 2.0)
 
     def test_sigint_during_real_subprocess_preserves_only_redacted_log(self):
         log = Path(self.temp.name) / "signal.log"
