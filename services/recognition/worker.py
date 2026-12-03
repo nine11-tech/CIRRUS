@@ -1,8 +1,10 @@
 """S02-12 asynchronous recognition worker boundary."""
 
 from dataclasses import dataclass
+from hashlib import md5, sha256
 from typing import Callable, Protocol
 
+from infrastructure.swift.local_adapter import SwiftAdapterError
 from scripts.kafka import events
 
 
@@ -15,7 +17,10 @@ OUTCOMES = frozenset(("completed", "incomplete", "failed"))
 
 
 class ImageAdapter(Protocol):
-    def fetch(self, object_ref: dict, *, actor: str) -> bytes:
+    def resolve(self, object_ref: dict) -> object:
+        ...
+
+    def fetch(self, object_ref: object, *, actor: str) -> bytes:
         ...
 
 
@@ -35,6 +40,9 @@ class DeliveryNotConfirmed(RuntimeError):
 class WorkerDecision:
     records: tuple[tuple[str, bytes | None, bytes], ...]
     failure_code: str | None = None
+    kind: str = "completed"
+    photo_id: str | None = None
+    digest: str | None = None
 
 
 class RecognitionWorker:
@@ -47,36 +55,51 @@ class RecognitionWorker:
         self.now = now
         self.make_id = make_id
         self.actor = actor
+        self.jobs = {}  # Local receipt adapter; a durable shared store is required for multi-replica use.
 
     def handle(self, key, value, *, partition: int, offset: int, attempt: int = 1) -> WorkerDecision:
-        """Return exactly one result or DLQ record; never silently discard input."""
+        """Return a result, DLQ record, or known duplicate/conflict decision."""
         checked = events.check_record(
             PHOTO_TOPIC, key, value, partition=partition, offset=offset,
             attempt=attempt, now=self.now, make_id=self.make_id,
         )
         if isinstance(checked, events.Rejected):
             return WorkerDecision(((checked.dlq_topic, None, events.compact(checked.dlq_event)),),
-                                  checked.failure_code)
+                                  checked.failure_code, kind="rejected")
 
         event = checked.event
         payload = event["payload"]
+        photo_id = payload["photo_id"]
+        digest = sha256(events.compact(payload)).hexdigest()
+        if photo_id in self.jobs:
+            kind = "duplicate" if self.jobs[photo_id] == digest else "conflict"
+            return WorkerDecision((), kind=kind, photo_id=photo_id)
         try:
-            image = self.storage.fetch(payload["object_ref"], actor=self.actor)
-            if not isinstance(image, bytes) or not image:
-                raise ValueError("image adapter returned no bytes")
-            outcome = self.recognize(image)
-            if outcome not in OUTCOMES:
-                raise ValueError("recognizer returned an unsupported outcome")
-            result = self._result(event, outcome)
-            result_key, result_value = events.encode(RESULT_TOPIC, result)
-            return WorkerDecision(((RESULT_TOPIC, result_key, result_value),))
-        except Exception:
+            ref = self.storage.resolve(payload["object_ref"])
+            image = self.storage.fetch(ref, actor=self.actor)
+        except (SwiftAdapterError, OSError):
             failed = events.dlq_event(
                 PHOTO_TOPIC, event, "dependency_unavailable", partition=partition,
                 offset=offset, attempt=attempt, now=self.now, make_id=self.make_id,
             )
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
-                                  "dependency_unavailable")
+                                  "dependency_unavailable", kind="rejected")
+        if (not isinstance(image, bytes) or not image or
+                md5(image, usedforsecurity=False).hexdigest() != payload["object_ref"]["etag"]):
+            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+                                      offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
+            return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),), "schema_invalid", "rejected")
+        outcome = self.recognize(image)
+        if outcome not in OUTCOMES:
+            raise ValueError("recognizer returned an unsupported outcome")
+        result = self._result(event, outcome)
+        result_key, result_value = events.encode(RESULT_TOPIC, result)
+        return WorkerDecision(((RESULT_TOPIC, result_key, result_value),),
+                              photo_id=photo_id, digest=digest)
+
+    def remember(self, decision: WorkerDecision) -> None:
+        if decision.kind == "completed":
+            self.jobs[decision.photo_id] = decision.digest
 
     def _result(self, source: dict, outcome: str) -> dict:
         payload = source["payload"]
@@ -99,10 +122,13 @@ class RecognitionWorker:
 
 def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: object) -> WorkerDecision:
     """Publish the decision before committing the source offset."""
+    if hasattr(message, "error") and message.error():
+        raise RuntimeError("broker delivered an error record")
     decision = worker.handle(
         message.key(), message.value(), partition=message.partition(), offset=message.offset(),
     )
-    if not broker.publish(list(decision.records)):
+    if decision.records and not broker.publish(list(decision.records)):
         raise DeliveryNotConfirmed("worker output was not confirmed; source remains uncommitted")
+    worker.remember(decision)
     broker.commit(message)
     return decision

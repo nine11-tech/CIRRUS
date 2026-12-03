@@ -1,8 +1,10 @@
 import json
 import unittest
+from types import SimpleNamespace
 from hashlib import md5
 
 from scripts.kafka import events
+from infrastructure.swift.local_adapter import ObjectNotFound
 from services.recognition.worker import (
     DeliveryNotConfirmed,
     PHOTO_TOPIC,
@@ -10,6 +12,7 @@ from services.recognition.worker import (
     RecognitionWorker,
     process_message,
 )
+from tests.integration.storage_kafka_ai import FakeBroker, recognition_worker_factory, replay
 
 
 BINDING = {"session_id": "synthetic-session", "module_id": "synthetic-module",
@@ -37,6 +40,8 @@ def photo_event(*, correlation="synthetic-correlation", object_id="synthetic-pho
 class Adapter:
     def __init__(self, content=CONTENT, error=None):
         self.content, self.error, self.calls = content, error, []
+    def resolve(self, object_ref):
+        return SimpleNamespace(**object_ref)
     def fetch(self, object_ref, *, actor):
         self.calls.append((object_ref, actor))
         if self.error:
@@ -64,6 +69,10 @@ class Broker:
 
 class RecognitionWorkerTests(unittest.TestCase):
     def record(self, event=None): return events.encode(PHOTO_TOPIC, event or photo_event())
+
+    def test_existing_upload_replay_uses_local_swift_and_worker(self):
+        self.assertEqual(replay(FakeBroker(), log=lambda _: None,
+                                worker_factory=recognition_worker_factory), [])
 
     def test_valid_photo_is_fetched_and_result_preserves_binding(self):
         adapter = Adapter()
@@ -101,20 +110,52 @@ class RecognitionWorkerTests(unittest.TestCase):
         self.assertNotIn(b"not-json", value)
 
     def test_storage_failure_goes_to_dlq_with_original_correlation(self):
-        worker = RecognitionWorker(Adapter(error=TimeoutError()), lambda image: "completed", make_id=ids())
+        worker = RecognitionWorker(Adapter(error=ObjectNotFound()), lambda image: "completed", make_id=ids())
         key, value = self.record()
         decision = worker.handle(key, value, partition=1, offset=3)
         dlq = json.loads(decision.records[0][2])
         self.assertEqual(dlq["correlation_id"], "synthetic-correlation")
         self.assertEqual(dlq["payload"]["failure_code"], "dependency_unavailable")
 
-    def test_invalid_recognizer_outcome_goes_to_dlq(self):
+    def test_invalid_recognizer_outcome_stays_uncommitted(self):
         worker = RecognitionWorker(Adapter(), lambda image: "unknown", make_id=ids())
         key, value = self.record()
+        broker, message = Broker(), Message(key, value)
+        with self.assertRaises(ValueError):
+            process_message(worker, broker, message)
+        self.assertEqual(broker.committed, [])
+
+    def test_corrupt_fetched_bytes_are_not_recognized(self):
+        seen = []
+        worker = RecognitionWorker(Adapter(content=b"other bytes"),
+                                   lambda image: seen.append(image) or "completed", make_id=ids())
+        key, value = self.record()
         decision = worker.handle(key, value, partition=1, offset=3)
-        self.assertEqual(decision.failure_code, "dependency_unavailable")
-        self.assertEqual(json.loads(decision.records[0][2])["payload"]["failure_code"],
-                         "dependency_unavailable")
+        self.assertEqual(decision.failure_code, "schema_invalid")
+        self.assertEqual(seen, [])
+
+    def test_redelivery_and_conflicting_photo_do_not_create_jobs(self):
+        worker = RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids())
+        key, value = self.record()
+        broker = Broker()
+        first = process_message(worker, broker, Message(key, value))
+        duplicate = process_message(worker, broker, Message(key, value))
+        changed = photo_event()
+        changed["payload"]["session_id"] = "other-session"
+        changed_key, changed_value = self.record(changed)
+        conflict = process_message(worker, broker, Message(changed_key, changed_value))
+        self.assertEqual((duplicate.kind, conflict.kind), ("duplicate", "conflict"))
+        self.assertEqual(broker.published, list(first.records))
+
+    def test_recognizer_bug_does_not_commit(self):
+        def broken(_image):
+            raise TypeError("recognizer bug")
+        worker = RecognitionWorker(Adapter(), broken)
+        key, value = self.record()
+        broker = Broker()
+        with self.assertRaises(TypeError):
+            process_message(worker, broker, Message(key, value))
+        self.assertEqual(broker.committed, [])
 
     def test_output_not_confirmed_never_commits(self):
         worker = RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids())

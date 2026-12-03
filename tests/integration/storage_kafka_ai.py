@@ -35,6 +35,7 @@ import uuid
 import zlib
 
 ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'scripts/kafka'))
 import events  # noqa: E402
 from jsonschema import ValidationError  # noqa: E402
@@ -522,15 +523,16 @@ def storage_faults():
     return {f'synthetic-photo-{fault.replace("_", "-")}': fault for fault in StorageStub.FAULTS}
 
 
-def replay(broker, *, log=print, now=events.utc_now, make_id=events.new_id):
+def replay(broker, *, log=print, now=events.utc_now, make_id=events.new_id, worker_factory=None):
     """Every upload in uploads(), the outbox published, recognition run twice (the second run
     reads nothing). Returns the differences from the expected result; empty when it passed."""
     storage = StorageStub(faults=storage_faults())
     outbox = Outbox()
     coordinator = UploadCoordinator(storage, outbox, now=now, make_id=make_id)
     seen = []
-    stub = RecognitionStub(storage, recognize=lambda content: seen.append(content) or 'completed',
-                           now=now, make_id=make_id)
+    stub = (worker_factory(storage, lambda content: seen.append(content) or 'completed', now, make_id)
+            if worker_factory else RecognitionStub(storage, recognize=lambda content: seen.append(content)
+                                                   or 'completed', now=now, make_id=make_id))
     problems = []
     for index, (case, binding, photo_id, content, expected) in enumerate(uploads(), start=1):
         result = coordinator.upload(binding, photo_id, content, correlation_id=f'synthetic-correlation-{index}')
@@ -540,7 +542,7 @@ def replay(broker, *, log=print, now=events.utc_now, make_id=events.new_id):
     log(f'outbox rows={len(outbox.rows)} published={outbox.publish(broker)}')
     for name, expected in (('first run', {'completed': 1, 'duplicate': 0, 'conflict': 0, 'rejected': 0}),
                            ('restart', {'completed': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0})):
-        stats = run_recognition(broker, stub, log=log)
+        stats = run_worker(broker, stub, log=log) if worker_factory else run_recognition(broker, stub, log=log)
         log(f'recognition {name}: {stats}')
         if stats != expected:
             problems.append(f'recognition {name}: {stats}, expected {expected}')
@@ -613,9 +615,35 @@ def check_broker(kafka, bootstrap):
     broker_check.apply_topics(kafka, kafka.admin.AdminClient({'bootstrap.servers': bootstrap, **broker_check.QUIET}))
     broker = ConfluentBroker(kafka, bootstrap)
     try:
-        return used_topics(broker) or replay(broker)
+        return used_topics(broker) or replay(broker, worker_factory=recognition_worker_factory)
     finally:
         broker.close()
+
+
+def recognition_worker_factory(storage, recognize, now, make_id):
+    from services.recognition.worker import RecognitionWorker
+    return RecognitionWorker(storage, recognize, now=now, make_id=make_id, actor=RECOGNIZER)
+
+
+def run_worker(broker, worker, *, log=lambda line: None):
+    from services.recognition.worker import DeliveryNotConfirmed, process_message
+
+    class Delivery:
+        def publish(self, records):
+            return len(broker.send(records)) == len(records)
+
+        def commit(self, message):
+            broker.commit(message)
+
+    stats = {'completed': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0}
+    for message in broker.consume(PHOTO, GROUP):
+        try:
+            decision = process_message(worker, Delivery(), message)
+        except DeliveryNotConfirmed as error:
+            raise DeliveryFailed(str(error)) from error
+        stats[decision.kind] += 1
+        log(f'group={GROUP} offset={message.offset()} outcome={decision.kind}')
+    return stats
 
 
 def main(argv=None):
