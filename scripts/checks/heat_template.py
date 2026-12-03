@@ -1,6 +1,7 @@
 """Offline S02-03 Heat topology, fixture and lifecycle classification validation."""
 from hashlib import sha256
 import json
+import ipaddress
 from pathlib import Path
 import re
 
@@ -41,6 +42,7 @@ STATIC_PROPERTY_LIFECYCLE = {
 }
 LIFECYCLE_PROPERTIES = {"image", "flavor"} | set(STATIC_PROPERTY_LIFECYCLE)
 IPV4 = re.compile(r"(?<![A-Za-z0-9])(?:\d{1,3}\.){3}\d{1,3}(?:/\d{1,2})?")
+IPV6 = re.compile(r"(?<![\w:])(?:[0-9a-fA-F]*:){2,}[0-9a-fA-F:.]*(?:/\d+)?(?![\w:])")
 
 
 def load(path):
@@ -103,6 +105,10 @@ def template_errors(template, fixture, schema_fixture=None):
                     "key_name": {"get_param": "keypair_name"},
                     "networks": [{"network": {"get_param": "network_id"}}],
                     "security_groups": [{"get_param": "ssh_security_group_id"}]}
+        suffix = {"control": "control", "general_worker": "general",
+                  "recognition_worker": "recognition"}[name]
+        expected["name"] = {"str_replace": {"template": "$prefix-" + suffix,
+                             "params": {"$prefix": {"get_param": "name_prefix"}}}}
         for field, value in expected.items():
             if props.get(field) != value:
                 errors.append(f"{name}.{field} must be parameterized")
@@ -121,9 +127,23 @@ def template_errors(template, fixture, schema_fixture=None):
                 f"not {flavor_policy!r}")
     if IPV4.search(json.dumps(template)):
         errors.append("template contains a hard-coded IPv4 address or range")
+    for candidate in IPV6.findall(json.dumps(template)):
+        try:
+            address = ipaddress.ip_interface(candidate)
+        except ValueError:
+            continue
+        if address.version == 6:
+            errors.append("template contains a hard-coded IPv6 address or range")
+            break
     outputs = template.get("outputs", {})
     if set(outputs) != OUTPUTS:
         errors.append("template outputs are incomplete or unexpected")
+    if outputs.get("network_id") != {"value": {"get_param": "network_id"}}:
+        errors.append("network_id output must reference get_param network_id")
+    for resource in SERVERS:
+        output = "control_id" if resource == "control" else resource + "_id"
+        if outputs.get(output) != {"value": {"get_resource": resource}}:
+            errors.append(f"{output} must reference get_resource {resource}")
     for resource, output in (("control", "control_address"),
                              ("general_worker", "general_worker_address"),
                              ("recognition_worker", "recognition_worker_address")):

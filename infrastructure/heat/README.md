@@ -17,6 +17,8 @@ Cinder/data-volume, backup or restore path.
 
 Address outputs use `get_attr` with `networks/<network_id>/0`; no address is
 hard-coded. `make heat-template` validates the template, fixture outputs,
+the matching resource behind each server ID, the parameter behind the network
+ID, names derived from `name_prefix`, and rejection of IPv4/IPv6 literals,
 constraints, explicit image policy, static lifecycle classification and the
 deterministic create/update/no-op/delete revision comparison without needing a
 Heat endpoint. See

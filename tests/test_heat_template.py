@@ -32,6 +32,40 @@ class HeatTemplateTests(unittest.TestCase):
         self.assertIn("template contains a hard-coded IPv4 address or range",
                       checks.template_errors(changed, self.fixture))
 
+    def test_id_outputs_must_reference_the_corresponding_resources(self):
+        for resource in checks.SERVERS:
+            with self.subTest(resource=resource):
+                changed = deepcopy(self.template)
+                output = "control_id" if resource == "control" else resource + "_id"
+                other = next(name for name in checks.SERVERS if name != resource)
+                changed["outputs"][output] = {"value": {"get_resource": other}}
+                self.assertIn(f"{output} must reference get_resource {resource}",
+                              checks.template_errors(changed, self.fixture))
+
+    def test_network_output_must_reference_the_parameter(self):
+        for value in ("fixed-network", {"get_param": "image_id"}):
+            with self.subTest(value=value):
+                changed = deepcopy(self.template)
+                changed["outputs"]["network_id"] = {"value": value}
+                self.assertIn("network_id output must reference get_param network_id",
+                              checks.template_errors(changed, self.fixture))
+
+    def test_each_server_name_must_derive_from_name_prefix(self):
+        for resource in checks.SERVERS:
+            changed = deepcopy(self.template)
+            changed["resources"][resource]["properties"]["name"] = "fixed-name"
+            self.assertIn(f"{resource}.name must be parameterized",
+                          checks.template_errors(changed, self.fixture))
+
+    def test_hard_coded_ipv6_addresses_and_ranges_are_rejected(self):
+        for address in ("2001:db8::1", "::1", "::", "2001:db8::/64",
+                        "::ffff:192.0.2.1", "2001:0db8:0000:0000:0000:0000:0000:0001"):
+            with self.subTest(address=address):
+                changed = deepcopy(self.template)
+                changed["description"] = "guest address " + address
+                self.assertIn("template contains a hard-coded IPv6 address or range",
+                              checks.template_errors(changed, self.fixture))
+
     def test_missing_parameter_and_output_are_rejected(self):
         fixture = deepcopy(self.fixture)
         del fixture["parameters"]["network_id"]
