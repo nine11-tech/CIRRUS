@@ -10,6 +10,11 @@ project/user IDs or role ACL entries are accepted, matching Keystone's actual
 unhyphenated IDs. Container names must be unique. `force_destroy = false` avoids
 deleting container contents as a side effect of Terraform destroy.
 
+This module intentionally accepts a stricter subset than the S01-10 adapter
+contract: names must be 1–63 lowercase letters or digits, with only lowercase
+letters, digits, and internal hyphens. A name valid for the adapter contract may
+therefore still be refused here.
+
 `default_retention_seconds` is passed through in the Terraform output contract for
 the Swift adapter; it is not a container-level expiry configured by this module.
 The object adapter applies and verifies the object retention policy.

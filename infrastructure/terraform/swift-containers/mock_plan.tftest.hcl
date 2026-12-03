@@ -81,9 +81,12 @@ run "reject_public_acl" {
   variables {
     cloud_name = "cirrus-synthetic"
     containers = {
-      public = {
-        name     = "cirrus-public"
+      photos = {
+        name     = "cirrus-photos"
         read_acl = ".r:*,.rlistings"
+      }
+      references = {
+        name = "cirrus-references"
       }
     }
   }
