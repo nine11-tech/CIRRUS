@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -25,6 +26,7 @@ DEVSTACK_REPOSITORY = "https://opendev.org/openstack/devstack"
 HEAT_REPOSITORY = "https://opendev.org/openstack/heat"
 REVISION = re.compile(r"[0-9a-f]{40}\Z")
 REQUIRED = ("DEVSTACK_DIR", "HOST_IP", "ADMIN_PASSWORD")
+POST_EXIT_DRAIN_SECONDS = 1.0
 
 _spec = importlib.util.spec_from_file_location("devstack_config", CONFIG_CHECKER)
 devstack_config = importlib.util.module_from_spec(_spec)
@@ -123,24 +125,30 @@ def logged_command(runner, args, cwd, environment, sensitive_value, log_path):
     read_fd, write_fd = os.pipe()
     failures = []
     producer_done = threading.Event()
+    producer_done_at = []
+    drain_expired = threading.Event()
+    process_group = []
 
     def consume():
         try:
             with os.fdopen(read_fd, "rb", buffering=0) as source, open(log_path, "ab") as log:
                 pending = b""
-                idle_after_exit = 0
                 while True:
-                    ready, _, _ = select.select([source], [], [], 0.1)
+                    if producer_done.is_set():
+                        remaining = (POST_EXIT_DRAIN_SECONDS
+                                     - (time.monotonic() - producer_done_at[0]))
+                        if remaining <= 0:
+                            drain_expired.set()
+                            break
+                        timeout = min(0.1, remaining)
+                    else:
+                        timeout = 0.1
+                    ready, _, _ = select.select([source], [], [], timeout)
                     if not ready:
-                        if producer_done.is_set():
-                            idle_after_exit += 1
-                            if idle_after_exit >= 3:
-                                break
                         continue
                     chunk = source.read(8192)
                     if not chunk:
                         break
-                    idle_after_exit = 0
                     pending += chunk
                     while pending:
                         position = pending.find(sensitive_bytes) if sensitive_bytes else -1
@@ -176,6 +184,7 @@ def logged_command(runner, args, cwd, environment, sensitive_value, log_path):
                     args, cwd=cwd, env=environment, stdin=subprocess.DEVNULL,
                     stdout=write_fd, stderr=subprocess.STDOUT, start_new_session=True,
                 )
+                process_group.append(process.pid)
             finally:
                 os.close(write_fd)
             try:
@@ -202,8 +211,24 @@ def logged_command(runner, args, cwd, environment, sensitive_value, log_path):
                 if getattr(result, "stdout", None):
                     output.write(result.stdout.encode("utf-8"))
     finally:
+        producer_done_at.append(time.monotonic())
         producer_done.set()
         consumer.join()
+        if drain_expired.is_set():
+            if process_group:
+                try:
+                    os.killpg(process_group[0], signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+                time.sleep(0.1)
+                try:
+                    os.killpg(process_group[0], signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            raise BootstrapError(
+                f"{Path(args[0]).name} left background output open beyond "
+                f"{POST_EXIT_DRAIN_SECONDS:g}s; see private log: {log_path}"
+            )
     if failures:
         raise failures[0]
     return result

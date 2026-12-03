@@ -333,14 +333,46 @@ class DevStackBootstrapTests(unittest.TestCase):
             "open(sys.argv[1],'w').write(str(child.pid))"
         )
         start = time.monotonic()
-        bootstrapper.command(subprocess.run, [sys.executable, "-c", script, str(pid_file)],
-                             sensitive_value=self.credential_value, log_path=log)
-        elapsed = time.monotonic() - start
         try:
-            os.kill(int(pid_file.read_text(encoding="ascii")), signal.SIGTERM)
-        except ProcessLookupError:
-            pass
+            with self.assertRaisesRegex(bootstrapper.BootstrapError, "background output open"):
+                bootstrapper.command(subprocess.run, [sys.executable, "-c", script, str(pid_file)],
+                                     sensitive_value=self.credential_value, log_path=log)
+        finally:
+            if pid_file.exists():
+                try:
+                    os.kill(int(pid_file.read_text(encoding="ascii")), signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+        elapsed = time.monotonic() - start
         self.assertLess(elapsed, 2.0)
+
+    def test_real_subprocess_bounds_continuously_writing_background_child(self):
+        log = Path(self.temp.name) / "background-writer.log"
+        log.touch(mode=0o600)
+        pid_file = Path(self.temp.name) / "background-writer.pid"
+        stopped_file = Path(self.temp.name) / "background-writer.stopped"
+        child_code = (
+            "import os,signal,sys,time; "
+            "signal.signal(signal.SIGTERM, lambda *_: (open(sys.argv[1],'w').write('stopped'), sys.exit(0))); "
+            "exec('while True:\\n os.write(1,b\\\"background-output\\\\n\\\"); time.sleep(0.05)')"
+        )
+        parent_code = (
+            "import subprocess,sys; "
+            "child=subprocess.Popen([sys.executable,'-c',sys.argv[2],sys.argv[3]]); "
+            "open(sys.argv[1],'w').write(str(child.pid))"
+        )
+        start = time.monotonic()
+        with self.assertRaisesRegex(bootstrapper.BootstrapError, "background output open"):
+            bootstrapper.command(
+                subprocess.run,
+                [sys.executable, "-c", parent_code, str(pid_file), child_code, str(stopped_file)],
+                sensitive_value=self.credential_value, log_path=log,
+            )
+        elapsed = time.monotonic() - start
+        self.assertLess(elapsed, 2.0)
+        self.assertIn(b"background-output", log.read_bytes())
+        self.assertEqual(log.stat().st_mode & 0o777, 0o600)
+        self.assertTrue(stopped_file.exists(), "leftover writer was not terminated")
 
     def test_sigint_during_real_subprocess_preserves_only_redacted_log(self):
         log = Path(self.temp.name) / "signal.log"
