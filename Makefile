@@ -1,4 +1,4 @@
-.PHONY: setup preflight architecture-plan devstack-config lint pins swift-contract \
+.PHONY: setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
 	network-image-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
 	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check clean up-data up-events up-full down smoke-data \
 	smoke-events smoke-full check-kafka-host
@@ -6,6 +6,8 @@ setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
 	python3 scripts/checks/preflight.py
+heat-template:
+	python3 -B scripts/checks/heat_template.py
 architecture-plan:
 	python3 -B scripts/checks/architecture_plan.py
 devstack-config:
@@ -22,7 +24,7 @@ devstack-bootstrap-check:
 	python3 scripts/bootstrap/devstack.py --check
 devstack-bootstrap:
 	python3 scripts/bootstrap/devstack.py
-validate: lint pins architecture-plan swift-contract devstack-config network-image-plan
+validate: lint pins heat-template architecture-plan swift-contract devstack-config network-image-plan
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 	python3 scripts/kafka/events.py
