@@ -74,7 +74,7 @@ client ──TLS──▶ floating IP (Neutron) ──▶ cirrus-general:443 (se
 | Client timeouts | `readTimeout` 120 s, `idleTimeout` 180 s on the entry points | Room for a 10 MiB photo on a slow classroom uplink, without holding idle connections for ever |
 | Upstream timeouts | `ServersTransport` `dialTimeout` 5 s, `responseHeaderTimeout` 30 s | A hung pod gives the client a 504, not a hang |
 | Health | Traefik sends only to *ready* endpoints, so the chart's readiness probes decide | Pods that fail readiness, or are deleted, leave the pool without a gateway change |
-| No retry | No retry middleware, and the validator rejects one | Traefik cannot limit a retry to safe methods on an Ingress, and a replayed public write (an upload, a review) is not proven safe by an `Idempotency-Key` alone. Readiness plus the endpoint update carry failover. In the check, stopping a backend under about 20 requests/s costs 1–11 failed requests, all within 0.62 s |
+| No retry | No retry middleware, and the validator rejects one | Traefik cannot limit a retry to safe methods on an Ingress, and a replayed public write (an upload, a review) is not proven safe by an `Idempotency-Key` alone. Readiness plus the endpoint update carry failover. In the check, stopping a backend under about 20 requests/s costs a handful of failed requests (1–12 in four runs), all within 0.63 s |
 | Load balancing | Traefik round-robin over the endpoints of each Service | Traefik dials the pod IPs directly, not the ClusterIP, so the spread is even per request |
 
 ## What the other pieces must provide
