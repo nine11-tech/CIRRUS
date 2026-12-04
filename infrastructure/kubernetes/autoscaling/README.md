@@ -100,7 +100,7 @@ RAM and about 8 minutes.
 ## Pins and vendored files
 
 `infrastructure/versions.toml` pins KEDA (`kubernetes.keda`, its three images) and the
-`kubeconform`, `k3s` and `yq` images. [schemas/keda.sh/scaledobject_v1alpha1.json](../../../tests/fixtures/autoscaling/schemas/keda.sh/scaledobject_v1alpha1.json)
+`kubeconform`, `k3s` and `yq` images. [schemas/scaledobject_v1alpha1.json](../../../tests/fixtures/autoscaling/schemas/scaledobject_v1alpha1.json)
 and [kafka-scaler-parameters.json](../../../tests/fixtures/autoscaling/kafka-scaler-parameters.json)
 come from the KEDA release files, which are checked by SHA-256. After a KEDA upgrade,
 regenerate them with `scripts/kubernetes/vendor_keda.sh`, after updating the version and

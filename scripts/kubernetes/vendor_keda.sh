@@ -2,7 +2,7 @@
 # S03-13: regenerate the vendored KEDA schema files from the pinned release, in containers.
 # Downloads keda-<v>-crds.yaml and scalers-schema-<v>.json, checks their SHA-256 against
 # scripts/kubernetes/vendor_keda.py, converts the CRD with the pinned yq image, and writes
-# tests/fixtures/autoscaling/{schemas/keda.sh/scaledobject_v1alpha1.json,kafka-scaler-parameters.json}.
+# tests/fixtures/autoscaling/{schemas/scaledobject_v1alpha1.json,kafka-scaler-parameters.json}.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/../.." && pwd)"
@@ -38,4 +38,4 @@ docker run --rm --name "$name-yq" --network none -v "$work":/w -w /w "$yq_image"
 out=tests/fixtures/autoscaling
 docker run --rm --name "$name-write" --network none -v "$work":/w:ro -v "$root":/src -w /src \
   "$python_image" python3 -I scripts/kubernetes/vendor_keda.py /w/crd.json "/w/scalers-schema-$version.json" \
-  "$out/schemas/keda.sh/scaledobject_v1alpha1.json" "$out/kafka-scaler-parameters.json"
+  "$out/schemas/scaledobject_v1alpha1.json" "$out/kafka-scaler-parameters.json"

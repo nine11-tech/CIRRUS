@@ -316,7 +316,7 @@ def check_schema():
     command = ['docker', 'run', '--rm', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
                '--security-opt', 'no-new-privileges', '-v', f'{ROOT}:/src:ro', '-w', '/src', image,
                '-strict', '-summary', '-schema-location',
-               SCHEMA_DIR + '/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json',
+               SCHEMA_DIR + '/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json',
                str(MANIFEST.relative_to(ROOT))]
     try:
         result = subprocess.run(command, capture_output=True, text=True, check=False, timeout=300)
