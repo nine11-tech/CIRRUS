@@ -7,8 +7,11 @@ make architecture-plan
 python3 -m unittest tests.test_architecture_plan -v
 ```
 
-The checked target requires a 34 GiB/12-vCPU DevStack VM. The current 32 GiB/8-vCPU
-VM must be resized before provisioning. The target allocation is:
+The checked target proposes a 34 GiB/12-vCPU DevStack VM. On 2026-12-04, Linux
+reported 12 vCPUs and 34,013.38 MiB visible RAM; the S01-05 live probe passed the
+proposed host-capacity gate. The team must still approve the budget through S01-18,
+and the separate OpenStack storage and guest checks must pass before provisioning.
+The target allocation is:
 
 | Consumer | RAM | vCPU | Purpose |
 | --- | ---: | ---: | --- |
