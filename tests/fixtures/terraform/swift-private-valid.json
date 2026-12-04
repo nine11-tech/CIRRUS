@@ -1,0 +1,10 @@
+{
+  "containers": {
+    "photos": {
+      "name": "cirrus-photos"
+    },
+    "references": {
+      "name": "cirrus-references"
+    }
+  }
+}

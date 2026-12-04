@@ -1,0 +1,6 @@
+{
+  "containers": {
+    "photos": {"name": "../outside"},
+    "references": {"name": "cirrus-references"}
+  }
+}

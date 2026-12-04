@@ -1,0 +1,11 @@
+{
+  "containers": {
+    "photos": {
+      "name": "cirrus-shared"
+    },
+    "references": {
+      "name": "cirrus-shared",
+      "read_acl": "member"
+    }
+  }
+}
