@@ -119,6 +119,32 @@ describe("contract-shaped teacher setup reads", () => {
       .toMatchObject({ ok: false, error: { code: "forbidden" } });
   });
 
+  it("rejects a successful roster response with a mismatched correlation header", async () => {
+    const api = createDemoClient(async (path, options) => {
+      const response = await request(path, options);
+      if (path !== rosterPath || response.status !== 200) return response;
+      const headers = new Headers(response.headers);
+      headers.set("X-Correlation-ID", "synthetic-unrelated-correlation");
+      return new Response(response.body, { status: response.status, headers });
+    });
+    value(await api.signIn("synthetic-reviewer"));
+    expect(await api.currentOfficialRoster(moduleId)).toMatchObject({ ok: false, error: { code: "invalid_response" } });
+  });
+
+  it("rejects a roster 404 with a mismatched error-body correlation ID", async () => {
+    fixtures({ currentRoster: null });
+    const api = createDemoClient(async (path, options) => {
+      const response = await request(path, options);
+      if (path !== rosterPath || response.status !== 404) return response;
+      const body = object(await response.json(), "missing roster error");
+      return Response.json({ ...body, correlation_id: "synthetic-unrelated-correlation" }, {
+        status: response.status, headers: response.headers,
+      });
+    });
+    value(await api.signIn("synthetic-reviewer"));
+    expect(await api.currentOfficialRoster(moduleId)).toMatchObject({ ok: false, error: { code: "invalid_response" } });
+  });
+
   it("uses the published roster independently of the attendance session", async () => {
     const current = exampleOfficialRoster(loadSyntheticFixtures().roster);
     fixtures({ currentRoster: { ...current, id: "synthetic-roster-v2", version: 2, students: current.students.slice(1) } });

@@ -2,6 +2,8 @@
 
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import type { SessionRoster } from "../src/api/demo-contract.js";
+import type { AttendanceSession, DemoApiResponse } from "../src/api/types.js";
 
 const signInHeading = "Teacher sign-in";
 const modulesHeading = "Authorized module selection";
@@ -17,7 +19,7 @@ const moduleLabel = "Module";
 const sessionLabel = "Attendance session";
 
 type Fault = "pass" | "empty" | "hold" | "hold-503" | "network" | "out-of-scope" | "updated-sessions"
-  | 401 | 403 | 404 | 503;
+  | "wrong-session-module" | "wrong-session-roster-module" | 401 | 403 | 404 | 503;
 
 declare global {
   interface Window {
@@ -74,6 +76,25 @@ async function inject(page: Page, plan: Record<string, readonly Fault[]>) {
           sessionId: "synthetic-reloaded-session", moduleId: "synthetic-module",
           snapshotId: "synthetic-roster", rosterVersion: 1, state: "draft",
         }] });
+      }
+      if (fault === "wrong-session-module") {
+        const response = await original(input, init);
+        const reply: DemoApiResponse<AttendanceSession[]> = await response.json();
+        if (!reply.ok) return Response.json(reply, { status: response.status });
+        return Response.json({ ...reply, data: reply.data.map((session) => ({
+          ...session, moduleId: "synthetic-cross-project-module",
+        })) });
+      }
+      if (fault === "wrong-session-roster-module") {
+        const response = await original(input, init);
+        const reply: DemoApiResponse<SessionRoster> = await response.json();
+        if (!reply.ok) return Response.json(reply, { status: response.status });
+        // Preserve the session ID and the session-to-roster binding to isolate the selected-module check.
+        const moduleId = "synthetic-cross-project-module";
+        return Response.json({ ...reply, data: {
+          session: { ...reply.data.session, moduleId },
+          roster: { ...reply.data.roster, moduleId },
+        } });
       }
       return failure(fault);
     };
@@ -273,6 +294,32 @@ test("a denied session roster clears its session metadata and offers no retry fo
   await expect(page.getByRole("table", { name: rosterCaption })).toHaveCount(0);
   await expect(page.getByLabel(moduleLabel, { exact: true })).toHaveValue("");
   await expect(page.getByLabel(sessionLabel, { exact: true })).toHaveCount(0);
+});
+
+test("rejects a session from another module and prevents selection", async ({ page }) => {
+  await inject(page, { [sessionsPath]: ["pass", "wrong-session-module"] });
+  await page.goto("/");
+  await signIn(page);
+  await loadSessions(page);
+  await page.getByRole("button", { name: "Load sessions", exact: true }).click();
+
+  await expect(page.getByRole("alert")).toHaveText("The synthetic API returned an invalid response.");
+  await expect(page.getByLabel(moduleLabel, { exact: true })).toHaveValue("synthetic-module");
+  await expect(page.getByLabel(sessionLabel, { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Open official roster", exact: true })).toHaveCount(0);
+});
+
+test("rejects a session roster from another module and prevents progression to recognition", async ({ page }) => {
+  await inject(page, { [sessionRosterPath]: ["wrong-session-roster-module"] });
+  await page.goto("/");
+  await signIn(page);
+  await loadSessions(page);
+  await page.getByRole("button", { name: "Open official roster", exact: true }).click();
+
+  await expect(page.getByRole("alert")).toHaveText("The synthetic API returned an invalid response.");
+  await expect(page.getByRole("heading", { name: modulesHeading })).toBeVisible();
+  await expect(page.getByRole("table", { name: rosterCaption })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Continue to sample", exact: true })).toHaveCount(0);
 });
 
 test("changing the module selection discards a failed session roster retry", async ({ page }) => {
