@@ -2,62 +2,104 @@
 # contracts/http/v1/*.openapi.json. Recognition is internal (service-only) and has no route.
 # Backends are the S03-11 chart's Services (cirrus-<component>, port named "http"); their pods
 # need readiness probes, because Traefik sends traffic only to ready endpoints.
-# Mirrored by check/dynamic.toml and checked by tests/test_gateway.py.
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: cirrus-api
-  namespace: cirrus
-  annotations:
-    traefik.ingress.kubernetes.io/router.entrypoints: websecure
-    traefik.ingress.kubernetes.io/router.tls: "true"
-    traefik.ingress.kubernetes.io/router.middlewares: cirrus-api-body-limit@kubernetescrd,cirrus-retry@kubernetescrd
-spec:
-  ingressClassName: traefik
-  rules:
-    - http:
-        paths:
-          - path: /api/v1/auth
-            pathType: Prefix
-            backend:
-              service:
-                name: cirrus-auth
-                port:
-                  name: http
-          - path: /api/v1/students
-            pathType: Prefix
-            backend:
-              service:
-                name: cirrus-students
-                port:
-                  name: http
-          - path: /api/v1/notifications
-            pathType: Prefix
-            backend:
-              service:
-                name: cirrus-notifications
-                port:
-                  name: http
+# JSON-flow YAML: comments only on lines that start with "#" outside the JSON, so
+# scripts/gateway/manifests.py can parse every document exactly and validate it.
+# No retry middleware: a public write must not be replayed by the gateway.
+{
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "Ingress",
+  "metadata": {
+    "name": "cirrus-api",
+    "namespace": "cirrus",
+    "annotations": {
+      "traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+      "traefik.ingress.kubernetes.io/router.tls": "true",
+      "traefik.ingress.kubernetes.io/router.middlewares": "cirrus-api-body-limit@kubernetescrd"
+    }
+  },
+  "spec": {
+    "ingressClassName": "traefik",
+    "rules": [
+      {
+        "http": {
+          "paths": [
+            {
+              "path": "/api/v1/auth",
+              "pathType": "Prefix",
+              "backend": {
+                "service": {
+                  "name": "cirrus-auth",
+                  "port": {
+                    "name": "http"
+                  }
+                }
+              }
+            },
+            {
+              "path": "/api/v1/students",
+              "pathType": "Prefix",
+              "backend": {
+                "service": {
+                  "name": "cirrus-students",
+                  "port": {
+                    "name": "http"
+                  }
+                }
+              }
+            },
+            {
+              "path": "/api/v1/notifications",
+              "pathType": "Prefix",
+              "backend": {
+                "service": {
+                  "name": "cirrus-notifications",
+                  "port": {
+                    "name": "http"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
 ---
 # Attendance is separate only because the photo upload needs the larger body limit.
-apiVersion: networking.k8s.io/v1
-kind: Ingress
-metadata:
-  name: cirrus-api-attendance
-  namespace: cirrus
-  annotations:
-    traefik.ingress.kubernetes.io/router.entrypoints: websecure
-    traefik.ingress.kubernetes.io/router.tls: "true"
-    traefik.ingress.kubernetes.io/router.middlewares: cirrus-photo-body-limit@kubernetescrd,cirrus-retry@kubernetescrd
-spec:
-  ingressClassName: traefik
-  rules:
-    - http:
-        paths:
-          - path: /api/v1/attendance
-            pathType: Prefix
-            backend:
-              service:
-                name: cirrus-attendance
-                port:
-                  name: http
+{
+  "apiVersion": "networking.k8s.io/v1",
+  "kind": "Ingress",
+  "metadata": {
+    "name": "cirrus-api-attendance",
+    "namespace": "cirrus",
+    "annotations": {
+      "traefik.ingress.kubernetes.io/router.entrypoints": "websecure",
+      "traefik.ingress.kubernetes.io/router.tls": "true",
+      "traefik.ingress.kubernetes.io/router.middlewares": "cirrus-photo-body-limit@kubernetescrd"
+    }
+  },
+  "spec": {
+    "ingressClassName": "traefik",
+    "rules": [
+      {
+        "http": {
+          "paths": [
+            {
+              "path": "/api/v1/attendance",
+              "pathType": "Prefix",
+              "backend": {
+                "service": {
+                  "name": "cirrus-attendance",
+                  "port": {
+                    "name": "http"
+                  }
+                }
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}
