@@ -4,8 +4,8 @@ The live check (pinned Traefik in front of two backends, in containers) is `make
 """
 import importlib.util
 import json
+from copy import deepcopy
 from pathlib import Path
-import re
 import threading
 import tomllib
 import unittest
@@ -25,106 +25,148 @@ def load(name):
 
 
 probe, backend, orchestrator = load('probe'), load('sample_backend'), load('gateway_check')
+manifests = load('manifests')
+INGRESS, MIDDLEWARES, HELM = (manifests.load(n) for n in ('ingress.yaml', 'middlewares.yaml', 'traefik-config.yaml'))
+probe, backend, orchestrator = load('probe'), load('sample_backend'), load('gateway_check')
+manifests = load('manifests')
+INGRESS, MIDDLEWARES, HELM = (manifests.load(n) for n in ('ingress.yaml', 'middlewares.yaml', 'traefik-config.yaml'))
 DYNAMIC = tomllib.loads((GATEWAY / 'check/dynamic.toml').read_text())
 STATIC = tomllib.loads((GATEWAY / 'check/traefik.toml').read_text())
-INGRESS = (GATEWAY / 'ingress.yaml').read_text()
-MIDDLEWARES = (GATEWAY / 'middlewares.yaml').read_text()
-TRAEFIK_CONFIG = (GATEWAY / 'traefik-config.yaml').read_text()
+PREFIXES = manifests.contract_prefixes()
 
 
-def documents(text):
-    return [doc for doc in re.split(r'(?m)^---\s*$', text) if 'kind:' in doc]
+def k8s_problems(ingress=None, middlewares=None, helm=None):
+    return manifests.kubernetes_problems(ingress or INGRESS, middlewares or MIDDLEWARES, helm or HELM, PREFIXES)
 
 
-def contract_prefixes():
-    out = {}
-    for path in sorted((ROOT / 'contracts/http/v1').glob('*.openapi.json')):
-        data = json.loads(path.read_text())
-        out[path.name.split('.')[0]] = data['servers'][0]['url']
-    return out
-
-
-def ingress_routes():
-    """{service: (path, middlewares annotation)} from ingress.yaml."""
-    routes = {}
-    for doc in documents(INGRESS):
-        middlewares = re.search(r'router\.middlewares:\s*(\S+)', doc)[1]
-        for path, service in re.findall(r'- path: (\S+)\s+pathType: Prefix\s+backend:\s+service:\s+name: (cirrus-\S+)', doc):
-            routes[service.removeprefix('cirrus-')] = (path, middlewares)  # S03-11 names
-    return routes
-
-
-def middleware(name):
-    doc = next(d for d in documents(MIDDLEWARES) if re.search(rf'(?m)^  name: {re.escape(name)}$', d))
-    return {key: value for key, value in re.findall(r'(?m)^\s+(\w+): (\S+)$', doc)}
-
-
-PUBLIC = {'auth', 'students', 'attendance', 'notifications'}
+def find(docs, kind, name):
+    return next(d for d in docs if d['kind'] == kind and d['metadata']['name'] == name)
 
 
 class ManifestsAndCheckConfig(unittest.TestCase):
-    def test_public_routes_follow_the_contracts_and_recognition_stays_internal(self):
-        prefixes = contract_prefixes()
-        self.assertEqual(set(prefixes), PUBLIC | {'recognition'})
-        routes = ingress_routes()
-        self.assertEqual(set(routes), PUBLIC)
-        for service, (path, _) in routes.items():
-            self.assertEqual(path, prefixes[service])
-        self.assertEqual(len(re.findall(r'port:\s+name: http\b', INGRESS)), len(PUBLIC))
-        self.assertNotIn('recognition', INGRESS.replace('Recognition is internal', ''))
-        self.assertIn(prefixes['recognition'], probe.UNROUTED)
+    def test_current_files_pass(self):
+        self.assertEqual(manifests.problems(), [])
 
-    def test_check_routers_mirror_the_ingress_with_segment_prefix_matching(self):
-        routers = DYNAMIC['http']['routers']
-        self.assertEqual(set(routers), PUBLIC)
-        for name, (path, _) in ingress_routes().items():
-            self.assertEqual(routers[name]['rule'], f'Path(`{path}`) || PathPrefix(`{path}/`)')
-            self.assertEqual(routers[name]['middlewares'][0], f'route-{name}')
-        self.assertIn('--providers.kubernetesingress.strictprefixmatching=true', TRAEFIK_CONFIG)
+    def test_public_routes_follow_the_contracts_and_recognition_stays_internal(self):
+        self.assertEqual(set(PREFIXES), set(manifests.PUBLIC) | {'recognition'})
+        routed = {p['path'] for d in INGRESS for r in d['spec']['rules'] for p in r['http']['paths']}
+        self.assertEqual(routed, {PREFIXES[s] for s in manifests.PUBLIC})
+        self.assertIn(PREFIXES['recognition'], probe.UNROUTED)
+        self.assertEqual(set(probe.ROUTED.values()), set(manifests.PUBLIC))
         for lookalike in ('/api/v1/authx', '/api/v1/students-admin'):
             self.assertIn(lookalike, probe.UNROUTED)
-        self.assertEqual(set(probe.ROUTED.values()), PUBLIC)
 
-    def test_body_limits_agree_and_only_attendance_gets_the_photo_limit(self):
-        check = DYNAMIC['http']['middlewares']
-        for name, limit in (('api-body-limit', probe.API_LIMIT), ('photo-body-limit', probe.PHOTO_LIMIT)):
-            self.assertEqual(int(middleware(name)['maxRequestBodyBytes']), limit)
-            self.assertEqual(check[name]['buffering']['maxRequestBodyBytes'], limit)
-        for service, (_, annotation) in ingress_routes().items():
-            wanted = 'photo-body-limit' if service == 'attendance' else 'api-body-limit'
-            self.assertEqual(annotation, f'cirrus-{wanted}@kubernetescrd,cirrus-retry@kubernetescrd')
-            self.assertEqual(DYNAMIC['http']['routers'][service]['middlewares'][1:], [wanted, 'retry'])
-
-    def test_retry_and_timeouts_agree(self):
-        self.assertEqual(int(middleware('retry')['attempts']),
-                         DYNAMIC['http']['middlewares']['retry']['retry']['attempts'])
-        responding = STATIC['entryPoints']['web']['transport']['respondingTimeouts']
-        for entry_point in ('web', 'websecure'):
-            for key, value in responding.items():
-                self.assertIn(f'--entryPoints.{entry_point}.transport.respondingTimeouts.{key}={value}',
-                              TRAEFIK_CONFIG)
-        transport = middleware('api-transport')
-        check = DYNAMIC['http']['serversTransports']['api-transport']['forwardingTimeouts']
-        self.assertEqual(transport['responseHeaderTimeout'], '30s')
-        self.assertEqual(check['responseHeaderTimeout'], f'{probe.RESPONSE_TIMEOUT:g}s')
-
-    def test_pool_is_health_checked_on_the_backend_health_path(self):
-        pool = DYNAMIC['http']['services']['sample']['loadBalancer']
-        self.assertEqual([s['url'] for s in pool['servers']], ['http://backend-a:8080', 'http://backend-b:8080'])
-        self.assertEqual(pool['healthCheck']['path'], '/healthz')
-        # The rejoin bound (probe --within 3 s) assumes a 1 s check; a slower one is caught only
-        # by chance live, so it is pinned here.
-        self.assertEqual(pool['healthCheck']['interval'], '1s')
+    def test_probe_limits_match_the_manifests(self):
+        self.assertEqual(manifests.LIMITS, {'api-body-limit': probe.API_LIMIT, 'photo-body-limit': probe.PHOTO_LIMIT})
+        self.assertEqual(manifests.CHECK_TRANSPORT['responseHeaderTimeout'], f'{probe.RESPONSE_TIMEOUT:g}s')
 
     def test_traefik_image_is_pinned_and_matches_the_k3s_bundle(self):
-        ref = orchestrator.image('traefik')
-        self.assertRegex(ref, r'^traefik:v3\.7\.15@sha256:[0-9a-f]{64}$')
-        self.assertIn('Traefik v3.7.15', TRAEFIK_CONFIG)
+        self.assertRegex(orchestrator.image('traefik'), r'^traefik:v3\.7\.15@sha256:[0-9a-f]{64}$')
+        self.assertIn('Traefik v3.7.15', (GATEWAY / 'traefik-config.yaml').read_text())
 
     def test_manifests_name_no_image_and_no_latest(self):
-        for text in (INGRESS, MIDDLEWARES, TRAEFIK_CONFIG):
-            self.assertNotRegex(text, r'(?m)^\s*image:')
+        for name in ('ingress.yaml', 'middlewares.yaml', 'traefik-config.yaml'):
+            text = (GATEWAY / name).read_text()
+            self.assertNotIn('"image"', text)
             self.assertNotIn(':latest', text)
+
+
+def mutated(docs, kind, name, change):
+    docs = deepcopy(docs)
+    change(find(docs, kind, name))
+    return docs
+
+
+class Mutations(unittest.TestCase):
+    """Each change must be rejected. The first six are the ones R1 found surviving in review."""
+
+    def assertRejected(self, found, needle):
+        self.assertTrue(found, 'mutation was not rejected')
+        self.assertTrue(any(needle in p for p in found), found)
+
+    def test_tls_disabled(self):
+        def change(d):
+            d['metadata']['annotations']['traefik.ingress.kubernetes.io/router.tls'] = 'false'
+        self.assertRejected(k8s_problems(ingress=mutated(INGRESS, 'Ingress', 'cirrus-api', change)), 'router.tls')
+        def drop(d):
+            del d['metadata']['annotations']['traefik.ingress.kubernetes.io/router.tls']
+        self.assertRejected(k8s_problems(ingress=mutated(INGRESS, 'Ingress', 'cirrus-api-attendance', drop)), 'missing')
+
+    def test_wrong_ingress_class(self):
+        def change(d):
+            d['spec']['ingressClassName'] = 'nginx'
+        self.assertRejected(k8s_problems(ingress=mutated(INGRESS, 'Ingress', 'cirrus-api', change)), 'ingressClassName')
+
+    def test_more_buffer_memory(self):
+        def change(d):
+            d['spec']['buffering']['memRequestBodyBytes'] = 8 * 1048576
+        found = k8s_problems(middlewares=mutated(MIDDLEWARES, 'Middleware', 'photo-body-limit', change))
+        self.assertRejected(found, 'memRequestBodyBytes')
+
+    def test_retry_reintroduced_or_its_interval_changed(self):
+        docs = deepcopy(MIDDLEWARES) + [{'apiVersion': 'traefik.io/v1alpha1', 'kind': 'Middleware',
+                                         'metadata': {'name': 'retry', 'namespace': 'cirrus'},
+                                         'spec': {'retry': {'attempts': 2, 'initialInterval': '200ms'}}}]
+        self.assertRejected(k8s_problems(middlewares=docs), 'replay public writes')
+        def change(d):
+            d['metadata']['annotations']['traefik.ingress.kubernetes.io/router.middlewares'] += ',cirrus-retry@kubernetescrd'
+        self.assertRejected(k8s_problems(ingress=mutated(INGRESS, 'Ingress', 'cirrus-api', change)), 'replay public writes')
+        dynamic = deepcopy(DYNAMIC)
+        dynamic['http']['middlewares']['retry'] = {'retry': {'attempts': 2}}
+        dynamic['http']['routers']['auth']['middlewares'].append('retry')
+        self.assertRejected(manifests.check_config_problems(dynamic, STATIC, PREFIXES), 'retry')
+
+    def test_dial_timeout_changed(self):
+        def change(d):
+            d['spec']['forwardingTimeouts']['dialTimeout'] = '30s'
+        found = k8s_problems(middlewares=mutated(MIDDLEWARES, 'ServersTransport', 'api-transport', change))
+        self.assertRejected(found, 'dialTimeout')
+
+    def test_strict_prefix_matching_removed(self):
+        helm = deepcopy(HELM)
+        values = json.loads(helm[0]['spec']['valuesContent'])
+        values['additionalArguments'].pop(0)
+        helm[0]['spec']['valuesContent'] = json.dumps(values)
+        self.assertRejected(k8s_problems(helm=helm), 'additionalArguments')
+
+    def test_commented_out_line_fails_closed(self):
+        lines = (GATEWAY / 'traefik-config.yaml').read_text().splitlines()
+        index = next(i for i, line in enumerate(lines) if '--providers.kubernetesingress.strictprefixmatching' in line)
+        self.assertIn('valuesContent', lines[index])  # The arguments live on this one JSON line.
+        # A "#" at column 0 drops the line: the arguments go with it, and that is a problem.
+        dropped = '\n'.join(lines[:index] + ['#' + lines[index]] + lines[index + 1:])
+        self.assertRejected(manifests.helm_problems(manifests.documents(dropped)), 'valuesContent')
+        # An indented "#" is a YAML comment but not JSON: parsing refuses it.
+        indented = '\n'.join(lines[:index] + ['    # ' + lines[index].strip()] + lines[index + 1:])
+        with self.assertRaises(manifests.ParseError):
+            manifests.documents(indented)
+
+    def test_other_changes(self):
+        def path(d):
+            d['spec']['rules'][0]['http']['paths'][0]['pathType'] = 'ImplementationSpecific'
+        self.assertRejected(k8s_problems(ingress=mutated(INGRESS, 'Ingress', 'cirrus-api', path)), 'pathType')
+        def limit(d):
+            d['metadata']['annotations']['traefik.ingress.kubernetes.io/router.middlewares'] = \
+                'cirrus-photo-body-limit@kubernetescrd'
+        self.assertRejected(k8s_problems(ingress=mutated(INGRESS, 'Ingress', 'cirrus-api', limit)), 'middlewares')
+        def entry(d):
+            d['metadata']['annotations']['traefik.ingress.kubernetes.io/router.entrypoints'] = 'web,websecure'
+        self.assertRejected(k8s_problems(ingress=mutated(INGRESS, 'Ingress', 'cirrus-api', entry)), 'entrypoints')
+        def recognition(d):
+            d['spec']['rules'][0]['http']['paths'].append(
+                {'path': '/api/v1/recognition', 'pathType': 'Prefix',
+                 'backend': {'service': {'name': 'cirrus-recognition', 'port': {'name': 'http'}}}})
+        self.assertTrue(k8s_problems(ingress=mutated(INGRESS, 'Ingress', 'cirrus-api', recognition)))
+        dynamic = deepcopy(DYNAMIC)
+        dynamic['http']['services']['sample']['loadBalancer']['healthCheck']['interval'] = '10s'
+        self.assertRejected(manifests.check_config_problems(dynamic, STATIC, PREFIXES), 'interval')
+        dynamic = deepcopy(DYNAMIC)
+        dynamic['http']['routers']['auth']['rule'] = 'PathPrefix(`/api/v1/auth`)'
+        self.assertRejected(manifests.check_config_problems(dynamic, STATIC, PREFIXES), 'rule')
+
+    def test_not_json_flow_yaml_fails_closed(self):
+        with self.assertRaises(manifests.ParseError):
+            manifests.documents('kind: Ingress\nmetadata:\n  name: x\n')
 
 
 class Judging(unittest.TestCase):
@@ -174,11 +216,31 @@ class Judging(unittest.TestCase):
         self.assertTrue(any('both backends were up' in p for p in probe.judge_failover(early)[1]))
 
     def test_rejoin(self):
-        self.assertEqual(probe.judge_rejoin(1.2, 3, 0, 30), [])
-        self.assertIn('no traffic', probe.judge_rejoin(None, 3, 0, 30)[0])
-        self.assertIn('rejoined 4.50 s after it was up', probe.judge_rejoin(4.5, 3, 0, 30)[0])
-        self.assertIn('1 requests failed', probe.judge_rejoin(1.2, 3, 1, 30)[0])
-        self.assertIn('never left the pool', probe.judge_rejoin(0.1, 3, 0, 0)[0])
+        latency, problems = probe.judge_rejoin(10.0, 11.2, 3, 0, 30)
+        self.assertEqual(problems, [])
+        self.assertAlmostEqual(latency, 1.2)
+        self.assertIn('no traffic', probe.judge_rejoin(10.0, None, 3, 0, 30)[1][0])
+        self.assertIn('rejoined 4.50 s after it was up', probe.judge_rejoin(10.0, 14.5, 3, 0, 30)[1][0])
+        self.assertIn('1 requests failed', probe.judge_rejoin(10.0, 11.2, 3, 1, 30)[1][0])
+        self.assertIn('never left the pool', probe.judge_rejoin(10.0, 10.1, 3, 0, 0)[1][0])
+
+    def test_rejoin_without_a_health_measurement_is_not_a_zero_latency_pass(self):
+        latency, problems = probe.judge_rejoin(None, 11.0, 3, 0, 30)
+        self.assertIsNone(latency)
+        self.assertIn('rejoin timing unavailable', problems[0])
+        self.assertIn('rejoin timing unavailable', probe.judge_rejoin(12.0, 11.0, 3, 0, 30)[1][0])
+
+    def test_rejoin_phase_with_health_never_seen_fails(self):
+        """R1's reproduction: b answers through the gateway, its direct health check never does."""
+        answers = iter([(200, {'instance': 'a'}, '', 0.0)] * 3 + [(200, {'instance': 'b'}, '', 0.0)])
+        gateway = mock.Mock()
+        gateway.request.side_effect = lambda *a, **k: next(answers)
+        args = mock.Mock(wait=5.0, within=3.0, requests=10)
+        with mock.patch.object(probe, 'backend_up', return_value=False), mock.patch.object(probe.time, 'sleep'), \
+                mock.patch('sys.stderr'):
+            summary, problems = probe.phase_rejoin(gateway, args)
+        self.assertIsNone(summary['rejoin_after_up_s'])
+        self.assertTrue(any('timing unavailable' in p for p in problems), problems)
 
     def result(self, expect, status, data=None, raw='', seconds=0.1):
         return {'case': 'c', 'expect': expect, 'status': status, 'data': data, 'raw': raw, 'seconds': seconds}

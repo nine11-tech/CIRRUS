@@ -184,18 +184,26 @@ def judge_failover(records, stopped='b', window=5.0, max_failures=20, tail_min=1
     return summary, problems
 
 
-def judge_rejoin(latency, within, failures, before):
-    """latency: seconds from the restarted backend answering its own health check to its first
-    answer through the gateway (None: never). `before`: answers from the other backend first;
-    0 means the stopped backend never left the pool, and the rejoin proves nothing."""
+def judge_rejoin(up_at, rejoined, within, failures, before):
+    """Times on the probe's clock: `up_at` when the restarted backend first answered its own
+    health check directly, `rejoined` when it first answered through the gateway (None: never
+    seen). `before`: answers from the other backend first; 0 means the stopped backend never
+    left the pool. Returns (latency or None, problems). A missing measurement is a failure,
+    never a zero."""
     problems = [] if before else ['the stopped backend answered first: it never left the pool']
-    if latency is None:
+    if rejoined is None:
         problems.append('restarted backend got no traffic through the gateway')
-    elif latency > within:
+        return None, problems
+    if up_at is None or up_at > rejoined:
+        problems.append('rejoin timing unavailable: the backend answered through the gateway '
+                        'before its own health check was seen')
+        return None, problems
+    latency = rejoined - up_at
+    if latency > within:
         problems.append(f'restarted backend rejoined {latency:.2f} s after it was up, bound {within} s')
     if failures:
         problems.append(f'{failures} requests failed while the backend rejoined')
-    return problems
+    return latency, problems
 
 
 # --- phases -------------------------------------------------------------------------------
@@ -222,10 +230,9 @@ def routing_cases():
         ('POST photo 2 MiB', 'POST', photos, 2 * MiB, {'status': 200, 'route': 'attendance', 'body_bytes': 2 * MiB}),
         ('POST photo 10 MiB', 'POST', photos, PHOTO_LIMIT, {'status': 200, 'body_bytes': PHOTO_LIMIT}),
         ('POST photo 10 MiB + 1 (announced)', 'POST', photos, -(PHOTO_LIMIT + 1), {'status': 413}),
-        # A slow backend: the gateway gives up at the response header timeout. The retry
-        # middleware may try the other backend once, so allow up to two timeouts.
+        # A slow backend: the gateway gives up at the response header timeout, once (no retry).
         ('GET slow backend', 'GET', '/api/v1/auth/me?sleep=12', None,
-         {'status': 504, 'seconds': (RESPONSE_TIMEOUT - 0.5, 2 * RESPONSE_TIMEOUT + 2)}),
+         {'status': 504, 'seconds': (RESPONSE_TIMEOUT - 0.5, RESPONSE_TIMEOUT + 2)}),
     ]
     return cases  # A negative size: send only the headers, with Expect: 100-continue.
 
@@ -284,8 +291,7 @@ def phase_rejoin(gw, args):
             break
         before += answer == 'a'
         time.sleep(0.05)
-    latency = None if rejoined is None else rejoined - (up_at if up_at is not None else rejoined)
-    problems = judge_rejoin(latency, args.within, failures, before)
+    latency, problems = judge_rejoin(up_at, rejoined, args.within, failures, before)
     summary = {'rejoin_after_up_s': round(latency, 3) if latency is not None else None,
                'answers_from_a_before': before}
     if not problems:
