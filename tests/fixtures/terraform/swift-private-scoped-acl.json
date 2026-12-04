@@ -1,0 +1,12 @@
+{
+  "containers": {
+    "photos": {
+      "name": "cirrus-photos",
+      "read_acl": "77b8f82565f14814bece56e50c4c240f:*",
+      "write_acl": "member"
+    },
+    "references": {
+      "name": "cirrus-references"
+    }
+  }
+}
