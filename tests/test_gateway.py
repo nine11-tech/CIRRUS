@@ -200,13 +200,32 @@ class Judging(unittest.TestCase):
         self.assertEqual(summary['failures'], 3)
         self.assertAlmostEqual(summary['failover_window_s'], 0.2, places=3)
 
+    def test_failure_budget_follows_the_load(self):
+        # Half the requests go to the stopped backend until the health check (1 s + 0.5 s,
+        # plus margin) removes it: about rate / 2 * 2.5 s, plus 5.
+        self.assertEqual(probe.failure_budget(self.load(step=0.05)), 30)   # 20 requests/s
+        self.assertEqual(probe.failure_budget(self.load(step=0.1)), 18)    # 10 requests/s
+        self.assertEqual(probe.failure_budget([(0.0, 'a')]), 5)
+        # The hosted run that failed a fixed cap of 20: 410 requests in 18 s, 21 failures.
+        fast = [(i * 18 / 409, 'ab'[i % 2] if i < 70 else ('a' if i >= 91 else None)) for i in range(410)]
+        summary, problems = probe.judge_failover(fast)
+        self.assertEqual(problems, [])
+        self.assertEqual((summary['failures'], summary['max_failures']), (21, 34))
+
+    def test_detection_time_covers_the_health_check(self):
+        health = manifests.CHECK_HEALTH
+        seconds = float(health['interval'].rstrip('s')) + float(health['timeout'].removesuffix('ms')) / 1000
+        self.assertGreaterEqual(probe.DETECTION_S, seconds + 1)
+
     def test_failover_without_failures_passes(self):
         self.assertEqual(probe.judge_failover(self.load())[1], [])
 
     def test_failover_window_failure_count_tail_and_precondition(self):
         long_gap = [None] + ['a'] * 120 + [None]
         self.assertTrue(any('continued' in p for p in probe.judge_failover(self.load(gap=long_gap))[1]))
-        self.assertTrue(any('21 failed' in p for p in probe.judge_failover(self.load(gap=[None] * 21))[1]))
+        self.assertTrue(any('31 failed requests, at most 30' in p
+                            for p in probe.judge_failover(self.load(gap=[None] * 31))[1]))
+        self.assertTrue(any('at most 20' in p for p in probe.judge_failover(self.load(gap=[None] * 21), max_failures=20)[1]))
         self.assertTrue(any('only 10 requests' in p for p in probe.judge_failover(self.load(after=10))[1]))
         late_b = self.load() + [(99.0, 'b')] + [(100 + i, 'a') for i in range(120)]
         self.assertEqual(probe.judge_failover(late_b)[1], [])  # The stop is located from traffic.

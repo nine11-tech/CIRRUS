@@ -126,7 +126,10 @@ sends traffic from a container on the same network:
    answers too slowly gives a 504 at the response timeout.
 3. **distribution:** 200 requests, each backend gets 40–60 % of them.
 4. **failover:** steady load (about 20 requests/s). After 3 s, `docker stop` on backend b.
-   Failed requests are counted (at most 20). They must all fall within 5 s of b's last
+   Failed requests are counted. With no retry, round robin keeps sending half the requests
+   to b until the health check removes it, so the allowed count follows the measured load:
+   half the request rate × 2.5 s (1 s interval + 0.5 s timeout + margin) + 5, about 30 at
+   20 requests/s. A fixed cap failed a faster CI runner (21 against 20). The failures must all fall within 5 s of b's last
    answer, and at least 100 requests after that must all succeed on a. There is no retry,
    so every failed request counts.
 5. **rejoin:** steady load, then `docker start` on b. The probe also polls b's `/healthz`

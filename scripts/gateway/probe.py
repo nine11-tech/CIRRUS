@@ -20,6 +20,7 @@ Standard library only; the judging functions are pure and tested in tests/test_g
 import argparse
 import http.client
 import json
+import math
 import sys
 import time
 from urllib.parse import urlsplit
@@ -43,6 +44,7 @@ UNROUTED = (
 )
 API_LIMIT, PHOTO_LIMIT = 1 * MiB, 10 * MiB
 RESPONSE_TIMEOUT = 5.0  # check/dynamic.toml responseHeaderTimeout
+DETECTION_S = 2.5  # health check interval 1 s + timeout 0.5 s (check/dynamic.toml) + 1 s margin
 
 
 class Gateway:
@@ -147,14 +149,28 @@ def judge_distribution(answers, low=0.4, high=0.6):
     return counts, problems
 
 
-def judge_failover(records, stopped='b', window=5.0, max_failures=20, tail_min=100):
+def failure_budget(records, detection=DETECTION_S, slack=5):
+    """Failed requests a correct failover may cost at this load. With no retry, the requests
+    that round robin sends to the stopped backend fail until the health check removes it
+    (interval 1 s + timeout 0.5 s, plus margin = `detection`): about half the request rate
+    times that, plus `slack`. A fixed number would be wrong on a faster or slower machine."""
+    if len(records) < 2 or records[-1][0] <= records[0][0]:
+        return slack
+    rate = (len(records) - 1) / (records[-1][0] - records[0][0])
+    return math.ceil(rate / len(INSTANCES) * detection) + slack
+
+
+def judge_failover(records, stopped='b', window=5.0, max_failures=None, tail_min=100):
     """records: (seconds since start, instance or None) in send order, under steady load.
 
     The stop is located from the traffic itself (the last answer from the stopped backend),
     so no clock is shared with the host that stopped it. Every failure must fall within
-    `window` seconds after that answer, there may be at most `max_failures`, and at least
-    `tail_min` requests after the last failure must all succeed on the remaining backend.
+    `window` seconds after that answer, there may be at most `max_failures` (by default the
+    failure_budget of this load), and at least `tail_min` requests after the last failure
+    must all succeed on the remaining backend.
     """
+    if max_failures is None:
+        max_failures = failure_budget(records)
     other = next(name for name in INSTANCES if name != stopped)
     served = [t for t, inst in records if inst == stopped]
     summary = {'requests': len(records), 'failures': sum(1 for _, i in records if i is None)}
@@ -165,7 +181,7 @@ def judge_failover(records, stopped='b', window=5.0, max_failures=20, tail_min=1
     early = [t for t in failures if t < last_served]
     last_failure = max(failures, default=last_served)
     tail = [inst for t, inst in records if t > max(last_failure, last_served)]
-    summary.update({'last_answer_from_stopped_s': round(last_served, 3),
+    summary.update({'max_failures': max_failures, 'last_answer_from_stopped_s': round(last_served, 3),
                     'failover_window_s': round(last_failure - last_served, 3),
                     'after_window': len(tail)})
     problems = []
@@ -313,7 +329,8 @@ def main(argv=None):
     parser.add_argument('--duration', type=float, default=18.0, help='failover: seconds of load')
     parser.add_argument('--interval', type=float, default=0.02, help='failover: pause between requests')
     parser.add_argument('--window', type=float, default=5.0, help='failover: bound on the failure window')
-    parser.add_argument('--max-failures', type=int, default=20, help='failover: failed requests allowed')
+    parser.add_argument('--max-failures', type=int, default=None,
+                        help='failover: failed requests allowed (default: from the measured load)')
     parser.add_argument('--within', type=float, default=3.0,
                         help='rejoin: seconds from backend up to first answer through the gateway')
     parser.add_argument('--wait', type=float, default=60.0, help='rejoin: seconds to wait in all')
