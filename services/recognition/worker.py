@@ -1,0 +1,144 @@
+"""S02-12 asynchronous recognition worker boundary."""
+
+from dataclasses import dataclass
+from hashlib import md5, sha256
+from typing import Callable, Protocol
+
+from infrastructure.swift.local_adapter import SwiftAdapterError
+from scripts.kafka import events
+
+
+PHOTO_TOPIC = "photo.stored"
+RESULT_TOPIC = "recognition.completed"
+CONSUMER_GROUP = events.topic_entry(PHOTO_TOPIC)["consumer_group"]
+DLQ_TOPIC = events.topic_entry(PHOTO_TOPIC)["dlq"]
+WORKER_ACTOR = "recognition-worker"
+OUTCOMES = frozenset(("completed", "incomplete", "failed"))
+
+
+def _stable_id(kind: str, photo_id: str) -> str:
+    """Keep one logical job/result identity across process restarts."""
+    return sha256(f"{kind}:{photo_id}".encode("utf-8")).hexdigest()[:32]
+
+
+class ImageAdapter(Protocol):
+    def resolve(self, object_ref: dict) -> object:
+        ...
+
+    def fetch(self, object_ref: object, *, actor: str) -> bytes:
+        ...
+
+
+class BrokerDelivery(Protocol):
+    def publish(self, records: list[tuple[str, bytes | None, bytes]]) -> bool:
+        ...
+
+    def commit(self, message: object) -> None:
+        ...
+
+
+class DeliveryNotConfirmed(RuntimeError):
+    """The output/DLQ was not confirmed, so the source offset stays open."""
+
+
+@dataclass(frozen=True)
+class WorkerDecision:
+    records: tuple[tuple[str, bytes | None, bytes], ...]
+    failure_code: str | None = None
+    kind: str = "completed"
+    photo_id: str | None = None
+    digest: str | None = None
+
+
+class RecognitionWorker:
+    """Validate, fetch and recognize one stored-photo event."""
+
+    def __init__(self, storage: ImageAdapter, recognize: Callable[[bytes], str], *,
+                 now=events.utc_now, make_id=events.new_id, actor=WORKER_ACTOR):
+        self.storage = storage
+        self.recognize = recognize
+        self.now = now
+        self.make_id = make_id
+        self.actor = actor
+        self.jobs = {}  # Local receipt adapter; a durable shared store is required for multi-replica use.
+
+    def handle(self, key, value, *, partition: int, offset: int, attempt: int = 1) -> WorkerDecision:
+        """Return a result, DLQ record, or known duplicate/conflict decision."""
+        checked = events.check_record(
+            PHOTO_TOPIC, key, value, partition=partition, offset=offset,
+            attempt=attempt, now=self.now, make_id=self.make_id,
+        )
+        if isinstance(checked, events.Rejected):
+            return WorkerDecision(((checked.dlq_topic, None, events.compact(checked.dlq_event)),),
+                                  checked.failure_code, kind="rejected")
+
+        event = checked.event
+        payload = event["payload"]
+        photo_id = payload["photo_id"]
+        digest = sha256(events.compact(payload)).hexdigest()
+        if photo_id in self.jobs:
+            kind = "duplicate" if self.jobs[photo_id] == digest else "conflict"
+            if kind == "duplicate":
+                return WorkerDecision((), kind=kind, photo_id=photo_id)
+            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+                                      offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
+            return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
+                                  "schema_invalid", kind="conflict", photo_id=photo_id)
+        try:
+            ref = self.storage.resolve(payload["object_ref"])
+            image = self.storage.fetch(ref, actor=self.actor)
+        except (SwiftAdapterError, OSError):
+            failed = events.dlq_event(
+                PHOTO_TOPIC, event, "dependency_unavailable", partition=partition,
+                offset=offset, attempt=attempt, now=self.now, make_id=self.make_id,
+            )
+            return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
+                                  "dependency_unavailable", kind="rejected")
+        if (not isinstance(image, bytes) or not image or
+                md5(image, usedforsecurity=False).hexdigest() != payload["object_ref"]["etag"]):
+            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+                                      offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
+            return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),), "schema_invalid", "rejected")
+        outcome = self.recognize(image)
+        if outcome not in OUTCOMES:
+            raise ValueError("recognizer returned an unsupported outcome")
+        result = self._result(event, outcome)
+        result_key, result_value = events.encode(RESULT_TOPIC, result)
+        return WorkerDecision(((RESULT_TOPIC, result_key, result_value),),
+                              photo_id=photo_id, digest=digest)
+
+    def remember(self, decision: WorkerDecision) -> None:
+        if decision.kind == "completed":
+            self.jobs[decision.photo_id] = decision.digest
+
+    def _result(self, source: dict, outcome: str) -> dict:
+        payload = source["payload"]
+        return {
+            "event_id": self.make_id(),
+            "event_type": RESULT_TOPIC,
+            "schema_version": "1.0.0",
+            "correlation_id": source["correlation_id"],
+            "occurred_at": self.now(),
+            "payload": {
+                "result_id": _stable_id("result", payload["photo_id"]),
+                "job_id": _stable_id("job", payload["photo_id"]),
+                "session_id": payload["session_id"],
+                "snapshot_id": payload["snapshot_id"],
+                "roster_version": payload["roster_version"],
+                "outcome": outcome,
+            },
+        }
+
+
+def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: object) -> WorkerDecision:
+    """Publish the decision before committing the source offset."""
+    if hasattr(message, "error") and message.error():
+        raise RuntimeError("broker delivered an error record")
+    decision = worker.handle(
+        message.key(), message.value(), partition=message.partition(), offset=message.offset(),
+    )
+    if decision.records and not broker.publish(list(decision.records)):
+        raise DeliveryNotConfirmed("worker output was not confirmed; source remains uncommitted")
+    worker.remember(decision)
+    broker.commit(message)
+    return decision

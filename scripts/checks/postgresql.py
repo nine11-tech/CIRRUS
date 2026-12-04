@@ -137,7 +137,8 @@ class TemporaryPostgres:
                          '-w', '-t', '20', 'start')
             self.sql('CREATE DATABASE cirrus_schema_test;')
             self.env['PGDATABASE'] = 'cirrus_schema_test'
-            self.command('psql', '-X', '-v', 'ON_ERROR_STOP=1', '-f', str(ROOT / 'database/apply.sql'))
+            # subprocess uses the isolated cluster environment, never an ambient DSN.
+            self.migrate()
         except BaseException:
             self.__exit__(*sys.exc_info())
             raise
@@ -149,6 +150,14 @@ class TemporaryPostgres:
 
     def sql(self, sql):
         return self.command('psql', '-X', '-qAt', '-v', 'ON_ERROR_STOP=1', input=sql)
+
+    def migrate(self):
+        # Use the approved runner in a child with the cluster's private PGHOST.
+        result = subprocess.run([sys.executable, '-B', str(ROOT / 'database/migrate.py'),
+                                 'apply', '--database', 'cirrus_schema_test'],
+                                env=self.env, text=True, capture_output=True, timeout=120)
+        if result.returncode:
+            raise RuntimeError(result.stderr)
 
     def session(self):
         return PostgresSession(self.bins['psql'], self.env)
@@ -171,4 +180,4 @@ if __name__ == '__main__':
     env = dict(os.environ, CIRRUS_POSTGRES_TESTS='1')
     raise SystemExit(subprocess.call(
         [sys.executable, '-B', '-m', 'unittest', 'discover', '-s', 'tests',
-         '-p', 'test_postgresql_*.py', '-v'], cwd=ROOT, env=env))
+         '-p', 'test_postgresql*.py', '-v'], cwd=ROOT, env=env))

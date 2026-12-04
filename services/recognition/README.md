@@ -1,9 +1,16 @@
 # services/recognition
 
+[Synthetic reference enrollment](../../docs/operations/reference-enrollment.md)
+implements the S02-10 local consent and deletion lifecycle.
+
 [CPU baseline](../../docs/operations/recognition-baseline.md) provides S02-09
 synthetic detection, alignment, embedding extraction and provenance reports.
-Recognition worker integration and final model selection remain planned.
-YuNet and SFace are provisional CPU baseline candidates.
+Both are runnable local components for synthetic tests. The [S02-12 worker](worker.py)
+consumes validated stored-photo records through an injected image adapter; the
+[S02-14 replay](../../tests/integration/storage_kafka_ai.py) runs it with local
+Swift storage and the pinned broker. Durable shared job receipts and final model
+selection remain planned; YuNet and SFace are
+provisional CPU baseline candidates.
 
 S01-08 [OpenAPI v1](../../contracts/http/v1/recognition.openapi.json) describes jobs
 and protected identity proposals. See [event ownership and pending team decisions](../../contracts/README.md).

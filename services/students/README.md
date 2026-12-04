@@ -74,10 +74,12 @@ python3 -m pip install --require-hashes \
   -r tests/contracts/requirements.lock -r services/students/requirements.lock
 ```
 
-The pure Python driver uses system `libpq`. Apply Students migrations `001`
-then `002` to a dedicated service
-database. For a Students database already on `001`, apply the additive `002`
-once. Use a migration role for DDL and a runtime role with Students-only
+The pure Python driver uses system `libpq`. Use the migration runner and its
+ordered, checksum-tracked migrations, including Students audit migrations and
+`004_mutation_receipts.sql`. The runtime role must be explicitly granted execute
+on `students.bind_verified_actor` after trusted identity validation. Audit rollback
+is refused after migration 004; no receipts rollback is supplied. Use a migration
+role for DDL and a runtime role with Students-only
 permissions. Pass the Students DSN from server configuration or a deployment
 secret store.
 
