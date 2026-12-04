@@ -43,13 +43,14 @@ class Clock:
 class Pipeline:
     """One storage, outbox, broker and recognition stub wired together, as in replay()."""
 
-    def __init__(self, *, faults=None, refuse=(), recognize=None, clock=None):
+    def __init__(self, *, faults=None, refuse=(), recognize=None, clock=None, fetch_failures=None):
         self.clock = clock or Clock()
-        self.storage = pipeline.StorageStub(faults=faults, clock=self.clock)
+        self.storage = pipeline.StorageStub(faults=faults, clock=self.clock, fetch_failures=fetch_failures)
         self.outbox = pipeline.Outbox()
         self.broker = pipeline.FakeBroker(refuse=refuse)
         self.uploader = pipeline.UploadCoordinator(self.storage, self.outbox, make_id=counter('upload'), **FIXED)
         self.seen = []
+        self.waits = []
 
         def default(content):
             self.seen.append(content)
@@ -65,7 +66,7 @@ class Pipeline:
         return self.outbox.publish(self.broker)
 
     def recognize(self):
-        return pipeline.run_recognition(self.broker, self.recognition)
+        return pipeline.run_recognition(self.broker, self.recognition, sleep=self.waits.append, rand=lambda: 0.5)
 
     def stored(self):
         return self.broker.records(PHOTO)
@@ -276,7 +277,7 @@ class RecognitionTests(unittest.TestCase):
         self.assertEqual(p.recognize(), stats(completed=1, conflict=1))
         self.assertEqual(len(p.results()), 1)
         self.assertEqual(len(p.dlq()), 1)
-        self.assertEqual(p.dlq()[0]['payload']['failure_code'], 'schema_invalid')
+        self.assertEqual(p.dlq()[0]['payload']['failure_code'], 'conflict')
 
     def test_invalid_records_go_to_the_dlq_without_recognition(self):
         p, key, value = self.stored_record()
@@ -309,9 +310,30 @@ class RecognitionTests(unittest.TestCase):
                 p.broker.send([(PHOTO, key, events.compact(event))])
                 self.assertEqual(p.recognize(), stats(rejected=1))
                 [failed] = p.dlq()
+                # S03-05: retried with backoff first; the DLQ record carries the real attempt count.
                 self.assertEqual(failed['payload']['failure_code'], 'dependency_unavailable')
+                self.assertEqual((failed['payload']['attempt'], p.waits), (4, [1.0, 5.0, 25.0]))
                 self.assertEqual(failed['correlation_id'], 'synthetic-correlation')
                 self.assertEqual((p.results(), p.seen), ([], []))
+
+    def test_a_storage_outage_is_retried_and_the_photo_recognized_once(self):
+        p = Pipeline(fetch_failures={'synthetic-photo-ok': 2})
+        p.upload()
+        p.publish()
+        self.assertEqual(p.recognize(), stats(completed=1))
+        self.assertEqual(p.waits, [1.0, 5.0])
+        self.assertEqual((len(p.results()), p.dlq(), p.seen), (1, [], [CONTENT]))
+
+    def test_a_storage_outage_that_outlasts_the_retries_goes_to_the_dlq_once(self):
+        p = Pipeline(fetch_failures={'synthetic-photo-ok': None})
+        p.upload()
+        p.publish()
+        self.assertEqual(p.recognize(), stats(rejected=1))
+        [failed] = p.dlq()
+        self.assertEqual((failed['payload']['failure_code'], failed['payload']['attempt']), ('dependency_unavailable', 4))
+        self.assertEqual(failed['correlation_id'], 'synthetic-correlation')
+        self.assertEqual(p.recognition.jobs, {})  # Not remembered: a replay after the fix recognizes it.
+        self.assertEqual(p.recognize(), stats())   # Committed: a restart does not read it again.
 
     def test_unconfirmed_result_leaves_the_offset_uncommitted(self):
         p, key, value = self.stored_record()

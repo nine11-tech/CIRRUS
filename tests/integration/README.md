@@ -11,4 +11,11 @@ S02-14 storage -> Kafka -> recognition contract test:
 against a throwaway broker. It uses test stand-ins for the upload path, storage and the
 recognition worker; see the [evidence](../../docs/evidence/sprint-2/S02-14.md).
 
+S03-05 Kafka reliability check: [kafka_reliability.py](kafka_reliability.py), offline tests
+in [test_kafka_reliability.py](../test_kafka_reliability.py) and `make kafka-reliability-check`
+against a throwaway broker. It replays duplicates, poison records and transient failures
+through both notifications groups (the real service code) and the S02-14 recognition
+stand-in, and checks that nothing is applied twice and each poison record reaches its DLQ
+once, with its trace. See the [evidence](../../docs/evidence/sprint-3/S03-05.md).
+
 Real service, Swift and deployment integration remain future work.
