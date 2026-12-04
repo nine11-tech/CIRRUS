@@ -9,7 +9,6 @@ ADMIN_PASSWORD=REPLACE_WITH_GENERATED_LOCAL_SECRET
 DATABASE_PASSWORD=$ADMIN_PASSWORD
 RABBIT_PASSWORD=$ADMIN_PASSWORD
 SERVICE_PASSWORD=$ADMIN_PASSWORD
-
 # Make the six required OpenStack services explicit instead of relying on
 # changing upstream defaults. Placement and OVN are required by Nova/Neutron.
 enable_service key
