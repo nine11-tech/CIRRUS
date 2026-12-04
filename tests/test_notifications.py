@@ -136,7 +136,9 @@ class DispatchTests(StoreCase):
                 self.assertEqual(outcome.kind, 'rejected')
                 self.assertEqual(outcome.dlq.failure_code, code)
                 self.assertEqual(outcome.dlq.dlq_topic, 'attendance.generated.notifications-dispatch.dlq')
-        self.assertEqual(set(self.counts().values()), {0})
+        counts = self.counts()
+        self.assertEqual(counts.pop('dead_letters'), 2)  # S03-05: the DLQ letters, nothing else.
+        self.assertEqual(set(counts.values()), {0})
 
     def test_requested_event_is_a_valid_contract_event_with_known_fields_only(self):
         event = json.loads((FIXTURES / 'consumer/compatible.json').read_text())[0]['event']
@@ -508,8 +510,9 @@ class FakeKafka:
 
 
 class RunnerTests(StoreCase):
-    def run_once(self, kafka, groups=(handlers.DISPATCH,)):
-        return runner.run(kafka, 'fake:9092', self.conn, groups=groups, idle_seconds=0, log=lambda line: None)
+    def run_once(self, kafka, groups=(handlers.DISPATCH,), **options):
+        options = {'sleep': lambda seconds: None, 'alert': lambda line: None, 'log': lambda line: None, **options}
+        return runner.run(kafka, 'fake:9092', self.conn, groups=groups, idle_seconds=0, **options)
 
     def messages(self, *values):
         key, value = record(terminal_event())
@@ -613,6 +616,140 @@ class RunnerTests(StoreCase):
         stats = self.run_once(delivered, groups=(handlers.DELIVERY,))
         self.assertEqual((stats['created'], stats['duplicate']), (1, 1))
         self.assertEqual(len(store.inbox_for(self.conn, 'synthetic-reviewer')), 1)
+
+
+DISPATCH_DLQ = 'attendance.generated.notifications-dispatch.dlq'
+
+
+def flaky(failures, error=None):
+    """handlers.handle that raises `error` (a locked database by default) for the first
+    `failures` calls, then handles normally. failures=None: never recovers."""
+    state = {'left': failures, 'attempts': []}
+
+    def handle(conn, group, key, value, **position):
+        state['attempts'].append(position['attempt'])
+        if state['left'] is None or state['left'] > 0:
+            if state['left'] is not None:
+                state['left'] -= 1
+            raise error or sqlite3.OperationalError('database is locked')
+        return handlers.handle(conn, group, key, value, **position)
+    return handle, state
+
+
+class ReliabilityTests(StoreCase):
+    """S03-05: retries with backoff, poison records in the DLQ once, with a trace."""
+    run_once = RunnerTests.run_once
+    messages = RunnerTests.messages
+
+    def dlq_records(self, kafka):
+        return [json.loads(value) for topic, _, value in kafka.produced if topic == DISPATCH_DLQ]
+
+    def test_a_conflict_goes_to_the_dlq_as_conflict_and_stays_quarantined(self):
+        changed = terminal_event()
+        changed['payload']['finalized_at'] = '2026-01-01T10:05:00Z'
+        kafka = FakeKafka({'attendance.generated': [
+            FakeMessage('attendance.generated', *record(terminal_event()), 0),
+            FakeMessage('attendance.generated', *record(changed), 1)]})
+        stats = self.run_once(kafka)
+        self.assertEqual((stats['created'], stats['conflict']), (1, 1))
+        (failed,) = self.dlq_records(kafka)
+        events.contracts.validate_producer_event('delivery.failed', failed)
+        self.assertEqual(failed['payload']['failure_code'], 'conflict')
+        self.assertEqual(failed['payload']['source_event_id'], changed['event_id'])
+        self.assertEqual(failed['correlation_id'], changed['correlation_id'])
+        self.assertEqual((failed['payload']['source_partition'], failed['payload']['source_offset']), (0, 1))
+        self.assertNotIn(b'finalized_at', events.compact(failed))  # The trace never carries the body.
+        self.assertEqual(self.conn.execute('SELECT reason FROM quarantine').fetchone()['reason'], 'content_changed')
+
+    def test_a_replayed_poison_record_reaches_the_dlq_once(self):
+        first = FakeKafka(self.messages(b'{broken'))
+        self.run_once(first)
+        lines = []
+        replay = FakeKafka(self.messages(b'{broken'))  # The same record at the same coordinates.
+        stats = self.run_once(replay, log=lines.append)
+        self.assertEqual(stats['rejected'], 1)
+        self.assertEqual(len(self.dlq_records(first)), 1)
+        self.assertEqual(self.dlq_records(replay), [])
+        self.assertEqual(replay.commits, [(handlers.DISPATCH, 0)])
+        self.assertTrue(any('dlq=already' in line and 'code=malformed' in line for line in lines), lines)
+
+    def test_a_letter_whose_send_was_not_confirmed_is_sent_again_with_the_same_bytes(self):
+        down = FakeKafka(self.messages(b'{broken'), fail_topics={DISPATCH_DLQ})
+        with self.assertRaises(runner.DeadLetterUnavailable):
+            self.run_once(down)
+        (letter,) = self.conn.execute('SELECT value, sent_at FROM dead_letters').fetchall()
+        self.assertIsNone(letter['sent_at'])
+        back = FakeKafka(self.messages(b'{broken'))
+        self.run_once(back)
+        self.assertEqual(back.produced, [(DISPATCH_DLQ, None, bytes(letter['value']))])
+        self.assertIsNotNone(self.conn.execute('SELECT sent_at FROM dead_letters').fetchone()['sent_at'])
+
+    def test_a_transient_failure_is_retried_with_backoff_and_then_handled(self):
+        handle, state = flaky(2)
+        waits = []
+        kafka = FakeKafka(self.messages(None))
+        stats = self.run_once(kafka, handle=handle, sleep=waits.append, rand=lambda: 0.5)
+        self.assertEqual(stats['created'], 1)
+        self.assertEqual(state['attempts'], [1, 2, 3])
+        self.assertEqual(waits, [1.0, 5.0])
+        self.assertEqual(self.dlq_records(kafka), [])
+        self.assertEqual(self.counts()['requests'], 1)
+
+    def test_exhausted_retries_go_to_the_dlq_with_the_real_attempt_count_and_alert(self):
+        handle, state = flaky(None)
+        waits, alerts = [], []
+        kafka = FakeKafka(self.messages(None))
+        stats = self.run_once(kafka, handle=handle, sleep=waits.append, rand=lambda: 0.5, alert=alerts.append)
+        self.assertEqual(stats['exhausted'], 1)
+        self.assertEqual(state['attempts'], [1, 2, 3, 4])
+        self.assertEqual(waits, [1.0, 5.0, 25.0])
+        (failed,) = self.dlq_records(kafka)
+        events.contracts.validate_producer_event('delivery.failed', failed)
+        self.assertEqual((failed['payload']['failure_code'], failed['payload']['attempt']),
+                         ('dependency_unavailable', 4))
+        self.assertEqual(failed['correlation_id'], terminal_event()['correlation_id'])
+        self.assertEqual(kafka.commits, [(handlers.DISPATCH, 0)])  # The DLQ handoff is durable.
+        self.assertEqual(len(alerts), 1)
+        self.assertIn('4 attempts failed', alerts[0])
+        self.assertEqual(self.counts()['requests'], 0)
+        # Once the cause is fixed, replaying the record handles it: it was not recorded as poison.
+        replay = FakeKafka(self.messages(None))
+        self.assertEqual(self.run_once(replay)['created'], 1)
+        self.assertEqual(self.dlq_records(replay), [])
+
+    def test_errors_that_are_not_transient_are_not_retried(self):
+        for error in (sqlite3.OperationalError('no such table: requests'), KeyError('payload')):
+            with self.subTest(error=error):
+                handle, state = flaky(None, error)
+                kafka = FakeKafka(self.messages(None))
+                with self.assertRaises(type(error)):
+                    self.run_once(kafka, handle=handle)
+                self.assertEqual((state['attempts'], kafka.commits, kafka.produced), ([1], [], []))
+
+    def test_an_unconfirmed_dlq_write_is_retried_before_giving_up(self):
+        waits = []
+        kafka = FakeKafka(self.messages(b'{broken'), fail_topics={DISPATCH_DLQ}, failures_before_recovery=2)
+        self.assertEqual(self.run_once(kafka, sleep=waits.append, rand=lambda: 0.5)['rejected'], 1)
+        self.assertEqual(waits, [1.0, 5.0])
+        self.assertEqual(len(self.dlq_records(kafka)), 1)
+        self.assertEqual(kafka.commits, [(handlers.DISPATCH, 0)])
+
+    def test_a_dlq_still_down_after_every_attempt_alerts_and_stops_without_committing(self):
+        waits, alerts = [], []
+        kafka = FakeKafka(self.messages(b'{broken'), fail_topics={DISPATCH_DLQ})
+        with self.assertRaises(runner.DeadLetterUnavailable):
+            self.run_once(kafka, sleep=waits.append, alert=alerts.append)
+        self.assertEqual(len(waits), 3)
+        self.assertEqual(kafka.commits, [])
+        self.assertEqual(len(alerts), 1)
+        self.assertIn('not confirmed after 4 attempts', alerts[0])
+
+    def test_a_database_from_s02_13_gets_the_dead_letters_table(self):
+        self.conn.execute('DROP TABLE dead_letters')
+        self.conn.close()
+        self.conn = store.connect(self.path)
+        self.addCleanup(self.conn.close)
+        self.assertEqual(self.counts()['dead_letters'], 0)
 
 
 if __name__ == '__main__':

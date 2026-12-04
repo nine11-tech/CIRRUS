@@ -10,7 +10,9 @@ Runs a throwaway broker from the pinned image (the S02-11 helper) and a fresh da
 3. restarts them (committed offsets: nothing is read again);
 4. replays both groups from the beginning of their topics.
 After each run there must be exactly one request (status `sent`), one inbox entry and one
-`notification.requested` record on the broker.
+`notification.requested` record on the broker. Since S03-05 the changed-content conflict
+goes to the DLQ as `conflict`, and the replay sends neither poison record there again, so
+the DLQ holds two records after every run.
 """
 from copy import deepcopy
 import json
@@ -87,11 +89,11 @@ def check(kafka, bootstrap):
     with tempfile.TemporaryDirectory() as tmp:
         conn = store.connect(str(Path(tmp) / 'notifications.db'))
         expected_runs = {
-            'first run': {'created': 2, 'duplicate': 2, 'conflict': 1, 'rejected': 1},
-            'restart': {'created': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0},
-            'replay from the beginning': {'created': 0, 'duplicate': 4, 'conflict': 1, 'rejected': 1},
+            'first run': {'created': 2, 'duplicate': 2, 'conflict': 1, 'rejected': 1, 'exhausted': 0},
+            'restart': {'created': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0, 'exhausted': 0},
+            'replay from the beginning': {'created': 0, 'duplicate': 4, 'conflict': 1, 'rejected': 1, 'exhausted': 0},
         }
-        expected_dlq = {'first run': 1, 'restart': 1, 'replay from the beginning': 2}
+        expected_dlq = {'first run': 2, 'restart': 2, 'replay from the beginning': 2}
         for name, expected in expected_runs.items():
             started = time.monotonic()
             stats = runner.run(kafka, bootstrap, conn, idle_seconds=IDLE_SECONDS,
