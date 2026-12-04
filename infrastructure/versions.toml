@@ -66,11 +66,11 @@ status = "tbd"
 
 [cloud.glance-image]
 current = "Ubuntu 24.04 qcow2 of unknown release and checksum"
-target = "TBD"
-note = "Candidate: Ubuntu 24.04 minimal cloud image (amd64), pinned by dated release and SHA-256 after S01-13 validation; fallback: standard Ubuntu 24.04 cloud image."
+target = "Ubuntu 24.04 minimal cloudimg amd64 release-20261124 SHA256:d80fe50055e780901549d0dfab203551d79e31cb0fa9ac2b4d45efa1e8a51052"
+note = "Candidate only. On 2026-12-03, the dated release's SHA256SUMS signature and downloaded 243335168-byte image SHA-256 were verified with Ubuntu's cloud-image keyring; qemu-img reports qcow2 and not corrupt, and the official manifest lists cloud-init 26.2. Guest boot and K3s compatibility tests remain pending; fallback: standard Ubuntu 24.04 cloud image."
 evidence = "#89, S01-13"
 owner = "R2"
-status = "tbd"
+status = "candidate"
 
 [cloud.terraform]
 current = "1.17.1"

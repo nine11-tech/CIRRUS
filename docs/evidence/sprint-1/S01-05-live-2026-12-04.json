@@ -1,0 +1,79 @@
+{
+  "budget": {
+    "budget_status": "S01-16 proposal pending S01-18 team approval and live verification",
+    "control_plane_reserved_memory_mib": 9216,
+    "devstack_data_path": "/opt/stack/data",
+    "minimum_available_memory_percent": 15,
+    "minimum_effective_free_disk_gib": 100,
+    "minimum_memory_mib": 32768,
+    "minimum_vcpus": 12,
+    "nova_guest_reserved_memory_mib": 18432
+  },
+  "checks": [
+    {"name": "linux", "requirement": "DevStack requires the selected Linux baseline", "status": "PASS"},
+    {"name": "wsl", "requirement": "the designated DevStack host must be a Linux VM or bare-metal host, not WSL", "status": "PASS"},
+    {"name": "systemd", "requirement": "systemd runtime is required", "status": "PASS"},
+    {"name": "vcpu_budget", "requirement": "requires at least 12 vCPUs", "status": "PASS"},
+    {"name": "ram_budget", "requirement": "requires at least 32768 MiB RAM", "status": "PASS"},
+    {"name": "current_ram_headroom", "requirement": "requires at least 15% currently available RAM", "status": "PASS"},
+    {"name": "planned_ram_headroom", "requirement": "control-plane and Nova guest reservations must leave the required RAM headroom", "status": "PASS"},
+    {"name": "devstack_data_path_binding", "requirement": "capacity evidence must match the effective configured DevStack data path", "status": "PASS"},
+    {"name": "devstack_data_path", "requirement": "configured DevStack data path must exist with measurable capacity", "status": "PASS"},
+    {"name": "physical_storage_known", "requirement": "thin-provisioned hosts require physical backing free-space evidence", "status": "PASS"},
+    {"name": "disk_budget", "requirement": "requires at least 100 GiB effective free storage", "status": "PASS"},
+    {"name": "nested_virtualization", "requirement": "requires vmx/svm, /dev/kvm and a successful bounded KVM probe", "status": "PASS"}
+  ],
+  "devstack_compatibility": "HOST READY ONLY; DEVSTACK INSTALLATION NOT VERIFIED",
+  "issue": "S01-05",
+  "memory_plan": {
+    "control_plane_reserved_mib": 9216,
+    "nova_guest_reserved_mib": 18432,
+    "planned_remaining_mib": 6365.38,
+    "planned_remaining_percent": 18.71
+  },
+  "observed": {
+    "architecture": "x86_64",
+    "data_path": "/opt/stack/data",
+    "data_path_exists": true,
+    "data_path_free_gib": 437.89,
+    "guest_root_free_gib": 437.89,
+    "kernel": "7.0.0-44-generic",
+    "kvm_accessible_to_probe_user": true,
+    "kvm_present": true,
+    "kvm_probe": "KVM_GET_API_VERSION + KVM_CREATE_VM",
+    "kvm_usable": true,
+    "memory_available_mib": 26695.84,
+    "memory_total_mib": 34013.38,
+    "os": "Linux",
+    "physical_backing_free_gib": 106.46,
+    "source": "live",
+    "storage_backing_type": "thin-provisioned",
+    "systemd_runtime": true,
+    "tools": {
+      "bash": true,
+      "docker": false,
+      "git": true,
+      "kubectl": false,
+      "kvm-ok": true,
+      "make": true,
+      "openstack": true,
+      "terraform": true
+    },
+    "vcpu_count": 12,
+    "virtualization_flags": ["svm"],
+    "wsl": false
+  },
+  "schema_version": 2,
+  "status": "READY",
+  "storage": {
+    "backing_type": "thin-provisioned",
+    "data_path": "/opt/stack/data",
+    "data_path_free_gib": 437.89,
+    "effective_free_gib": 106.46,
+    "physical_backing_free_gib": 106.46
+  },
+  "warnings": [
+    "Effective storage has less than 25% margin above the provisional minimum",
+    "Non-blocking tools not found: docker, kubectl"
+  ]
+}
