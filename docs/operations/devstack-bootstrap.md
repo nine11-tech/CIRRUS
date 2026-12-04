@@ -1,48 +1,78 @@
-# Single-host DevStack bootstrap specification
+# DevStack bootstrap
 
-S01-13 defines an offline-testable configuration bundle; it does not claim a successful clean
-installation. The real designated-host deployment and service evidence belong to S02-17.
+The bootstrap helper uses the six-service S01-13 configuration and the immutable
+DevStack and Heat commits in `infrastructure/devstack/revisions.env`. It renders a
+private `local.conf`, validates the rendered settings, safely checks out DevStack,
+and invokes `stack.sh` as the regular DevStack user. Local command tests do not
+install OpenStack or prove a working deployment; live evidence belongs to S02-17.
 
-The bundle pins DevStack and Heat to full commits from `stable/2026.1` in
-`infrastructure/devstack/revisions.env`. The template explicitly enables Keystone, Nova, Neutron,
-Glance and Swift. The pinned Heat plugin enables Heat API, CFN API and engine services. Swift uses one
-replica because this is a resource-constrained single-host teaching cloud.
+## Configuration rules (S01-13)
 
-First validate the committed secret-free template and immutable revisions:
+The accepted `local.conf` subset is deliberately smaller than shell syntax. Files
+must contain printable ASCII with LF line endings, exactly one
+`[[local|localrc]]` section, comments or blank lines, and only `NAME=value`
+assignments whose values are one token or plain `$NAME` references. Service
+commands use lowercase service names, and the Heat plugin line must use the exact
+repository and full commit SHA from `revisions.env`.
+
+Service-list assignments such as `ENABLED_SERVICES` and `DISABLED_SERVICES`,
+shell expansions (`$(...)` and `${...}`), control operators, `eval`, `unset`, and
+`export` are rejected in `local.conf`. Do not add shell syntax or broaden this
+grammar without extending the validator's model and its negative tests first.
+The shell `export` commands in the operator examples below configure the
+bootstrap process environment; they are not `local.conf` directives.
+
+## Before running
+
+Use only the designated disposable Ubuntu VM/host. DevStack changes host services
+and networking and is not intended for a daily-use machine. Never run `stack.sh`
+as root. The account must be a regular user with passwordless sudo. Confirm the
+approved CPU/RAM budget and measured physically backed storage first.
+
+The immutable commits and six-service template must pass the offline validator.
+The current VM and local image must also be approved for deployment; do not treat
+this PR's tests as evidence of a live install.
+
+## Validate without changing the host
+
+Set `DEVSTACK_DIR` to an absolute path owned by the regular DevStack user and
+provide the guest's reachable IPv4 address. Revision values are read from the
+committed `revisions.env`; optional environment overrides are accepted only when
+they exactly match those reviewed pins. Enter a newly generated alphanumeric
+admin secret without placing it in shell history:
 
 ```sh
+export DEVSTACK_DIR="$HOME/devstack"
+export HOST_IP='<guest-ipv4-address>'
+read -rsp 'Generated DevStack admin password: ' ADMIN_PASSWORD
+printf '\n'
+export ADMIN_PASSWORD
 python3 scripts/checks/devstack_config.py
+make devstack-bootstrap-check
 ```
 
-The validator intentionally checks `infrastructure/devstack/local.conf.example`; it does not read or
-validate a populated local file. After that check passes, prepare the ignored local configuration:
+The check performs no clone, sudo or installation. It validates both the committed
+secret-free template and the generated configuration. The admin password must be
+16–128 ASCII letters or digits. Do not reuse a personal or production credential.
 
-```sh
-cp infrastructure/devstack/local.conf.example local.conf
-# Edit only the ignored local.conf and replace both REPLACE_WITH_* values.
-```
+## Install and rerun behavior
 
-Clone DevStack, check out the exact `DEVSTACK_REVISION`, and place the populated ignored `local.conf`
-in that checkout before running `stack.sh`. Verify the revision with `git rev-parse HEAD`; a branch
-name alone is not reproducible. The Heat plugin line already carries its immutable commit.
+Only after the host, image and budget are approved, run `make devstack-bootstrap`
+as the regular DevStack user. The helper refuses root, an unexpected repository
+origin, dirty checkout contents, a different existing `local.conf`, and stale
+completion pins. A fresh clone checks out its exact commit before testing checkout
+cleanliness. Existing clean checkouts are checked before changing revisions. The
+helper does not overwrite local configuration or rebuild an installation
+automatically.
 
-The template validator intentionally works without OpenStack, network access or secrets. It mirrors
-the pinned DevStack rules: `disable_service` records a persistent explicit disable, so a later
-`enable_service` cannot restore it; `disable_all_services` clears the enabled set without adding
-explicit disables; and Heat services are applied later when plugin settings are sourced after
-`localrc`. Its tests remove or disable required services and settings to prove that incomplete
-configurations fail. A passing offline validator means the committed specification is complete, not
-that a populated local configuration is safe or that DevStack was installed.
+The generated `local.conf`, completion record and install log are mode `0600`.
+The admin password is removed from the child environment, redacted from the saved
+log before output reaches disk, and omitted from completion state and diagnostics.
+Streaming redaction uses bounded memory and also protects interrupted runs.
+The log is written as
+`stack.sh` runs; failures report its path. A successful matching rerun skips
+`stack.sh`.
 
-The validator reads the template as bytes and accepts only printable ASCII plus LF line breaks.
-It rejects CR, tabs, control characters, and Unicode separators rather than allowing Python's
-Unicode-aware line splitting or whitespace rules to differ from DevStack's `awk`/Bash behavior.
-Blank lines and comments (optionally preceded by ASCII spaces) are supported. The specification
-then accepts only the syntax used by the committed template: one exact `[[local|localrc]]` section
-at column 0, uppercase `NAME=value` assignments with a
-single-token literal value or plain `$NAME`
-references, service commands with lowercase service names, `disable_all_services`, and the pinned
-Heat plugin command. It rejects service-list assignments, negated/comma-separated/expanded service
-tokens, shell control operators, command/brace expansion, `eval`, `unset`, exports and other shell
-forms. Those forms can escape the offline model and silently remove a required service; do not add
-new shell syntax without extending the model and its negative tests first.
+After a real deployment, capture service health and readiness evidence under the
+live deployment task. Stub tests and a successful bootstrap process alone are not
+proof that all six services work.
