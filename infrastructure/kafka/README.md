@@ -63,8 +63,14 @@ validator messages and exception text are never copied.
 Producers call `encode(topic, event)`: strict producer schema, the contract key, and
 the same compact bytes on every retry.
 
-Not here: retries with backoff, idempotency receipts and committing offsets only after
-the effect is durable are S03-05. Kafka headers remain an S01-08 proposal.
+Retries live next to this check, in [retry.py](../../scripts/kafka/retry.py) (S03-05): a
+shared policy of bounded attempts with exponential backoff and jitter. The first delivery
+plus up to three retries, about 1 s, 5 s and 25 s apart (each moved by up to ±20 %), so a
+DLQ record after exhaustion says `attempt: 4`. Only transient failures are retried; a
+record this check rejects is poison and goes to the DLQ at once. Idempotency receipts and
+committing offsets only after the effect is durable belong to each consumer (see the
+[notifications service](../../services/notifications/README.md)). Kafka headers remain an
+S01-08 proposal.
 
 ## Broker check
 
