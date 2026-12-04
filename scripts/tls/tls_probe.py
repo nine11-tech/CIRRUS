@@ -59,6 +59,9 @@ def server_context(certfile, keyfile):
 def unverified_context():
     """A client that checks nothing. Only for the negative control: never use it in a service."""
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+    # Same floor as client_context(), so the control differs only in verification. Without it
+    # the minimum is the platform default (MINIMUM_SUPPORTED on some OpenSSL builds).
+    context.minimum_version = MINIMUM_VERSION
     context.check_hostname = False
     context.verify_mode = ssl.CERT_NONE
     return context

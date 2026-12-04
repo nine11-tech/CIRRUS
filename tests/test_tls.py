@@ -337,6 +337,10 @@ class ContextTest(unittest.TestCase):
         old = tls_probe.client_context(None)
         old.minimum_version = ssl.TLSVersion.TLSv1
         self.assertEqual(tls_probe.context_problems(old), ['minimum version TLSv1 is below TLS 1.2'])
+        # A bare context takes the platform's default floor, which may be MINIMUM_SUPPORTED.
+        bare = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        bare.minimum_version = ssl.TLSVersion.MINIMUM_SUPPORTED
+        self.assertEqual(tls_probe.context_problems(bare), ['minimum version MINIMUM_SUPPORTED is below TLS 1.2'])
 
     def test_classify(self):
         def verify_error(code):
