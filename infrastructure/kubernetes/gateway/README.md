@@ -7,9 +7,16 @@ failover are defined here and tested by `make gateway-check`.
 | File | What it is |
 | --- | --- |
 | [ingress.yaml](ingress.yaml) | Two `Ingress` objects: `/api/v1/{auth,students,notifications}` and `/api/v1/attendance` (separate because of the photo body limit) |
-| [middlewares.yaml](middlewares.yaml) | Traefik `Middleware` (body limits, retry) and `ServersTransport` (upstream timeouts) |
+| [middlewares.yaml](middlewares.yaml) | Traefik `Middleware` (body limits) and `ServersTransport` (upstream timeouts) |
 | [traefik-config.yaml](traefik-config.yaml) | `HelmChartConfig` for the k3s-bundled Traefik: segment-exact prefixes, entry point timeouts |
 | [check/](check/) | The same routes for a Traefik file provider, used by `make gateway-check` |
+
+The three manifests are JSON-flow YAML: each document is a JSON object, and comments sit
+only on lines starting with `#`. That lets `make gateway-config` (part of `make validate`,
+[manifests.py](../../../scripts/gateway/manifests.py)) parse them exactly. It compares every
+setting the gateway relies on with one spec, and rejects unknown or missing keys. Settings
+include TLS, ingress class, entry point, routes, limits, buffer memory, timeouts and the
+Traefik arguments.
 
 ## Decision: floating IP + ingress controller, not Octavia
 
@@ -67,10 +74,24 @@ client ──TLS──▶ floating IP (Neutron) ──▶ cirrus-general:443 (se
 | Client timeouts | `readTimeout` 120 s, `idleTimeout` 180 s on the entry points | Room for a 10 MiB photo on a slow classroom uplink, without holding idle connections for ever |
 | Upstream timeouts | `ServersTransport` `dialTimeout` 5 s, `responseHeaderTimeout` 30 s | A hung pod gives the client a 504, not a hang |
 | Health | Traefik sends only to *ready* endpoints, so the chart's readiness probes decide | Pods that fail readiness, or are deleted, leave the pool without a gateway change |
-| Retry | `attempts: 2` on connection errors | Covers the moment between a pod going away and its endpoint being removed. Writes carry an `Idempotency-Key` (HTTP contracts), so a replay is safe |
+| No retry | No retry middleware, and the validator rejects one | Traefik cannot limit a retry to safe methods on an Ingress, and a replayed public write (an upload, a review) is not proven safe by an `Idempotency-Key` alone. Readiness plus the endpoint update carry failover. In the check, stopping a backend under about 20 requests/s costs 1–11 failed requests, all within 0.62 s |
 | Load balancing | Traefik round-robin over the endpoints of each Service | Traefik dials the pod IPs directly, not the ClusterIP, so the spread is even per request |
 
 ## What the other pieces must provide
+
+**Integration owner: S03-21** (real Helm deploy of all services + gateway, R5, support R3),
+which depends on S03-11, S03-18 and S03-20. Its validation gate:
+
+1. the chart renders these objects (behind `services.<name>.ingress`) with Middleware
+   references built from `.Release.Namespace`;
+2. each public Service carries the ServersTransport annotation;
+3. each public Deployment has a readiness probe;
+4. `make gateway-config` passes on the rendered output;
+5. on the real cluster, the same checks as `make gateway-check` pass through the floating IP:
+   routing and 404s, an even spread over two replicas of one service, and bounded failures
+   with one pod deleted under load.
+
+Open items for the pieces S03-21 brings together (as of PR #120's review):
 
 - **S03-11 (Helm chart):** the chart's Services `cirrus-auth`, `cirrus-students`,
   `cirrus-attendance` and `cirrus-notifications`, each with a port named `http`, in the
@@ -106,11 +127,13 @@ sends traffic from a container on the same network:
 3. **distribution:** 200 requests, each backend gets 40–60 % of them.
 4. **failover:** steady load (about 20 requests/s). After 3 s, `docker stop` on backend b.
    Failed requests are counted (at most 20). They must all fall within 5 s of b's last
-   answer, and at least 100 requests after that must all succeed on a.
+   answer, and at least 100 requests after that must all succeed on a. There is no retry,
+   so every failed request counts.
 5. **rejoin:** steady load, then `docker start` on b. The probe also polls b's `/healthz`
    directly. Once b is up, the gateway must send it traffic within 3 s (the health check
    runs every second), and 200 requests are then even again. The time Docker takes to start
-   the container is not counted.
+   the container is not counted. If the direct health answer was never seen, the timing
+   is unavailable and the phase fails, never reporting 0 s.
 
 All containers are read-only, run without capabilities as uid 65534 with memory limits, and
 carry a random `cirrus-gw-<id>` prefix. They are removed afterwards, also on failure. The
@@ -118,10 +141,15 @@ check's config differs from the Kubernetes one in three places, on purpose:
 
 - an active health check stands in for readiness probes;
 - each router sets `X-Cirrus-Route`, so the probe can see which rule matched;
-- the response timeout is 5 s, so the check stays short.
+- the response timeout is 5 s, so the check stays short;
+- the dial timeout is 1 s instead of 5 s. A stopped container's name stops resolving at once
+  on a Docker network, so a dial there fails fast anyway. In Kubernetes a dial goes to a pod
+  IP that may only time out, and 5 s keeps a slow node from failing healthy requests.
 
-`tests/test_gateway.py` keeps the two in step with each other and with the HTTP contracts:
-prefixes, limits, retry and entry point timeouts.
+`make gateway-config` keeps the two in step with each other and with the HTTP contracts,
+including these differences. `tests/test_gateway.py` checks that it rejects each change a
+review found surviving: TLS off, another ingress class, more buffer memory, a retry, another
+dial timeout, and strict prefix matching removed or commented out.
 
 **What is proven where:** `make gateway-check` proves the Traefik behaviour (routing
 semantics, limits, timeouts, balancing, failover and rejoin) on the exact Traefik version
