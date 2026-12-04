@@ -58,6 +58,16 @@ jobs:
       - run: make notifications-check
       # S02-14: a synthetic upload from stub storage through the broker to a stub recognizer.
       - run: make storage-kafka-ai-check
+  gateway:
+    # S03-18: the pinned Traefik in front of two sample backends: routing, limits,
+    # load distribution, failover after a backend stops, and rejoin.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: make gateway-check
   compose-smoke:
     # S01-14: start each Compose profile from the pinned images and compare the smoke
     # output with tests/fixtures/compose; then check Kafka's host listener.
