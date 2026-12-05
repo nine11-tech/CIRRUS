@@ -1,6 +1,6 @@
 # ADR 0005 — Historique de migrations et attribution d'audit S02-06
 
-Statut : implémentation locale S02-06 ; intégration Auth/Students à vérifier.
+Statut : implémentation locale S02-06 et intégration synthétique Auth/Students S02-05 ; déploiement réel non attesté.
 
 Les schémas initiaux S01-09 restent inchangés. Le runner applique les migrations
 dans un ordre explicite, conserve leur empreinte SHA-256 et refuse une base
@@ -34,9 +34,11 @@ superutilisateur pouvant modifier les triggers reste hors de cette protection ;
 les rôles applicatifs ne doivent détenir ni propriété ni DDL.
 
 Cette frontière suppose que le service Auth/Students relaie le résultat Keystone
-vérifié, pas une valeur fournie par le client. Ces services n'étant pas encore
-implémentés dans `dev`, les tests prouvent la restriction SQL et l'attribution
-du sujet injecté par un rôle de service synthétique, pas une validation Keystone
+vérifié, pas une valeur fournie par le client. L'adaptateur S02-05 valide désormais
+l'Identity partagée S02-04, conserve
+ses scopes et lie le sujet/corrélation avant mutation dans la même transaction.
+Les tests restent synthétiques : ils prouvent la restriction SQL et l'attribution
+du sujet vérifié par le validateur injecté, pas une validation Keystone réelle
 de bout en bout. Le provisionnement réel des rôles, l'authentification PostgreSQL
 et la purge des contextes privés persistés restent à définir avant déploiement.
 Le contexte garde le sujet vérifié, la corrélation, le rôle et l'instant de liaison
@@ -51,3 +53,17 @@ simple seuil sur `bound_at` peut supprimer un contexte encore requis par une
 longue transaction. Ne pas implémenter de DELETE automatique avant validation de
 cette politique, de ses tests de concurrence et de son effet sur les sauvegardes.
 Voir le [runbook](../operations/postgresql.md) pour les commandes et limites.
+
+## Intégration des reçus S02-05
+
+La migration additive `students/004_mutation_receipts.sql` suit `003` dans la
+liste canonique du runner. Elle ne contient pas de BEGIN/COMMIT : le runner
+possède la transaction et conserve le SHA-256 du fichier avec l'événement apply.
+Les migrations Students 001, 002 et 003 publiées ne sont pas modifiées.
+
+La politique de rollback S02-06 est conservée : seules les dernières migrations
+d'audit et seulement sans ligne historique peuvent être retirées sur une base
+de test. Après 004, rollback-audit refuse toute action, même si l'audit est vide.
+Cela maintient les dépendances, l'audit append-only et les reçus d'idempotence.
+Aucun down de 004 ni suppression d'historique n'est introduit. Toute évolution
+ultérieure passe par un plan additif revu, sans effacer de preuve existante.

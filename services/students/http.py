@@ -2,15 +2,19 @@
 from dataclasses import dataclass
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import re
 from typing import Protocol
 from uuid import uuid4
 
 from scripts.checks import contracts
+from services.auth.http import RequestError, verified_identity
+from services.auth.policy import Identity
 
 from . import store
 from .store import ServiceError
 
+LOGGER = logging.getLogger(__name__)
 SPEC = contracts.http_spec('students')
 ID = contracts.validator({'$ref': 'https://cirrus.invalid/contracts/common/v1.json#/$defs/Id'})
 BEARER = re.compile(r'Bearer +([A-Za-z0-9._~+/\-]+=*)', re.ASCII | re.IGNORECASE)
@@ -33,7 +37,7 @@ class Principal:
 
 
 class TokenValidator(Protocol):
-    def validate(self, credential: str) -> Principal | None:
+    def validate(self, credential: str) -> Identity | Principal | None:
         """Return current verified project grants. Return None for an invalid credential."""
 
 
@@ -54,6 +58,8 @@ def authenticate(headers, validator):
     principal = validator.validate(match[1])
     if principal is None:
         raise ServiceError(401)
+    if type(principal) is Identity:
+        principal = principal_from_identity(principal)
     if (type(principal) is not Principal or not valid_id(principal.subject_id)
             or not valid_id(principal.project_id) or type(principal.human) is not bool
             or not valid_permissions(principal.roles, ROLES)
@@ -80,6 +86,31 @@ PROJECT_ACTIONS = frozenset(op['x-authorization']['required_permission'] for _, 
                             if op['x-authorization'].get('project_scope_required'))
 MODULE_ACTIONS = frozenset(op['x-authorization']['required_permission'] for _, _, op in ROUTES
                            if op['x-authorization'].get('module_scope_required'))
+
+
+
+def principal_from_identity(identity: Identity) -> Principal:
+    """Adapt only a fully validated, request-local shared Auth identity.
+
+    Cross-service grants are valid Auth data, but never imply Students grants.
+    Self, project and module permissions retain their distinct scopes.
+    """
+    try:
+        verified = verified_identity(identity)
+    except RequestError:
+        raise ServiceError(503) from None
+    return Principal(
+        subject_id=verified.subject_id,
+        project_id=verified.project_id,
+        human=verified.human,
+        roles=verified.roles,
+        project_permissions=verified.project_permissions & PROJECT_ACTIONS,
+        module_grants=frozenset(
+            (module_id, action)
+            for module_id, actions in verified.module_permissions.items()
+            for action in actions & MODULE_ACTIONS
+        ),
+    )
 
 
 def authorize(principal, operation, project_id, module_id):
@@ -124,7 +155,8 @@ def read_resource(db, operation_id, params, modules):
         return dict(store.snapshot(db, selected['snapshot_id']), official=True, current=True)
     if operation_id == 'getRosterSnapshot':
         if store.snapshot_module(db, params['snapshot_id']) not in modules:
-            raise ServiceError(403)
+            # A guessed opaque snapshot ID must not disclose another module's data existence.
+            raise ServiceError(404)
         return store.snapshot(db, params['snapshot_id'])
     raise RuntimeError('Unknown Students read operation')
 
@@ -265,7 +297,11 @@ def students_server(address, connect, token_validator: TokenValidator, *, projec
             except ServiceError as error:
                 status = error.status
                 payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
-            except Exception:
+            except Exception as error:
+                sqlstate = getattr(error, 'sqlstate', None)
+                if isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate):
+                    # No SQL, parameters, database diagnostics or exception text are logged.
+                    LOGGER.error('Students database failure (SQLSTATE %s)', sqlstate)
                 status = 503
                 payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
             self.respond(status, payload, correlation)

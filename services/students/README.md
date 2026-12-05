@@ -36,8 +36,11 @@ API. To import the first official roster, post a JSON document such as:
 
 The import rejects malformed or empty bodies, duplicate student IDs and rows
 without an active enrollment in the selected module. The snapshot stores names
-and order from the authorized official import. Student records and enrollment
-states are managed separately.
+and order exactly from the authorized official import, including meaningful
+spacing. An official imported name may differ from the mutable student business
+record: it is the administration's name at capture time, not a directory update.
+Students validates the ID and active enrollment, not equality with the directory
+name. Subsequent directory or enrollment changes never rewrite historical names.
 
 PostgreSQL locks the module for publication and enrollment changes. Within
 one transaction, the service checks the expected version, allocates the next
@@ -54,7 +57,13 @@ different content returns `409`. Canonicalization sorts JSON object keys,
 preserves array order and treats the correlation ID as transport metadata.
 The Students implementation records a SHA-256 digest and a durable receipt
 with no automatic expiry. A roster receipt stores only the snapshot ID.
-Shared hashing and retention policy remain a team integration decision.
+This is Students' explicit Python JSON canonical form (UTF-8,
+sorted object keys, compact separators, no Unicode normalization), not a claim of
+a shared RFC 8785 canonicalizer. Correlation is validated separately and excluded
+from the digest; ordered students remain order-sensitive. No receipt stores a
+bearer credential. Receipt expiry/retention and cross-service canonical hashing
+remain a coordinated R3/R5/R4 follow-up. No automatic deletion or expiry is
+introduced: deleting a receipt could allow an old key to repeat a mutation.
 
 The public representation includes the source reference, capture time, module,
 snapshot ID, roster version and ordered rows. The authorized admin identifies
@@ -78,9 +87,12 @@ The pure Python driver uses system `libpq`. Use the migration runner and its
 ordered, checksum-tracked migrations, including Students audit migrations and
 `004_mutation_receipts.sql`. The runtime role must be explicitly granted execute
 on `students.bind_verified_actor` after trusted identity validation. Audit rollback
-is refused after migration 004; no receipts rollback is supplied. Use a migration
-role for DDL and a runtime role with Students-only
-permissions. Pass the Students DSN from server configuration or a deployment
+is refused after migration 004; no receipts rollback is supplied. Published
+Students migrations 001/002/003 are byte-for-byte unchanged from dev.
+A legacy local schema created by this feature's former standalone
+`002_mutation_receipts.sql` must be reconciled explicitly by its owner; do not
+rename history entries, fabricate checksums, drop data or baseline it as S01-09.
+Use a migration role for DDL and a runtime role with Students-only permissions. Pass the Students DSN from server configuration or a deployment
 secret store.
 
 The HTTP adapter can be hosted by calling `students_server(address,
@@ -88,15 +100,46 @@ postgres_connector(dsn), validator, project_id=configured_project)` and
 serving the returned server. The injected validator must verify the bearer
 credential, project and current grants against trusted Keystone data. Claims
 from request headers or payloads cannot supply a subject, role, project or
-grant. The adapter requires a typed principal and applies OpenAPI operation
-permissions. Unavailable or malformed validator output fails closed.
+grant. The adapter accepts the shared S02-04 Auth `Identity` directly and retains
+the legacy trusted `Principal` interface for existing adapters. It first calls
+Auth's `verified_identity` validator on a request-local permission snapshot,
+then maps subject, project, human status and roles unchanged. Only explicit
+Students project/module action grants are copied; self permissions and unrelated
+Auth/Attendance/Recognition/Notifications grants never grant Students access.
+Invalid/revoked credentials return 401, insufficient grants return 403 (or an
+empty caller-visible module list), and malformed/unavailable trusted output
+returns a safe 503 before a database connection is opened.
+
+The same authenticated request transaction binds the verified subject and
+validated correlation with `students.bind_verified_actor` before mutation.
+A receipt failure rolls back enrollment, sensitive audit, actor context and
+receipt together. Unexpected database failures retain the contract's safe 503;
+the diagnostic logger records only a five-character SQLSTATE, never query text,
+parameters, exception details, credentials or student data.
+
+The OpenAPI policy requires a human admin for project-level student/module
+creation. Module-scoped enrollment and roster import require admin plus the
+exact module's `students.manage` grant; those two operations deliberately have
+no `human_only` restriction. A verified non-human admin with that grant is
+therefore eligible and is audited under its own verified subject. A worker role
+alone cannot administer enrollments or imports. No extra role or permission is
+inferred from being a service identity.
+
+For historical snapshot IDs, an eligible caller with roster access on another
+module receives the same 404 as an absent ID. Project/role denials and explicit
+module-path denials remain 403 before lookup. Current and historical successful
+responses keep the existing S01-08/S02-07 field sets, provenance and order.
 
 S01-09 has no project ownership column for modules. Each Students deployment
 binds its entire database to one server-configured Keystone project. Use a
 separate database for another project. There is no tenant selection from
-request input. The eventual S02-04 integration supplies the trusted validator
-and production transport. This branch includes only a synthetic validator in
-the tests and has no built-in public listener or demo credentials.
+request input. S02-04 supplies the shared trusted identity/policy interface.
+Tests run both
+Auth `/me` and Students against the same synthetic validator and real disposable
+PostgreSQL. `/me.module_ids` is the broader assignment scope; Students' listing
+is the subset with `students.read`. Live Keystone, production transport and
+role provisioning remain deployment work. There is no built-in public listener
+or demo credential.
 
 ## Local validation
 

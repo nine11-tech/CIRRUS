@@ -121,8 +121,14 @@ seule ligne d'audit historique existe. Il laisse les migrations initiales et
 leurs données intactes. À exécuter **uniquement sur une base de test jetable** :
 
 Après l'application de `004_mutation_receipts.sql`, le runner refuse ce rollback :
-les migrations d'audit ne sont plus les dernières. Aucun rollback de `004` ni
-suppression des reçus n'est fourni ; une procédure ultérieure doit être convenue.
+les migrations d'audit ne sont plus les dernières. Cette restriction reste
+volontairement celle de S02-06 : l'existence d'une migration postérieure interdit
+de retirer ses prérequis d'audit, même si l'audit est encore vide. Aucun rollback
+de `004`, effacement de reçus ou réécriture d'historique n'est fourni.
+Une procédure ultérieure requiert un plan de migration revu ; aucune purge
+automatique ne peut rendre les clés d'idempotence réutilisables par surprise.
+Les régressions vérifient le refus après `004`, les données et checksums
+inchangés, ainsi que l'atomicité et la réapplication d'une `004` interrompue.
 
 ```sh
 python3 -B database/migrate.py rollback-audit --database NOM_BASE_ISOLEE
@@ -154,8 +160,10 @@ neuve. Le runner applique chaque migration dans une transaction et échoue au pr
 2. `migrations/attendance/001_initial.sql`.
 
 Cet ordre est le bootstrap local à deux schémas. Les migrations Students sont
-indépendantes d'Attendance. En bases séparées, chaque propriétaire applique ses
-fichiers dans l'ordre avec `psql -X -v ON_ERROR_STOP=1 -f CHEMIN_MIGRATION`.
+indépendantes d'Attendance. Ce bootstrap historique ne remplace pas le runner :
+ne pas appliquer manuellement les migrations additionnelles sans leur
+transaction et historique contrôlés. Le provisionnement de bases séparées
+doit conserver le suivi par le propriétaire de chaque schéma.
 Ce manifeste historique ne crée pas les reçus d'idempotence ; le runner applique
 les migrations additionnelles, dont `004`, avec leur historique et checksums.
 La création de rôles et la configuration des connexions de production restent
