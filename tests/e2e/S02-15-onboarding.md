@@ -1,0 +1,274 @@
+# S02-15 independent onboarding rehearsal
+
+[S02-15 / GitHub issue #33](https://github.com/nine11-tech/CIRRUS/issues/33) · Owner R1 · P1 · 2 story points · Dependencies none
+
+## Acceptance criteria
+
+- AC1: Run a clean onboarding rehearsal for the UI profile and document expected results.
+- AC2: A teammate other than the owner follows the onboarding steps without help.
+
+**AC1 PASSED in the recorded environment.** The clean install, frontend
+checks, dev-server journey, and both byte-for-byte CSV comparisons succeeded.
+
+**AC2 PENDING independent teammate evidence or both formal acceptance of the alternative method and evidence satisfying that method.** On 2026-12-05, the team
+approved an independently supervised, AI-assisted Codex clean-room rehearsal
+as an alternative verification method, as confirmed by R1. The original AC2
+criterion and teammate checklist remain in effect. The available run records
+support the technical results. Independent supervision of the recorded run
+is unverified.
+
+## AC2 scope decision for independent review
+
+| Field | Record |
+| --- | --- |
+| Team decision and date | On 2026-12-05, the team collectively approved an independently supervised, AI-assisted Codex clean-room rehearsal as an alternative AC2 verification method for S02-15. |
+| Approval source | R1 (Abderrahman Chaoui), S02-15 owner and decision-log maintainer, directly confirmed the collective decision for this preparation. Individual approvals and course-lead approval are unrecorded. |
+| Original criterion | A teammate other than the owner follows the onboarding steps without help. |
+| Rationale for review | A fresh checkout at the fixed baseline, a pinned install, recorded command outcomes and an exact fixture comparison let a reviewer judge whether the written guide is reproducible. Independent supervision is part of the team-approved alternative. |
+| Supporting evidence | The [initial rehearsal](#initial-linked-worktree-rehearsal-environment), [Ismail's reported second rehearsal](#ismails-reported-second-ai-assisted-rehearsal), and [focused setup validation](#focused-validation-of-the-readme-follow-up) document the technical outcomes. |
+| Independent supervision | The second run's transcript identifies the simulation as R1-operated and AI-assisted. Ismail (R5) reported its results. A named independent supervisor, an observation record, and manual participation are unrecorded. |
+| Separate scope review | Pending. Record the independent reviewer's decision, date, reviewed revision and evidence. |
+
+The [decision and risk log](../../docs/sprints/S01-01-scope-and-work-packages.md#4-decision-and-risk-log)
+tracks this under S01-01-Q07. The [S01-15 precedent](../../docs/sprints/S01-15-registration-and-calendar.md#sprint-planning)
+requires a reviewable team decision and a separate scope review.
+
+For that review, compare the original criterion and the team-approved
+alternative, assess whether the supervision evidence supports the alternative,
+and record the disposition. Once the scope review is accepted, document the
+approved alternative alongside the original AC2 in this evidence, the canonical
+roadmap's issue card and embedded issue record, and the extracted backlog.
+Reconcile traceability where the accepted decision affects an evidence mapping.
+
+## Initial linked-worktree rehearsal environment
+
+- Date 2026-12-04. Repository `nine11-tech/CIRRUS`. Freshly fetched
+  `origin/dev` baseline `bb8d8554ba12afa8c9f661d7de36f7f0166fbabc`.
+- Tested revision was that baseline plus the uncommitted S02-15 documentation
+  on `docs/S02-15-onboarding`. The open heads of PR #117 and PR #125 were
+  outside the baseline ancestry.
+- Fresh linked worktree with no frontend `node_modules`, `dist`, Playwright
+  output, or other ignored frontend artifacts at the start. The npm cache and
+  browser context were new. The runtime archives were downloaded and verified
+  following the [guide](../../apps/web/README.md). The system runtimes were
+  left intact.
+- Kali GNU/Linux Rolling 2026.3, Linux x86-64, glibc 2.43. Node.js 24.21.0 and
+  npm 12.2.0 installed in a temporary directory. Distro Chromium
+  156.0.8078.79 at `/usr/bin/chromium`, with `chromiumSandbox: true` and
+  a regular user. Git, Bash and the distribution Chromium were already available.
+- Tests and the walkthrough used synthetic MSW fixtures on loopback. The
+  walkthrough used headless Chromium to drive the documented visible controls
+  on the dev server and save the real browser download.
+
+## Expected and actual results
+
+| Command or action | Exit | Expected and observed result |
+| --- | ---: | --- |
+| `git fetch --no-tags origin dev` | 0 | The remote branch matched the baseline above. |
+| Chromium path, executable and version checks | 0 | System Chromium 156.0.8078.79 was available. |
+| Runtime download and `sha256sum --check -` for both archives | 0 | Node and npm archives matched the guide's checksums. |
+| `node --version`, `npm --version`, and the exact version assertions | 0 each | `v24.21.0` and `12.2.0`. |
+| `npm ci` | 0 | Installed the locked dependency tree from an empty npm cache. npm reported 95 packages added and advertised a newer npm patch. The rehearsal stayed on 12.2.0. |
+| `npm run typecheck` | 0 | Both TypeScript configurations passed. |
+| `npm run test:unit` | 0 | 42 tests passed in 3 files. |
+| `npm run build` | 0 | Vite 8.3.8 wrote `dist/`. The main JavaScript chunk was 674.39 kB, 238.04 kB gzipped. Vite emitted its 500 kB warning. |
+| `npm run test:e2e` with `CIRRUS_CHROMIUM_PATH=/usr/bin/chromium` | 0 | 5 tests passed using the sandboxed Chromium and Vite preview on port 4173. The [teacher test](../../apps/web/e2e/teacher-journey.spec.ts) compared the actual Playwright download bytes to the golden fixture. |
+| `npm run dev` | Ran until Ctrl+C | Vite printed `http://127.0.0.1:5173/`. Chromium received HTTP 200 and the local service worker was active. The terminal returned exit 1 on the intentional interrupt. |
+| Dev-server browser walkthrough | 0 | Synthetic teacher opened the six-student roster. Mixed detections advanced through Queued and Processing to Completed. Four flags and six individual decisions were reviewed, two absences were confirmed, and the finalization reason was entered separately. The summary was 4 P and 2 A. The authorized export was read-only and **Reset demo** returned to sign-in. |
+| `cmp` on the dev-server browser download and the golden fixture | 0 | Actual `attendance.csv` matched all 235 bytes, including the header and six rows in official order. |
+
+The downloaded file and [golden fixture](../fixtures/attendance/expected-reviewed.csv)
+both had SHA-256 `ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4`.
+
+## Repository validation
+
+Repository checks used Python 3.14.10 rather than the pinned host
+Python 3.12.3, with the hash-locked contract tools
+installed in a separate virtual environment. The pinned Terraform 1.17.1
+archive checksum matched the one in the Foundation workflow.
+
+| Check | Exit | Result |
+| --- | ---: | --- |
+| `python3 -m pip install --require-hashes -r tests/contracts/requirements.lock` | 0 | Installed the locked validation dependencies. |
+| `make validate` before Terraform setup | 2 | The Swift contract check required Terraform 1.17.1. |
+| `make validate` with Terraform during editing | 2 | The Markdown validator found the link to this evidence file before the file was created. |
+| `make validate` with Terraform and the full documentation change | 0 | Roadmap, Markdown links, locks, infrastructure fixtures, contracts and Kafka catalogue passed. |
+| `make test` before Terraform was on PATH | 2 | Of 768 tests, 9 Swift contract tests failed because Terraform was missing and 73 were skipped. |
+| `make test` with Terraform on PATH | 0 | 695 passed and 73 opt-in checks were skipped out of 768 total. The skips were 64 PostgreSQL and 9 pinned CPU model checks. |
+| `make ci` | 0 | Locks, lint, secret scan and tests passed. |
+| `make ci-fixtures` | 0 | The passing fixture and deliberately invalid controls produced their expected results. |
+| `git diff --check HEAD` | 0 | Tracked changes passed whitespace checks. |
+| `git apply --check --whitespace=error-all` on the complete diff against the baseline files | 0 | All three documents, including this new file, passed whitespace and applicability checks. |
+
+The restricted execution environment initially blocked the Git metadata write
+(fetch exit 255) and outbound DNS for the runtime checks (curl exit 6). Those
+preliminary operations succeeded with the required execution permissions. After
+shutdown, loopback checks on ports 5173 and 4173 returned curl exit 7, confirming
+both frontend listeners had stopped. The frontend check covers
+this Linux x86-64 Chromium combination and synthetic data. Other operating
+systems, browsers, physical devices, and live infrastructure remain unverified.
+The demo stores state in browser page memory. Reloading resets the session.
+
+## Ismail's reported second AI-assisted rehearsal
+
+Ismail (R5) reported a second clean-room rehearsal conducted on 2026-12-04.
+The retained transcript describes an R1-operated, AI-assisted simulation in an
+isolated fresh clone at detached baseline
+`bb8d8554ba12afa8c9f661d7de36f7f0166fbabc` with the supplied S02-15 review diff
+applied. The checkout used its own object store, an empty npm cache and a fresh
+Chromium browser context. The run used Kali Linux x86-64, Chromium 156.0.8078.79,
+Node.js 24.21.0 and npm 12.2.0.
+
+| Check | Exit | Observed result |
+| --- | ---: | --- |
+| Initial Node download in the restricted shell | 6 | DNS resolution failed before runtime installation. |
+| Pinned setup and `npm ci` after HTTPS access was available | 0 | Both archive checks passed and npm installed 95 locked packages. |
+| Typecheck, unit tests and build | 0 each | Both TypeScript configurations passed, 42/42 unit tests passed in 3 files, and Vite built with its documented chunk warning. |
+| `npm run test:e2e` | 0 | All 5/5 Playwright tests passed in sandboxed Chromium, including the byte comparison of the actual browser download. |
+| Headed desktop walkthrough | 0 | Playwright operated the documented controls. MSW was active at sign-in. Mixed detections advanced from Queued to Processing to Completed. The teacher reviewed four detections and six decisions, confirmed both absences and supplied a separate finalization reason. |
+| Desktop CSV comparison | 0 | The six read-only rows showed 4 present and 2 absent. The downloaded `attendance.csv` matched all 235 bytes of the golden fixture. |
+| Reset and shutdown | 130 on Ctrl+C | Reset returned to Teacher sign-in. Both frontend ports were closed after shutdown. |
+
+The run logged a non-blocking `/favicon.ico` 404. It exposed two gaps in the
+[onboarding guide](../../apps/web/README.md). A runtime setup or version check
+could fail without preventing the rest of a pasted block from running, and
+the DNS guidance pointed to `npm ci` even when the runtime download had failed.
+The command and browser transcripts record the results above. The saved browser
+download was checked against the repository fixture during local preparation.
+The rehearsal's local Git snapshots show that existing worktree registrations
+and refs were preserved. The rehearsal left PRs #117 and #125 untouched.
+
+## Focused validation of the README follow-up
+
+On 2026-12-05, the amended setup block was exercised in the documented
+interactive Bash shell in the isolated clone. The successful install used
+fresh HTTPS downloads and a new npm cache. During local acceptance preparation,
+both Bash blocks and the README were matched against the retained validation
+inputs before reusing those results. The checksum, version and dependency-install
+errors were injected to exercise the failure and retry paths.
+Two additional focused checks during acceptance preparation exercised DNS and
+checksum failures at the npm archive step.
+
+| Scenario | Exit | Observed result |
+| --- | ---: | --- |
+| Fresh pinned setup and `npm ci` | 0 | Both archive checks and both version checks passed. npm installed 95 packages. |
+| Actual restricted-shell DNS failure during Node download | 6 | The dedicated setup shell exited before `npm ci`. |
+| Simulated corrupt Node archive | 1 | The checksum check failed and the shell exited before `npm ci`. |
+| Simulated DNS failure during npm archive download | 6 | The shell exited before `npm ci` after the Node archive check passed. |
+| Simulated corrupt npm archive | 1 | The npm checksum check failed and the shell exited before `npm ci`. |
+| Simulated Node version mismatch | 1 | The version assertion failed before `npm ci`. |
+| Simulated npm version mismatch | 1 | The version assertion failed before `npm ci`. |
+| Simulated `npm ci` failure after successful setup | 42, then 0 | The same setup shell remained open, and retrying `npm ci` there succeeded. |
+
+The revised guide directs developers to restart the complete runtime setup
+after a runtime download failure and to retry `npm ci` in the same shell
+after a dependency-install failure. These focused checks cover the changed
+setup instructions. The full frontend and backend suites were outside this
+follow-up's validation scope.
+
+## R5 verification after S02-07 integration
+
+On 2026-12-05, Ismail (R5) reported independent technical
+verification of PR #126 at `35c856d` and its merge simulation
+with dev `42a1fa6`.
+
+| Check | Original PR | Integrated dev |
+| --- | --- | --- |
+| Unit tests | 42 passed in 3 files | 60 passed in 4 files |
+| Playwright | 5 passed | 24 passed |
+| Golden CSV comparison | Exit 0 | Exit 0 |
+| `make setup validate` | PASS | PASS |
+| `make ci` | PASS | PASS |
+
+R5 reported a fresh Debian trixie container, a regular user,
+system Chromium 156 and an enabled browser sandbox. The pinned
+runtime checks and clean installation of 95 packages succeeded.
+
+The integrated walkthrough exposed the obsolete module label.
+The correct label is `Synthetic module`. The remaining walkthrough
+and golden CSV comparison succeeded according to R5.
+
+These results are attributed to R5's review. They are distinct
+from the earlier AI-assisted rehearsal. R5 confirmed participation
+in that earlier rehearsal and clarified that his approval does
+not establish independent supervision or separate scope acceptance.
+
+The original AC2 remains pending. The independence and assistance
+conditions of the latest rehearsal have not yet been fully recorded.
+
+## Integrated onboarding correction validation
+
+On 2026-12-05, R1 performed AI-assisted technical validation
+using Codex in an isolated source copy of onboarding HEAD
+`35c856d9c4cc389e0349dafba4e5f575d658158d`, integrated with
+dev `42a1fa6d6dbe502e443715aa5105b6ab9ee724d5` and the local
+documentation corrections.
+
+This was R1 technical validation, not independent AC2 execution.
+
+Environment: Kali rolling 2026.3, Linux x86-64, regular user,
+Node.js 24.21.0, npm 12.2.0, Chromium 156.0.8078.79 with
+sandbox enabled, Python 3.14.10 and Terraform 1.17.1.
+The Python version differs from the pinned host Python 3.12.3.
+
+| Check | Exit | Observed result |
+| --- | ---: | --- |
+| Pinned runtime setup and clean npm ci | 0 | Both checksum and version checks passed; 95 packages installed. |
+| npm run typecheck | 0 | Both TypeScript configurations passed. |
+| npm run test:unit | 0 | 60 tests passed across four files. |
+| npm run build | 0 | Largest JS chunk: 684.24 kB minified, 241.29 kB gzipped. Nonfatal Vite warning retained. |
+| npm run test:e2e | 0 | 24 browser tests passed. |
+| Corrected headed walkthrough | 0 | Current official roster, provenance, session-bound roster and human review verified. |
+| CSV comparison | 0 | Four present, two absent; exact 235-byte match. |
+| make validate | 0 | All final foundation validators passed. |
+| make test | 0 | 695 passed, 73 opt-in skips, 768 total. |
+| S01-01 acceptance verifier | 0 | A01-A05 passed against historical ref ee660c1. |
+| S01-01 targeted tests | 0 | 55 tests passed. |
+| Raw clean-clone audit | 1 | 61 credential-assignment review records. |
+| Security reconciliation | 0 | All 23 distinct path/fingerprint pairs matched the existing dev allowlist; none unmatched. |
+| Worktree preservation | 0 | Original index, all 326 tracked file hashes and both diffs preserved during execution. |
+
+The browser download and golden fixture both had SHA-256
+`ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4`.
+
+The walkthrough used the corrected Synthetic module label,
+View current official roster, Back to modules, and the
+session-bound attendance workflow. The demo was reset and
+both frontend listeners were stopped afterward.
+
+Initial restricted execution encountered DNS, missing Python
+dependencies, loopback restrictions and missing Terraform.
+The final successful runs used hash-locked Python dependencies,
+the checksum-pinned Terraform CLI and required execution access.
+The opt-in skips cover 64 PostgreSQL and nine CPU model checks.
+A fresh full make ci run was not reported in this execution.
+
+The raw clean-clone audit scanned the working tree and HEAD
+history, not the complete pending merge ancestry. Its nine
+working-tree records and 52 historical records corresponded
+to previously reviewed OpenAPI and Compose path/fingerprint pairs.
+The existing allowlist matched dev byte for byte. No allowlist
+entries or scanner settings were changed. This reconciliation
+does not replace the official CI secrets gate on the published
+revision.
+
+Validation covered synthetic fixtures only. AC2 remains pending.
+
+## Independent teammate checklist
+
+A teammate other than R1 checks out the exact revision under test in a fresh clone.
+Before merge, use the specified reviewed onboarding branch commit. After merge,
+check out `dev` at the revision under test. Follow the [onboarding guide](../../apps/web/README.md)
+on your own. If a step fails or you receive help, record the details.
+
+- Teammate and role ____________________  Date ____________________
+- Tested revision (`git rev-parse HEAD`) and any applied documentation diff ____________________
+- OS, CPU, Node version, npm version and Chromium version/path ____________________
+- Clean checkout and cache conditions ____________________
+- [ ] Verify the runtime versions and run `npm ci`. Exit and observations ____________________
+- [ ] Run typecheck, unit tests, build and browser tests. Exits, unit count and browser count ____________________
+- [ ] Start Vite, sign in, open the roster and complete the mixed-detections review. Observations ____________________
+- [ ] Confirm both absences and finalize with a separate reason. Observed P/A total ____________________
+- [ ] Download `attendance.csv`, compare it with the golden file using `cmp`, reset the demo and stop Vite. Comparison exit and observations ____________________
+- Assistance received (write “none” if applicable) ____________________
+- Failures, recovery steps and actual results ____________________
