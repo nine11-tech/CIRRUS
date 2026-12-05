@@ -11,14 +11,16 @@ Two consumers are driven through the same broker:
    correlation ID, a malformed record, a second finalization whose handling fails twice
    with a locked database, and a third whose handling fails until the cause is fixed. The
    service runs, restarts, and then (cause fixed) replays both groups from the beginning.
-2. Recognition (the S02-14 stand-in). Three confirmed uploads, one of whose photos is
+2. Recognition (the real S02-12 worker, `process_message`, over the S02-14 storage stub and
+   upload stand-in). Three confirmed uploads, one of whose photos is
    unreadable twice and one until the cause is fixed; duplicates of two of them; the same
    photo with other content; a malformed and an invalid record. Recognition runs, restarts,
    and then an operator replays the original records of two photos once storage is fixed.
 
 What must hold: no second request, inbox entry, receipt, outbox event or recognition result
-for the same thing, however often it is read; each poison record lands in its DLQ exactly
-once, with its trace (correlation ID and source coordinates) and never its body; a transient
+for the same thing, however often it is read; with no crash in between, each poison record
+lands in its DLQ once (the general guarantee is at least once, with a stable event ID), with
+its trace (correlation ID and source coordinates) and never its body; a transient
 failure is retried and either succeeds or reaches the DLQ with the real attempt count; and a
 record that exhausted its retries is handled once the cause is fixed and it is replayed.
 
@@ -347,7 +349,9 @@ def replay_recognition(broker, *, policy, sleep, rand, log=print):
     outbox = pipeline.Outbox()
     coordinator = pipeline.UploadCoordinator(storage, outbox)
     seen, waits = [], []
-    stub = pipeline.RecognitionStub(storage, recognize=lambda content: seen.append(content) or 'completed')
+    from services.recognition.worker import RecognitionWorker, process_message
+    worker = RecognitionWorker(storage, lambda content: seen.append(content) or 'completed',
+                               actor=pipeline.RECOGNIZER)
     problems = []
     for name, photo_id in PHOTOS.items():
         result = coordinator.upload(pipeline.BINDING, photo_id, pipeline.CONTENT,
@@ -369,9 +373,19 @@ def replay_recognition(broker, *, policy, sleep, rand, log=print):
     if len(broker.send(extra)) != len(extra):
         return problems + ['not every replayed photo.stored record was confirmed']
 
+    class Delivery:
+        def publish(self, records):
+            return len(broker.send(records)) == len(records)
+
+        def commit(self, message):
+            broker.commit(message)
+
     def recognize(name, expected):
-        stats = pipeline.run_recognition(broker, stub, policy=policy, rand=rand,
-                                         sleep=lambda seconds: waits.append(seconds) or sleep(seconds))
+        stats = {'completed': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0}
+        for message in broker.consume(pipeline.PHOTO, pipeline.GROUP):
+            decision = process_message(worker, Delivery(), message, policy=policy, rand=rand,
+                                       sleep=lambda seconds: waits.append(seconds) or sleep(seconds))
+            stats[decision.kind] += 1
         log(f'recognition {name}: {stats}')
         if stats != expected:
             problems.append(f'recognition {name}: {stats}, expected {expected}')

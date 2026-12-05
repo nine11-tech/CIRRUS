@@ -1,11 +1,18 @@
-"""S02-12 asynchronous recognition worker boundary."""
+"""S02-12 asynchronous recognition worker boundary.
+
+S03-05: `process_message` retries a storage failure with the shared policy
+(scripts/kafka/retry.py) before the DLQ, so the DLQ record carries the real attempt count,
+and a same-photo conflict goes to the DLQ as `conflict`.
+"""
 
 from dataclasses import dataclass
 from hashlib import md5, sha256
+import random
+import time
 from typing import Callable, Protocol
 
 from infrastructure.swift.local_adapter import SwiftAdapterError
-from scripts.kafka import events
+from scripts.kafka import events, retry
 
 
 PHOTO_TOPIC = "photo.stored"
@@ -80,10 +87,10 @@ class RecognitionWorker:
             kind = "duplicate" if self.jobs[photo_id] == digest else "conflict"
             if kind == "duplicate":
                 return WorkerDecision((), kind=kind, photo_id=photo_id)
-            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+            failed = events.dlq_event(PHOTO_TOPIC, event, "conflict", partition=partition,
                                       offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
-                                  "schema_invalid", kind="conflict", photo_id=photo_id)
+                                  "conflict", kind="conflict", photo_id=photo_id)
         try:
             ref = self.storage.resolve(payload["object_ref"])
             image = self.storage.fetch(ref, actor=self.actor)
@@ -130,13 +137,28 @@ class RecognitionWorker:
         }
 
 
-def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: object) -> WorkerDecision:
+TRANSIENT = "dependency_unavailable"  # The one decision worth trying again: storage was not readable.
+
+
+def decide(worker: RecognitionWorker, message: object, *, policy=retry.DEFAULT, sleep=time.sleep,
+           rand=random.random) -> WorkerDecision:
+    """worker.handle, tried again after a storage failure with the shared backoff. The last
+    attempt's decision (its DLQ record says attempt=N) is returned if storage never answers."""
+    for attempt in range(1, policy.max_attempts + 1):
+        decision = worker.handle(message.key(), message.value(), partition=message.partition(),
+                                 offset=message.offset(), attempt=attempt)
+        if decision.failure_code != TRANSIENT or attempt == policy.max_attempts:
+            return decision
+        sleep(policy.delay(attempt, rand))
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: object, *,
+                    policy=retry.DEFAULT, sleep=time.sleep, rand=random.random) -> WorkerDecision:
     """Publish the decision before committing the source offset."""
     if hasattr(message, "error") and message.error():
         raise RuntimeError("broker delivered an error record")
-    decision = worker.handle(
-        message.key(), message.value(), partition=message.partition(), offset=message.offset(),
-    )
+    decision = decide(worker, message, policy=policy, sleep=sleep, rand=rand)
     if decision.records and not broker.publish(list(decision.records)):
         raise DeliveryNotConfirmed("worker output was not confirmed; source remains uncommitted")
     worker.remember(decision)
