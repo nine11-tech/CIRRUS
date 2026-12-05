@@ -224,6 +224,8 @@ def students_server(address, connect, token_validator: TokenValidator, *, projec
                 if body is None:
                     status, payload = 200, read_resource(db, operation_id, params, modules)
                 else:
+                    db.execute('SELECT students.bind_verified_actor(%s, %s)',
+                               (principal.subject_id, correlation))
                     resource = '/'.join(params.values()) or '-'
                     scope = (principal.subject_id, operation_id, resource, headers['Idempotency-Key'])
                     result = store.mutate(db, scope, body,

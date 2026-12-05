@@ -90,9 +90,11 @@ identifiers, labels or numbers. Syntax and denylist checks are not general DLP;
 authorized publishers, minimization and R4 review remain necessary. No real photos,
 embeddings or secrets are used by these checks.
 
-Tools use exact transitive versions and PyPI SHA-256 hashes in
-[requirements.lock](../tests/contracts/requirements.lock). The lock includes the
-typing-extensions dependency needed by referencing on Python 3.12. Published
+Contract tools use exact versions and PyPI SHA-256 hashes in
+[requirements.lock](../tests/contracts/requirements.lock). This shared lock also
+includes the HCL2 parser used to reject non-interface Terraform configuration
+before Terraform runs. It includes the typing-extensions dependency needed by
+referencing on Python 3.12. Published
 wheel hashes do not establish target CPU compatibility; actual runs are separate
 evidence. No optional format extras: the checker validates date-time values with
 Python's parser plus the schema's restricted UTC-Z pattern.
@@ -478,7 +480,7 @@ whole draft or deployed Kafka configuration. The following remain proposals:
 | Canonical JSON hashing: SHA-256 over RFC 8785 JSON Canonicalization Scheme (JCS) | R5/R3 proposal. No hashing implementation or dependency is added; ordinary sorted-key JSON serialization must not be represented as an implemented JCS algorithm. |
 | Optional Kafka headers `correlation_id`, `event_type`, `schema_version` | R5 proposal. Required envelope fields remain authoritative; proposed duplicate headers must match them and must not select the validation schema. No header serializer is implemented. |
 | Notification channel `in_app` for v1 | Already the draft schema's only value and preserved in fixtures; R1/R5 confirmation and actual delivery remain pending. |
-| `photo.stored` with 6 partitions | R5 configuration proposal and capacity measurement pending; no broker, Compose, Helm or deployment configuration is added. |
+| `photo.stored` with 6 partitions | Used by the S02-11 [topic catalogue](../infrastructure/kafka/topics.json), which also sets 3 partitions for the session-keyed topics and 1 per DLQ. Still a proposal: capacity measurement pending (S03-13). |
 
 ## Team decisions and future work
 

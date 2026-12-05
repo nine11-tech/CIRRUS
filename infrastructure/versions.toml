@@ -36,19 +36,19 @@ status = "approved"
 
 [cloud.devstack]
 current = "master@1d2fc21b6d234a059956719bb06dc53f03b249be"
-target = "TBD"
-note = "Candidate branch stable/2026.1; exact commit pinned after S01-13 validates Swift and Heat."
+target = "stable/2026.1@da2f4d73f5ad74fc8ecfbe15bd7e20f6b0982dbb"
+note = "Immutable S01-13 specification pin; live clean-install evidence is deferred to S02-17."
 evidence = "#89, S01-13"
 owner = "R2"
-status = "tbd"
+status = "candidate"
 
 [cloud.heat]
 current = "not installed"
-target = "TBD"
-note = "DevStack plugin on the branch/commit matching DevStack."
+target = "stable/2026.1@93d92b631af81b93b539af8c3366769f77f3c7ab"
+note = "Immutable Heat plugin pin paired with the DevStack 2026.1 specification."
 evidence = "#89, S01-13"
 owner = "R2"
-status = "tbd"
+status = "candidate"
 
 [cloud.python-openstackclient]
 current = "10.4.0"
@@ -66,11 +66,11 @@ status = "tbd"
 
 [cloud.glance-image]
 current = "Ubuntu 24.04 qcow2 of unknown release and checksum"
-target = "TBD"
-note = "Candidate: Ubuntu 24.04 minimal cloud image (amd64), pinned by dated release and SHA-256 after S01-13 validation; fallback: standard Ubuntu 24.04 cloud image."
+target = "Ubuntu 24.04 minimal cloudimg amd64 release-20261124 SHA256:d80fe50055e780901549d0dfab203551d79e31cb0fa9ac2b4d45efa1e8a51052"
+note = "Candidate only. On 2026-12-03, the dated release's SHA256SUMS signature and downloaded 243335168-byte image SHA-256 were verified with Ubuntu's cloud-image keyring; qemu-img reports qcow2 and not corrupt, and the official manifest lists cloud-init 26.2. Guest boot and K3s compatibility tests remain pending; fallback: standard Ubuntu 24.04 cloud image."
 evidence = "#89, S01-13"
 owner = "R2"
-status = "tbd"
+status = "candidate"
 
 [cloud.terraform]
 current = "1.17.1"
@@ -216,6 +216,14 @@ target = "tests/contracts/requirements.lock"
 evidence = "#86"
 owner = "R3"
 status = "candidate"
+
+[locks.kafka-client]
+current = "confluent-kafka 2.16.1 (bundles librdkafka 2.16.0)"
+target = "tests/kafka/requirements.lock"
+note = "Python Kafka client for the S02-11 broker check and the services' consumers and producers. 2.16.2 is newer but under two weeks old."
+evidence = "S02-11"
+owner = "R5"
+status = "approved"
 
 # --- Hugging Face models (full commit revision) -------------------------------
 

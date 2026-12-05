@@ -1,0 +1,114 @@
+<?xml version='1.0' encoding='utf-8'?>
+<svg aria-labelledby="title description" xmlns="http://www.w3.org/2000/svg" width="1664" height="1056" viewBox="0 0 1664 1056" role="img">
+  <title id="title">Deployment architecture</title>
+  <desc id="description">Planned architecture. Single-host OpenStack target, k3s guest placement and provisioning ownership</desc>
+  <rect stroke-width="1.2" id="page" x="0" y="0" width="1664" height="1056" rx="0" fill="#f4f7fb" stroke="none" />
+  <rect stroke-width="1.2" id="header" x="0" y="0" width="1664" height="108" rx="0" fill="#152944" stroke="none" />
+  <text font-family="DejaVu Sans" font-size="14" font-weight="700" x="34" y="29" fill="#a9cffc">CIRRUS  /  S01-17</text>
+  <text font-family="DejaVu Sans" font-size="31" font-weight="700" x="34" y="70" fill="#ffffff">Deployment architecture</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="35" y="93" fill="#d4e3f7">Single-host OpenStack target, k3s guest placement and provisioning ownership</text>
+  <rect stroke-width="1.2" id="status" x="1320" y="28" width="310" height="39" rx="10" fill="#fff3d9" stroke="none" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="1329" y="51" fill="#815011">PLANNED ARCHITECTURE • NOT DEPLOYED</text>
+  <rect stroke-width="1.2" id="pc" x="334" y="130" width="1294" height="892" rx="10" fill="#ffffff" stroke="#a5bdd9" />
+  <text font-family="DejaVu Sans" font-size="22" font-weight="700" x="355" y="167" fill="#17253d">Khalid’s designated physical PC</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="700" x="355" y="191" fill="#205bb7">64 GiB architecture target  •  16 hardware threads</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="1040" y="184" fill="#405573">Nominally outside DevStack VM  •  30 GiB / 4 threads</text>
+  <rect stroke-width="1.2" id="devstack-vm" x="354" y="207" width="1254" height="690" rx="10" fill="#f1f6fd" stroke="#a9c3e4" />
+  <text font-family="DejaVu Sans" font-size="21" font-weight="700" x="373" y="242" fill="#17253d">Ubuntu DevStack VM</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="373" y="264" fill="#405573">34 GiB / 12 vCPUs planned  •  Linux must expose at least 32,768 MiB usable RAM</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="700" x="373" y="302" fill="#205bb7">OPENSTACK SERVICES  /  IAAS  /  OUTSIDE KUBERNETES</text>
+  <rect stroke-width="1.2" id="keystone" x="373" y="319" width="190" height="92" rx="10" fill="#ffffff" stroke="#b8cce6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="388" y="350" fill="#17253d">Keystone</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="388" y="372" fill="#405573">IAM and scoped access</text>
+  <rect stroke-width="1.2" id="nova" x="577" y="319" width="190" height="92" rx="10" fill="#ffffff" stroke="#b8cce6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="592" y="350" fill="#17253d">Nova</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="592" y="372" fill="#405573">Nova guest compute</text>
+  <rect stroke-width="1.2" id="neutron" x="781" y="319" width="190" height="92" rx="10" fill="#ffffff" stroke="#b8cce6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="796" y="350" fill="#17253d">Neutron</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="796" y="372" fill="#405573">Private tenant networking</text>
+  <rect stroke-width="1.2" id="glance" x="985" y="319" width="190" height="92" rx="10" fill="#ffffff" stroke="#b8cce6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="1000" y="350" fill="#17253d">Glance</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="1000" y="372" fill="#405573">Pinned cloud images</text>
+  <rect stroke-width="1.2" id="heat" x="1189" y="319" width="190" height="92" rx="10" fill="#ffffff" stroke="#b8cce6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="1204" y="350" fill="#17253d">Heat</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="1204" y="372" fill="#405573">Owns Nova guest</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="1204" y="394" fill="#405573">topology</text>
+  <rect stroke-width="1.2" id="swift" x="1393" y="319" width="190" height="92" rx="10" fill="#e7f6f2" stroke="#96c9be" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="1408" y="350" fill="#17253d">Swift</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="1408" y="372" fill="#405573">Private photos and</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="1408" y="394" fill="#405573">pinned model weights</text>
+  <rect stroke-width="1.2" id="k3s" x="373" y="481" width="1214" height="390" rx="10" fill="#ffffff" stroke="#a8c4ed" />
+  <text font-family="DejaVu Sans" font-size="20" font-weight="700" x="392" y="515" fill="#17253d">Self-managed k3s cluster</text>
+  <text font-family="DejaVu Sans" font-size="14" font-weight="400" x="392" y="538" fill="#405573">PaaS-like scheduling platform  •  3 Nova VMs  /  18 GiB  /  8 vCPUs total</text>
+  <rect stroke-width="1.2" id="control" x="392" y="560" width="260" height="257" rx="10" fill="#eef5ff" stroke="#b8cce6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="407" y="592" fill="#17253d">cirrus-control</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="700" x="407" y="621" fill="#205bb7">4 GiB / 2 vCPUs</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="407" y="654" fill="#405573">k3s server</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="407" y="676" fill="#405573">Kubernetes API and control plane</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="407" y="698" fill="#405573">Application scheduling disabled.</text>
+  <rect stroke-width="1.2" id="general" x="667" y="560" width="502" height="257" rx="10" fill="#eef5ff" stroke="#b8cce6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="682" y="592" fill="#17253d">cirrus-general</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="700" x="682" y="621" fill="#205bb7">6 GiB / 2 vCPUs</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="682" y="650" fill="#405573">k3s general worker  •  stateful services and APIs</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="682" y="671" fill="#405573">teacher-web, auth, students, attendance, notifications</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="682" y="692" fill="#405573">Internal observability</text>
+  <rect stroke-width="1.2" id="postgresql" x="681" y="713" width="227" height="71" rx="10" fill="#ffffff" stroke="#b8cce6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="696" y="744" fill="#17253d">PostgreSQL</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="696" y="766" fill="#405573">Planned local persistent volume</text>
+  <rect stroke-width="1.2" id="kafka" x="925" y="713" width="227" height="71" rx="10" fill="#ffffff" stroke="#b8cce6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="940" y="744" fill="#17253d">Kafka</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="940" y="766" fill="#405573">One broker • planned local PV</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="682" y="805" fill="#087969">Both volumes use local paths on the general VM root disk.</text>
+  <rect stroke-width="1.2" id="recognition-vm" x="1184" y="560" width="384" height="257" rx="10" fill="#eef5ff" stroke="#b8cce6" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="1199" y="592" fill="#17253d">cirrus-recognition</text>
+  <text font-family="DejaVu Sans" font-size="15" font-weight="700" x="1199" y="621" fill="#205bb7">8 GiB / 4 vCPUs</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="1199" y="650" fill="#405573">k3s recognition worker</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="1199" y="671" fill="#405573">recognition  •  CPU inference</text>
+  <rect stroke-width="1.2" id="model-cache" x="1199" y="708" width="353" height="96" rx="10" fill="#e7f6f2" stroke="#96c9be" />
+  <text font-family="DejaVu Sans" font-size="17" font-weight="700" x="1212" y="737" fill="#17253d">Ephemeral model cache</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="1212" y="759" fill="#405573">Init fetches the pinned artifact from Swift.</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="1212" y="778" fill="#405573">Verify revision and SHA-256 before use.</text>
+  <path stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 4" id="heat-to-nova" d="M 1260 411 L 1260 435 L 672 435 L 672 411" fill="none" stroke="#6943ad" />
+  <polygon points="672,411 676,420 668,420" fill="#6943ad" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="811" y="425" fill="#6943ad">Heat orchestrates Nova guests</text>
+  <path stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 4" id="nova-to-k3s" d="M 609 411 L 609 481" fill="none" stroke="#6943ad" />
+  <polygon points="609,481 605,472 613,472" fill="#6943ad" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="626" y="464" fill="#6943ad">Guest compute</text>
+  <path stroke-width="2.4" stroke-linejoin="round" id="swift-to-cache" d="M 1564 411 L 1564 444 L 1577 444 L 1577 749 L 1552 749" fill="none" stroke="#087969" />
+  <polygon points="1552,749 1561,745 1561,753" fill="#087969" />
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="1373" y="462" fill="#087969">Private model artifact</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="392" y="850" fill="#405573">Local volumes target pod and same-VM restarts. VM replacement or host disk loss can destroy the data.</text>
+  <rect stroke-width="1.2" id="provisioning" x="34" y="130" width="276" height="433" rx="10" fill="#ffffff" stroke="#c9d6e6" />
+  <text font-family="DejaVu Sans" font-size="18" font-weight="700" x="52" y="163" fill="#17253d">Provisioning ownership</text>
+  <rect stroke-width="1.2" id="terraform" x="49" y="184" width="246" height="141" rx="10" fill="#f1ebfb" stroke="#c7b3e5" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="64" y="215" fill="#17253d">Terraform</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="64" y="237" fill="#405573">Operator workflow</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="64" y="259" fill="#405573">Owns tenant network and</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="64" y="281" fill="#405573">security groups, Swift containers</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="64" y="303" fill="#405573">and Heat stack invocation.</text>
+  <rect stroke-width="1.2" id="kubernetes" x="49" y="360" width="246" height="122" rx="10" fill="#f1ebfb" stroke="#c7b3e5" />
+  <text font-family="DejaVu Sans" font-size="19" font-weight="700" x="64" y="391" fill="#17253d">Kubernetes</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="64" y="413" fill="#405573">Owns workload scheduling</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="64" y="435" fill="#405573">and persistent volume claims</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="400" x="64" y="457" fill="#405573">inside the k3s cluster.</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="52" y="518" fill="#6943ad">Dashed  •  provisioning</text>
+  <text font-family="DejaVu Sans" font-size="12" font-weight="700" x="52" y="539" fill="#087969">Solid  •  private artifact path</text>
+  <path stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 4" id="terraform-openstack" d="M 295 268 L 323 268 L 323 335 L 354 335" fill="none" stroke="#6943ad" />
+  <polygon points="354,335 345,339 345,331" fill="#6943ad" />
+  <path stroke-width="2.4" stroke-linejoin="round" stroke-dasharray="6 4" id="kubernetes-workloads" d="M 295 424 L 322 424 L 322 506 L 373 506" fill="none" stroke="#6943ad" />
+  <polygon points="373,506 364,510 364,502" fill="#6943ad" />
+  <rect stroke-width="1.2" id="host-budget" x="373" y="916" width="607" height="87" rx="10" fill="#fff3d9" stroke="#e7c783" />
+  <text font-family="DejaVu Sans" font-size="17" font-weight="700" x="389" y="944" fill="#815011">DevStack VM resource budget</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="389" y="966" fill="#405573">Ubuntu + DevStack  9 GiB / 4 vCPUs  •  Nova guests  18 GiB / 8 vCPUs</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="389" y="985" fill="#405573">5 GiB protected reserve  •  2 GiB VM margin  •  ≥15% visible headroom</text>
+  <rect stroke-width="1.2" id="availability" x="997" y="916" width="590" height="87" rx="10" fill="#faedf0" stroke="#e3b9c3" />
+  <text font-family="DejaVu Sans" font-size="17" font-weight="700" x="1013" y="944" fill="#a0354a">One physical failure domain</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="1013" y="966" fill="#405573">A host outage takes down DevStack and k3s. The control plane,</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="1013" y="985" fill="#405573">PostgreSQL and Kafka are each single instances.</text>
+  <rect stroke-width="1.2" id="prerequisite" x="34" y="585" width="276" height="148" rx="10" fill="#fff3d9" stroke="#e7c783" />
+  <text font-family="DejaVu Sans" font-size="18" font-weight="700" x="52" y="615" fill="#815011">Before provisioning</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="52" y="643" fill="#405573">Resize and re-probe the</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="52" y="663" fill="#405573">documented 32 GiB / 8-vCPU VM.</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="52" y="683" fill="#405573">S01-18 measures idle and peak</text>
+  <text font-family="DejaVu Sans" font-size="13" font-weight="400" x="52" y="703" fill="#405573">load against the budget.</text>
+</svg>

@@ -157,6 +157,27 @@ class StudentsHTTPTests(unittest.TestCase):
         self.assertEqual(self.enroll(student['student_id']), (200, {'state': 'enrolled'}))
         self.error(self.request('GET', request, actor='teacher'), 404, 'not_found')
 
+    def test_audit_actor(self):
+        self.prepare()
+        student_id = self.students[0]['student_id']
+        trace = 'synthetic-audit-trace'
+        status, payload = self.request(
+            'PUT', f'{self.module_path}/enrollments/{student_id}',
+            body={'state': 'withdrawn'}, key='synthetic-audit-withdrawal', trace=trace,
+        )
+        self.assertEqual((status, payload), (200, {'state': 'withdrawn'}))
+        with self.connect() as db:
+            row = db.execute(
+                'SELECT actor_id, correlation_id, module_id, resource_id, before_state, after_state '
+                'FROM students.sensitive_audit WHERE action = %s AND correlation_id = %s',
+                ('enrollment_update', trace),
+            ).fetchone()
+        self.assertEqual(row, {
+            'actor_id': 'synthetic-admin', 'correlation_id': trace,
+            'module_id': self.modules[0], 'resource_id': student_id,
+            'before_state': 'enrolled', 'after_state': 'withdrawn',
+        })
+
     def test_snapshot(self):
         self.prepare()
         self.error(self.request('GET', self.import_path + '/current', actor='teacher'), 404, 'not_found')

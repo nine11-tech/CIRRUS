@@ -1,5 +1,4 @@
--- S02-05. Apply once after 001_initial.sql, with the Students migration role.
-BEGIN;
+-- S02-05. Applied by database/migrate.py in one transaction.
 CREATE TABLE students.mutation_receipts (
     subject_id students.identifier NOT NULL,
     operation varchar(20) NOT NULL CHECK (
@@ -12,4 +11,3 @@ CREATE TABLE students.mutation_receipts (
     CHECK (operation <> 'setEnrollment' OR result_value IN ('enrolled', 'withdrawn')),
     PRIMARY KEY (subject_id, operation, resource, idempotency_key)
 );
-COMMIT;
