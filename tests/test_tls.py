@@ -198,6 +198,17 @@ class PlainHTTP(Quiet, socketserver.ThreadingTCPServer):
         super().__init__(('127.0.0.1', 0), sample_https_server.Handler)
 
 
+class PlainHTTPStatus(Quiet, socketserver.ThreadingTCPServer):
+    """A plaintext listener that answers every request with one fixed error status."""
+    def __init__(self, status):
+        class Handler(sample_https_server.Handler):
+            def do_GET(self):
+                self.send_response(status)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+        super().__init__(('127.0.0.1', 0), Handler)
+
+
 def start(server, stack):
     threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
     stack.callback(server.server_close)
@@ -231,6 +242,7 @@ class ProbeTest(unittest.TestCase):
                                                         host='127.0.0.1'), stack)
                          for protocol, port in cls.ports.items()}
         cls.plain_http = start(PlainHTTP(), stack)
+        cls.plain_http_errors = {status: start(PlainHTTPStatus(status), stack) for status in (401, 404, 500)}
         cls.plain_postgres = start(StubServer(PostgresStub, None), stack)
 
     @classmethod
@@ -287,6 +299,17 @@ class ProbeTest(unittest.TestCase):
         self.assertEqual(sorted(f.split(':')[0] for f in failures),
                          [f'http/port-{self.plain_http}-closed', f'postgres/port-{self.plain_postgres}-closed'])
         self.assertIn('got=served', out)
+
+    def test_plaintext_http_error_status_is_served(self):
+        """Review on #119: a plaintext listener answering 4xx/5xx still serves plaintext HTTP."""
+        for status, port in self.plain_http_errors.items():
+            with self.subTest(status=status):
+                got, detail = tls_probe.probe_plain(SERVICE, port, 'http')
+                self.assertEqual(got, 'served', detail)
+                self.assertIn(f' {status} ', detail)
+        failures, _ = self.run_cases(self.spec(closed={'http': list(self.plain_http_errors.values())}))
+        self.assertEqual(sorted(f.split(':')[0] for f in failures),
+                         sorted(f'http/port-{port}-closed' for port in self.plain_http_errors.values()))
 
     def test_plaintext_postgres_server_is_served_not_refused(self):
         self.assertEqual(tls_probe.probe_plain(SERVICE, self.plain_postgres, 'postgres')[0], 'served')

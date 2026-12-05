@@ -14,7 +14,8 @@ speak just enough of each protocol to prove who answered:
 
 Outcomes: ok, untrusted (chain does not lead to the CA), mismatch (hostname not in the
 certificate), rejected (another verification error), refused (connected, but no TLS or no
-plaintext service), served (a plaintext request got a real answer), unreachable (no TCP
+plaintext service), served (a plaintext request got a protocol answer: any HTTP status line,
+whatever the code; a Kafka response; a PostgreSQL authentication request), unreachable (no TCP
 connection: closed port or unknown name), protocol-error. An unreachable endpoint never
 counts as refused, so a check against a stopped server cannot pass by accident.
 
@@ -202,8 +203,9 @@ def probe_plain(host, port, protocol, timeout=TIMEOUT):
     with sock:
         try:
             if protocol == 'http':
+                # Any parseable status line, 401/404/500 included, means plaintext HTTP is served.
                 status, line = http_talk(sock, host)
-                return ('served' if status < 400 else 'refused'), line
+                return 'served', line
             if protocol == 'kafka':
                 return 'served', f'Kafka ApiVersions answered ({kafka_talk(sock)} APIs)'
             if protocol == 'postgres':
