@@ -10,18 +10,19 @@ export async function startDemoWorker(): Promise<void> {
   const worker = setupWorker(
     ...createDemoHandlers(createAttendanceState(), window.location.origin),
   );
-  const registration = await worker.start({
-    serviceWorker: { url: "/mockServiceWorker.js", options: { scope: "/" } },
-    quiet: true,
-    onUnhandledFrame({ frame }) {
-      if (frame instanceof HttpNetworkFrame && isDemoPath(new URL(frame.data.request.url).pathname)) {
-        // MSW 3 logging defaults do not reject an unhandled frame.
-        throw new Error("No synthetic handler matches this demo request.");
-      }
-    },
-  });
-  if (!registration) {
+  try {
+    const registration = await worker.start({
+      serviceWorker: { url: "/mockServiceWorker.js", options: { scope: "/" } },
+      quiet: true,
+      onUnhandledFrame({ frame }) {
+        if (frame instanceof HttpNetworkFrame && isDemoPath(new URL(frame.data.request.url).pathname)) {
+          throw new Error("No synthetic handler matches this demo request.");
+        }
+      },
+    });
+    if (!registration) throw new Error("The synthetic demo worker did not register.");
+  } catch (error) {
     await worker.stop();
-    throw new Error("The synthetic demo worker did not register.");
+    throw error;
   }
 }

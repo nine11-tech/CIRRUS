@@ -6,12 +6,20 @@ import {
 import type {
   CsvDownload, Decoder, FinalizeRequest, JobSubmission, ReviewSubmission,
 } from "./demo-contract.js";
-import type { DemoApiResponse } from "./types.js";
+import {
+  authMePath, currentRosterSuffix, isNotFoundError, readAuthorizedModules,
+  readCurrentOfficialRoster, readScopedIdentity, studentsModulesPath,
+} from "./teacher-setup-contract.js";
+import type { DemoApiErrorCode, DemoApiResponse } from "./types.js";
 
 type Transport = (path: string, options: RequestInit) => Promise<Response>;
 
+function failure(code: DemoApiErrorCode, message: string): DemoApiResponse<never> {
+  return { ok: false, error: { code, message } };
+}
+
 function unavailable(): DemoApiResponse<never> {
-  return { ok: false, error: { code: "unavailable", message: "The synthetic demo API is unavailable." } };
+  return failure("unavailable", "The synthetic demo API is unavailable.");
 }
 
 function contentType(response: Response): string | undefined {
@@ -35,7 +43,9 @@ async function decodeResponse<T>(response: Response, decode: Decoder<T>): Promis
 export function createDemoClient(transport: Transport = (path, options) => fetch(path, options)) {
   let handle: string | null = null;
 
-  function request(method: string, path: string, body?: object): Promise<Response> {
+  function request(
+    method: string, path: string, body?: object, correlation?: string, signal?: AbortSignal,
+  ): Promise<Response> {
     const headers = new Headers();
     if (handle !== null) {
       headers.set("Authorization", `Bearer ${handle}`);
@@ -43,13 +53,15 @@ export function createDemoClient(transport: Transport = (path, options) => fetch
     if (body !== undefined) {
       headers.set("Content-Type", "application/json");
     }
-    return transport(`${demoApiPrefix}${path}`, {
+    if (correlation !== undefined) headers.set("X-Correlation-ID", correlation);
+    return transport(path, {
       method,
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
       credentials: "omit",
       redirect: "error",
       cache: "no-store",
+      signal,
     });
   }
 
@@ -57,10 +69,42 @@ export function createDemoClient(transport: Transport = (path, options) => fetch
     method: string, path: string, decode: Decoder<T>, body?: object,
   ): Promise<DemoApiResponse<T>> {
     try {
-      return await decodeResponse(await request(method, path, body), decode);
+      return await decodeResponse(await request(method, `${demoApiPrefix}${path}`, body), decode);
     } catch {
       return unavailable();
     }
+  }
+
+  async function setupRead<T>(
+    path: string, decode: Decoder<T>, signal?: AbortSignal,
+  ): Promise<DemoApiResponse<T>> {
+    const correlation = globalThis.crypto.randomUUID();
+    let response: Response;
+    try {
+      response = await request("GET", path, undefined, correlation, signal);
+    } catch {
+      return unavailable();
+    }
+
+    // Apply auth failures even when a gateway cannot return the contract's JSON body.
+    if (response.status === 401) return failure("unauthenticated", "Sign in again to continue.");
+    if (response.status === 403) return failure("forbidden", "You do not have access to this resource.");
+    if (response.status >= 500 || response.status === 429) return unavailable();
+
+    try {
+      if (contentType(response) !== "application/json" ||
+          response.headers.get("X-Correlation-ID") !== correlation) {
+        throw new DecodeError("Invalid API response headers.");
+      }
+      const body: unknown = await response.json();
+      if (response.status === 200) return { ok: true, data: decode(body) };
+      if (response.status === 404 && isNotFoundError(body, correlation)) {
+        return failure("not_found", "The requested resource is unavailable.");
+      }
+    } catch {
+      return failure("invalid_response", "The synthetic API returned an invalid response.");
+    }
+    return failure("invalid_response", "The synthetic API returned an unexpected response.");
   }
 
   function sessionPath(sessionId: string): string {
@@ -72,6 +116,20 @@ export function createDemoClient(transport: Transport = (path, options) => fetch
   }
 
   return {
+    clearSession() {
+      handle = null;
+    },
+
+    me: (signal?: AbortSignal) => setupRead(authMePath, readScopedIdentity, signal),
+    authorizedModules: (scopedModuleIds: readonly string[], signal?: AbortSignal) =>
+      setupRead(studentsModulesPath, (value) => readAuthorizedModules(value, scopedModuleIds), signal),
+    currentOfficialRoster: (moduleId: string, signal?: AbortSignal) =>
+      setupRead(
+        `${studentsModulesPath}/${encodeURIComponent(moduleId)}${currentRosterSuffix}`,
+        (value) => readCurrentOfficialRoster(value, moduleId),
+        signal,
+      ),
+
     identities: () => json("GET", "/identities", (value) => array(value, "identities", readIdentity)),
 
     async signIn(identityId: string) {
@@ -84,7 +142,8 @@ export function createDemoClient(transport: Transport = (path, options) => fetch
     },
 
     async signOut() {
-      const response = await json("DELETE", "/auth/session", readNull);
+      if (handle === null) return { ok: true, data: null } as const;
+      const response = json("DELETE", "/auth/session", readNull);
       handle = null;
       return response;
     },
@@ -95,7 +154,11 @@ export function createDemoClient(transport: Transport = (path, options) => fetch
       json("GET", `/modules/${encodeURIComponent(moduleId)}/sessions`,
         (value) => array(value, "sessions", readSession)),
 
-    roster: (sessionId: string) => json("GET", `${sessionPath(sessionId)}/roster`, readSessionRoster),
+    roster: (sessionId: string) => json("GET", `${sessionPath(sessionId)}/roster`, (value) => {
+      const context = readSessionRoster(value);
+      if (context.session.sessionId !== sessionId) throw new DecodeError("Unexpected session.");
+      return context;
+    }),
 
     submitJob: (sessionId: string, body: JobSubmission) =>
       json("POST", `${sessionPath(sessionId)}/jobs`, readJob, body),
@@ -119,7 +182,7 @@ export function createDemoClient(transport: Transport = (path, options) => fetch
 
     async exportCsv(sessionId: string): Promise<DemoApiResponse<CsvDownload>> {
       try {
-        const response = await request("GET", `${sessionPath(sessionId)}/export.csv`);
+        const response = await request("GET", `${demoApiPrefix}${sessionPath(sessionId)}/export.csv`);
         if (!response.ok) {
           return await decodeResponse(response, readNull).then((reply) =>
             reply.ok ? unavailable() : reply,
