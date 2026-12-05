@@ -1,0 +1,58 @@
+{
+  "schema_version": 1,
+  "issue": "S02-17",
+  "observed_date": "2026-12-05",
+  "scope": "live in-place DevStack integration evidence; not clean-host reproducibility acceptance",
+  "host_readiness": {
+    "result": "READY",
+    "profile": "S01-16 proposed budget",
+    "linux_memory_mib": 34013,
+    "vcpu_count": 12,
+    "planned_headroom_mib": 6365.42,
+    "planned_headroom_percent": 18.71,
+    "physical_backing_free_gib": 105.26,
+    "devstack_data_path_virtual_free_gib": 436.41,
+    "kvm_api_and_create_vm_probe": "PASS",
+    "storage_margin_warning": true
+  },
+  "services": {
+    "keystone": "healthy; authenticated API query succeeded",
+    "nova": "healthy; scheduler, conductor and compute enabled/up",
+    "neutron": "healthy; two OVN agents alive/enabled",
+    "glance": "healthy; three active images",
+    "swift": "healthy; synthetic object SHA-256 matched; empty public ACLs; anonymous GET returned 401 for container and object; test container removed",
+    "heat": "healthy; engine heartbeat up; synthetic stack CREATE_COMPLETE then deleted",
+    "cinder": "scheduler and volume services up"
+  },
+  "tenant_boot": {
+    "result": "PASS",
+    "started_at_utc": "2026-12-05T18:53:22Z",
+    "finished_at_utc": "2026-12-05T18:53:49Z",
+    "image": "CirrOS 0.6.3",
+    "flavor": "m1.tiny (512 MiB RAM, 1 vCPU, 1 GiB root disk)",
+    "nova_status": "ACTIVE",
+    "libvirt_domain_type": "kvm",
+    "dhcp_ipv4_and_console_marker": true,
+    "temporary_resources_cleanup": "PASS"
+  },
+  "pins": {
+    "devstack_live": "1d2fc21b6d234a059956719bb06dc53f03b249be",
+    "devstack_repository": "da2f4d73f5ad74fc8ecfbe15bd7e20f6b0982dbb",
+    "devstack_match": false,
+    "heat_live_and_pinned": "93d92b631af81b93b539af8c3366769f77f3c7ab",
+    "swift_live": "46cb912a9f8c2a9ad6eb4f5291f9bc8018c67dd4",
+    "swift_pin_approval": "not confirmed"
+  },
+  "acceptance": {
+    "six_services_and_tenant_boot_on_current_cloud": "demonstrated",
+    "pinned_s02_01_bootstrap_run": "not demonstrated",
+    "clean_host_rebuild_documented_and_timed": "open",
+    "close_issue_35": false
+  },
+  "limitations": [
+    "No clean-host rebuild or timed bootstrap",
+    "No Ubuntu guest boot, volume attachment, external egress, or SSH test",
+    "No planned three-guest topology or application attendance workflow"
+  ],
+  "raw_console_or_credential_data_included": false
+}
