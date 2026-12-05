@@ -75,11 +75,18 @@ together do not retry together. Clock, sleep and randomness are injectable.
 | The DLQ does not confirm | Retried with the same policy. Then an alert, and the service stops | Not committed: the record is read again on restart |
 | Anything else (a bug) | The service stops; no retry | Not committed |
 
-Why poison goes to the DLQ exactly once: `dead_letters` keys each one by its source
-coordinates (topic, partition, offset), which Kafka never reuses for another record. The
-DLQ event's exact bytes are stored with it, in the same transaction as the quarantine row.
-A replay finds the row marked sent and does not send it again; a row whose send was never
-confirmed (a crash, a DLQ outage) is sent again with the same bytes and event ID.
+Why a replay does not send poison to the DLQ again: `dead_letters` keys each one by its
+source coordinates (topic, partition, offset), which Kafka never reuses for another record.
+The DLQ event's exact bytes are stored with it, in the same transaction as the quarantine
+row. Once the broker confirms the letter, `sent_at` is recorded (retried if the database
+is busy), and a replay that finds it does not send the letter again.
+
+The guarantee is **at least once, with a stable deduplication key**, not exactly once.
+Between the broker's confirmation and `sent_at`, a crash (or a database that stays busy
+through every retry, which raises an alert) leaves the row unsent, and the next read of
+the record sends the same bytes again. The DLQ topic then holds two copies with the same
+`delivery.failed` event ID; a DLQ reader deduplicates on that ID. A letter the broker never
+confirmed (a DLQ outage) is sent again in the same way.
 
 Why an exhausted record is not recorded there: once the cause is fixed, an operator
 replay must handle it, not skip it. Its effect is still protected by the receipt and

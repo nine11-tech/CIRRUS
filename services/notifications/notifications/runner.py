@@ -19,7 +19,11 @@ exponential backoff, jitter):
   alert is raised and the offset is committed: the DLQ handoff is durable, so nothing is lost;
 - a DLQ write the broker does not confirm is retried too. If it is still not confirmed, an
   alert is raised and the loop stops without committing (S01-08: pause and alert, never drop);
-- a poison record already sent to the DLQ by an earlier read (a replay) is not sent again.
+- a poison record whose DLQ send an earlier read recorded (a replay) is not sent again.
+  Delivery to the DLQ is at least once, not exactly once: if the process stops after the
+  broker confirms a letter but before `sent_at` is recorded, the next read sends the same
+  bytes again. Both copies carry the same delivery.failed event ID, which is the key a DLQ
+  reader deduplicates on.
 Any other error is a bug and stops the loop, as before.
 """
 import math
@@ -154,8 +158,20 @@ def send_dead_letter(p, conn, group, message, outcome, *, policy, sleep, rand, l
         raise DeadLetterUnavailable(f'{group}: DLQ {letter.dlq_topic} not confirmed; '
                                     f'offset {message.offset()} left uncommitted')
     if outcome.kind != 'exhausted':  # Exhausted letters are not recorded (handlers.exhausted).
-        store.mark_dead_letter_sent(conn, letter, events.utc_now())
+        record_sent(conn, group, message, letter, policy=policy, sleep=sleep, rand=rand, alert=alert)
     return 'sent'
+
+
+def record_sent(conn, group, message, letter, *, policy, sleep, rand, alert):
+    """Record that the broker confirmed the letter, retrying a busy database. If it still
+    fails, alert and go on: the DLQ handoff is durable, so the offset may be committed, and
+    the only cost is that a later replay of this record sends the same letter again."""
+    def once(n):
+        store.mark_dead_letter_sent(conn, letter, events.utc_now())
+    result = retry.attempt(once, policy, transient=transient, sleep=sleep, rand=rand)
+    if isinstance(result, retry.Exhausted):
+        alert(f'group={group} partition={message.partition()} offset={message.offset()}: DLQ letter '
+              f'confirmed but not recorded as sent after {result.attempts} attempts; a replay sends it again')
 
 
 def handle_with_retry(conn, group, message, *, handle, policy, sleep, rand, log, alert):

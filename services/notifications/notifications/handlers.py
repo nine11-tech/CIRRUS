@@ -12,8 +12,8 @@ transaction with its receipt, so handling the same event again changes nothing.
 
 S03-05: a poison record (rejected by the check, or a conflict) is recorded in `dead_letters`
 with its DLQ event, keyed by its source coordinates, in the same transaction as its
-quarantine row. Replaying it returns the stored letter, already marked sent, so it reaches
-the DLQ once. A transient failure (a busy database) is raised to the runner, which retries.
+quarantine row. Replaying it returns the stored letter; once it is marked sent, it is not
+sent again (at least once overall: see the runner). A transient failure (a busy database) is raised to the runner, which retries.
 """
 from dataclasses import dataclass
 import hashlib

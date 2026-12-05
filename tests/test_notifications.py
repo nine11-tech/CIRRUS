@@ -684,6 +684,50 @@ class ReliabilityTests(StoreCase):
         self.assertEqual(back.produced, [(DISPATCH_DLQ, None, bytes(letter['value']))])
         self.assertIsNotNone(self.conn.execute('SELECT sent_at FROM dead_letters').fetchone()['sent_at'])
 
+    def test_a_crash_between_dlq_confirmation_and_record_resends_the_same_letter(self):
+        # At least once: the broker confirmed the letter, then the process stopped before
+        # sent_at was written. The next read sends it again with the same event ID.
+        first = FakeKafka(self.messages(b'{broken'))
+        with mock.patch.object(store, 'mark_dead_letter_sent', side_effect=SystemExit('synthetic crash')):
+            with self.assertRaises(SystemExit):
+                self.run_once(first)
+        self.assertEqual(first.commits, [])  # Stopped before the commit: the record is read again.
+        restart = FakeKafka(self.messages(b'{broken'))
+        self.run_once(restart)
+        (sent_before,), (sent_again,) = self.dlq_records(first), self.dlq_records(restart)
+        self.assertEqual(sent_before, sent_again)
+        self.assertEqual(sent_before['event_id'], sent_again['event_id'])  # The deduplication key.
+        self.assertIsNotNone(self.conn.execute('SELECT sent_at FROM dead_letters').fetchone()['sent_at'])
+        replay = FakeKafka(self.messages(b'{broken'))
+        self.run_once(replay)
+        self.assertEqual(self.dlq_records(replay), [])  # Recorded now: no third copy.
+
+    def test_a_busy_database_when_recording_the_letter_is_retried(self):
+        original = store.mark_dead_letter_sent
+        calls = []
+
+        def busy_once(conn, letter, now):
+            calls.append(now)
+            if len(calls) == 1:
+                raise sqlite3.OperationalError('database is locked')
+            return original(conn, letter, now)
+        kafka = FakeKafka(self.messages(b'{broken'))
+        with mock.patch.object(store, 'mark_dead_letter_sent', side_effect=busy_once):
+            self.run_once(kafka)
+        self.assertEqual(len(calls), 2)
+        self.assertIsNotNone(self.conn.execute('SELECT sent_at FROM dead_letters').fetchone()['sent_at'])
+
+    def test_a_letter_that_cannot_be_recorded_alerts_and_still_commits(self):
+        alerts = []
+        kafka = FakeKafka(self.messages(b'{broken'))
+        with mock.patch.object(store, 'mark_dead_letter_sent',
+                               side_effect=sqlite3.OperationalError('database is locked')):
+            self.run_once(kafka, alert=alerts.append)
+        self.assertEqual(kafka.commits, [(handlers.DISPATCH, 0)])  # The DLQ handoff is durable.
+        self.assertEqual(len(self.dlq_records(kafka)), 1)
+        self.assertEqual(len(alerts), 1)
+        self.assertIn('a replay sends it again', alerts[0])
+
     def test_a_transient_failure_is_retried_with_backoff_and_then_handled(self):
         handle, state = flaky(2)
         waits = []
