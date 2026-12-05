@@ -170,6 +170,8 @@ export type DemoApiErrorCode =
   | "unauthenticated"
   | "forbidden"
   | "invalid_input"
+  | "not_found"
+  | "invalid_response"
   | "review_required"
   | "stale_review"
   | "not_finalized"

@@ -11,8 +11,9 @@ Use a fresh checkout of the revision being rehearsed and start in its repository
 root. A clean run starts without `apps/web/node_modules`, `apps/web/dist`,
 `apps/web/test-results`, or `apps/web/playwright-report`.
 
-The verified environment is a Linux x86-64 workstation (Kali rolling 2026.3)
-with a regular user account and system Chromium. The commands use Git, Bash,
+The verified environments include Kali rolling 2026.3 and, as reported by R5,
+Debian trixie on Linux x86-64 with a regular user account and system Chromium.
+The commands use Git, Bash,
 curl, tar with xz support, sha256sum, cmp, and HTTPS access to nodejs.org and
 registry.npmjs.org. Use a desktop Chromium session for the walkthrough. The
 browser suite runs headless. Other operating systems and CPU architectures
@@ -94,9 +95,9 @@ Run from `apps/web` after installation.
 | Command | Expected result |
 | --- | --- |
 | `npm run typecheck` | Both TypeScript configurations pass. |
-| `npm run test:unit` | 42 tests pass across 3 files. |
+| `npm run test:unit` | 60 tests pass across 4 files. |
 | `npm run build` | Vite writes `dist/`. The existing JavaScript chunk-size warning is non-fatal. |
-| `npm run test:e2e` | 5 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
+| `npm run test:e2e` | 24 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
 
 ## 4. Launch and walk through the synthetic session
 
@@ -105,9 +106,15 @@ open <http://127.0.0.1:5173> in Chromium. Vite prints the local URL and MSW
 starts before **Teacher sign-in** appears.
 
 1. Choose **Synthetic teacher** in **Teacher identity** and click **Sign in**.
-   Select **Synthetic project · Synthetic module**, click **Load sessions**,
-   select **synthetic-session**, and click **Open official roster**. Expect
-   snapshot `synthetic-roster` v1 with six students.
+   Select **Synthetic module** and click **View current official roster**.
+   Verify snapshot `synthetic-roster` v1, six students, source
+   `synthetic-administration`, capture time `2026-01-01T09:00:00Z`,
+   and official student order. Click **Back to modules**.
+   Click **Load sessions**, select **synthetic-session**, and click
+   **Open official roster**. Expect the session-bound snapshot
+   `synthetic-roster` v1 with six students.
+   Current-roster discovery is read-only and does not replace the
+   session's bound roster snapshot.
 2. Click **Continue to sample**, select **Mixed detections**, and click
    **Submit synthetic sample**. Expect **Queued**. Click **Advance demo
    processing** twice, observing **Processing** and then a completed result.
@@ -157,6 +164,8 @@ usual runtime selection.
 - **Chromium launch failure** — Verify the executable path and version in the
   test shell. Run as a regular user on a host with working Chromium sandbox
   support.
+- **Synthetic API startup fails** — Click **Retry starting the demo**.
+  If the problem persists, verify browser service-worker support.
 - **Sign-in fails to load** — Verify Vite is running at the exact loopback URL
   and that Chromium allows the service worker. Retry in a fresh Chromium profile
   or clear site data for that origin and reload. Clearing site data or
@@ -168,6 +177,21 @@ usual runtime selection.
   and all fixture decisions in official-roster order.
 
 ## Recovery and HTTP contract
+
+Teacher setup reads the synthetic Auth identity, authorized Students
+modules and current official roster through the `/api/v1` fixture
+endpoints. These requests use synthetic authorization and correlation
+headers, not live Keystone credentials.
+
+A 401 clears protected UI state and returns to sign-in. Setup 403
+responses discard denied data and return to a permitted selection.
+If the current official roster is unavailable, use **Back to modules**.
+Transient setup failures offer **Retry**.
+
+Leaving the current-roster screen or signing out cancels a pending
+current-roster read. Returning from the current roster requires loading
+attendance sessions again.
+
 
 The replay keeps its React draft and MSW state in page memory. Refresh returns
 to sign-in and starts a fresh mock session, so drafts, saved reviews, job
@@ -210,8 +234,8 @@ and [S01-09 attendance schema](https://github.com/nine11-tech/CIRRUS/blob/b706f0
 
 ## Future optimization
 
-The Step 5E build reported a 645.01 kB minified JavaScript chunk (230.92 kB
-gzipped), above Vite’s 500 kB warning threshold. Measure the replay bundle and
+The integrated S02-15 validation build measured a 684.24 kB minified
+JavaScript chunk (241.29 kB gzipped), above Vite's 500 kB warning threshold. Measure the replay bundle and
 evaluate splitting the mock bootstrap or attendance feature in a later change.
 
 ## S01-12 UX design

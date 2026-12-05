@@ -10,7 +10,7 @@
 **AC1 PASSED in the recorded environment.** The clean install, frontend
 checks, dev-server journey, and both byte-for-byte CSV comparisons succeeded.
 
-**AC2 PENDING separate independent scope review.** On 2026-12-05, the team
+**AC2 PENDING independent teammate evidence or both formal acceptance of the alternative method and evidence satisfying that method.** On 2026-12-05, the team
 approved an independently supervised, AI-assisted Codex clean-room rehearsal
 as an alternative verification method, as confirmed by R1. The original AC2
 criterion and teammate checklist remain in effect. The available run records
@@ -82,7 +82,8 @@ both had SHA-256 `ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161
 
 ## Repository validation
 
-Repository checks used Python 3.14.10 with the hash-locked contract tools
+Repository checks used Python 3.14.10 rather than the pinned host
+Python 3.12.3, with the hash-locked contract tools
 installed in a separate virtual environment. The pinned Terraform 1.17.1
 archive checksum matched the one in the Foundation workflow.
 
@@ -165,11 +166,99 @@ after a dependency-install failure. These focused checks cover the changed
 setup instructions. The full frontend and backend suites were outside this
 follow-up's validation scope.
 
+## R5 verification after S02-07 integration
+
+On 2026-12-05, Ismail (R5) reported independent technical
+verification of PR #126 at `35c856d` and its merge simulation
+with dev `42a1fa6`.
+
+| Check | Original PR | Integrated dev |
+| --- | --- | --- |
+| Unit tests | 42 passed in 3 files | 60 passed in 4 files |
+| Playwright | 5 passed | 24 passed |
+| Golden CSV comparison | Exit 0 | Exit 0 |
+| `make setup validate` | PASS | PASS |
+| `make ci` | PASS | PASS |
+
+R5 reported a fresh Debian trixie container, a regular user,
+system Chromium 156 and an enabled browser sandbox. The pinned
+runtime checks and clean installation of 95 packages succeeded.
+
+The integrated walkthrough exposed the obsolete module label.
+The correct label is `Synthetic module`. The remaining walkthrough
+and golden CSV comparison succeeded according to R5.
+
+These results are attributed to R5's review. They are distinct
+from the earlier AI-assisted rehearsal. R5 confirmed participation
+in that earlier rehearsal and clarified that his approval does
+not establish independent supervision or separate scope acceptance.
+
+The original AC2 remains pending. The independence and assistance
+conditions of the latest rehearsal have not yet been fully recorded.
+
+## Integrated onboarding correction validation
+
+On 2026-12-05, R1 performed AI-assisted technical validation
+using Codex in an isolated source copy of onboarding HEAD
+`35c856d9c4cc389e0349dafba4e5f575d658158d`, integrated with
+dev `42a1fa6d6dbe502e443715aa5105b6ab9ee724d5` and the local
+documentation corrections.
+
+This was R1 technical validation, not independent AC2 execution.
+
+Environment: Kali rolling 2026.3, Linux x86-64, regular user,
+Node.js 24.21.0, npm 12.2.0, Chromium 156.0.8078.79 with
+sandbox enabled, Python 3.14.10 and Terraform 1.17.1.
+The Python version differs from the pinned host Python 3.12.3.
+
+| Check | Exit | Observed result |
+| --- | ---: | --- |
+| Pinned runtime setup and clean npm ci | 0 | Both checksum and version checks passed; 95 packages installed. |
+| npm run typecheck | 0 | Both TypeScript configurations passed. |
+| npm run test:unit | 0 | 60 tests passed across four files. |
+| npm run build | 0 | Largest JS chunk: 684.24 kB minified, 241.29 kB gzipped. Nonfatal Vite warning retained. |
+| npm run test:e2e | 0 | 24 browser tests passed. |
+| Corrected headed walkthrough | 0 | Current official roster, provenance, session-bound roster and human review verified. |
+| CSV comparison | 0 | Four present, two absent; exact 235-byte match. |
+| make validate | 0 | All final foundation validators passed. |
+| make test | 0 | 695 passed, 73 opt-in skips, 768 total. |
+| S01-01 acceptance verifier | 0 | A01-A05 passed against historical ref ee660c1. |
+| S01-01 targeted tests | 0 | 55 tests passed. |
+| Raw clean-clone audit | 1 | 61 credential-assignment review records. |
+| Security reconciliation | 0 | All 23 distinct path/fingerprint pairs matched the existing dev allowlist; none unmatched. |
+| Worktree preservation | 0 | Original index, all 326 tracked file hashes and both diffs preserved during execution. |
+
+The browser download and golden fixture both had SHA-256
+`ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4`.
+
+The walkthrough used the corrected Synthetic module label,
+View current official roster, Back to modules, and the
+session-bound attendance workflow. The demo was reset and
+both frontend listeners were stopped afterward.
+
+Initial restricted execution encountered DNS, missing Python
+dependencies, loopback restrictions and missing Terraform.
+The final successful runs used hash-locked Python dependencies,
+the checksum-pinned Terraform CLI and required execution access.
+The opt-in skips cover 64 PostgreSQL and nine CPU model checks.
+A fresh full make ci run was not reported in this execution.
+
+The raw clean-clone audit scanned the working tree and HEAD
+history, not the complete pending merge ancestry. Its nine
+working-tree records and 52 historical records corresponded
+to previously reviewed OpenAPI and Compose path/fingerprint pairs.
+The existing allowlist matched dev byte for byte. No allowlist
+entries or scanner settings were changed. This reconciliation
+does not replace the official CI secrets gate on the published
+revision.
+
+Validation covered synthetic fixtures only. AC2 remains pending.
+
 ## Independent teammate checklist
 
-A teammate other than R1 checks out the baseline above in a fresh clone and
-applies the supplied review diff with `git apply /path/to/CIRRUS-S02-15-review.txt`
-from the repository root. Follow the [onboarding guide](../../apps/web/README.md)
+A teammate other than R1 checks out the exact revision under test in a fresh clone.
+Before merge, use the specified reviewed onboarding branch commit. After merge,
+check out `dev` at the revision under test. Follow the [onboarding guide](../../apps/web/README.md)
 on your own. If a step fails or you receive help, record the details.
 
 - Teammate and role ____________________  Date ____________________
