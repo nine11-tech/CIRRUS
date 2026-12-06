@@ -49,6 +49,33 @@
     "clean_host_rebuild_documented_and_timed": "open",
     "close_issue_35": false
   },
+  "follow_up_2026_12_06": {
+    "swift_terraform": {
+      "result": "PASS",
+      "terraform_version": "1.17.1",
+      "openstack_provider_version": "3.4.0",
+      "plan": {
+        "add": 2,
+        "change": 0,
+        "destroy": 0
+      },
+      "apply": {
+        "added": 2,
+        "changed": 0,
+        "destroyed": 0
+      },
+      "containers_present": [
+        "cirrus-attendance-photos",
+        "cirrus-student-photos"
+      ],
+      "post_apply_plan": "no_changes",
+      "state_permissions": "0600; excluded from report"
+    },
+    "limitations": [
+      "No anonymous-read denial retest after provisioning",
+      "No application upload/download, retention, Kafka dispatch or worker-consumption test"
+    ]
+  },
   "limitations": [
     "No clean-host rebuild or timed bootstrap",
     "No Ubuntu guest boot, volume attachment, external egress, or SSH test",
