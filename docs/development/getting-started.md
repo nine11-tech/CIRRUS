@@ -48,6 +48,8 @@ Local containers: `make up-data`, `make up-events` or `make up-full` start a rol
 broker from the pinned image; it needs Docker and the Kafka client lock (`tests/kafka/requirements.lock`) installed in the venv.
 `make storage-kafka-ai-check` (S02-14) replays a synthetic upload from stub storage through the same kind of throwaway broker
 to a stub recognizer ([tests/integration](../../tests/integration/README.md)); its offline twin runs in `make test`.
+`make kafka-reliability-check` (S03-05) replays duplicates, poison records and transient failures through the notifications
+groups and the recognition stand-in on a throwaway broker; it also has an offline twin in `make test`.
 
 make clean removes Python caches only. .env and local credentials remain ignored. Inspect git diff before every commit.
 

@@ -9,6 +9,11 @@
 Each record first goes through the S02-11 consumer-side check. A rejected record has no
 effect and goes to the DLQ (the runner sends it). An accepted record is handled in one
 transaction with its receipt, so handling the same event again changes nothing.
+
+S03-05: a poison record (rejected by the check, or a conflict) is recorded in `dead_letters`
+with its DLQ event, keyed by its source coordinates, in the same transaction as its
+quarantine row. Replaying it returns the stored letter; once it is marked sent, it is not
+sent again (at least once overall: see the runner). A transient failure (a busy database) is raised to the runner, which retries.
 """
 from dataclasses import dataclass
 import hashlib
@@ -32,11 +37,12 @@ CHANNEL = 'in_app'  # The only v1 channel in the contracts.
 class Outcome:
     """created: this record made the notification. duplicate: it already existed.
     conflict: same event ID with different content, or a request that does not match the
-    stored one; quarantined, no effect. rejected: failed the record check; `dlq` holds what
-    to send."""
+    stored one; quarantined, no effect. rejected: failed the record check. exhausted: every
+    attempt failed transiently (built by the runner). For the last three `dlq` holds what to
+    send; `dlq.sent` is true when an earlier read of the same record already sent it."""
     kind: str
     notification_id: str | None = None
-    dlq: events.Rejected | None = None
+    dlq: store.DeadLetter | None = None
 
 
 def content_hash(event):
@@ -52,11 +58,20 @@ def stable_id(prefix, *parts):
     return f'{prefix}-{digest[:40]}'
 
 
-def handle(conn, consumer, key, value, *, partition, offset, now=events.utc_now):
+def letter(topic, dlq_event, *, partition, offset):
+    payload = dlq_event['payload']
+    return store.DeadLetter(topic, partition, offset, events.topic_entry(topic)['dlq'], payload['failure_code'],
+                            events.compact(dlq_event))
+
+
+def handle(conn, consumer, key, value, *, partition, offset, attempt=1, now=events.utc_now):
     topic = TOPICS[consumer]
-    result = events.check_record(topic, key, value, partition=partition, offset=offset, now=now)
+    result = events.check_record(topic, key, value, partition=partition, offset=offset, attempt=attempt, now=now)
     if isinstance(result, events.Rejected):
-        return Outcome('rejected', dlq=result)
+        with store.transaction(conn):
+            stored = store.dead_letter(conn, consumer, letter(topic, result.dlq_event, partition=partition,
+                                                              offset=offset), now())
+        return Outcome('rejected', dlq=stored)
     event = result.event
     digest = content_hash(event)
     with store.transaction(conn):
@@ -65,16 +80,36 @@ def handle(conn, consumer, key, value, *, partition, offset, now=events.utc_now)
         if seen is not None:
             if seen['content_hash'] == digest:
                 return Outcome('duplicate', seen['notification_id'])
-            quarantine(conn, consumer, event, digest, topic, partition, offset, 'content_changed', now())
-            return Outcome('conflict')
+            return conflict(conn, consumer, event, digest, topic, partition, offset, attempt, 'content_changed',
+                            now)
         effect = dispatch if consumer == DISPATCH else deliver
         kind, notification_id = effect(conn, event, now())
         if kind == 'conflict':
             # Nothing was written; no receipt either, so the record is never taken as handled.
-            quarantine(conn, consumer, event, digest, topic, partition, offset, 'binding_mismatch', now())
-            return Outcome('conflict')
+            return conflict(conn, consumer, event, digest, topic, partition, offset, attempt, 'binding_mismatch',
+                            now)
         record_receipt(conn, consumer, event['event_id'], digest, notification_id, now())
     return Outcome(kind, notification_id)
+
+
+def conflict(conn, consumer, event, digest, topic, partition, offset, attempt, reason, now):
+    """Quarantine the event and record its DLQ letter (failure code `conflict`), in the caller's
+    transaction. The detailed reason stays in the quarantine table; the DLQ has only the code."""
+    quarantine(conn, consumer, event, digest, topic, partition, offset, reason, now())
+    failed = events.dlq_event(topic, event, 'conflict', partition=partition, offset=offset, attempt=attempt, now=now)
+    stored = store.dead_letter(conn, consumer, letter(topic, failed, partition=partition, offset=offset), now())
+    return Outcome('conflict', dlq=stored)
+
+
+def exhausted(consumer, key, value, *, partition, offset, attempts, failure_code, now=events.utc_now):
+    """The DLQ letter for a record whose every attempt failed transiently. It is not recorded
+    in dead_letters: once the cause is fixed, a replay must handle the record, not skip it."""
+    topic = TOPICS[consumer]
+    checked = events.check_record(topic, key, value, partition=partition, offset=offset, now=now)
+    event = checked.event if isinstance(checked, events.Accepted) else None
+    failed = events.dlq_event(topic, event, failure_code, partition=partition, offset=offset, attempt=attempts,
+                              now=now)
+    return Outcome('exhausted', dlq=letter(topic, failed, partition=partition, offset=offset))
 
 
 def quarantine(conn, consumer, event, digest, topic, partition, offset, reason, now):

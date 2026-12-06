@@ -18,7 +18,8 @@ A synthetic upload is replayed from storage, through a broker, to recognition:
    committed only after the result (or the DLQ record) is confirmed.
 
 These are test stand-ins at the service boundaries, not the attendance upload endpoint
-(S02-08), the recognition worker (S02-12) or the outbox and retries of S03-05. Storage is
+(S02-08) or the recognition worker (S02-12). Since S03-05 the recognition stand-in retries a
+storage failure with the shared policy (scripts/kafka/retry.py) before the DLQ. Storage is
 the S01-10 in-memory local Swift adapter; recognition returns a fixed outcome, no model runs.
 
 Offline, `FakeBroker` stands in for Kafka (tests/test_storage_kafka_ai.py). Run as a script,
@@ -29,6 +30,7 @@ from dataclasses import dataclass, replace
 from hashlib import md5, sha256
 import importlib.util
 from pathlib import Path
+import random
 import sys
 import time
 import uuid
@@ -38,6 +40,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'scripts/kafka'))
 import events  # noqa: E402
+import retry  # noqa: E402
 from jsonschema import ValidationError  # noqa: E402
 
 
@@ -79,18 +82,22 @@ class StorageStub:
     wrong_object stores under another name and returns that reference;
     no_reference returns nothing; lost_after_write acknowledges, then the object is gone;
     readback_timeout and readback_unavailable store the object, then the uploader's read-back
-    raises TimeoutError or ConnectionError (as a network client would)."""
+    raises TimeoutError or ConnectionError (as a network client would).
+
+    `fetch_failures` (S03-05) maps object_id to how many recognition reads of it raise
+    ConnectionError before storage answers again; None means it never does."""
     FAULTS = ('unavailable', 'timeout', 'denied', 'truncated', 'wrong_etag', 'corrupted',
               'wrong_object', 'no_reference', 'lost_after_write', 'readback_timeout',
               'readback_unavailable')
     READBACK_ERRORS = {'readback_timeout': TimeoutError, 'readback_unavailable': ConnectionError}
 
-    def __init__(self, *, faults=None, clock=time.time):
+    def __init__(self, *, faults=None, clock=time.time, fetch_failures=None):
         unknown = set((faults or {}).values()) - set(self.FAULTS)
         if unknown:
             raise ValueError(f'unknown storage faults: {sorted(unknown)}')
         self.adapter = swift.LocalSwiftAdapter(clock=clock)
         self.faults = dict(faults or {})
+        self.fetch_failures = dict(fetch_failures or {})
         self.writes = []   # object IDs that reached upload()
         self.reads = []    # (object_id, actor) for every fetch
         self._refs = {}    # (container, object_id) -> ObjectRef of objects actually written
@@ -124,6 +131,12 @@ class StorageStub:
         error = self.READBACK_ERRORS.get(self.faults.get(ref.object_id))
         if error is not None and actor == UPLOADER:
             raise error(f'synthetic storage read-back {error.__name__}')
+        if actor != UPLOADER and ref.object_id in self.fetch_failures:
+            left = self.fetch_failures[ref.object_id]
+            if left is None or left > 0:
+                if left is not None:
+                    self.fetch_failures[ref.object_id] = left - 1
+                raise ConnectionError('synthetic storage outage')
         stored = self._refs.get((ref.container, ref.object_id))
         if stored is None:
             raise swift.ObjectNotFound('object not found')
@@ -249,10 +262,11 @@ class RecognitionStub:
         self.storage, self.recognize, self.now, self.make_id = storage, recognize, now, make_id
         self.jobs = {}   # photo_id -> digest of the photo.stored payload that created the job
 
-    def handle(self, message):
+    def handle(self, message, attempt=1):
         """Decide what one record leads to. Changes nothing: `remember` records the job once
-        the records are confirmed."""
-        position = {'partition': message.partition(), 'offset': message.offset()}
+        the records are confirmed. A storage failure raises retry.Transient; run_recognition
+        retries it and calls `exhausted` when every attempt failed."""
+        position = {'partition': message.partition(), 'offset': message.offset(), 'attempt': attempt}
         checked = events.check_record(PHOTO, message.key(), message.value(), now=self.now,
                                       make_id=self.make_id, **position)
         if isinstance(checked, events.Rejected):
@@ -265,19 +279,17 @@ class RecognitionStub:
             # One logical job per photo (S01-08). The same photo with other content is not reprocessed.
             if known == digest:
                 return Outcome('duplicate', photo_id=payload['photo_id'])
-            failed = events.dlq_event(PHOTO, event, 'schema_invalid', now=self.now,
+            failed = events.dlq_event(PHOTO, event, 'conflict', now=self.now,
                                       make_id=self.make_id, **position)
-            dead_letter = self._dead_letter(failed, 'schema_invalid')
+            dead_letter = self._dead_letter(failed, 'conflict')
             return Outcome('conflict', dead_letter.records, photo_id=payload['photo_id'],
-                           failure_code='schema_invalid')
+                           failure_code='conflict')
         try:
             ref = self.storage.resolve(payload['object_ref'])
             content = self.storage.fetch(ref, actor=RECOGNIZER)
-        except swift.SwiftAdapterError:
-            # Retry with backoff before the DLQ is S03-05.
-            failed = events.dlq_event(PHOTO, event, 'dependency_unavailable', now=self.now,
-                                      make_id=self.make_id, **position)
-            return self._dead_letter(failed, 'dependency_unavailable')
+        except (swift.SwiftAdapterError, OSError) as error:
+            # Swift is eventually consistent and can be briefly down: retried, then the DLQ.
+            raise retry.Transient('photo not readable from storage') from error
         completed = {
             'event_id': self.make_id(),
             'event_type': RESULT,
@@ -296,6 +308,14 @@ class RecognitionStub:
         return Outcome('completed', ((RESULT, *events.encode(RESULT, completed)),),
                        photo_id=payload['photo_id'], digest=digest)
 
+    def exhausted(self, message, attempts, failure_code):
+        """The DLQ record for a photo.stored whose every attempt failed transiently."""
+        checked = events.check_record(PHOTO, message.key(), message.value(), partition=message.partition(),
+                                      offset=message.offset(), now=self.now, make_id=self.make_id)
+        failed = events.dlq_event(PHOTO, checked.event, failure_code, partition=message.partition(),
+                                  offset=message.offset(), attempt=attempts, now=self.now, make_id=self.make_id)
+        return self._dead_letter(failed, failure_code)
+
     def remember(self, outcome):
         if outcome.kind == 'completed':
             self.jobs[outcome.photo_id] = outcome.digest
@@ -306,12 +326,19 @@ class RecognitionStub:
         return Outcome('rejected', ((dlq, None, events.compact(failed)),), failure_code=code)
 
 
-def run_recognition(broker, stub, *, log=lambda line: None):
+def run_recognition(broker, stub, *, log=lambda line: None, policy=retry.DEFAULT, sleep=time.sleep,
+                    rand=random.random):
     """Consume photo.stored as the recognition group. Each record's offset is committed only
-    after every record it leads to is confirmed; otherwise DeliveryFailed, nothing committed."""
+    after every record it leads to is confirmed; otherwise DeliveryFailed, nothing committed.
+    A transient storage failure is retried with `policy`; after the last attempt the record
+    goes to the DLQ as `dependency_unavailable` with the real attempt count (counted as rejected)."""
     stats = {'completed': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0}
     for message in broker.consume(PHOTO, GROUP):
-        outcome = stub.handle(message)
+        result = retry.attempt(lambda n: stub.handle(message, attempt=n), policy, sleep=sleep, rand=rand,
+                               on_retry=lambda n, error, wait: log(f'group={GROUP} offset={message.offset()} '
+                                                                   f'retry after attempt {n} in {wait:.2f} s'))
+        outcome = (result.value if isinstance(result, retry.Done)
+                   else stub.exhausted(message, result.attempts, result.failure_code))
         if outcome.records and len(broker.send(list(outcome.records))) != len(outcome.records):
             raise DeliveryFailed(f'{GROUP}: offset {message.offset()} left uncommitted, '
                                  f'{outcome.kind} records not confirmed')

@@ -49,6 +49,20 @@ class Adapter:
         return self.content
 
 
+class FlakyAdapter(Adapter):
+    """Storage that raises ConnectionError for the first `failures` reads (None: always)."""
+    def __init__(self, failures):
+        super().__init__()
+        self.failures = failures
+    def fetch(self, object_ref, *, actor):
+        self.calls.append((object_ref, actor))
+        if self.failures is None or self.failures > 0:
+            if self.failures is not None:
+                self.failures -= 1
+            raise ConnectionError("synthetic storage outage")
+        return self.content
+
+
 class Message:
     def __init__(self, key, value, partition=2, offset=7):
         self._key, self._value, self._partition, self._offset = key, value, partition, offset
@@ -117,6 +131,42 @@ class RecognitionWorkerTests(unittest.TestCase):
         self.assertEqual(dlq["correlation_id"], "synthetic-correlation")
         self.assertEqual(dlq["payload"]["failure_code"], "dependency_unavailable")
 
+    def test_storage_failure_is_retried_with_backoff_then_recognized(self):
+        adapter = FlakyAdapter(failures=2)
+        worker = RecognitionWorker(adapter, lambda image: "completed", make_id=ids())
+        key, value = self.record()
+        broker, waits = Broker(), []
+        decision = process_message(worker, broker, Message(key, value), sleep=waits.append, rand=lambda: 0.5)
+        self.assertEqual((decision.kind, decision.failure_code), ("completed", None))
+        self.assertEqual(waits, [1.0, 5.0])
+        self.assertEqual(len(adapter.calls), 3)
+        self.assertEqual([r[0] for r in broker.published], [RESULT_TOPIC])
+        self.assertEqual(len(broker.committed), 1)
+
+    def test_storage_failure_after_every_retry_reaches_the_dlq_with_the_real_attempt_count(self):
+        worker = RecognitionWorker(FlakyAdapter(failures=None), lambda image: "completed", make_id=ids())
+        key, value = self.record()
+        broker, waits = Broker(), []
+        decision = process_message(worker, broker, Message(key, value), sleep=waits.append, rand=lambda: 0.5)
+        (topic, _, dlq_value), = broker.published
+        failed = json.loads(dlq_value)
+        events.contracts.validate_producer_event("delivery.failed", failed)
+        self.assertEqual((topic, decision.kind), ("photo.stored.recognition.dlq", "rejected"))
+        self.assertEqual((failed["payload"]["failure_code"], failed["payload"]["attempt"]),
+                         ("dependency_unavailable", 4))
+        self.assertEqual(failed["correlation_id"], "synthetic-correlation")
+        self.assertEqual(waits, [1.0, 5.0, 25.0])
+        self.assertEqual(worker.jobs, {})  # Not remembered: a replay after the fix is recognized.
+        replayed = process_message(RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids()),
+                                   Broker(), Message(key, value), sleep=waits.append)
+        self.assertEqual(replayed.kind, "completed")
+
+    def test_poison_records_are_not_retried(self):
+        worker = RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids())
+        waits = []
+        decision = process_message(worker, Broker(), Message(b"wrong-photo", b"not-json"), sleep=waits.append)
+        self.assertEqual((decision.failure_code, waits), ("malformed", []))
+
     def test_invalid_recognizer_outcome_stays_uncommitted(self):
         worker = RecognitionWorker(Adapter(), lambda image: "unknown", make_id=ids())
         key, value = self.record()
@@ -150,7 +200,7 @@ class RecognitionWorkerTests(unittest.TestCase):
         failed = json.loads(conflict.records[0][2])
         events.contracts.validate_producer_event("delivery.failed", failed)
         self.assertEqual(failed["correlation_id"], "synthetic-correlation")
-        self.assertEqual(failed["payload"]["failure_code"], "schema_invalid")
+        self.assertEqual(failed["payload"]["failure_code"], "conflict")
 
     def test_restart_keeps_logical_job_and_result_ids(self):
         key, value = self.record()
