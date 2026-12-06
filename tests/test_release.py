@@ -311,6 +311,14 @@ class ReleaseTests(unittest.TestCase):
         third, _ = self.image('3')
         self.assertRefused('outside this script', self.release, third)
 
+    def test_target_that_does_not_take_the_image_is_not_recorded(self):
+        class Ignoring(rel.StubTarget):
+            def apply(self, service, image):
+                pass
+        self.target = Ignoring(self.tmp / 'target')
+        image, _ = self.image('1')
+        self.assertRefused('did not take', self.release, image)
+
     def test_rollback_to_a_digest_the_registry_lost_is_refused(self):
         (_, first_digest, _), _ = self.two_releases()
         del self.registry.objects[(self.REPOSITORY, 'manifests', first_digest)]
