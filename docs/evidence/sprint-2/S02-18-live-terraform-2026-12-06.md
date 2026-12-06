@@ -91,6 +91,21 @@ readiness floor. This is a user-reported host measurement, not a new execution
 of the readiness probe. Recheck before any image, snapshot or larger guest
 deployment because the remaining margin is small.
 
+### Follow-up verification, 6 December
+
+The readiness probe was subsequently rerun against the proposed budget. It
+returned `READY` with 102.96 GiB effective physical-backed capacity, 435.63 GiB
+free at `/opt/stack/data`, 34,013.42 MiB Linux-visible RAM, 12 vCPUs and a
+successful KVM API/create-VM probe. The sanitized result is included in the
+[S02-17 evidence PR](https://github.com/nine11-tech/CIRRUS/pull/127). The
+physical Windows value remains owner-supplied, not measured from Linux.
+
+Both approved Terraform working directories were then planned again against the
+current live state using the exact variable values recovered in memory from
+their protected saved plans. Both returned Terraform's detailed exit code `0`
+(`No changes`); no apply was run. This is a fresh idempotency check, separate
+from the earlier 02:39 UTC recheck.
+
 ## Live resources
 
 | Resource | Observed configuration and result |

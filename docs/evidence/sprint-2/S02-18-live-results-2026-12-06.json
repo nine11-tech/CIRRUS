@@ -111,6 +111,30 @@
       "readiness_probe_rerun": false
     }
   },
+  "follow_up_recheck": {
+    "observed_at_utc_approx": "2026-12-06T23:34Z",
+    "terraform_plans": {
+      "swift": "no_changes",
+      "network_image": "no_changes",
+      "exit_code": 0,
+      "inputs": "recovered in memory from protected saved plans; not printed",
+      "apply_run": false
+    },
+    "state_resources": {
+      "swift_containers": 2,
+      "network_image": 6,
+      "state_file_permissions": "0600"
+    },
+    "readiness": {
+      "status": "READY",
+      "effective_free_gib": 102.96,
+      "devstack_data_path_free_gib": 435.63,
+      "memory_total_mib": 34013.42,
+      "vcpu_count": 12,
+      "kvm_probe": "PASS",
+      "physical_windows_input": "owner-reported 110555688960 bytes"
+    }
+  },
   "correction": {
     "initial_noncanonical_containers": ["cirrus-attendance-photos", "cirrus-student-photos"],
     "initial_object_counts": [0, 0],
