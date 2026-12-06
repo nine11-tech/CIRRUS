@@ -1,6 +1,6 @@
 .PHONY: ha-postgresql ha-kafka setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
-	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-config \
+	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render release-rehearsal gateway-check gateway-config \
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
 	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check tls-check observability-check
 setup:
@@ -79,6 +79,8 @@ k8s-render:
 	python3 -B scripts/checks/k8s_render.py --self-test
 observability-check:
 	python3 -B -m scripts.observability.rehearsal
+release-rehearsal:
+	python3 -B scripts/release/rehearse.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 up-data up-events up-full:
