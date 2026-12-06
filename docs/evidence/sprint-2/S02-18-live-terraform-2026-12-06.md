@@ -86,6 +86,11 @@ as four intended application stores: only `cirrus-photos` and
 
 ## Sanitized operator-input archive
 
+The exact user-request excerpts that framed the live integration session are
+preserved in [S02-18-prompt-log-2026-12-06.md](S02-18-prompt-log-2026-12-06.md).
+That conversation record is distinct from the shell commands below; it does
+not include system/developer instructions, model reasoning, or credentials.
+
 The following command sequence records the actual reproducible Terraform inputs
 and gates used. The cloud profile name is safe to identify; its credential values
 and the `clouds.yaml` contents are intentionally excluded.
@@ -121,6 +126,8 @@ timed clean-host rebuild. S02-19 remains untested: no synthetic upload-to-Swift,
 Kafka dispatch, recognition-worker consumption, completion event, or PostgreSQL
 object-reference verification was performed here.
 
-The verbatim conversational wording that preceded the initial staging was not
-captured as a separate artifact. This archive therefore preserves the actual
-operator command sequence and safe inputs, not a transcript of the chat.
+The prompt log contains the exact relevant user-request excerpts recoverable
+from the conversation. Generic follow-ups such as “continue” are not represented
+as a complete transcript; the command sequence above remains the reproducible
+operator record. No credentials, private keys, Terraform state, or raw service
+logs are included.

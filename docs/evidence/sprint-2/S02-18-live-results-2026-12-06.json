@@ -81,8 +81,10 @@
   },
   "prompt_archive": {
     "sanitized_operator_commands_included": true,
-    "verbatim_chat_transcript_included": false,
-    "verbatim_chat_transcript_required_for_acceptance": "reviewer_confirmation_pending"
+    "relevant_user_prompt_excerpts_included": true,
+    "complete_chat_transcript_included": false,
+    "prompt_log_file": "S02-18-prompt-log-2026-12-06.md",
+    "complete_transcript_or_internal_model_prompts_published": false
   },
   "acceptance": {
     "terraform_live_apply_and_privacy_checks": "demonstrated",
