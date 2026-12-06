@@ -21,18 +21,39 @@ Terraform state remained on the VM, outside Git. The state files are mode `0600`
 and owned by the VM service account; the parent directory for the staged Swift
 module is mode `0700`. The protected cloud configuration is also mode `0600`.
 
+After review, the staged Swift module and lock file were compared byte-for-byte
+by SHA-256 with `dev` at the source revision above. All tracked execution inputs
+matched:
+
+| File | SHA-256 |
+| --- | --- |
+| `main.tf` | `2f1a91ccf9e3855c9e7492b15126d7dbdd42d4f8d90723cbe1fa48ba55815da4` |
+| `variables.tf` | `243af4e428ff2b9e2234c16bcb78e2815bde0bb4fb53337f52e45f5867bddc7f` |
+| `outputs.tf` | `9dc32c0d9aa64c281368c8d94e42fb9c25b7882128121f34736755d7d2ace1d7` |
+| `versions.tf` | `c4174309e6bbd193886693c9f0f382353d5c97d4196c97dd21a4842d7ff40717` |
+| `mock_plan.tftest.hcl` | `8de5a62225a55e5421ed955191aa2d772c11874625b1a60d8d83b44e830ec54e` |
+| `.terraform.lock.hcl` | `a40cc940c40d78ad3a1f17f2fdae26fb1f1255fc26b17e3dc5a915545c6ea861` |
+
 ## Validation and apply results
 
 | Module | Plan | Apply | Idempotency check |
 | --- | --- | --- | --- |
 | S02-02 private Swift | 2 add, 0 change, 0 destroy | 2 created | Second `terraform apply`: 0 add, 0 change, 0 destroy |
-| S02-16 network/image | 6 add, 0 change, 0 destroy | Resources are present in state and active in OpenStack | Subsequent plan and apply: no changes |
+| S02-16 network/image | 6 add, 0 change, 0 destroy | Six resources are present in state and active in OpenStack | Subsequent plan and apply: no changes |
 
 The Swift module passed `terraform fmt -check`, `terraform init -backend=false
 -lockfile=readonly`, `terraform validate`, and all 10 mock-provider Terraform
 tests on Terraform 1.17.1. The offline Swift fixture planner and its 9 Python unit
 tests also passed. They are contract checks, not substitutes for the live results
 above.
+
+The S02-16 network/image module also passed `terraform fmt -check` and
+`terraform validate` on the VM during the 6 December recheck. The original
+pre-apply plan recorded six additions and no changes or destroys. The apply
+output itself was not retained; a read-only state inspection found six resource
+instances, all resources were previously observed active, and the fresh plan
+reported no changes. This distinguishes the saved plan and current state from an
+unavailable historical CLI summary.
 
 A later read-only recheck on 2026-12-06 found one environment-only difference
 when the network/image plan ran under the VM account's configured `$HOME`: the
@@ -80,6 +101,11 @@ deployment because the remaining margin is small.
 | Subnet | `cirrus-private-subnet`, `10.20.0.0/24`, DHCP enabled |
 | Security group | `cirrus-ssh`; default rules deleted; only observed ingress is TCP/22 from the designated `/32`; no router or egress was created |
 | Glance image | `cirrus-ubuntu-minimal-24.04-20261203`, active, private and protected; 244,645,888 bytes |
+
+Because `delete_default_rules = true` removes default ingress **and egress**,
+the security group currently permits no guest egress. Adding a router later will
+not by itself enable outbound traffic; an explicit, reviewed egress rule is also
+required. No such rule is part of this S02-16 module.
 
 The local Ubuntu 24.04 minimal amd64 qcow2 was checked against the signed dated
 Canonical [`SHA256SUMS` release](https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261203/)
@@ -151,6 +177,7 @@ object-reference verification was performed here.
 
 The prompt log contains the exact relevant user-request excerpts recoverable
 from the conversation. Generic follow-ups such as “continue” are not represented
-as a complete transcript; the command sequence above remains the reproducible
-operator record. No credentials, private keys, Terraform state, or raw service
-logs are included.
+as a complete transcript; the log now also includes a separately labeled
+after-the-fact reconstruction of the request intent. The command sequence above
+remains the reproducible operator record. No credentials, private keys,
+Terraform state, or raw service logs are included.

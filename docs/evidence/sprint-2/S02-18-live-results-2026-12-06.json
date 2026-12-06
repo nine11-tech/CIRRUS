@@ -13,12 +13,21 @@
     "auth_profile": "devstack-alt-member",
     "credentials_published": false
   },
+  "swift_module_source_match": {
+    "dev_commit": "2859ff8519893f15f4bae4ded6be7035cb1bdad2",
+    "staged_files_sha256_match_dev": true,
+    "files_checked": ["main.tf", "variables.tf", "outputs.tf", "versions.tf", "mock_plan.tftest.hcl", ".terraform.lock.hcl"]
+  },
   "terraform_validation": {
     "format_check": "PASS",
     "init_lockfile_readonly": "PASS",
     "validate": "PASS",
     "mock_provider_tests_passed": 10,
     "offline_python_tests_passed": 9
+  },
+  "network_image_validation": {
+    "format_check": "PASS",
+    "validate": "PASS"
   },
   "swift": {
     "plan": {"add": 2, "change": 0, "destroy": 0},
@@ -34,6 +43,12 @@
   "network_image": {
     "resource_count": 6,
     "plan": {"add": 6, "change": 0, "destroy": 0},
+    "apply_evidence": {
+      "pre_apply_plan_creates": 6,
+      "current_state_resource_instances": 6,
+      "all_current_resources_previously_observed_active": true,
+      "exact_apply_cli_summary_retained": false
+    },
     "post_apply_plan": "no_changes",
     "second_apply": "no_changes",
     "network": {"name": "cirrus-private", "status": "ACTIVE", "external": false},
@@ -41,6 +56,9 @@
     "security_group": {
       "name": "cirrus-ssh",
       "ingress": "TCP/22 from designated /32 only",
+      "default_egress_removed": true,
+      "egress_rules_created": 0,
+      "guest_egress_available": false,
       "router_or_egress_created": false
     },
     "image": {
@@ -107,6 +125,8 @@
   "prompt_archive": {
     "sanitized_operator_commands_included": true,
     "relevant_user_prompt_excerpts_included": true,
+    "reconstructed_prompt_intent_included": true,
+    "reconstructed_prompt_label": "reconstructed after the fact; not verbatim",
     "complete_chat_transcript_included": false,
     "prompt_log_file": "S02-18-prompt-log-2026-12-06.md",
     "complete_transcript_or_internal_model_prompts_published": false
