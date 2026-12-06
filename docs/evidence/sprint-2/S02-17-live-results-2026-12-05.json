@@ -68,11 +68,14 @@
         "cirrus-attendance-photos",
         "cirrus-student-photos"
       ],
+      "anonymous_get_status": {
+        "cirrus-attendance-photos": 401,
+        "cirrus-student-photos": 401
+      },
       "post_apply_plan": "no_changes",
       "state_permissions": "0600; excluded from report"
     },
     "limitations": [
-      "No anonymous-read denial retest after provisioning",
       "No application upload/download, retention, Kafka dispatch or worker-consumption test"
     ]
   },
