@@ -348,7 +348,7 @@ def replay_recognition(broker, *, policy, sleep, rand, log=print):
     storage = pipeline.StorageStub(fetch_failures={PHOTOS['flaky']: 2, PHOTOS['down']: None})
     outbox = pipeline.Outbox()
     coordinator = pipeline.UploadCoordinator(storage, outbox)
-    seen, waits = [], []
+    seen, waits, alerts = [], [], []
     from services.recognition.worker import RecognitionWorker, process_message
     worker = RecognitionWorker(storage, lambda content: seen.append(content) or 'completed',
                                actor=pipeline.RECOGNIZER)
@@ -384,7 +384,8 @@ def replay_recognition(broker, *, policy, sleep, rand, log=print):
         stats = {'completed': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0}
         for message in broker.consume(pipeline.PHOTO, pipeline.GROUP):
             decision = process_message(worker, Delivery(), message, policy=policy, rand=rand,
-                                       sleep=lambda seconds: waits.append(seconds) or sleep(seconds))
+                                       sleep=lambda seconds: waits.append(seconds) or sleep(seconds),
+                                       log=lambda line: None, alert=alerts.append)
             stats[decision.kind] += 1
         log(f'recognition {name}: {stats}')
         if stats != expected:
@@ -419,6 +420,8 @@ def replay_recognition(broker, *, policy, sleep, rand, log=print):
         problems.append('recognition: a valid photo reached the DLQ')
     if len(waits) != 5:
         problems.append(f'recognition: {len(waits)} backoff waits, expected 5')
+    if len(alerts) != 1:  # S04-03: the worker alerts when storage outlasts every retry.
+        problems.append(f'recognition: {len(alerts)} alerts, expected 1 (the exhausted record)')
     return problems
 
 

@@ -161,6 +161,32 @@ class RecognitionWorkerTests(unittest.TestCase):
                                    Broker(), Message(key, value), sleep=waits.append)
         self.assertEqual(replayed.kind, "completed")
 
+    def test_retries_are_logged_and_exhaustion_alerts_with_the_trace(self):
+        worker = RecognitionWorker(FlakyAdapter(failures=None), lambda image: "completed", make_id=ids())
+        key, value = self.record()
+        lines, alerts = [], []
+        process_message(worker, Broker(), Message(key, value), sleep=lambda s: None, rand=lambda: 0.5,
+                        log=lines.append, alert=alerts.append)
+        self.assertEqual([line.split(" retry after ")[1] for line in lines[:3]],
+                         ["attempt 1 (dependency_unavailable) in 1.00 s",
+                          "attempt 2 (dependency_unavailable) in 5.00 s",
+                          "attempt 3 (dependency_unavailable) in 25.00 s"])
+        self.assertEqual(alerts, ["group=recognition partition=2 offset=7: 4 attempts failed (storage not "
+                                  "readable); sent to the DLQ as dependency_unavailable"])
+        self.assertTrue(lines[3].endswith("outcome=rejected code=dependency_unavailable attempt=4 "
+                                          "correlation=synthetic-correlation"))
+        self.assertNotIn(CONTENT.decode(), " ".join(lines + alerts))
+
+    def test_a_slow_broker_hand_off_alerts(self):
+        key, value = self.record()
+        for took, expected in ((4.9, 0), (5.0, 1)):
+            with self.subTest(took=took):
+                ticks, alerts = iter((100.0, 100.0 + took)), []
+                worker = RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids())
+                process_message(worker, Broker(), Message(key, value), clock=lambda: next(ticks),
+                                log=lambda line: None, alert=alerts.append)
+                self.assertEqual(len(alerts), expected)
+
     def test_poison_records_are_not_retried(self):
         worker = RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids())
         waits = []

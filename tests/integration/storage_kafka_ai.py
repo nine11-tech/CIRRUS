@@ -28,7 +28,6 @@ which is removed afterwards.
 """
 from dataclasses import dataclass, replace
 from hashlib import md5, sha256
-import importlib.util
 from pathlib import Path
 import random
 import sys
@@ -44,14 +43,9 @@ import retry  # noqa: E402
 from jsonschema import ValidationError  # noqa: E402
 
 
-def _load(name, path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
-
-
-swift = _load('cirrus_local_swift', ROOT / 'infrastructure/swift/local_adapter.py')
+# The module the recognition worker imports, so the worker catches the stub's Swift errors
+# (S04-03: a second copy loaded under another name raised errors the worker did not know).
+from infrastructure.swift import local_adapter as swift  # noqa: E402
 
 PHOTO, RESULT = 'photo.stored', 'recognition.completed'
 GROUP = events.topic_entry(PHOTO)['consumer_group']
@@ -671,7 +665,7 @@ def run_worker(broker, worker, *, log=lambda line: None):
     stats = {'completed': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0}
     for message in broker.consume(PHOTO, GROUP):
         try:
-            decision = process_message(worker, Delivery(), message)
+            decision = process_message(worker, Delivery(), message, log=log)
         except DeliveryNotConfirmed as error:
             raise DeliveryFailed(str(error)) from error
         stats[decision.kind] += 1

@@ -3,11 +3,19 @@
 S03-05: `process_message` retries a storage failure with the shared policy
 (scripts/kafka/retry.py) before the DLQ, so the DLQ record carries the real attempt count,
 and a same-photo conflict goes to the DLQ as `conflict`.
+
+S04-03: every retry is logged with its wait, every DLQ hand-off is logged with its trace
+(code, attempt, correlation ID and source coordinates, never the body), and a storage
+failure that outlasts every retry raises an alert (`ALERT ...` on stderr by default, as in
+the notifications runner). So does a broker hand-off (publish and offset commit) that takes
+BROKER_STALL_SECONDS or more: the Kafka client rides out a short broker outage silently.
 """
 
 from dataclasses import dataclass
 from hashlib import md5, sha256
+import json
 import random
+import sys
 import time
 from typing import Callable, Protocol
 
@@ -18,6 +26,7 @@ from scripts.kafka import events, retry
 PHOTO_TOPIC = "photo.stored"
 RESULT_TOPIC = "recognition.completed"
 CONSUMER_GROUP = events.topic_entry(PHOTO_TOPIC)["consumer_group"]
+BROKER_STALL_SECONDS = 5
 DLQ_TOPIC = events.topic_entry(PHOTO_TOPIC)["dlq"]
 WORKER_ACTOR = "recognition-worker"
 OUTCOMES = frozenset(("completed", "incomplete", "failed"))
@@ -140,27 +149,63 @@ class RecognitionWorker:
 TRANSIENT = "dependency_unavailable"  # The one decision worth trying again: storage was not readable.
 
 
+def stderr_line(line: str) -> None:
+    print(line, file=sys.stderr, flush=True)
+
+
+def stderr_alert(line: str) -> None:
+    print(f"ALERT {line}", file=sys.stderr, flush=True)
+
+
+def _where(message: object) -> str:
+    return f"group={CONSUMER_GROUP} partition={message.partition()} offset={message.offset()}"
+
+
 def decide(worker: RecognitionWorker, message: object, *, policy=retry.DEFAULT, sleep=time.sleep,
-           rand=random.random) -> WorkerDecision:
+           rand=random.random, log=stderr_line, alert=stderr_alert) -> WorkerDecision:
     """worker.handle, tried again after a storage failure with the shared backoff. The last
-    attempt's decision (its DLQ record says attempt=N) is returned if storage never answers."""
+    attempt's decision (its DLQ record says attempt=N) is returned if storage never answers,
+    and an alert is raised."""
     for attempt in range(1, policy.max_attempts + 1):
         decision = worker.handle(message.key(), message.value(), partition=message.partition(),
                                  offset=message.offset(), attempt=attempt)
-        if decision.failure_code != TRANSIENT or attempt == policy.max_attempts:
+        if decision.failure_code != TRANSIENT:
             return decision
-        sleep(policy.delay(attempt, rand))
+        if attempt == policy.max_attempts:
+            alert(f"{_where(message)}: {attempt} attempts failed (storage not readable); "
+                  f"sent to the DLQ as {TRANSIENT}")
+            return decision
+        wait = policy.delay(attempt, rand)
+        log(f"{_where(message)} retry after attempt {attempt} ({TRANSIENT}) in {wait:.2f} s")
+        sleep(wait)
     raise AssertionError("unreachable")  # pragma: no cover
 
 
+def _trace(decision: WorkerDecision) -> str:
+    """The DLQ trace for a log line: code, attempt and correlation, never the body."""
+    for topic, _key, value in decision.records:
+        if topic == DLQ_TOPIC:
+            failed = json.loads(value)
+            return (f" code={failed['payload']['failure_code']} attempt={failed['payload']['attempt']} "
+                    f"correlation={failed['correlation_id']}")
+    return ""
+
+
 def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: object, *,
-                    policy=retry.DEFAULT, sleep=time.sleep, rand=random.random) -> WorkerDecision:
+                    policy=retry.DEFAULT, sleep=time.sleep, rand=random.random,
+                    log=stderr_line, alert=stderr_alert, clock=time.monotonic) -> WorkerDecision:
     """Publish the decision before committing the source offset."""
     if hasattr(message, "error") and message.error():
         raise RuntimeError("broker delivered an error record")
-    decision = decide(worker, message, policy=policy, sleep=sleep, rand=rand)
+    decision = decide(worker, message, policy=policy, sleep=sleep, rand=rand, log=log, alert=alert)
+    handed_off = clock()
     if decision.records and not broker.publish(list(decision.records)):
         raise DeliveryNotConfirmed("worker output was not confirmed; source remains uncommitted")
     worker.remember(decision)
     broker.commit(message)
+    took = clock() - handed_off
+    if took >= BROKER_STALL_SECONDS:
+        alert(f"{_where(message)}: broker hand-off (publish, commit) took {took:.1f} s")
+    if decision.kind != "completed":
+        log(f"{_where(message)} outcome={decision.kind}{_trace(decision)}")
     return decision
