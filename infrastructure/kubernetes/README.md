@@ -125,6 +125,13 @@ reason. [tests/test_k8s_render.py](../../tests/test_k8s_render.py) runs under `m
 Docker. It mutates manifests one rule at a time, for the rules values cannot reach (for
 example privileged containers, hostPath, a rendered Secret, `envFrom`).
 
+## Release and rollback (S04-01)
+
+[scripts/release/release.py](../../scripts/release/release.py) releases one service as a Git
+commit plus an image digest and writes the values overlay for this chart. `rollback` restores
+the previous digest. `make release-rehearsal` rehearses both with a sample image and a stub
+target. See the [runbook](../../docs/operations/release-rollback.md).
+
 ## Not yet
 
 - The topic catalogue job (S02-11 `topics.json` → `kafka-topics.sh`) and database role
