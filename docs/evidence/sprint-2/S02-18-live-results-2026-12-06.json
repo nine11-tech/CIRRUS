@@ -54,6 +54,20 @@
     },
     "state_permissions": "0600"
   },
+  "terraform_recheck": {
+    "observed_date": "2026-12-06",
+    "default_home_plan": {
+      "add": 0,
+      "change": 1,
+      "destroy": 0,
+      "changed_attribute": "image_cache_path",
+      "applied": false
+    },
+    "matching_prior_apply_home_plan": "no_changes",
+    "state_and_backup_permissions": "0600",
+    "working_directory_permissions": "0700",
+    "note": "image_cache_path uses a HOME-derived default; pin explicitly for future cross-session reproducibility"
+  },
   "correction": {
     "initial_noncanonical_containers": ["cirrus-attendance-photos", "cirrus-student-photos"],
     "initial_object_counts": [0, 0],

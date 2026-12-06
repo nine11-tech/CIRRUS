@@ -34,6 +34,19 @@ tests on Terraform 1.17.1. The offline Swift fixture planner and its 9 Python un
 tests also passed. They are contract checks, not substitutes for the live results
 above.
 
+A later read-only recheck on 2026-12-06 found one environment-only difference
+when the network/image plan ran under the VM account's configured `$HOME`: the
+provider's default `image_cache_path` differed from the value recorded by the
+earlier apply. The plan contained zero creates and zero destroys; no plan was
+applied. Re-running with the same `$HOME` context as the earlier apply returned
+`No changes` (detailed exit code 0). This cache path is local provider metadata;
+the code uses `local_file_path` for the image upload. For a future repeatable
+run, the team should decide whether to pin `image_cache_path` explicitly rather
+than rely on the shell's `$HOME`.
+
+The live Terraform state and the network/image state backup were also checked on
+the VM; both are mode `0600`, with their working directories mode `0700`.
+
 ## Live resources
 
 | Resource | Observed configuration and result |
