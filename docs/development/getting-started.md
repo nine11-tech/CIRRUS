@@ -50,3 +50,11 @@ broker from the pinned image; it needs Docker and the Kafka client lock (`tests/
 to a stub recognizer ([tests/integration](../../tests/integration/README.md)); its offline twin runs in `make test`.
 
 make clean removes Python caches only. .env and local credentials remain ignored. Inspect git diff before every commit.
+
+## Students and official roster import (S02-05)
+
+The [Students service guide](../../services/students/README.md) documents the
+synthetic JSON import, the Students-only PostgreSQL configuration and the
+trusted token validator boundary. Install its locked dependencies before
+running `make test-postgresql`. The acceptance tests exercise the existing
+Students routes over loopback HTTP and use a disposable PostgreSQL cluster.
