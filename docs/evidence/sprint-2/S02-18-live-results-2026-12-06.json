@@ -1,0 +1,141 @@
+{
+  "schema_version": 1,
+  "issue": "S02-18",
+  "observed_date": "2026-12-06",
+  "source": {
+    "branch": "dev",
+    "commit": "2859ff8519893f15f4bae4ded6be7035cb1bdad2",
+    "modules": ["S02-02", "S02-16"]
+  },
+  "toolchain": {
+    "terraform": "1.17.1",
+    "openstack_provider": "3.4.0",
+    "auth_profile": "devstack-alt-member",
+    "credentials_published": false
+  },
+  "swift_module_source_match": {
+    "dev_commit": "2859ff8519893f15f4bae4ded6be7035cb1bdad2",
+    "staged_files_sha256_match_dev": true,
+    "files_checked": ["main.tf", "variables.tf", "outputs.tf", "versions.tf", "mock_plan.tftest.hcl", ".terraform.lock.hcl"]
+  },
+  "terraform_validation": {
+    "format_check": "PASS",
+    "init_lockfile_readonly": "PASS",
+    "validate": "PASS",
+    "mock_provider_tests_passed": 10,
+    "offline_python_tests_passed": 9
+  },
+  "network_image_validation": {
+    "format_check": "PASS",
+    "validate": "PASS"
+  },
+  "swift": {
+    "plan": {"add": 2, "change": 0, "destroy": 0},
+    "apply": {"add": 2, "change": 0, "destroy": 0},
+    "second_apply": "no_changes",
+    "containers": {
+      "photos": {"name": "cirrus-photos", "anonymous_get_http_status": 401, "objects": 0},
+      "references": {"name": "cirrus-references", "anonymous_get_http_status": 401, "objects": 0}
+    },
+    "force_destroy": false,
+    "state_permissions": "0600"
+  },
+  "network_image": {
+    "resource_count": 6,
+    "plan": {"add": 6, "change": 0, "destroy": 0},
+    "apply_evidence": {
+      "pre_apply_plan_creates": 6,
+      "current_state_resource_instances": 6,
+      "all_current_resources_previously_observed_active": true,
+      "exact_apply_cli_summary_retained": false
+    },
+    "post_apply_plan": "no_changes",
+    "second_apply": "no_changes",
+    "network": {"name": "cirrus-private", "status": "ACTIVE", "external": false},
+    "subnet": {"name": "cirrus-private-subnet", "cidr": "10.20.0.0/24", "dhcp": true},
+    "security_group": {
+      "name": "cirrus-ssh",
+      "ingress": "TCP/22 from designated /32 only",
+      "default_egress_removed": true,
+      "egress_rules_created": 0,
+      "guest_egress_available": false,
+      "router_or_egress_created": false
+    },
+    "image": {
+      "name": "cirrus-ubuntu-minimal-24.04-20261203",
+      "status": "active",
+      "visibility": "private",
+      "protected": true,
+      "size_bytes": 244645888,
+      "sha256": "104057a8e744fa36b713544e6b8e73dc7af2ecbfd4fc24914b518b708906041d",
+      "status_as_final_pin": "candidate_pending_S01-13_validation"
+    },
+    "state_permissions": "0600"
+  },
+  "terraform_recheck": {
+    "observed_date": "2026-12-06",
+    "default_home_plan": {
+      "add": 0,
+      "change": 1,
+      "destroy": 0,
+      "changed_attribute": "image_cache_path",
+      "applied": false
+    },
+    "matching_prior_apply_home_plan": "no_changes",
+    "state_and_backup_permissions": "0600",
+    "working_directory_permissions": "0700",
+    "note": "image_cache_path uses a HOME-derived default; pin explicitly for future cross-session reproducibility"
+  },
+  "current_read_only_recheck": {
+    "observed_at_utc": "2026-12-06T02:39:50Z",
+    "terraform_plans": {
+      "swift": "no_changes",
+      "network_image": "no_changes",
+      "network_image_inputs": "reused from protected saved plan in memory; not printed"
+    },
+    "state_and_plan_permissions": "0600",
+    "systemd": {
+      "core_openstack_services": "active",
+      "swift_services": "active",
+      "heat_services": "active",
+      "failed_units": 0,
+      "nova_compute_restarts": 0,
+      "nova_compute_after_keystone": true
+    },
+    "limited_profile_global_service_catalog_query": "HTTP 403; permission boundary, not interpreted as service health",
+    "existing_lab_guests": "two shown as SHUTOFF; unchanged",
+    "windows_physical_free_space": {
+      "bytes_user_reported": 110555688960,
+      "free_gib_approx": 102.94,
+      "margin_above_100_gib_floor": "2.94 GiB",
+      "readiness_probe_rerun": false
+    }
+  },
+  "correction": {
+    "initial_noncanonical_containers": ["cirrus-attendance-photos", "cirrus-student-photos"],
+    "initial_object_counts": [0, 0],
+    "cleanup_plan_destroyed_only_these_two": true,
+    "object_data_removed": false
+  },
+  "application_integration": {
+    "guest_created": false,
+    "s02_19_workflow_tested": false,
+    "postgresql_object_reference_verified": false
+  },
+  "prompt_archive": {
+    "sanitized_operator_commands_included": true,
+    "relevant_user_prompt_excerpts_included": true,
+    "reconstructed_prompt_intent_included": true,
+    "reconstructed_prompt_label": "reconstructed after the fact; not verbatim",
+    "complete_chat_transcript_included": false,
+    "prompt_log_file": "S02-18-prompt-log-2026-12-06.md",
+    "complete_transcript_or_internal_model_prompts_published": false
+  },
+  "acceptance": {
+    "terraform_live_apply_and_privacy_checks": "demonstrated",
+    "prompt_archive_interpretation": "sanitized_operator_commands_published; verbatim conversational transcript not captured",
+    "reviewer_acceptance": "pending",
+    "close_issue_36": false
+  },
+  "raw_credentials_state_private_key_or_private_logs_included": false
+}
