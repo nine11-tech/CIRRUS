@@ -46,6 +46,11 @@ autoscaling-check:
 	python3 -B scripts/checks/recognition_autoscaling.py --schema
 keda-live-check:
 	bash scripts/kubernetes/keda_live_check.sh
+.PHONY: replica-recovery-check replica-recovery-live
+replica-recovery-check:
+	python3 -B scripts/checks/replica_recovery.py --schema
+replica-recovery-live:
+	python3 -B scripts/kubernetes/replica_recovery_live.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 up-data up-events up-full:
