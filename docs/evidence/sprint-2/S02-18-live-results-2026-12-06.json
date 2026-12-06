@@ -68,6 +68,31 @@
     "working_directory_permissions": "0700",
     "note": "image_cache_path uses a HOME-derived default; pin explicitly for future cross-session reproducibility"
   },
+  "current_read_only_recheck": {
+    "observed_at_utc": "2026-12-06T02:39:50Z",
+    "terraform_plans": {
+      "swift": "no_changes",
+      "network_image": "no_changes",
+      "network_image_inputs": "reused from protected saved plan in memory; not printed"
+    },
+    "state_and_plan_permissions": "0600",
+    "systemd": {
+      "core_openstack_services": "active",
+      "swift_services": "active",
+      "heat_services": "active",
+      "failed_units": 0,
+      "nova_compute_restarts": 0,
+      "nova_compute_after_keystone": true
+    },
+    "limited_profile_global_service_catalog_query": "HTTP 403; permission boundary, not interpreted as service health",
+    "existing_lab_guests": "two shown as SHUTOFF; unchanged",
+    "windows_physical_free_space": {
+      "bytes_user_reported": 110555688960,
+      "free_gib_approx": 102.94,
+      "margin_above_100_gib_floor": "2.94 GiB",
+      "readiness_probe_rerun": false
+    }
+  },
   "correction": {
     "initial_noncanonical_containers": ["cirrus-attendance-photos", "cirrus-student-photos"],
     "initial_object_counts": [0, 0],

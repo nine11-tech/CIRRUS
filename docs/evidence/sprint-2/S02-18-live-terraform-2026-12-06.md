@@ -47,6 +47,29 @@ than rely on the shell's `$HOME`.
 The live Terraform state and the network/image state backup were also checked on
 the VM; both are mode `0600`, with their working directories mode `0700`.
 
+## Current read-only recheck
+
+At `2026-12-06T02:39:50Z`, both approved Terraform working directories were
+planned again without applying changes. The Swift plan reported `No changes`.
+The network/image plan also reported `No changes` when run with its previously
+saved input values; those values were read from the protected plan file in
+memory and were not printed or published. The current state and saved plan files
+in both approved directories are mode `0600`.
+
+The same read-only VM check found Keystone, Nova API/compute, Placement, Glance,
+Neutron, Cinder API/volume, Swift and Heat service units active, with zero failed
+systemd units. Nova compute is active with zero restarts and retains its
+Keystone-after dependency. A global OpenStack service-catalog query using the
+limited project profile returned HTTP 403; this is recorded as a permission
+boundary, not as evidence that services are unhealthy. Horizon still showed the
+two existing lab guests as shut off; neither was changed.
+
+The latest Windows physical-drive reading supplied for this recheck was
+110,555,688,960 bytes free (about 102.94 GiB), about 2.94 GiB above the 100 GiB
+readiness floor. This is a user-reported host measurement, not a new execution
+of the readiness probe. Recheck before any image, snapshot or larger guest
+deployment because the remaining margin is small.
+
 ## Live resources
 
 | Resource | Observed configuration and result |
