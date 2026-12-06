@@ -1,0 +1,113 @@
+# S02-18 — live Terraform evidence
+
+Observed 6 December 2026 on the designated Ubuntu DevStack VM. This records
+project-scoped Terraform execution for the merged S02-02 and S02-16 modules. It
+does not claim the candidate Ubuntu image is a final team-approved pin, nor does
+it claim the S02-19 application workflow or three-guest topology was tested.
+
+## Source and execution boundary
+
+| Item | Observed |
+| --- | --- |
+| Source revision | `dev` at `2859ff8519893f15f4bae4ded6be7035cb1bdad2` |
+| Swift module | Merged S02-02 module; its tracked files and lockfile were staged to a separate private VM directory |
+| Network/image module | S02-16 module; SHA-256 comparisons of the applied `.tf` and lock files matched the `dev` tree |
+| Terraform | `1.17.1` |
+| OpenStack provider | `terraform-provider-openstack/openstack` `3.4.0`, locked by `.terraform.lock.hcl` |
+| Cloud auth | `devstack-alt-member` selected from the protected `clouds.yaml`; no password, token, or endpoint credential is published |
+
+The scoped profile authenticated and performed the project-level operations.
+Terraform state remained on the VM, outside Git. The state files are mode `0600`
+and owned by the VM service account; the parent directory for the staged Swift
+module is mode `0700`. The protected cloud configuration is also mode `0600`.
+
+## Validation and apply results
+
+| Module | Plan | Apply | Idempotency check |
+| --- | --- | --- | --- |
+| S02-02 private Swift | 2 add, 0 change, 0 destroy | 2 created | Second `terraform apply`: 0 add, 0 change, 0 destroy |
+| S02-16 network/image | 6 add, 0 change, 0 destroy | Resources are present in state and active in OpenStack | Subsequent plan and apply: no changes |
+
+The Swift module passed `terraform fmt -check`, `terraform init -backend=false
+-lockfile=readonly`, `terraform validate`, and all 10 mock-provider Terraform
+tests on Terraform 1.17.1. The offline Swift fixture planner and its 9 Python unit
+tests also passed. They are contract checks, not substitutes for the live results
+above.
+
+## Live resources
+
+| Resource | Observed configuration and result |
+| --- | --- |
+| Swift photo container | `cirrus-photos`; default empty ACLs; `force_destroy=false`; anonymous GET returned HTTP 401 |
+| Swift reference container | `cirrus-references`; default empty ACLs; `force_destroy=false`; anonymous GET returned HTTP 401 |
+| Neutron network | `cirrus-private`, active, tenant-private and non-external |
+| Subnet | `cirrus-private-subnet`, `10.20.0.0/24`, DHCP enabled |
+| Security group | `cirrus-ssh`; default rules deleted; only observed ingress is TCP/22 from the designated `/32`; no router or egress was created |
+| Glance image | `cirrus-ubuntu-minimal-24.04-20261203`, active, private and protected; 244,645,888 bytes |
+
+The local Ubuntu 24.04 minimal amd64 qcow2 was checked against the signed dated
+Canonical [`SHA256SUMS` release](https://cloud-images.ubuntu.com/minimal/releases/noble/release-20261203/)
+before upload. SHA-256:
+`104057a8e744fa36b713544e6b8e73dc7af2ecbfd4fc24914b518b708906041d`. The image
+remains a candidate pending S01-13 boot/cloud-init/kernel-module validation.
+
+No guest was created by S02-18. Existing lab guests were left powered off. The
+network has no router or external gateway, so this result does not demonstrate
+guest egress, SSH access, or a Kubernetes-ready network.
+
+## Correction and cleanup record
+
+An initial staged copy did not match the merged S02-02 module: it defined
+`cirrus-attendance-photos` and `cirrus-student-photos`, whereas the merged module
+defines `cirrus-photos` and `cirrus-references`. Before cleanup, OpenStack showed
+zero objects and zero bytes in each of the two initial containers. A saved
+Terraform destroy plan contained exactly those two containers and no other
+resources; that plan was applied, and both containers disappeared. No object data
+was removed. The merged module was then staged separately, validated, planned,
+and applied as recorded above. Its state is separate and protected.
+
+This correction is recorded to distinguish the final approved-module result from
+the initial staging mistake. The four container names should not be interpreted
+as four intended application stores: only `cirrus-photos` and
+`cirrus-references` remain.
+
+## Sanitized operator-input archive
+
+The following command sequence records the actual reproducible Terraform inputs
+and gates used. The cloud profile name is safe to identify; its credential values
+and the `clouds.yaml` contents are intentionally excluded.
+
+```sh
+terraform version
+terraform fmt -check
+terraform init -backend=false -lockfile=readonly
+terraform validate
+terraform test
+terraform plan -out=live.tfplan
+terraform apply live.tfplan
+terraform apply -auto-approve
+```
+
+The Swift execution selected `TF_VAR_cloud_name=devstack-alt-member` and
+`OS_CLIENT_CONFIG_FILE=/etc/openstack/clouds.yaml`. The network/image execution
+used module defaults for the network name and subnet and supplied the restricted
+SSH CIDR, dated image path/name, and the SHA-256 above through Terraform
+variables. No
+password, token, Terraform state, private key, or raw service log is included.
+
+The temporary-container cleanup used a saved `terraform plan -destroy` followed
+by `terraform apply cleanup.tfplan`, after verifying the exact two target
+containers were empty. No broader destroy operation was run.
+
+## Acceptance boundary and next work
+
+The live resources, private Swift access, checksum-gated image upload, and
+no-change re-apply are demonstrated. S02-18 still needs reviewer acceptance of
+this evidence. S02-17 issue #35 remains open for the DevStack pin difference and
+timed clean-host rebuild. S02-19 remains untested: no synthetic upload-to-Swift,
+Kafka dispatch, recognition-worker consumption, completion event, or PostgreSQL
+object-reference verification was performed here.
+
+The verbatim conversational wording that preceded the initial staging was not
+captured as a separate artifact. This archive therefore preserves the actual
+operator command sequence and safe inputs, not a transcript of the chat.

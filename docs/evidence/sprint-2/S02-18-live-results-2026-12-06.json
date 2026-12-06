@@ -1,0 +1,80 @@
+{
+  "schema_version": 1,
+  "issue": "S02-18",
+  "observed_date": "2026-12-06",
+  "source": {
+    "branch": "dev",
+    "commit": "2859ff8519893f15f4bae4ded6be7035cb1bdad2",
+    "modules": ["S02-02", "S02-16"]
+  },
+  "toolchain": {
+    "terraform": "1.17.1",
+    "openstack_provider": "3.4.0",
+    "auth_profile": "devstack-alt-member",
+    "credentials_published": false
+  },
+  "terraform_validation": {
+    "format_check": "PASS",
+    "init_lockfile_readonly": "PASS",
+    "validate": "PASS",
+    "mock_provider_tests_passed": 10,
+    "offline_python_tests_passed": 9
+  },
+  "swift": {
+    "plan": {"add": 2, "change": 0, "destroy": 0},
+    "apply": {"add": 2, "change": 0, "destroy": 0},
+    "second_apply": "no_changes",
+    "containers": {
+      "photos": {"name": "cirrus-photos", "anonymous_get_http_status": 401, "objects": 0},
+      "references": {"name": "cirrus-references", "anonymous_get_http_status": 401, "objects": 0}
+    },
+    "force_destroy": false,
+    "state_permissions": "0600"
+  },
+  "network_image": {
+    "resource_count": 6,
+    "plan": {"add": 6, "change": 0, "destroy": 0},
+    "post_apply_plan": "no_changes",
+    "second_apply": "no_changes",
+    "network": {"name": "cirrus-private", "status": "ACTIVE", "external": false},
+    "subnet": {"name": "cirrus-private-subnet", "cidr": "10.20.0.0/24", "dhcp": true},
+    "security_group": {
+      "name": "cirrus-ssh",
+      "ingress": "TCP/22 from designated /32 only",
+      "router_or_egress_created": false
+    },
+    "image": {
+      "name": "cirrus-ubuntu-minimal-24.04-20261203",
+      "status": "active",
+      "visibility": "private",
+      "protected": true,
+      "size_bytes": 244645888,
+      "sha256": "104057a8e744fa36b713544e6b8e73dc7af2ecbfd4fc24914b518b708906041d",
+      "status_as_final_pin": "candidate_pending_S01-13_validation"
+    },
+    "state_permissions": "0600"
+  },
+  "correction": {
+    "initial_noncanonical_containers": ["cirrus-attendance-photos", "cirrus-student-photos"],
+    "initial_object_counts": [0, 0],
+    "cleanup_plan_destroyed_only_these_two": true,
+    "object_data_removed": false
+  },
+  "application_integration": {
+    "guest_created": false,
+    "s02_19_workflow_tested": false,
+    "postgresql_object_reference_verified": false
+  },
+  "prompt_archive": {
+    "sanitized_operator_commands_included": true,
+    "verbatim_chat_transcript_included": false,
+    "verbatim_chat_transcript_required_for_acceptance": "reviewer_confirmation_pending"
+  },
+  "acceptance": {
+    "terraform_live_apply_and_privacy_checks": "demonstrated",
+    "prompt_archive_interpretation": "sanitized_operator_commands_published; verbatim conversational transcript not captured",
+    "reviewer_acceptance": "pending",
+    "close_issue_36": false
+  },
+  "raw_credentials_state_private_key_or_private_logs_included": false
+}
