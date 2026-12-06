@@ -1,0 +1,19 @@
+# S03-18: settings for the Traefik that k3s v1.35.10+k3s1 installs (Traefik v3.7.15, chart v40.x).
+# k3s applies a HelmChartConfig in kube-system on top of its bundled chart; drop this file in
+# /var/lib/rancher/k3s/server/manifests/ on cirrus-control, or `kubectl apply -f` it.
+# valuesContent is itself JSON (valid YAML for Helm), so it is validated exactly too:
+# - strictprefixmatching: Ingress pathType Prefix matches whole path segments, as the
+#   Kubernetes API defines it; /api/v1/auth must not also catch /api/v1/authx;
+# - 120 s read / 180 s idle: room for a 10 MiB photo on a slow classroom uplink.
+# TLS certificates and refusing plain HTTP on :80 are S03-17.
+{
+  "apiVersion": "helm.cattle.io/v1",
+  "kind": "HelmChartConfig",
+  "metadata": {
+    "name": "traefik",
+    "namespace": "kube-system"
+  },
+  "spec": {
+    "valuesContent": "{\n  \"additionalArguments\": [\n    \"--providers.kubernetesingress.strictprefixmatching=true\",\n    \"--entryPoints.websecure.transport.respondingTimeouts.readTimeout=120s\",\n    \"--entryPoints.websecure.transport.respondingTimeouts.idleTimeout=180s\",\n    \"--entryPoints.web.transport.respondingTimeouts.readTimeout=120s\",\n    \"--entryPoints.web.transport.respondingTimeouts.idleTimeout=180s\"\n  ]\n}"
+  }
+}
