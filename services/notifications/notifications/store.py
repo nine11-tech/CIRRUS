@@ -16,6 +16,8 @@ from contextlib import contextmanager
 import re
 import sqlite3
 
+from . import content
+
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS receipts (
     consumer      TEXT NOT NULL,
@@ -33,6 +35,7 @@ CREATE TABLE IF NOT EXISTS requests (
     session_id       TEXT NOT NULL,
     module_id        TEXT NOT NULL,
     correlation_id   TEXT NOT NULL,
+    finalized_at     TEXT,
     status           TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')),
     created_at       TEXT NOT NULL,
     UNIQUE (finalization_id, recipient_id, channel)
@@ -87,6 +90,8 @@ def migrate(conn):
 
     - quarantine.reason (added for binding mismatches): the first version quarantined only
       a reused event ID with other content, so its rows are `content_changed`.
+    - requests.finalized_at (S03-15, notification content): unknown for older requests, so
+      left empty; their notifications say when nothing about the time.
     """
     with transaction(conn):  # IMMEDIATE: two services opening the file at once migrate once.
         columns = {row['name'] for row in conn.execute('PRAGMA table_info(quarantine)')}
@@ -95,6 +100,8 @@ def migrate(conn):
                          "CHECK (reason IN ('content_changed', 'binding_mismatch'))")
         if not _reason_is_constrained(conn):
             _rebuild_quarantine(conn)
+        if 'finalized_at' not in {row['name'] for row in conn.execute('PRAGMA table_info(requests)')}:
+            conn.execute('ALTER TABLE requests ADD COLUMN finalized_at TEXT')
 
 
 class IncompatibleDatabase(RuntimeError):
@@ -166,9 +173,19 @@ def request_status(conn, notification_id):
 
 
 def inbox_for(conn, recipient_id):
-    rows = conn.execute('SELECT * FROM inbox WHERE recipient_id = ? ORDER BY created_at, notification_id',
-                        (recipient_id,))
-    return [dict(row) for row in rows]
+    """The recipient's in-app notifications: the stored IDs plus `title` and `body`, rendered
+    from the request's allowlisted fields on every read (S03-15). No text is stored, so
+    storage holds nothing but IDs and times, and the same notification always reads the same."""
+    rows = conn.execute('SELECT inbox.*, requests.finalized_at FROM inbox '
+                        'JOIN requests USING (notification_id) WHERE inbox.recipient_id = ? '
+                        'ORDER BY inbox.created_at, inbox.notification_id', (recipient_id,))
+    items = []
+    for row in rows:
+        item = dict(row)
+        item.update(content.render(item))
+        del item['finalized_at']
+        items.append(item)
+    return items
 
 
 def unpublished(conn):

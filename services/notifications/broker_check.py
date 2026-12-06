@@ -5,12 +5,15 @@
 Runs a throwaway broker from the pinned image (the S02-11 helper) and a fresh database:
 1. produces `attendance.generated` for one finalized session twice (the same record),
    the same finalization under a second event ID, the first event ID with changed
-   content, and an event without a correlation ID;
+   content, an event without a correlation ID, and two 1.1.0 events carrying
+   recognition data: one the consumer profile admits as metadata (ignored), one it
+   refuses (`face_embedding`, sent to the DLQ);
 2. runs the dispatch and delivery consumers until idle;
 3. restarts them (committed offsets: nothing is read again);
 4. replays both groups from the beginning of their topics.
-After each run there must be exactly one request (status `sent`), one inbox entry and one
-`notification.requested` record on the broker.
+After each run there must be exactly one request (status `sent`), one inbox entry with the
+expected title and body (S03-15), one `notification.requested` record on the broker, and
+none of the recognition fields or values anywhere in the database, the logs or that record.
 """
 from copy import deepcopy
 import json
@@ -29,6 +32,20 @@ sys.path.insert(0, str(ROOT / 'scripts/kafka'))
 import broker_check  # noqa: E402
 
 IDLE_SECONDS = 5
+CONTENT = {'title': 'Attendance finalized',
+           'body': 'Attendance for session synthetic-session (module synthetic-module) '
+                   'was finalized on 2026-01-01 at 10:01 UTC.'}
+ADMITTED = {'similarity': 918273, 'object_etag': 'etag-zqmarker'}
+REFUSED = {'face_embedding': 'zqembeddingmarker'}
+MARKERS = (*ADMITTED, *REFUSED, *(str(v) for v in (*ADMITTED.values(), *REFUSED.values())))
+
+
+def with_extra(event, event_id, extra):
+    event = deepcopy(event)
+    event['schema_version'] = '1.1.0'
+    event['event_id'] = event_id
+    event['payload'].update(extra)
+    return event['payload']['session_id'].encode(), events.compact(event)
 
 
 def records():
@@ -45,6 +62,8 @@ def records():
         ('same finalization, new event ID', *events.encode('attendance.generated', second_id)),
         ('same event ID, changed content', *events.encode('attendance.generated', changed)),
         ('missing correlation', key, invalid),
+        ('1.1.0 with admitted recognition metadata', *with_extra(event, 'synthetic-admitted-extra', ADMITTED)),
+        ('1.1.0 with a face embedding', *with_extra(event, 'synthetic-refused-extra', REFUSED)),
     ]
 
 
@@ -62,14 +81,40 @@ def count_records(kafka, bootstrap, topic):
         c.close()
 
 
+def read_all(kafka, bootstrap, topic):
+    """Every record value the topic holds, read by a throwaway group."""
+    c = kafka.Consumer({'bootstrap.servers': bootstrap, 'group.id': f'cirrus-read-{uuid.uuid4().hex}',
+                        'auto.offset.reset': 'earliest', 'enable.auto.commit': False, **runner.QUIET})
+    values, wanted = [], count_records(kafka, bootstrap, topic)
+    try:
+        c.subscribe([topic])
+        deadline = time.monotonic() + 30
+        while len(values) < wanted and time.monotonic() < deadline:
+            message = c.poll(0.5)
+            if message is not None and not message.error():
+                values.append(message.value().decode())
+        return values
+    finally:
+        c.close()
+
+
+def leaks(kafka, bootstrap, conn, lines):
+    places = {'database': '\n'.join(conn.iterdump()), 'logs': '\n'.join(lines),
+              'notification.requested': '\n'.join(read_all(kafka, bootstrap, 'notification.requested')),
+              'dlq': '\n'.join(read_all(kafka, bootstrap, events.topic_entry('attendance.generated')['dlq']))}
+    return sorted(f'{marker} in {where}' for where, text in places.items() for marker in MARKERS if marker in text)
+
+
 def state(kafka, bootstrap, conn):
     counts = store.counts(conn)
+    inbox = store.inbox_for(conn, 'synthetic-reviewer')
     request = conn.execute('SELECT notification_id FROM requests').fetchall()
     status = store.request_status(conn, request[0]['notification_id'])['status'] if len(request) == 1 else None
     return {
         'requests': counts['requests'],
         'status': status,
-        'inbox': len(store.inbox_for(conn, 'synthetic-reviewer')),
+        'inbox': len(inbox),
+        'content': [{k: item[k] for k in CONTENT} for item in inbox],
         'quarantined': counts['quarantine'],
         'notification.requested': count_records(kafka, bootstrap, 'notification.requested'),
         'dlq': count_records(kafka, bootstrap, events.topic_entry('attendance.generated')['dlq']),
@@ -87,23 +132,27 @@ def check(kafka, bootstrap):
     with tempfile.TemporaryDirectory() as tmp:
         conn = store.connect(str(Path(tmp) / 'notifications.db'))
         expected_runs = {
-            'first run': {'created': 2, 'duplicate': 2, 'conflict': 1, 'rejected': 1},
+            'first run': {'created': 2, 'duplicate': 3, 'conflict': 1, 'rejected': 2},
             'restart': {'created': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0},
-            'replay from the beginning': {'created': 0, 'duplicate': 4, 'conflict': 1, 'rejected': 1},
+            'replay from the beginning': {'created': 0, 'duplicate': 5, 'conflict': 1, 'rejected': 2},
         }
-        expected_dlq = {'first run': 1, 'restart': 1, 'replay from the beginning': 2}
+        expected_dlq = {'first run': 2, 'restart': 2, 'replay from the beginning': 4}
         for name, expected in expected_runs.items():
             started = time.monotonic()
+            lines = []
             stats = runner.run(kafka, bootstrap, conn, idle_seconds=IDLE_SECONDS,
-                               from_beginning=name.startswith('replay'), log=lambda line: None)
+                               from_beginning=name.startswith('replay'), log=lines.append)
             now = state(kafka, bootstrap, conn)
             print(f'{name}: {stats} -> {now} ({time.monotonic() - started:.0f} s)')
             if stats != expected:
                 failures.append(f'{name}: outcomes {stats}, expected {expected}')
-            want = {'requests': 1, 'status': 'sent', 'inbox': 1, 'quarantined': 1,
+            want = {'requests': 1, 'status': 'sent', 'inbox': 1, 'content': [CONTENT], 'quarantined': 1,
                     'notification.requested': 1, 'dlq': expected_dlq[name]}
             if now != want:
                 failures.append(f'{name}: state {now}, expected {want}')
+            found = leaks(kafka, bootstrap, conn, lines)
+            if found:
+                failures.append(f'{name}: recognition data leaked: {", ".join(found)}')
         conn.close()
     if failures:
         print('FAIL:\n  ' + '\n  '.join(failures), file=sys.stderr)
