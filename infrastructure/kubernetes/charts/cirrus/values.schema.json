@@ -1,0 +1,124 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CIRRUS release values (S03-11)",
+  "type": "object",
+  "required": ["pools", "services", "postgres", "kafka", "serviceSecurity"],
+  "definitions": {
+    "image": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._+-]+@sha256:[0-9a-f]{64}$"
+    },
+    "pool": {"type": "string", "enum": ["general", "recognition"]},
+    "quantities": {
+      "type": "object",
+      "required": ["cpu", "memory"],
+      "properties": {
+        "cpu": {"type": ["string", "number"]},
+        "memory": {"type": "string"}
+      }
+    },
+    "resources": {
+      "type": "object",
+      "required": ["requests", "limits"],
+      "properties": {
+        "requests": {"$ref": "#/definitions/quantities"},
+        "limits": {"$ref": "#/definitions/quantities"}
+      }
+    },
+    "keyReference": {
+      "type": "object",
+      "required": ["name", "key"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "key": {"type": "string", "minLength": 1}
+      }
+    },
+    "toggle": {
+      "type": "object",
+      "required": ["enabled"],
+      "properties": {"enabled": {"type": "boolean"}}
+    },
+    "storage": {
+      "type": "object",
+      "required": ["storageClassName", "size"],
+      "properties": {
+        "storageClassName": {"type": "string", "minLength": 1},
+        "size": {"type": "string"}
+      }
+    }
+  },
+  "properties": {
+    "pools": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["nodeSelector"],
+        "properties": {
+          "nodeSelector": {"type": "object", "minProperties": 1},
+          "tolerations": {"type": "array"}
+        }
+      }
+    },
+    "imagePullPolicy": {"type": "string", "enum": ["IfNotPresent", "Always"]},
+    "serviceSecurity": {
+      "type": "object",
+      "required": ["runAsUser", "runAsGroup", "fsGroup"],
+      "properties": {
+        "runAsUser": {"type": "integer", "minimum": 1},
+        "runAsGroup": {"type": "integer", "minimum": 1},
+        "fsGroup": {"type": "integer", "minimum": 1}
+      }
+    },
+    "services": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["enabled", "pool", "replicas", "port", "resources", "autoscaling", "ingress"],
+        "if": {"properties": {"enabled": {"const": true}}},
+        "then": {"required": ["image"]},
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "image": {"$ref": "#/definitions/image"},
+          "pool": {"$ref": "#/definitions/pool"},
+          "replicas": {"type": "integer", "minimum": 0},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "args": {"type": "array", "items": {"type": "string"}},
+          "env": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]}},
+          "secretEnv": {"type": "object", "additionalProperties": {"$ref": "#/definitions/keyReference"}},
+          "probes": {"type": "object"},
+          "modelCache": {"type": "object", "properties": {"sizeLimit": {"type": "string"}}},
+          "resources": {"$ref": "#/definitions/resources"},
+          "autoscaling": {"$ref": "#/definitions/toggle"},
+          "ingress": {"$ref": "#/definitions/toggle"}
+        }
+      }
+    },
+    "postgres": {
+      "type": "object",
+      "required": ["enabled", "image", "pool", "database", "user", "superuserPasswordRef", "uid", "storage", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/image"},
+        "pool": {"$ref": "#/definitions/pool"},
+        "superuserPasswordRef": {"$ref": "#/definitions/keyReference"},
+        "uid": {"type": "integer", "minimum": 1},
+        "storage": {"$ref": "#/definitions/storage"},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "kafka": {
+      "type": "object",
+      "required": ["enabled", "image", "pool", "clusterId", "heapOpts", "uid", "storage", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/image"},
+        "pool": {"$ref": "#/definitions/pool"},
+        "clusterId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{22}$"},
+        "uid": {"type": "integer", "minimum": 1},
+        "storage": {"$ref": "#/definitions/storage"},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    }
+  }
+}
