@@ -1,0 +1,153 @@
+# TLS in transit (S03-17)
+
+Every CIRRUS endpoint must accept only TLS, and every client must check who answered.
+Here are the reusable parts (a throwaway test CA, Python TLS helpers, server settings for
+Kafka and PostgreSQL) and `make tls-check`, which proves them against real servers started
+from the pinned images.
+
+```bash
+make tls-check        # about two minutes: Docker and the pinned images, nothing else
+make test             # includes tests/test_tls.py, offline (needs the OpenSSL 3 CLI)
+```
+
+## What `make tls-check` proves
+
+It starts three sample endpoints on a private Docker network with no route out:
+
+| Endpoint | Server | TLS setting |
+| --- | --- | --- |
+| `https.cirrus.test:8443` | [sample_https_server.py](sample_https_server.py), the shape of a CIRRUS HTTP service | TLS 1.2+ on its only port; no plain-HTTP listener |
+| `kafka.cirrus.test:9093` | pinned `apache/kafka` | one `SSL` listener for clients and brokers; the KRaft controller listener is bound to the container's loopback |
+| `postgres.cirrus.test:5432` | pinned `postgres` | `ssl=on`, `ssl_min_protocol_version=TLSv1.2`, `pg_hba`: `hostssl … scram-sha-256` and `hostnossl … reject` |
+
+Then it runs these cases against each endpoint. Each case must give exactly the expected outcome:
+
+| Case | Client | Expected |
+| --- | --- | --- |
+| `trusted` | trusts only the test CA, checks the hostname | connects over TLS 1.3 and the right service answers (HTTP 200, Kafka ApiVersions, a PostgreSQL authentication request) |
+| `untrusted-ca` | same client, talking to an impostor whose certificate comes from a second, untrusted CA | `untrusted`: certificate verify failed |
+| `hostname-mismatch` | same client, reaching the real server under a name (`*.other.test`) that is not in its certificate | `mismatch` |
+| `plaintext` | plain HTTP, Kafka `PLAINTEXT`, PostgreSQL `sslmode=disable` | `refused`: no answer, or PostgreSQL's `pg_hba.conf rejects connection … no encryption`. Any plaintext HTTP status line, 401/404/500 included, counts as `served` and fails the case |
+| `control-no-verify` | a client that verifies nothing, talking to the impostor | `ok`: the negative control (below) |
+| `port-N-closed` | plaintext on the usual other ports (80, 8080, 9092, 9094) | `unreachable` |
+
+The same cases run three times with different clients:
+- [tls_probe.py](tls_probe.py): Python's `ssl` module, as the services use it. It reads the
+  exact OpenSSL verification code, so `untrusted` (code 20) and `mismatch` (code 62) are
+  told apart.
+- [kafka_client_probe.py](kafka_client_probe.py): confluent-kafka (librdkafka), installed from
+  the hashed `tests/kafka/requirements.lock`. This is the services' real Kafka client.
+- `psql` (libpq, the library under psycopg) with `sslmode=verify-full`.
+
+### Why an impostor, and why the negative control
+
+A test that only checks "the untrusted connection failed" can pass for the wrong reason, for
+example a wrong port or a dead server. So [impostor.py](impostor.py) is a working man in the
+middle. It terminates TLS with a certificate from the rogue CA, opens its own verified TLS
+connection to the real server, and relays the bytes. For PostgreSQL it also handles
+`SSLRequest`.
+The `control-no-verify` case shows that a client which skips verification really does get a
+working connection through it. The `untrusted-ca` rejection is therefore caused by the
+client's verification and nothing else.
+
+That is also what a typical mistake looks like: `verify=False`, `CERT_NONE`,
+`enable.ssl.certificate.verification=false`, or `sslmode=require`. The offline tests replace the
+client with such a broken one and check that the cases fail.
+
+### A finding: PostgreSQL channel binding
+
+`psql` with `sslmode=require` checks no certificate, yet it still refused the impostor with
+`SCRAM channel binding check failed`. With SCRAM authentication, libpq's default
+`channel_binding=prefer` binds the login to the server certificate it actually received
+(`tls-server-end-point`). The real server signed its proof over a different certificate, so
+the relay is detected. The check keeps this as its own case (`channel-binding`). The
+`control-no-verify` case for PostgreSQL turns channel binding off as well.
+Services should use **`sslmode=verify-full` and `channel_binding=require`**: the certificate
+check stops impostors, and channel binding still protects the password exchange if the
+verification setting is ever weakened.
+
+### Names and the network
+
+The certificates are for `*.cirrus.test` names, using `.test`, the TLD reserved for testing
+(RFC 6761). Each container also answers to a `*.other.test` alias that no certificate names,
+and that alias is the hostname-mismatch case. The network is `--internal`. The probe container
+installs confluent-kafka on the default bridge, then moves to the internal network and leaves
+the bridge before any case runs.
+
+## The test CA ([make-test-ca.sh](make-test-ca.sh))
+
+```bash
+sh scripts/tls/make-test-ca.sh --tar https=https.cirrus.test kafka=kafka.cirrus.test \
+    rogue-impostor=impostor.cirrus.test > /tmp/certs.tar
+```
+
+- **New on every run, and short-lived.** Leaf certificates last one day, the CAs two. There is
+  nothing to revoke and nothing to keep.
+- **The CA keys are deleted** inside the generator as soon as the server certificates are
+  signed. Nothing else can be issued from them.
+- **Nothing on the host disk.** `make tls-check` runs the generator in the pinned Python image
+  (`--network none`, read-only, as `nobody`). It gets the files back as a tar on stdout and
+  copies them into each container with `docker cp` from memory, owned by that server's user
+  with mode 0600 for keys. `.gitignore` already ignores `*.pem` and `*.key`. The CI secret scan
+  fails on any private key that gets committed, and no certificate or key is in the repo.
+- **Strict certificates**: ECDSA P-256 with SHA-256; the CA is `CA:TRUE, pathlen:0`; servers get
+  `CA:FALSE`, `serverAuth` only, and a `subjectAltName` with exactly the names given. Modern
+  clients ignore the CN for hostname checks. The certificates pass
+  `openssl verify -x509_strict -purpose sslserver`.
+- Names starting with `rogue-` are signed by the rogue CA. They are only for tests that expect
+  a rejection.
+
+## Settings to reuse
+
+**Python services** ([tls_probe.py](tls_probe.py)):
+- Clients use `client_context(cafile)`: only the CIRRUS CA, no system CAs, hostname checking,
+  TLS 1.2 minimum.
+- Servers use `server_context(cert, key)`.
+- `context_problems(ctx)` returns why a context is unsafe, and a service's own tests can
+  assert that it is empty.
+- With the `requests` library, pass `verify=<ca file>`, never `False`.
+
+**Kafka** (`kafka_properties()` in [tls_check.py](tls_check.py)): `listeners` contains only
+`SSL` on routable addresses, and `inter.broker.listener.name=SSL`.
+`ssl.enabled.protocols=TLSv1.3,TLSv1.2` and `ssl.endpoint.identification.algorithm=https`.
+The PEM keystore is the key followed by the certificate, and the PEM truststore is the CA.
+Clients: `client_config()` in [kafka_client_probe.py](kafka_client_probe.py).
+A multi-node cluster must also put the controller listener on SSL. Here it is single-node
+and loopback-only.
+
+**PostgreSQL** (`postgres_args()` and `pg_hba()` in [tls_check.py](tls_check.py)): `ssl=on`,
+`ssl_min_protocol_version=TLSv1.2`, and only `hostssl` rules accept TCP connections, followed by
+`hostnossl all all all reject`. Clients connect with
+`sslmode=verify-full sslrootcert=<ca> channel_binding=require`.
+
+## Carrying this to the cluster (S03-22, not built here)
+
+The real host keeps the same split: a CA issues short-lived server certificates, and every
+client trusts only that CA.
+- **Issuing**: [cert-manager](https://cert-manager.io/) with a CA `ClusterIssuer`. Its key lives
+  only in a Secret in the `cert-manager` namespace. Each endpoint gets one `Certificate`, whose
+  `dnsNames` are its in-cluster Service names (for example
+  `kafka.cirrus.svc.cluster.local`) and whose `privateKey.algorithm` is ECDSA. cert-manager
+  writes `tls.crt`, `tls.key` and `ca.crt` into a `kubernetes.io/tls` Secret and renews before
+  expiry.
+- **Trust**: the CA certificate (public) goes to every namespace through trust-manager's
+  `Bundle`, or through a ConfigMap. Pods mount it read-only and point `client_context()`,
+  `ssl.ca.location` and `sslrootcert` at it. No pod trusts the system CA store for internal
+  traffic.
+- **Keys**: Secrets are mounted read-only, never baked into images or Helm values, and
+  readable only by the service's ServiceAccount (RBAC). PostgreSQL accepts a key owned by root
+  with mode 0640 or stricter. A Secret volume with `defaultMode: 0440` and the pod's `fsGroup`
+  meets that.
+- **Rotation**: PostgreSQL rereads its certificate on reload (`pg_reload_conf()`). Kafka
+  reloads a changed keystore through `kafka-configs --alter` on the listener's
+  `ssl.keystore.location`, or it is restarted. The Python services restart when the Secret
+  changes, for example through a checksum annotation in the Helm chart.
+- **Gateway (S03-18)**: it terminates external TLS with its own certificate, and it reaches the
+  services over this internal TLS with `client_context()`.
+
+## Not covered here
+
+- Client certificates (mTLS). The criteria ask for server authentication. `ssl.client.auth`
+  and `hostssl … cert` would be the next step.
+- Certificate expiry and rotation are only described, not exercised.
+- The real hosts and Helm charts are S03-22 (R4).
