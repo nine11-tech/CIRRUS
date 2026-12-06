@@ -1,0 +1,82 @@
+{
+ "$comment": "S03-13: trigger metadata keys of the KEDA kafka scaler from scalers-schema-2.21.1.json (sha256 8d8f13ec3c5d23adbc2165ddd11702fab93cf9c95802095af01d02bf447c4cfd), kafka entry only. Credential parameters, read from a TriggerAuthentication, are left out on purpose.",
+ "kedaVersion": "2.21.1",
+ "type": "kafka",
+ "parameters": [
+  {
+   "name": "bootstrapServers",
+   "metadataVariableReadable": true,
+   "envVariableReadable": true
+  },
+  {
+   "name": "consumerGroup",
+   "metadataVariableReadable": true,
+   "envVariableReadable": true
+  },
+  {
+   "name": "topic",
+   "metadataVariableReadable": true,
+   "envVariableReadable": true
+  },
+  {
+   "name": "partitionLimitation",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "lagThreshold",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "activationLagThreshold",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "offsetResetPolicy",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "allowIdleConsumers",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "excludePersistentLag",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "scaleToZeroOnInvalidOffset",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "limitToPartitionsWithLag",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "ensureEvenDistributionOfPartitions",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "fullMetadata",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "version",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "tls",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "unsafeSsl",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "sasl",
+   "metadataVariableReadable": true
+  },
+  {
+   "name": "awsRegion",
+   "metadataVariableReadable": true
+  }
+ ]
+}
