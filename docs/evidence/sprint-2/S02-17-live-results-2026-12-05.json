@@ -51,29 +51,16 @@
   },
   "follow_up_2026_12_06": {
     "swift_terraform": {
-      "result": "PASS",
-      "terraform_version": "1.17.1",
-      "openstack_provider_version": "3.4.0",
-      "plan": {
-        "add": 2,
-        "change": 0,
-        "destroy": 0
+      "result": "initial noncanonical staging cleaned up; canonical execution documented separately",
+      "initial_staging": {
+        "containers": ["cirrus-attendance-photos", "cirrus-student-photos"],
+        "objects_and_bytes_before_cleanup": [0, 0],
+        "targeted_saved_destroy_plan_removed_only_these_empty_containers": true,
+        "object_data_removed": false
       },
-      "apply": {
-        "added": 2,
-        "changed": 0,
-        "destroyed": 0
-      },
-      "containers_present": [
-        "cirrus-attendance-photos",
-        "cirrus-student-photos"
-      ],
-      "anonymous_get_status": {
-        "cirrus-attendance-photos": 401,
-        "cirrus-student-photos": 401
-      },
-      "post_apply_plan": "no_changes",
-      "state_permissions": "0600; excluded from report"
+      "canonical_containers": ["cirrus-photos", "cirrus-references"],
+      "canonical_live_evidence": "S02-18 PR #131",
+      "initial_names_are_current": false
     },
     "limitations": [
       "No application upload/download, retention, Kafka dispatch or worker-consumption test"
