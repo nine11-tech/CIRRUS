@@ -88,6 +88,8 @@ jobs:
       - run: make storage-kafka-ai-check
       # S03-05: duplicates, poison records and transient failures replayed; one effect each, no DLQ resend on replay.
       - run: make kafka-reliability-check
+      # S04-03: broker paused and restarted, consumer SIGKILLed, Swift reads failing; retries, DLQ, alerts, one effect.
+      - run: make failure-injection-check
   compose-smoke:
     # S01-14: start each Compose profile from the pinned images and compare the smoke
     # output with tests/fixtures/compose; then check Kafka's host listener.

@@ -74,6 +74,7 @@ together do not retry together. Clock, sleep and randomness are injectable.
 | Transient: the database is locked or busy, or the handler raises `retry.Transient` | Retried with backoff. If every attempt fails: an alert, and the DLQ with `dependency_unavailable` and `attempt` set to the number of attempts made | Committed after the effect, or after the DLQ confirms |
 | The DLQ does not confirm | Retried with the same policy. Then an alert, and the service stops | Not committed: the record is read again on restart |
 | Anything else (a bug) | The service stops; no retry | Not committed |
+| The broker stops answering or restarts (S04-03) | The Kafka client queues and retries; the loop waits. An error the client reports (all brokers down, connection refused) raises one alert per error name until a record is committed again, and a hand-off (DLQ, outbox, commit) that takes `BROKER_STALL_SECONDS` (5 s) or more raises an alert. If the commit fails, the service stops and is restarted | Committed once the broker confirms |
 
 Why a replay does not send poison to the DLQ again: `dead_letters` keys each one by its
 source coordinates (topic, partition, offset), which Kafka never reuses for another record.
@@ -96,6 +97,12 @@ The DLQ record is the trace: source topic, partition, offset, event ID when vali
 correlation ID (a new one when the source had none valid), never the body. The runner's log
 line for it has the same fields. Alerts go to stderr with the prefix `ALERT`; routing them
 to the team's alerting is deployment work (S03-11).
+
+S04-03 injected broker outages, a broker restart and SIGKILLs of this consumer at three
+points (after the effect, after the outbox before the offset commit, and between the outbox
+confirmation and its `published_at`): each finalization made one request, inbox entry and
+`notification.requested` event ID. See `make failure-injection-check` and the
+[evidence](../../docs/evidence/sprint-4/S04-03.md).
 
 SQLite is the local adapter for this MVP. The deployed service will use its own
 PostgreSQL schema and role (S01-09 pattern) with the same constraints.
