@@ -50,6 +50,16 @@ jobs:
       # S03-11: pinned helm lints and renders the release chart with the fixture values; the
       # manifests are checked, and every bad copy of the fixture must be rejected.
       - run: make k8s-render
+  release-rehearsal:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      # S04-01: release a sample image by commit + digest to a stub target, release again, roll
+      # back to the first digest, and prove each bad release is refused (throwaway registry).
+      - run: make release-rehearsal
   terraform-swift-mock:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
