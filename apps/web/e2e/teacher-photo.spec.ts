@@ -123,6 +123,45 @@ test("uploads selected bytes once, shows the receipt and asynchronous progress, 
   await expect(page.getByText("Result demo-job-1-result · Snapshot synthetic-roster v1")).toBeVisible();
 });
 
+for (const [field, replacement] of [
+  ["id", "another-result"],
+  ["snapshotId", "another-snapshot"],
+  ["rosterVersion", 2],
+] as const) {
+  test(`refuses a completed photo review with mismatched ${field}`, async ({ page }) => {
+    await page.addInitScript(({ field, replacement }) => {
+      const original = window.fetch.bind(window);
+      let overrideNextReview = true;
+      window.fetch = async (input, init) => {
+        const response = await original(input, init);
+        if (overrideNextReview && response.ok && input === "/demo-api/sessions/synthetic-session/review" &&
+            init?.method === "GET") {
+          overrideNextReview = false;
+          const payload = await response.json();
+          payload.data.result[field] = replacement;
+          return Response.json(payload, { status: response.status, headers: response.headers });
+        }
+        return response;
+      };
+    }, { field, replacement });
+
+    await openPhotoPicker(page);
+    await page.getByLabel("Classroom photo", { exact: true }).setInputFiles(image);
+    await page.getByRole("button", { name: "Upload photo" }).click();
+    await expect(page.getByText(completed)).toBeVisible();
+    const openReview = page.getByRole("button", { name: "Open human review" });
+    const review = page.getByRole("heading", { name: "Human attendance review" });
+    await openReview.click();
+    await expect(page.getByRole("alert")).toContainText("The completed photo result is no longer current.");
+    await expect(review).toHaveCount(0);
+    await expect(page.getByText("Photo received: demo-photo-1")).toBeVisible();
+
+    await openReview.click();
+    await expect(review).toBeFocused();
+    await expect(page.getByText("Result demo-job-1-result · Snapshot synthetic-roster v1")).toBeVisible();
+  });
+}
+
 for (const fault of ["network", "lost", "503", "malformed", "timeout"] as const) {
   test(`retains file, key and correlation when upload encounters ${fault}`, async ({ page }) => {
     await inject(page, { upload: [fault] });

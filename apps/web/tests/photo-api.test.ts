@@ -4,9 +4,11 @@
 import { setupServer } from "msw/node";
 import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
 import { createDemoClient } from "../src/api/demo-client.js";
-import { photosPath, recognitionJobsPath } from "../src/api/photo-contract.js";
+import { photosPath, readPhotoJob, readPhotoReceipt, recognitionJobsPath } from "../src/api/photo-contract.js";
+import type { PhotoJob, PhotoReceipt } from "../src/api/photo-contract.js";
 import type { DemoApiResponse } from "../src/api/types.js";
 import { createAttendanceState } from "../src/mocks/attendance-state.js";
+import { loadSyntheticFixtures } from "../src/mocks/fixtures.js";
 import { createDemoHandlers } from "../src/mocks/handlers.js";
 
 const origin = "http://127.0.0.1:5173";
@@ -46,6 +48,52 @@ function multipart(file = photo()) {
   form.set("file", file);
   return form;
 }
+
+describe("S03-03 photo response binding", () => {
+  const { session } = loadSyntheticFixtures();
+  const receipt: PhotoReceipt = {
+    photo_id: "demo-photo-1", session_id: sessionId, correlation_id: "upload", state: "stored",
+  };
+  const job: PhotoJob = {
+    job_id: "demo-job-1", session_id: sessionId, photo_id: receipt.photo_id,
+    snapshot_id: session.snapshotId, roster_version: session.rosterVersion,
+    correlation_id: receipt.correlation_id, status: "queued", result_id: null,
+  };
+
+  it("rejects a receipt correlation ID mismatch", () => {
+    expect(readPhotoReceipt(receipt, sessionId, "upload")).toEqual(receipt);
+    expect(() => readPhotoReceipt({ ...receipt, correlation_id: "another-upload" }, sessionId, "upload"))
+      .toThrow("Unexpected photo receipt.");
+  });
+
+  it.each([
+    ["snapshot ID mismatch", { snapshot_id: "another-snapshot" }],
+    ["roster version mismatch", { roster_version: session.rosterVersion + 1 }],
+    ["unexpected polled job ID", { job_id: "another-job" }],
+  ] as const)("rejects a job with %s", (_label, change) => {
+    expect(readPhotoJob(job, receipt, session, job.job_id)).toEqual(job);
+    expect(() => readPhotoJob({ ...job, ...change }, receipt, session, job.job_id))
+      .toThrow("Recognition job does not match the stored photo and roster.");
+  });
+
+  it.each(["queued", "running"] as const)("rejects a non-null result ID while %s", (status) => {
+    expect(readPhotoJob({ ...job, status }, receipt, session, job.job_id).result_id).toBeNull();
+    expect(() => readPhotoJob({ ...job, status, result_id: "premature-result" }, receipt, session, job.job_id))
+      .toThrow("Pending job has a result.");
+  });
+
+  it.each([
+    ["missing", {}],
+    ["mismatched", { "X-Correlation-ID": "another-request" }],
+  ] as const)("rejects a %s X-Correlation-ID photo response header", async (_label, headers) => {
+    const upload = (responseHeaders: HeadersInit) => {
+      const api = createDemoClient(async () => Response.json(receipt, { status: 201, headers: responseHeaders }));
+      return api.uploadPhoto(sessionId, photo(), "key", receipt.correlation_id, signal);
+    };
+    expect(await upload({ "X-Correlation-ID": receipt.correlation_id })).toEqual({ ok: true, data: receipt });
+    expect(await upload(headers)).toMatchObject({ ok: false, error: { code: "invalid_response" } });
+  });
+});
 
 describe("S03-03 canonical photo mock", () => {
   it("returns one receipt and one asynchronous job for concurrent copies of the same upload", async () => {
@@ -114,7 +162,6 @@ describe("S03-03 canonical photo mock", () => {
       [multipart(photo(Buffer.from("not image bytes"))), "key", 422],
       [multipart(photo(png, "text/plain")), "key", 422],
       [multipart(photo(Buffer.alloc(0))), "key", 422],
-      [multipart(photo(Buffer.alloc(10 * 1024 * 1024 + 1))), "key", 422],
     ] as const) {
       const reply = await request(photos, teacher, "upload-validation", form, key);
       expect(reply.status).toBe(status);
@@ -123,6 +170,41 @@ describe("S03-03 canonical photo mock", () => {
     expect((await request(photos, readOnly, "denied", multipart(), "key")).status).toBe(403);
     expect((await request(photos, "revoked", "denied", multipart(), "key")).status).toBe(401);
     expect(await (await request(photos, teacher, "list")).json()).toEqual({ items: [] });
+  });
+
+  it("rejects an oversized upload with a valid PNG signature", async () => {
+    const state = setup();
+    const teacher = state.signIn("synthetic-reviewer").handle;
+    const limit = 10 * 1024 * 1024;
+    const oversized = Buffer.concat([png, Buffer.alloc(limit + 1 - png.length)]);
+    const reply = await request(photos, teacher, "oversized", multipart(photo(oversized)), "key");
+    expect(reply.status).toBe(422);
+    expect(await reply.json()).toEqual({ code: "validation_error", correlation_id: "oversized" });
+    expect(await (await request(photos, teacher, "list")).json()).toEqual({ items: [] });
+
+    // The same PNG prefix and media type pass at the exact byte limit.
+    const atLimit = oversized.subarray(0, limit);
+    expect((await request(photos, teacher, "at-limit", multipart(photo(atLimit)), "key")).status).toBe(201);
+  });
+
+  it("rejects discovery for a photo from another session without progressing the job", async () => {
+    const state = setup();
+    const teacher = state.signIn("synthetic-reviewer").handle;
+    const unassigned = state.signIn("synthetic-unassigned").handle;
+    const upload = await request(photos, teacher, "upload", multipart(), "key");
+    expect(upload.status).toBe(201);
+    const { photo_id: photoId } = await upload.json();
+    const discovery = (session: string) => `${recognitionJobsPath}?session_id=${session}&photo_id=${photoId}`;
+
+    const wrongSession = await request(discovery("another-session"), teacher, "wrong-session");
+    expect(wrongSession.status).toBe(404);
+    expect(await wrongSession.json()).toEqual({ code: "not_found", correlation_id: "wrong-session" });
+    expect((await request(discovery(sessionId), unassigned, "denied")).status).toBe(403);
+    expect((await request(discovery(sessionId), "revoked", "unauthenticated")).status).toBe(401);
+    expect(await (await request(discovery(sessionId), teacher, "first-read")).json()).toEqual({ items: [] });
+    expect(await (await request(discovery(sessionId), teacher, "second-read")).json()).toEqual({
+      items: [expect.objectContaining({ session_id: sessionId, photo_id: photoId, status: "queued" })],
+    });
   });
 
   it.each(["reviewed-example", "failed", "incomplete"] as const)(

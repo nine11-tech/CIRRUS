@@ -289,9 +289,11 @@ export function createAttendanceState({
     },
 
     discoverPhotoJob(handle: string | null, sessionId: string, photoId: string) {
-      requireSession(handle, sessionId, "recognition.read");
       const photo = photos.get(photoId);
-      if (!photo) throw new DemoFailure("not_found", "Photo unavailable.", 404);
+      requireSession(handle, photo?.receipt.session_id ?? fixtures.session.sessionId, "recognition.read");
+      if (!photo || photo.receipt.session_id !== sessionId) {
+        throw new DemoFailure("not_found", "Photo unavailable.", 404);
+      }
       // Drive eventual visibility deterministically inside the local mock.
       if (!photo.discovered) {
         photo.discovered = true;
