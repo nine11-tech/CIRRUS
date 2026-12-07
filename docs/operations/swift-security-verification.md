@@ -15,15 +15,23 @@ transcript is not independently authenticated live deployment evidence.
 
 Schema version 1 requires an explicit unique `expected_containers` inventory,
 integer epoch `observed_at`, approved positive `max_retention_seconds`, and one
-entry per container under `containers`. The unit-test `valid_transcript()` is a
+entry per container under `containers`. Inventory must include at least
+`cirrus-photos` and `cirrus-references`, the S02-02 default stores; extra stores
+must also have observations. A one-container or fabricated substitute inventory
+cannot pass. The unit-test `valid_transcript()` is a
 synthetic schema example, not a live report.
 
 For every container record:
 
 - `name` must match the inventory exactly, with no duplicates or omissions.
-- `head` records status 204 and explicit `X-Container-Read` / `X-Container-Write`
-  header values. Empty ACLs are valid; scoped ACLs follow the existing S02-02
-  contract. Referrer/public and unsupported wildcard ACLs fail.
+- `head` records status 204, collected with Swift-owner privileges, and
+  `head_as_owner` must be the boolean `true`. Swift omits empty ACL headers and
+  strips ACL headers for non-owners. Therefore an absent `X-Container-Read` or
+  `X-Container-Write` is treated as empty only with this owner provenance; do not
+  manufacture empty headers in the recorded response. Present scoped ACLs follow
+  the S02-02 contract; public/referrer and unsupported wildcard ACLs still fail.
+  A false, missing or non-boolean owner assertion fails. This is an operator
+  attestation, not independently verified identity evidence.
 - `anonymous_get` records 401 or 403 with a `headers` object. A 404, timeout,
   redirect or server error cannot establish denied access to an existing sample.
 - `objects` contains at least one named synthetic object sample. Each records a
@@ -60,11 +68,14 @@ Those require separate live deployment checks and expirer observation.
 
 ## Test evidence
 
-On 2026-12-07, six regression methods passed, including table-driven failures
+On 2026-12-07, nine regression methods passed after review corrections, including table-driven failures
 for either container's public read/write ACL, anonymous 2xx/404, server errors,
-missing samples/ACL/encryption, invalid expiry boundaries, mismatched round-trip
+missing samples/owner provenance/encryption, invalid expiry boundaries, mismatched round-trip
 digests, plaintext backend comparison and malformed/incomplete inventory.
-Unexpected fields and credential-bearing headers also fail. These results
+The passing synthetic example now mirrors a private owner HEAD without ACL
+headers. Tests also reject omitted required stores, case-duplicate headers,
+CR/LF header values, duplicate objects, malformed digests and unsupported schema
+versions. Unexpected fields and credential-bearing headers also fail. These results
 satisfy the response-probe test boundary only, not live acceptance.
 
 Sources: [Swift ACLs](https://docs.openstack.org/swift/2026.1/overview_acl.html),

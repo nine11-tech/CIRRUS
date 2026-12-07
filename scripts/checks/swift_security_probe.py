@@ -8,7 +8,7 @@ import json
 import re
 from pathlib import Path
 
-from scripts.checks.swift_container_plan import mock_plan
+from scripts.checks.swift_container_plan import DEFAULT_CONTAINERS, mock_plan
 
 
 class ProbeError(ValueError):
@@ -56,23 +56,27 @@ def validate(transcript):
     if (not isinstance(expected, list) or not expected or
             any(not isinstance(name, str) or not name for name in expected) or len(set(expected)) != len(expected)):
         raise ProbeError("explicit unique container inventory required")
+    required = {item["name"] for item in DEFAULT_CONTAINERS.values()}
+    if not required <= set(expected):
+        raise ProbeError("inventory must include the required photos and references containers")
     if not isinstance(containers, list) or len(containers) != len(expected):
         raise ProbeError("container observations do not cover inventory")
     seen = set()
     count = 0
     for container in containers:
-        exact_fields(container, ("name", "head", "anonymous_get", "objects"))
+        exact_fields(container, ("name", "head", "head_as_owner", "anonymous_get", "objects"))
         name = container.get("name")
         if name not in expected or name in seen:
             raise ProbeError("unknown or duplicate container")
         seen.add(name)
         response_headers = headers(container.get("head"), {204})
-        # Explicit empty ACLs distinguish observed privacy from omitted evidence.
-        if not {"x-container-read", "x-container-write"} <= response_headers.keys():
-            raise ProbeError("container ACL evidence is missing")
+        # Swift omits empty metadata; non-owner responses can also strip ACLs.
+        # Owner provenance is operator-attested, like the rest of this transcript.
+        if container["head_as_owner"] is not True:
+            raise ProbeError("container HEAD must be collected as the Swift owner")
         try:
-            mock_plan({"containers": {key: {"name": item, "read_acl": response_headers["x-container-read"],
-                                          "write_acl": response_headers["x-container-write"]}
+            mock_plan({"containers": {key: {"name": item, "read_acl": response_headers.get("x-container-read", ""),
+                                          "write_acl": response_headers.get("x-container-write", "")}
                                       for key, item in (("photos", "probe-photos"), ("references", "probe-references"))}})
         except ValueError:
             raise ProbeError("public or unsupported container ACL") from None

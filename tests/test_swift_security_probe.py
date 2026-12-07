@@ -1,5 +1,6 @@
 """Synthetic response regressions, never live deployment evidence."""
 import copy
+from pathlib import Path
 import unittest
 
 from scripts.checks.swift_security_probe import ProbeError, validate
@@ -9,7 +10,8 @@ def valid_transcript():
     return {"schema_version": 1, "observed_at": 1800000000, "max_retention_seconds": 3600,
             "expected_containers": ["cirrus-photos", "cirrus-references"],
             "containers": [{"name": name,
-                            "head": {"status": 204, "headers": {"X-Container-Read": "", "X-Container-Write": ""}},
+                            "head_as_owner": True,
+                            "head": {"status": 204, "headers": {"X-Container-Object-Count": "1", "X-Container-Bytes-Used": "42", "X-Storage-Policy": "Policy-0"}},
                             "anonymous_get": {"status": 403, "headers": {}},
                             "objects": [{"name": "synthetic-fixture", "head": {"status": 200, "headers": {"X-Delete-At": "1800000600"}},
                                          "anonymous_get": {"status": 401, "headers": {}},
@@ -38,7 +40,9 @@ class SwiftSecurityProbeTests(unittest.TestCase):
     def test_failures_and_missing_evidence_are_rejected(self):
         mutations = [
             lambda item: item["head"].update(status=500),
-            lambda item: item["head"]["headers"].pop("X-Container-Read"),
+            lambda item: item.update(head_as_owner=False),
+            lambda item: item.pop("head_as_owner"),
+            lambda item: item.update(head_as_owner=1),
             lambda item: item["anonymous_get"].update(status=200),
             lambda item: item["anonymous_get"].update(status=404),
             lambda item: item.update(objects=[]),
@@ -80,10 +84,50 @@ class SwiftSecurityProbeTests(unittest.TestCase):
 
     def test_incomplete_duplicate_and_malformed_inventory(self):
         for change in ({"containers": []}, {"expected_containers": []}, {"observed_at": True},
-                       {"max_retention_seconds": 1.5}, {"schema_version": True},
+                       {"max_retention_seconds": 1.5}, {"schema_version": True}, {"schema_version": 2},
                        {"containers": [self.record["containers"][0]] * 2}):
             with self.subTest(change=change), self.assertRaises(ProbeError):
                 validate({**self.record, **change})
+
+    def test_required_stores_cannot_be_omitted_or_replaced(self):
+        for names in (["x"], ["cirrus-photos"], ["cirrus-references"]):
+            sample = copy.deepcopy(self.record)
+            sample["expected_containers"] = names
+            sample["containers"] = [copy.deepcopy(sample["containers"][0]) for _ in names]
+            for item, name in zip(sample["containers"], names):
+                item["name"] = name
+            with self.subTest(names=names), self.assertRaisesRegex(ProbeError, "required photos"):
+                validate(sample)
+        sample = copy.deepcopy(self.record)
+        extra = copy.deepcopy(sample["containers"][0])
+        extra["name"] = "cirrus-extra"
+        sample["expected_containers"].append(extra["name"])
+        sample["containers"].append(extra)
+        self.assertEqual(validate(sample)["containers_checked"], 3)
+        extra["head"]["headers"]["X-Container-Read"] = ".r:*"
+        with self.assertRaises(ProbeError):
+            validate(sample)
+
+    def test_default_inventory_matches_terraform(self):
+        source = (Path(__file__).resolve().parents[1] / "infrastructure/terraform/swift-containers/variables.tf").read_text()
+        for name in self.record["expected_containers"]:
+            self.assertIn('name = "' + name + '"', source)
+
+    def test_ambiguous_headers_duplicate_objects_and_bad_digests_fail(self):
+        mutations = [
+            lambda item: item["head"]["headers"].update({"x-storage-policy": "other"}),
+            lambda item: item["head"]["headers"].update({"X-Test": "bad\rvalue"}),
+            lambda item: item["head"]["headers"].update({"X-Test": "bad\nvalue"}),
+            lambda item: item["objects"].append(copy.deepcopy(item["objects"][0])),
+            lambda item: item["objects"][0]["encryption"].update(backend_sha256="g" * 64),
+            lambda item: item["objects"][0]["encryption"].update(backend_sha256="A" * 64),
+            lambda item: item["objects"][0]["encryption"].update(backend_sha256="b" * 63),
+        ]
+        for mutation in mutations:
+            sample = copy.deepcopy(self.record)
+            mutation(sample["containers"][0])
+            with self.subTest(mutation=mutation), self.assertRaises(ProbeError):
+                validate(sample)
 
 
 if __name__ == "__main__":
