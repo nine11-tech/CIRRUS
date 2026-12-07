@@ -6,8 +6,8 @@ it, however often the event is delivered. Contracts: [OpenAPI v1](../../contract
 [events, consumer groups and DLQs](../../contracts/README.md#kafka-producers-consumers-and-dlq).
 
 Not yet: the HTTP API (it needs Keystone authorization, S02-04), the PostgreSQL schema
-and role, a container image and deployment (S03-11), retries with backoff and alerts
-(S03-05), and notification content (S03-15).
+and role, a container image and deployment (S03-11), and notification content (S03-15).
+Retries with backoff, alerts and the DLQ for conflicts were added by S03-05 (below).
 
 ## Flow
 
@@ -20,7 +20,8 @@ Dispatch and delivery are two consumer groups in this one service, not two servi
 
 Every record first goes through the S02-11 consumer-side check
 ([scripts/kafka/events.py](../../scripts/kafka/events.py)): a record that fails it has no
-effect and goes to the group's DLQ as a minimized `delivery.failed` event.
+effect and goes to the group's DLQ as a minimized `delivery.failed` event, once (see
+[Retries, alerts and the DLQ](#retries-alerts-and-the-dlq)).
 
 ## Why a duplicate never makes a second notification
 
@@ -43,8 +44,10 @@ transaction as the effect:
   with reason `binding_mismatch`: in delivery, a `notification.requested` whose ID is
   stored with another finalization, recipient, channel, session or module; in dispatch, a
   second `attendance.generated` for the same finalization with another session or module.
-  Nothing is written for it, not even a receipt. S01-08's DLQ failure
-  codes have no value for this yet; the team should add one (S03-05).
+  Nothing is written for it, not even a receipt.
+- Both kinds of conflict also go to the DLQ with failure code `conflict` (added to the
+  S01-08 `delivery.failed` schema by S03-05). The DLQ gets only the code; the detailed
+  reason stays in the `quarantine` table.
 - Content is compared by SHA-256 over sorted-key compact JSON, not RFC 8785 JCS, which is
   still an S01-08 proposal.
 - Only known fields are copied from `attendance.generated` into `notification.requested`;
@@ -57,6 +60,42 @@ if the broker does not confirm the offset commit for every partition. An outbox 
 publish is not confirmed stays and is sent again with the same bytes: after the next
 record, and every 5 seconds while no record arrives, so a notification goes out once the
 broker is back even if nothing else comes in.
+
+## Retries, alerts and the DLQ
+
+S03-05. The runner uses the shared policy in
+[scripts/kafka/retry.py](../../scripts/kafka/retry.py): the first delivery plus up to three
+retries, about 1 s, 5 s and 25 s apart, each moved by up to ±20 % so consumers that failed
+together do not retry together. Clock, sleep and randomness are injectable.
+
+| Failure | What happens | Offset |
+| --- | --- | --- |
+| Poison: malformed, invalid, unsupported version, or a conflict | No retry: it would fail the same way. One `delivery.failed` to the group's DLQ, recorded in `dead_letters` | Committed after the DLQ confirms |
+| Transient: the database is locked or busy, or the handler raises `retry.Transient` | Retried with backoff. If every attempt fails: an alert, and the DLQ with `dependency_unavailable` and `attempt` set to the number of attempts made | Committed after the effect, or after the DLQ confirms |
+| The DLQ does not confirm | Retried with the same policy. Then an alert, and the service stops | Not committed: the record is read again on restart |
+| Anything else (a bug) | The service stops; no retry | Not committed |
+
+Why a replay does not send poison to the DLQ again: `dead_letters` keys each one by its
+source coordinates (topic, partition, offset), which Kafka never reuses for another record.
+The DLQ event's exact bytes are stored with it, in the same transaction as the quarantine
+row. Once the broker confirms the letter, `sent_at` is recorded (retried if the database
+is busy), and a replay that finds it does not send the letter again.
+
+The guarantee is **at least once, with a stable deduplication key**, not exactly once.
+Between the broker's confirmation and `sent_at`, a crash (or a database that stays busy
+through every retry, which raises an alert) leaves the row unsent, and the next read of
+the record sends the same bytes again. The DLQ topic then holds two copies with the same
+`delivery.failed` event ID; a DLQ reader deduplicates on that ID. A letter the broker never
+confirmed (a DLQ outage) is sent again in the same way.
+
+Why an exhausted record is not recorded there: once the cause is fixed, an operator
+replay must handle it, not skip it. Its effect is still protected by the receipt and
+business keys above.
+
+The DLQ record is the trace: source topic, partition, offset, event ID when valid, and the
+correlation ID (a new one when the source had none valid), never the body. The runner's log
+line for it has the same fields. Alerts go to stderr with the prefix `ALERT`; routing them
+to the team's alerting is deployment work (S03-11).
 
 SQLite is the local adapter for this MVP. The deployed service will use its own
 PostgreSQL schema and role (S01-09 pattern) with the same constraints.
@@ -76,4 +115,8 @@ cd services/notifications && python3 -m notifications --bootstrap localhost:9092
 `attendance.generated` example twice plus three variants, and runs the service three
 times: first, after a restart, and replaying both groups from the beginning. After each
 run there must be one request (`sent`), one inbox entry and one `notification.requested`
-record on the broker.
+record on the broker, and two DLQ records (the invalid event and the conflict), not
+resent by the replay.
+
+`make kafka-reliability-check` (S03-05) adds transient failures and an operator replay
+after the cause is fixed; see [tests/integration](../../tests/integration/README.md).

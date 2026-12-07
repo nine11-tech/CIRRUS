@@ -9,10 +9,16 @@ impossible rather than unlikely:
   recipient and channel, even if attendance emits a second event for the same finalization;
 - inbox (notification_id): one in-app notification per request.
 
+One more table, dead_letters (S03-05), keys every record sent to a DLQ for being poison
+(malformed, invalid or conflicting) by its source coordinates. Kafka never changes the
+record at a coordinate, so replaying it finds the row and does not send it again.
+
 SQLite is the MVP's local adapter. The service's PostgreSQL schema and role (S01-09
 pattern) replace it when the service is deployed; the constraints stay the same.
 """
 from contextlib import contextmanager
+from dataclasses import dataclass
+import json
 import re
 import sqlite3
 
@@ -61,6 +67,18 @@ CREATE TABLE IF NOT EXISTS quarantine (
     source_offset    INTEGER NOT NULL,
     reason           TEXT NOT NULL CHECK (reason IN ('content_changed', 'binding_mismatch')),
     received_at      TEXT NOT NULL,
+    PRIMARY KEY (source_topic, source_partition, source_offset)
+);
+CREATE TABLE IF NOT EXISTS dead_letters (
+    source_topic     TEXT NOT NULL,
+    source_partition INTEGER NOT NULL,
+    source_offset    INTEGER NOT NULL,
+    consumer         TEXT NOT NULL,
+    failure_code     TEXT NOT NULL,
+    dlq_topic        TEXT NOT NULL,
+    value            BLOB NOT NULL,
+    recorded_at      TEXT NOT NULL,
+    sent_at          TEXT,
     PRIMARY KEY (source_topic, source_partition, source_offset)
 );
 """
@@ -182,6 +200,44 @@ def mark_published(conn, event_ids, now):
                          [(now, event_id) for event_id in event_ids])
 
 
+@dataclass(frozen=True)
+class DeadLetter:
+    """A delivery.failed record for a DLQ. `value` holds the exact bytes, so a resend after a
+    crash is the same record with the same event ID. `sent`: the broker already confirmed it."""
+    source_topic: str
+    source_partition: int
+    source_offset: int
+    dlq_topic: str
+    failure_code: str
+    value: bytes
+    sent: bool = False
+
+    @property
+    def dlq_event(self):
+        return json.loads(self.value)
+
+
+def dead_letter(conn, consumer, letter, now):
+    """Record a poison record's DLQ event once per source coordinate, inside the caller's
+    transaction. Returns the stored letter: a replay gets the first one back, `sent` included."""
+    conn.execute('INSERT OR IGNORE INTO dead_letters (source_topic, source_partition, source_offset, consumer, '
+                 'failure_code, dlq_topic, value, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                 (letter.source_topic, letter.source_partition, letter.source_offset, consumer,
+                  letter.failure_code, letter.dlq_topic, letter.value, now))
+    row = conn.execute('SELECT * FROM dead_letters WHERE source_topic = ? AND source_partition = ? '
+                       'AND source_offset = ?',
+                       (letter.source_topic, letter.source_partition, letter.source_offset)).fetchone()
+    return DeadLetter(row['source_topic'], row['source_partition'], row['source_offset'], row['dlq_topic'],
+                      row['failure_code'], bytes(row['value']), row['sent_at'] is not None)
+
+
+def mark_dead_letter_sent(conn, letter, now):
+    with transaction(conn):
+        conn.execute('UPDATE dead_letters SET sent_at = ? WHERE source_topic = ? AND source_partition = ? '
+                     'AND source_offset = ? AND sent_at IS NULL',
+                     (now, letter.source_topic, letter.source_partition, letter.source_offset))
+
+
 def counts(conn):
-    tables = ('receipts', 'requests', 'inbox', 'outbox', 'quarantine')
+    tables = ('receipts', 'requests', 'inbox', 'outbox', 'quarantine', 'dead_letters')
     return {t: conn.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] for t in tables}

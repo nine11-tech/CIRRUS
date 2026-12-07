@@ -11,13 +11,32 @@ An outbox row the broker did not confirm stays in the database. While no record 
 the loop sends unsent rows again every OUTBOX_RETRY_SECONDS, so a notification does not
 wait for the next input event once the broker is back.
 
-Retries with backoff and alerting are S03-05; here a failure stops the loop.
+S03-05 retries, with the shared policy in scripts/kafka/retry.py (bounded attempts,
+exponential backoff, jitter):
+- handling a record is retried when it fails transiently (the database is locked or busy,
+  or the handler raises retry.Transient). When every attempt fails, the record goes to the
+  DLQ with the cause's failure code and `attempt` set to the number of attempts made, an
+  alert is raised and the offset is committed: the DLQ handoff is durable, so nothing is lost;
+- a DLQ write the broker does not confirm is retried too. If it is still not confirmed, an
+  alert is raised and the loop stops without committing (S01-08: pause and alert, never drop);
+- a poison record whose DLQ send an earlier read recorded (a replay) is not sent again.
+  Delivery to the DLQ is at least once, not exactly once: if the process stops after the
+  broker confirms a letter but before `sent_at` is recorded, the next read sends the same
+  bytes again. Both copies carry the same delivery.failed event ID, which is the key a DLQ
+  reader deduplicates on.
+Any other error is a bug and stops the loop, as before.
 """
 import math
+import random
+import sqlite3
+import sys
 import time
 
 from . import handlers, store
-from .handlers import events
+from .handlers import events, ROOT
+
+sys.path.insert(0, str(ROOT / 'scripts/kafka'))
+import retry  # noqa: E402
 
 FLUSH_SECONDS = 30
 OUTBOX_RETRY_SECONDS = 5
@@ -30,6 +49,19 @@ class DeadLetterUnavailable(RuntimeError):
 
 class CommitFailed(RuntimeError):
     pass
+
+
+def transient(error):
+    """Failures that can go away by themselves: retry.Transient, or SQLite reporting the
+    database locked or busy (another writer holds it longer than the connection timeout)."""
+    if isinstance(error, retry.Transient):
+        return True
+    return isinstance(error, sqlite3.OperationalError) and any(
+        word in str(error).lower() for word in ('locked', 'busy'))
+
+
+def stderr_alert(line):
+    print(f'ALERT {line}', file=sys.stderr, flush=True)
 
 
 def commit(c, group, message):
@@ -107,10 +139,66 @@ def publish_outbox(p, conn):
     return len(confirmed)
 
 
+def send_dead_letter(p, conn, group, message, outcome, *, policy, sleep, rand, log, alert):
+    """Send the outcome's DLQ letter until the broker confirms it, within the retry policy.
+    A letter an earlier read already sent is skipped. Raises DeadLetterUnavailable."""
+    letter = outcome.dlq
+    if letter.sent:
+        return 'already'
+
+    def once(n):
+        if not send(p, [(letter.dlq_topic, None, letter.value)]):
+            raise retry.Transient(f'DLQ {letter.dlq_topic} did not confirm the record')
+    result = retry.attempt(once, policy, sleep=sleep, rand=rand,
+                           on_retry=lambda n, error, wait: log(f'group={group} offset={message.offset()} '
+                                                               f'dlq retry after attempt {n} in {wait:.2f} s'))
+    if isinstance(result, retry.Exhausted):
+        alert(f'group={group} partition={message.partition()} offset={message.offset()}: DLQ '
+              f'{letter.dlq_topic} not confirmed after {result.attempts} attempts; offset left uncommitted')
+        raise DeadLetterUnavailable(f'{group}: DLQ {letter.dlq_topic} not confirmed; '
+                                    f'offset {message.offset()} left uncommitted')
+    if outcome.kind != 'exhausted':  # Exhausted letters are not recorded (handlers.exhausted).
+        record_sent(conn, group, message, letter, policy=policy, sleep=sleep, rand=rand, alert=alert)
+    return 'sent'
+
+
+def record_sent(conn, group, message, letter, *, policy, sleep, rand, alert):
+    """Record that the broker confirmed the letter, retrying a busy database. If it still
+    fails, alert and go on: the DLQ handoff is durable, so the offset may be committed, and
+    the only cost is that a later replay of this record sends the same letter again."""
+    def once(n):
+        store.mark_dead_letter_sent(conn, letter, events.utc_now())
+    result = retry.attempt(once, policy, transient=transient, sleep=sleep, rand=rand)
+    if isinstance(result, retry.Exhausted):
+        alert(f'group={group} partition={message.partition()} offset={message.offset()}: DLQ letter '
+              f'confirmed but not recorded as sent after {result.attempts} attempts; a replay sends it again')
+
+
+def handle_with_retry(conn, group, message, *, handle, policy, sleep, rand, log, alert):
+    """handlers.handle within the retry policy; an Exhausted result becomes an `exhausted`
+    outcome carrying its DLQ letter."""
+    position = {'partition': message.partition(), 'offset': message.offset()}
+    result = retry.attempt(
+        lambda n: handle(conn, group, message.key(), message.value(), attempt=n, **position),
+        policy, transient=transient, sleep=sleep, rand=rand,
+        on_retry=lambda n, error, wait: log(f'group={group} offset={message.offset()} retry after attempt {n} '
+                                            f'({type(error).__name__}) in {wait:.2f} s'))
+    if isinstance(result, retry.Done):
+        return result.value
+    outcome = handlers.exhausted(group, message.key(), message.value(), attempts=result.attempts,
+                                 failure_code=result.failure_code, **position)
+    alert(f'group={group} partition={message.partition()} offset={message.offset()}: '
+          f'{result.attempts} attempts failed ({type(result.error).__name__}); sent to the DLQ as '
+          f'{result.failure_code}')
+    return outcome
+
+
 def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY), idle_seconds=None,
-        from_beginning=False, log=print, outbox_retry_seconds=OUTBOX_RETRY_SECONDS):
+        from_beginning=False, log=print, outbox_retry_seconds=OUTBOX_RETRY_SECONDS, policy=retry.DEFAULT,
+        sleep=time.sleep, rand=random.random, alert=stderr_alert, handle=handlers.handle):
     """Consume until no record arrives for `idle_seconds` after every group has its partitions
-    (None: forever). Returns how many records ended in each outcome."""
+    (None: forever). Returns how many records ended in each outcome. `handle` is injectable
+    so the reliability check can make it fail transiently."""
     check_retry_seconds(outbox_retry_seconds)
     p = producer(kafka, bootstrap)
     assigned = set()
@@ -122,7 +210,7 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
         last_record = time.monotonic()  # The idle time counts from when reading can start.
     consumers = {g: consumer(kafka, bootstrap, g, from_beginning=from_beginning, on_assigned=on_assigned)
                  for g in groups}
-    stats = {'created': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0}
+    stats = {'created': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0, 'exhausted': 0}
     try:
         publish_outbox(p, conn)
         last_outbox = time.monotonic()
@@ -136,20 +224,21 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
                 if message.error():
                     raise RuntimeError(f'{group}: consume error {message.error().code()}')
                 last_record = time.monotonic()
-                outcome = handlers.handle(conn, group, message.key(), message.value(),
-                                          partition=message.partition(), offset=message.offset())
-                if outcome.kind == 'rejected':
-                    rejected = outcome.dlq
-                    if not send(p, [(rejected.dlq_topic, None, events.compact(rejected.dlq_event))]):
-                        raise DeadLetterUnavailable(f'{group}: DLQ {rejected.dlq_topic} not confirmed; '
-                                                    f'offset {message.offset()} left uncommitted')
+                retrying = {'policy': policy, 'sleep': sleep, 'rand': rand, 'log': log, 'alert': alert}
+                outcome = handle_with_retry(conn, group, message, handle=handle, **retrying)
+                trace = ''
+                if outcome.dlq is not None:
+                    sent = send_dead_letter(p, conn, group, message, outcome, **retrying)
+                    failed = outcome.dlq.dlq_event
+                    # The trace: correlation and source coordinates (in the line already), never the body.
+                    trace = (f' code={outcome.dlq.failure_code} attempt={failed["payload"]["attempt"]} '
+                             f'correlation={failed["correlation_id"]} dlq={sent}')
                 publish_outbox(p, conn)
                 last_outbox = time.monotonic()
                 commit(c, group, message)
                 stats[outcome.kind] += 1
-                code = f' code={outcome.dlq.failure_code}' if outcome.dlq else ''
                 log(f'group={group} partition={message.partition()} offset={message.offset()} '
-                    f'outcome={outcome.kind}{code}')
+                    f'outcome={outcome.kind}{trace}')
             if not got_any and time.monotonic() - last_outbox >= outbox_retry_seconds:
                 if store.unpublished(conn):
                     log(f'outbox retry: sent={publish_outbox(p, conn)}')

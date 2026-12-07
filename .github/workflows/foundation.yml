@@ -86,6 +86,8 @@ jobs:
       - run: make notifications-check
       # S02-14: a synthetic upload from stub storage through the broker to a stub recognizer.
       - run: make storage-kafka-ai-check
+      # S03-05: duplicates, poison records and transient failures replayed; one effect each, no DLQ resend on replay.
+      - run: make kafka-reliability-check
   compose-smoke:
     # S01-14: start each Compose profile from the pinned images and compare the smoke
     # output with tests/fixtures/compose; then check Kafka's host listener.
