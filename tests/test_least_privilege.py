@@ -5,6 +5,8 @@ import tempfile
 from copy import deepcopy
 from pathlib import Path
 import unittest
+from unittest.mock import patch
+from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -29,6 +31,44 @@ class LeastPrivilegeTests(unittest.TestCase):
     def test_anonymous_swift_get_must_be_denied(self):
         with self.assertRaisesRegex(policy.PolicyError, "anonymous Swift object GET"):
             policy.validate_trace(policy.load("swift-least-privilege-public.json"))
+
+    def test_cross_project_target_must_be_distinct(self):
+        trace = deepcopy(self.trace)
+        original = trace["expected_project_id"]
+        trace["expected_project_id"] = "synthetic-project-other"
+        for item in trace["requests"]:
+            for key in ("scope_project_id", "target_project_id"):
+                if item[key] == original:
+                    item[key] = trace["expected_project_id"]
+        with self.assertRaisesRegex(policy.PolicyError, "outside its project"):
+            policy.validate_trace(trace)
+
+    def test_sanitized_live_mode_and_invalid_identifiers(self):
+        trace = deepcopy(self.trace)
+        project = "a" * 32
+        trace["expected_project_id"] = project
+        trace["profile"]["application_credential_id"] = "b" * 32
+        for item in trace["requests"]:
+            item["scope_project_id"] = None if item["case"] == "anonymous_denied" else project
+            item["target_project_id"] = "c" * 32 if item["case"] == "cross_project_denied" else project
+        self.assertFalse(policy.validate_trace(trace, live=True)["synthetic_only"])
+        with self.assertRaises(policy.PolicyError):
+            policy.validate_trace(trace)
+        for field in ("expected_project_id", "application_credential_id"):
+            invalid = deepcopy(trace)
+            holder = invalid if field == "expected_project_id" else invalid["profile"]
+            holder[field] = "invalid"
+            with self.assertRaises(policy.PolicyError):
+                policy.validate_trace(invalid, live=True)
+        next(item for item in trace["requests"] if item["case"] == "cross_project_denied")["target_project_id"] = project
+        with self.assertRaises(policy.PolicyError):
+            policy.validate_trace(trace, live=True)
+
+    def test_write_authentication_failure_is_not_authorization_evidence(self):
+        item = next(item for item in self.trace["requests"] if item["case"] == "write_denied")
+        item["status"] = 401
+        with self.assertRaisesRegex(policy.PolicyError, "object writes"):
+            policy.validate_trace(self.trace)
 
     def test_write_and_cross_project_read_must_be_denied(self):
         trace = deepcopy(self.trace)
@@ -130,6 +170,15 @@ class CredentialFileTests(unittest.TestCase):
     def test_private_application_credential_is_accepted(self):
         self.assertEqual(policy.load_service_credential(self.path), self.values)
 
+    def test_owner_and_stat_size_guards_independently(self):
+        info = self.path.stat()
+        for change in ({"st_uid": info.st_uid + 1}, {"st_size": 16385}):
+            fields = {key: getattr(info, key) for key in ("st_mode", "st_uid", "st_nlink", "st_size")}
+            fields.update(change)
+            with patch.object(policy.os, "fstat", return_value=SimpleNamespace(**fields)):
+                with self.assertRaises(policy.PolicyError):
+                    policy.load_service_credential(self.path)
+
     def test_permissions_symlink_hardlink_and_directory_are_rejected(self):
         for mode in (0o644, 0o640, 0o400, 0o666):
             self.path.chmod(mode)
@@ -154,6 +203,7 @@ class CredentialFileTests(unittest.TestCase):
             ("auth_type", "password"), ("auth_url", "http://identity.example.invalid/v3"),
             ("auth_url", "https://" + "user" + ":" + "fixture" + "@identity.example.invalid/v3"),
             ("auth_url", "https://identity.example.invalid/v3?secret=fixture"),
+            ("auth_url", "https://identity.example.invalid/identity"),
         ):
             values = dict(self.values)
             values[key] = value

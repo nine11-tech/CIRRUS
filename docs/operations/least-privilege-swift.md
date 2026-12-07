@@ -85,5 +85,18 @@ an authentication failure, not proof that a write policy returned 403. The
 current fixtures are authored synthetic response records; they were not captured
 from the live cloud and cannot prove that these server settings are deployed.
 
+For both private containers, configure the S02-02 Terraform `read_acl` value as
+`cirrus-swift-reader` (the resulting Swift header is
+`X-Container-Read: cirrus-swift-reader`), with no public grants or reader write
+ACL. Verify this role grant with the deployed Keystone middleware; role creation
+alone is insufficient.
+
+`validate_trace(document, live=True)` accepts sanitized captured records with
+32-character lowercase hexadecimal project and application-credential IDs.
+The cross-project target must be a different valid project ID. The default
+remains synthetic-fixture mode. Neither mode authenticates requests or verifies
+the provenance of a supplied record: retain capture context separately, without
+secrets. A successful schema check is not itself live authorization evidence.
+
 References: [Keystone 2026.1 application credentials](https://docs.openstack.org/keystone/2026.1/user/application_credentials.html)
 and [Swift 2026.1 Keystone authentication](https://docs.openstack.org/swift/2026.1/overview_auth.html).

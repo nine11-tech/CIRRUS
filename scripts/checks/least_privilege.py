@@ -98,12 +98,14 @@ def load_service_credential(path):
     return credential
 
 
-def validate_trace(document):
+def validate_trace(document, *, live=False):
     """Fail closed unless a redacted trace proves allowed and denied cases."""
     if not isinstance(document, dict) or set(document) != {"expected_project_id", "profile", "requests"}:
         raise PolicyError("trace must contain only expected_project_id, profile and requests")
     project_id = document["expected_project_id"]
-    if not isinstance(project_id, str) or not project_id.startswith("synthetic-project-"):
+    if live and (not isinstance(project_id, str) or not re.fullmatch(r"[0-9a-f]{32}", project_id)):
+        raise PolicyError("live project identifier must be 32 lowercase hexadecimal characters")
+    if not live and (not isinstance(project_id, str) or not project_id.startswith("synthetic-project-")):
         raise PolicyError("expected_project_id must be a synthetic project identifier")
 
     profile = document["profile"]
@@ -111,7 +113,10 @@ def validate_trace(document):
         raise PolicyError("service profile contains missing or unsupported fields; raw credentials are forbidden")
     if profile["auth_type"] != AUTH_TYPE:
         raise PolicyError("Swift service must authenticate with a Keystone application credential")
-    if (not isinstance(profile["application_credential_id"], str)
+    if live and (not isinstance(profile["application_credential_id"], str)
+                 or not re.fullmatch(r"[0-9a-f]{32}", profile["application_credential_id"])):
+        raise PolicyError("live application credential identifier must be 32 lowercase hexadecimal characters")
+    if not live and (not isinstance(profile["application_credential_id"], str)
             or not profile["application_credential_id"].startswith("synthetic-appcred-")):
         raise PolicyError("application credential ID must be synthetic in offline evidence")
     if profile["credential_ref"] != "runtime-secret-store:cirrus-swift-reader":
@@ -148,8 +153,12 @@ def validate_trace(document):
         raise PolicyError("reader credential must be denied object writes")
 
     cross_project = by_case["cross_project_denied"]
-    if not _request(cross_project, "GET", "object.read", authenticated=True, status={403, 404},
-                    scope_project=project_id, target_project="synthetic-project-other", auth_type=AUTH_TYPE):
+    target = cross_project["target_project_id"]
+    valid_target = (isinstance(target, str) and target != project_id
+                    and (bool(re.fullmatch(r"[0-9a-f]{32}", target)) if live
+                         else target.startswith("synthetic-project-")))
+    if not valid_target or not _request(cross_project, "GET", "object.read", authenticated=True, status={403, 404},
+                    scope_project=project_id, target_project=target, auth_type=AUTH_TYPE):
         raise PolicyError("reader credential must be denied outside its project")
 
     anonymous = by_case["anonymous_denied"]
@@ -161,7 +170,7 @@ def validate_trace(document):
         "auth_type": AUTH_TYPE,
         "role_names": [READER_ROLE],
         "requests": {case: by_case[case]["status"] for case in sorted(REQUIRED_CASES)},
-        "synthetic_only": True,
+        "synthetic_only": not live,
     }
 
 
