@@ -19,4 +19,12 @@ checks that nothing is applied twice and that, without crashes, each poison reco
 its DLQ once, with its trace. DLQ delivery is at least once with a stable event ID; the
 crash case is covered by tests/test_notifications.py. See the [evidence](../../docs/evidence/sprint-3/S03-05.md).
 
+S04-03 failure injection: [failure_injection.py](failure_injection.py), offline tests in
+[test_failure_injection.py](../test_failure_injection.py) and `make failure-injection-check`
+(needs Docker: it pauses and restarts its throwaway broker). Kafka broker down or restarted
+while a consumer is processing, the notifications consumer SIGKILLed at three points, a
+simulated recognition worker crash, and Swift reads failing through a stub (timeouts, 503,
+a deleted object, wrong bytes). Each case records retries, DLQ records with their trace,
+alerts and the end state. See the [evidence](../../docs/evidence/sprint-4/S04-03.md).
+
 Real service, Swift and deployment integration remain future work.

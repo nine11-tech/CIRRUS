@@ -50,5 +50,7 @@ broker from the pinned image; it needs Docker and the Kafka client lock (`tests/
 to a stub recognizer ([tests/integration](../../tests/integration/README.md)); its offline twin runs in `make test`.
 `make kafka-reliability-check` (S03-05) replays duplicates, poison records and transient failures through the notifications
 groups and the recognition stand-in on a throwaway broker; it also has an offline twin in `make test`.
+`make failure-injection-check` (S04-03) pauses and restarts a throwaway broker, SIGKILLs the notifications consumer and
+fails Swift reads under the consumers, and checks retries, DLQ records, alerts and single effects; offline twin in `make test`.
 
 make clean removes Python caches only. .env and local credentials remain ignored. Inspect git diff before every commit.

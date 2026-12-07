@@ -25,6 +25,14 @@ exponential backoff, jitter):
   bytes again. Both copies carry the same delivery.failed event ID, which is the key a DLQ
   reader deduplicates on.
 Any other error is a bug and stops the loop, as before.
+
+S04-03 (failure injection) found that a broker that stops answering for a while, or is
+restarted, is ridden out by the Kafka client (it queues, retries and waits) without any
+signal. Two alerts now say so:
+- an error the Kafka client reports (broker connection refused, all brokers down) raises
+  one alert per error name until a record is committed again, which logs the recovery;
+- a record whose hand-off to the broker (DLQ, outbox and offset commit) takes
+  BROKER_STALL_SECONDS or more raises an alert with how long it took.
 """
 import math
 import random
@@ -40,6 +48,7 @@ import retry  # noqa: E402
 
 FLUSH_SECONDS = 30
 OUTBOX_RETRY_SECONDS = 5
+BROKER_STALL_SECONDS = 5
 QUIET = {'log_level': 3}
 
 
@@ -62,6 +71,25 @@ def transient(error):
 
 def stderr_alert(line):
     print(f'ALERT {line}', file=sys.stderr, flush=True)
+
+
+class ClientErrors:
+    """The Kafka clients' error_cb: one alert per error name while the broker is in trouble;
+    `recovered()` (after a confirmed commit) logs the recovery and re-arms the alerts."""
+
+    def __init__(self, alert, log):
+        self.alert, self.log, self.open = alert, log, set()
+
+    def __call__(self, error):
+        name = error.name() if hasattr(error, 'name') else str(error)
+        if name not in self.open:
+            self.open.add(name)
+            self.alert(f'kafka client error {name}: {error.str() if hasattr(error, "str") else error}')
+
+    def recovered(self):
+        if self.open:
+            self.log(f'kafka recovered after {", ".join(sorted(self.open))}')
+            self.open.clear()
 
 
 def commit(c, group, message):
@@ -98,13 +126,18 @@ def check_retry_seconds(value):
     return value
 
 
-def producer(kafka, bootstrap):
-    return kafka.Producer({'bootstrap.servers': bootstrap, 'acks': 'all', 'enable.idempotence': True, **QUIET})
+def _errors(on_error):
+    return {'error_cb': on_error} if on_error is not None else {}
 
 
-def consumer(kafka, bootstrap, group, *, from_beginning=False, on_assigned=None):
+def producer(kafka, bootstrap, on_error=None):
+    return kafka.Producer({'bootstrap.servers': bootstrap, 'acks': 'all', 'enable.idempotence': True, **QUIET,
+                           **_errors(on_error)})
+
+
+def consumer(kafka, bootstrap, group, *, from_beginning=False, on_assigned=None, on_error=None):
     c = kafka.Consumer({'bootstrap.servers': bootstrap, 'group.id': group, 'enable.auto.commit': False,
-                        'auto.offset.reset': 'earliest', **QUIET})
+                        'auto.offset.reset': 'earliest', **QUIET, **_errors(on_error)})
 
     def assigned(cons, partitions):
         if from_beginning:  # Replay: re-read everything this group already committed.
@@ -200,7 +233,8 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
     (None: forever). Returns how many records ended in each outcome. `handle` is injectable
     so the reliability check can make it fail transiently."""
     check_retry_seconds(outbox_retry_seconds)
-    p = producer(kafka, bootstrap)
+    client_errors = ClientErrors(alert, log)
+    p = producer(kafka, bootstrap, on_error=client_errors)
     assigned = set()
     last_record = time.monotonic()
 
@@ -208,7 +242,8 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
         nonlocal last_record
         assigned.add(group)
         last_record = time.monotonic()  # The idle time counts from when reading can start.
-    consumers = {g: consumer(kafka, bootstrap, g, from_beginning=from_beginning, on_assigned=on_assigned)
+    consumers = {g: consumer(kafka, bootstrap, g, from_beginning=from_beginning, on_assigned=on_assigned,
+                             on_error=client_errors)
                  for g in groups}
     stats = {'created': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0, 'exhausted': 0}
     try:
@@ -226,6 +261,7 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
                 last_record = time.monotonic()
                 retrying = {'policy': policy, 'sleep': sleep, 'rand': rand, 'log': log, 'alert': alert}
                 outcome = handle_with_retry(conn, group, message, handle=handle, **retrying)
+                handed_off = time.monotonic()
                 trace = ''
                 if outcome.dlq is not None:
                     sent = send_dead_letter(p, conn, group, message, outcome, **retrying)
@@ -236,6 +272,11 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
                 publish_outbox(p, conn)
                 last_outbox = time.monotonic()
                 commit(c, group, message)
+                took = time.monotonic() - handed_off
+                if took >= BROKER_STALL_SECONDS:
+                    alert(f'group={group} partition={message.partition()} offset={message.offset()}: '
+                          f'broker hand-off (DLQ, outbox, commit) took {took:.1f} s')
+                client_errors.recovered()
                 stats[outcome.kind] += 1
                 log(f'group={group} partition={message.partition()} offset={message.offset()} '
                     f'outcome={outcome.kind}{trace}')
