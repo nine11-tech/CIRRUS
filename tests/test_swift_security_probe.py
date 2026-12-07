@@ -1,0 +1,78 @@
+"""Synthetic response regressions, never live deployment evidence."""
+import copy
+import unittest
+
+from scripts.checks.swift_security_probe import ProbeError, validate
+
+
+def valid_transcript():
+    return {"schema_version": 1, "observed_at": 1800000000, "max_retention_seconds": 3600,
+            "expected_containers": ["cirrus-photos", "cirrus-references"],
+            "containers": [{"name": name,
+                            "head": {"status": 204, "headers": {"X-Container-Read": "", "X-Container-Write": ""}},
+                            "anonymous_get": {"status": 403, "headers": {}},
+                            "objects": [{"name": "synthetic-fixture", "head": {"status": 200, "headers": {"X-Delete-At": "1800000600"}},
+                                         "anonymous_get": {"status": 401, "headers": {}},
+                                         "encryption": {"source": "operator-backend-roundtrip", "plaintext_sha256": "a" * 64,
+                                                        "backend_sha256": "b" * 64, "roundtrip_sha256": "a" * 64,
+                                                        "missing_key_rejected": True}}]}
+                           for name in ("cirrus-photos", "cirrus-references")]}
+
+
+class SwiftSecurityProbeTests(unittest.TestCase):
+    def setUp(self):
+        self.record = valid_transcript()
+
+    def test_private_encrypted_expiring_samples_pass(self):
+        self.assertEqual(validate(self.record)["object_samples_checked"], 2)
+
+    def test_public_acls_are_rejected_on_either_container(self):
+        for index in (0, 1):
+            for acl in (".r:*", ".rlistings", "*:*", ".r:example.invalid"):
+                for field in ("X-Container-Read", "X-Container-Write"):
+                    sample = copy.deepcopy(self.record)
+                    sample["containers"][index]["head"]["headers"][field] = acl
+                    with self.subTest(index=index, acl=acl, field=field), self.assertRaises(ProbeError):
+                        validate(sample)
+
+    def test_failures_and_missing_evidence_are_rejected(self):
+        mutations = [
+            lambda item: item["head"].update(status=500),
+            lambda item: item["head"]["headers"].pop("X-Container-Read"),
+            lambda item: item["anonymous_get"].update(status=200),
+            lambda item: item["anonymous_get"].update(status=404),
+            lambda item: item.update(objects=[]),
+            lambda item: item["objects"][0]["anonymous_get"].update(status=200),
+            lambda item: item["objects"][0]["head"].update(status=503),
+            lambda item: item["objects"][0]["head"].update(headers={}),
+            lambda item: item["objects"][0].pop("encryption"),
+            lambda item: item["objects"][0]["encryption"].update(backend_sha256="a" * 64),
+            lambda item: item["objects"][0]["encryption"].update(roundtrip_sha256="c" * 64),
+            lambda item: item["objects"][0]["encryption"].update(missing_key_rejected=1),
+            lambda item: item["objects"][0]["encryption"].update(source="X-Object-Meta-Encrypted"),
+        ]
+        for mutation in mutations:
+            sample = copy.deepcopy(self.record)
+            mutation(sample["containers"][1])
+            with self.subTest(mutation=mutation), self.assertRaises(ProbeError):
+                validate(sample)
+
+    def test_expiry_boundaries(self):
+        for value in ("", "never", "1800000000", "1799999999", "1800003601", "1.8e9", "-1"):
+            sample = copy.deepcopy(self.record)
+            sample["containers"][0]["objects"][0]["head"]["headers"]["X-Delete-At"] = value
+            with self.subTest(value=value), self.assertRaises(ProbeError):
+                validate(sample)
+        self.record["containers"][0]["objects"][0]["head"]["headers"]["X-Delete-At"] = "1800003600"
+        validate(self.record)
+
+    def test_incomplete_duplicate_and_malformed_inventory(self):
+        for change in ({"containers": []}, {"expected_containers": []}, {"observed_at": True},
+                       {"max_retention_seconds": 1.5}, {"schema_version": True},
+                       {"containers": [self.record["containers"][0]] * 2}):
+            with self.subTest(change=change), self.assertRaises(ProbeError):
+                validate({**self.record, **change})
+
+
+if __name__ == "__main__":
+    unittest.main()
