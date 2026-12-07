@@ -20,6 +20,7 @@ import sys
 import tarfile
 import tempfile
 import threading
+import time
 import tomllib
 import unittest
 from unittest import mock
@@ -209,6 +210,21 @@ class PlainHTTPStatus(Quiet, socketserver.ThreadingTCPServer):
         super().__init__(('127.0.0.1', 0), Handler)
 
 
+class FragmentedHTTP(Quiet, socketserver.ThreadingTCPServer):
+    """A plaintext listener that writes its response in pieces, 100 ms apart, as TCP may
+    deliver it. With close_after, it hangs up after that many pieces."""
+    def __init__(self, pieces, close_after=None):
+        class Handler(socketserver.BaseRequestHandler):
+            def handle(self):
+                self.request.recv(4096)
+                for n, piece in enumerate(pieces):
+                    if close_after is not None and n == close_after:
+                        return
+                    self.request.sendall(piece)
+                    time.sleep(0.1)
+        super().__init__(('127.0.0.1', 0), Handler)
+
+
 def start(server, stack):
     threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
     stack.callback(server.server_close)
@@ -244,6 +260,12 @@ class ProbeTest(unittest.TestCase):
         cls.plain_http = start(PlainHTTP(), stack)
         cls.plain_http_errors = {status: start(PlainHTTPStatus(status), stack) for status in (401, 404, 500)}
         cls.plain_postgres = start(StubServer(PostgresStub, None), stack)
+        cls.fragmented = {
+            '200': start(FragmentedHTTP([b'HTTP/1.1 ', b'200 OK\r\nContent-Length: 0\r\n\r\n']), stack),
+            '404': start(FragmentedHTTP([b'HTTP/1.1 4', b'04 Not', b' Found\r\nContent-Length: 0\r\n\r\n']), stack),
+            'byte-by-byte': start(FragmentedHTTP([bytes([b]) for b in b'HTTP/1.1 200 OK\r\n\r\n']), stack),
+            'cut-off': start(FragmentedHTTP([b'HTTP/1.1 ', b'200 OK\r\n'], close_after=1), stack),
+        }
 
     @classmethod
     def tearDownClass(cls):
@@ -310,6 +332,31 @@ class ProbeTest(unittest.TestCase):
         failures, _ = self.run_cases(self.spec(closed={'http': list(self.plain_http_errors.values())}))
         self.assertEqual(sorted(f.split(':')[0] for f in failures),
                          sorted(f'http/port-{port}-closed' for port in self.plain_http_errors.values()))
+
+    def test_fragmented_plaintext_http_is_served(self):
+        """Review on #119: TCP may split the status line; a partial read is not a refusal."""
+        for name, port in self.fragmented.items():
+            with self.subTest(name=name):
+                got, detail = tls_probe.probe_plain(SERVICE, port, 'http')
+                self.assertEqual(got, 'served', detail)
+        self.assertIn(' 404 ', tls_probe.probe_plain(SERVICE, self.fragmented['404'], 'http')[1])
+        failures, _ = self.run_cases(self.spec(closed={'http': list(self.fragmented.values())}))
+        self.assertEqual(sorted(f.split(':')[0] for f in failures),
+                         sorted(f'http/port-{port}-closed' for port in self.fragmented.values()))
+
+    def test_status_line_reader_is_bounded(self):
+        class Endless:
+            def __init__(self): self.reads = 0
+            def gettimeout(self): return 2.0
+            def settimeout(self, value): pass
+            def sendall(self, data): pass
+            def recv(self, size):
+                self.reads += 1
+                return b'x' * min(size, 100)  # never a CRLF
+        sock = Endless()
+        with self.assertRaises(tls_probe.ProtocolError):
+            tls_probe.http_talk(sock, SERVICE)
+        self.assertLessEqual(sock.reads, -(-tls_probe.STATUS_LINE_LIMIT // 100))  # ceil
 
     def test_plaintext_postgres_server_is_served_not_refused(self):
         self.assertEqual(tls_probe.probe_plain(SERVICE, self.plain_postgres, 'postgres')[0], 'served')

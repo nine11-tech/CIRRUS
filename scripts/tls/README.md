@@ -27,7 +27,7 @@ Then it runs these cases against each endpoint. Each case must give exactly the 
 | `trusted` | trusts only the test CA, checks the hostname | connects over TLS 1.3 and the right service answers (HTTP 200, Kafka ApiVersions, a PostgreSQL authentication request) |
 | `untrusted-ca` | same client, talking to an impostor whose certificate comes from a second, untrusted CA | `untrusted`: certificate verify failed |
 | `hostname-mismatch` | same client, reaching the real server under a name (`*.other.test`) that is not in its certificate | `mismatch` |
-| `plaintext` | plain HTTP, Kafka `PLAINTEXT`, PostgreSQL `sslmode=disable` | `refused`: no answer, or PostgreSQL's `pg_hba.conf rejects connection … no encryption`. Any plaintext HTTP status line, 401/404/500 included, counts as `served` and fails the case |
+| `plaintext` | plain HTTP, Kafka `PLAINTEXT`, PostgreSQL `sslmode=disable` | `refused`: no answer, or PostgreSQL's `pg_hba.conf rejects connection … no encryption`. Any plaintext HTTP status line, 401/404/500 included, counts as `served` and fails the case. The status line is read up to its CRLF however TCP splits it (8 KiB and the socket timeout at most), and a reply that starts with `HTTP/` but stops early is also `served`, never `refused` |
 | `control-no-verify` | a client that verifies nothing, talking to the impostor | `ok`: the negative control (below) |
 | `port-N-closed` | plaintext on the usual other ports (80, 8080, 9092, 9094) | `unreachable` |
 

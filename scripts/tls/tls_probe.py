@@ -15,7 +15,7 @@ speak just enough of each protocol to prove who answered:
 Outcomes: ok, untrusted (chain does not lead to the CA), mismatch (hostname not in the
 certificate), rejected (another verification error), refused (connected, but no TLS or no
 plaintext service), served (a plaintext request got a protocol answer: any HTTP status line,
-whatever the code; a Kafka response; a PostgreSQL authentication request), unreachable (no TCP
+whatever the code and however TCP splits it, or a response that starts with HTTP/; a Kafka response; a PostgreSQL authentication request), unreachable (no TCP
 connection: closed port or unknown name), protocol-error. An unreachable endpoint never
 counts as refused, so a check against a stopped server cannot pass by accident.
 
@@ -92,11 +92,46 @@ def recv_exact(sock, size):
 
 # --- protocol talk: prove which service answered -----------------------------------------
 
+STATUS_LINE_LIMIT = 8192  # bytes read while looking for the end of the HTTP status line
+
+
+class PartialHTTP(ProtocolError):
+    """The server began an HTTP response (b'HTTP/') but no complete status line arrived."""
+
+
+def read_status_line(sock, limit=STATUS_LINE_LIMIT):
+    """Read until the first CRLF, however TCP splits it: at most `limit` bytes and, in all,
+    no longer than the socket's own timeout. Returns the bytes before CRLF, or everything
+    read if the server closed or went quiet first."""
+    data = b''
+    timeout = sock.gettimeout()
+    deadline = None if timeout is None else time.monotonic() + timeout
+    while b'\r\n' not in data and len(data) < limit:
+        if deadline is not None:
+            left = deadline - time.monotonic()
+            if left <= 0:
+                break
+            sock.settimeout(left)
+        try:
+            chunk = sock.recv(limit - len(data))
+        except TimeoutError:
+            if not data:
+                raise
+            break
+        if not chunk:
+            break
+        data += chunk
+    sock.settimeout(timeout)
+    return data.split(b'\r\n', 1)[0]
+
+
 def http_talk(sock, host):
     sock.sendall(f'GET /healthz HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\n\r\n'.encode())
-    line = sock.recv(4096).split(b'\r\n', 1)[0]
+    line = read_status_line(sock)
     parts = line.split()
     if len(parts) < 2 or not parts[0].startswith(b'HTTP/') or not parts[1].isdigit():
+        if line.startswith(b'HTTP/'):
+            raise PartialHTTP(f'incomplete HTTP status line {line[:64]!r}')
         raise ProtocolError('no HTTP status line')
     return int(parts[1]), line.decode(errors='replace')
 
@@ -204,7 +239,11 @@ def probe_plain(host, port, protocol, timeout=TIMEOUT):
         try:
             if protocol == 'http':
                 # Any parseable status line, 401/404/500 included, means plaintext HTTP is served.
-                status, line = http_talk(sock, host)
+                # A response that starts like HTTP is plaintext HTTP, even if it stops early.
+                try:
+                    status, line = http_talk(sock, host)
+                except PartialHTTP as error:
+                    return 'served', str(error)
                 return 'served', line
             if protocol == 'kafka':
                 return 'served', f'Kafka ApiVersions answered ({kafka_talk(sock)} APIs)'
