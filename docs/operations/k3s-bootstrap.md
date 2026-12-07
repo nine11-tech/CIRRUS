@@ -70,10 +70,16 @@ sudo python3 scripts/bootstrap/k3s_plan.py /protected/nova.json \
 ```
 
 The bootstrap refuses an incorrect binary hash/version, unmanaged existing
-configuration, changed node identity, symlinked destinations and unsafe/missing
+configuration or standalone binary, changed node identity, symlinked destinations and unsafe/missing
 worker token files. It atomically writes only its binary, config, unit and
 ownership marker. The validated identity marker is written first, before any
 installation files, so an interrupted first install can be retried as managed.
+The marker records `activation_pending=true` before installation and clears it
+only after reload/enable/start-or-restart and the final active check succeed.
+Retries with pending activation reload and restart even when file contents are
+unchanged. Older identity-only markers are treated as pending once, preserving
+recovery from failures under the previous format. Identity checks still reject
+other nodes, malformed state and unsupported marker fields.
 Matching content is retained and starts without a restart;
 changed content triggers daemon reload and service restart. Failures return a
 nonzero result; retry the same managed node to recover. Partial installation can
@@ -84,7 +90,7 @@ health gate below remains mandatory. The 95% visible-RAM lower bound is unchange
 confirm it on the real 4 GiB guest in S03-20 before considering a budget change.
 
 The pool-selector regression uses the actual release chart when it is present.
-Until PR #120 merges, it uses a verbatim pools-section snapshot from reviewed
+When the chart is absent (including after revert PR #144), it uses a verbatim pools-section snapshot from reviewed
 revision `259d84b380ec3df4c222ea97ff74eae55c7218a9`, with provenance in the fixture.
 
 The root/config destinations are fixed in normal CLI execution. The Python

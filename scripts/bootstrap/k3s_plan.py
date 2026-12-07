@@ -164,14 +164,21 @@ def bootstrap_node(node, version, binary, checksum, *, root=Path("/"), runner=su
             raise BootstrapError("bootstrap destinations cannot use symlinks")
     marker = {"name": name, "command": role}
     managed = paths["marker"].exists()
+    activation_pending = True
     if managed:
         try:
-            same = json.loads(paths["marker"].read_text()) == marker
+            previous = json.loads(paths["marker"].read_text())
+            same = (isinstance(previous, dict) and set(marker) <= set(previous)
+                    and set(previous) <= set(marker) | {"activation_pending"}
+                    and all(previous[key] == value for key, value in marker.items())
+                    and type(previous.get("activation_pending", True)) is bool)
+            if same:
+                activation_pending = previous.get("activation_pending", True)
         except (OSError, ValueError):
             same = False
         if not same:
             raise BootstrapError("existing bootstrap identity differs")
-    elif paths["config"].exists() or paths["unit"].exists():
+    elif any(paths[key].exists() for key in ("config", "unit", "binary")):
         raise BootstrapError("refusing to overwrite an unmanaged k3s installation")
     if role == "agent":
         token = root / "etc/rancher/k3s/join-token"
@@ -208,10 +215,11 @@ def bootstrap_node(node, version, binary, checksum, *, root=Path("/"), runner=su
 
     # Claim this validated identity before any installation write, so partial
     # managed installs can be retried without accepting pre-existing unmanaged files.
-    write(paths["marker"], json.dumps(marker, sort_keys=True).encode(), 0o600)
+    write(paths["marker"], json.dumps({**marker, "activation_pending": True}, sort_keys=True).encode(), 0o600)
     changed = write(paths["binary"], binary_contents, 0o755)
     changed = write(paths["config"], json.dumps(node["config"], sort_keys=True).encode(), 0o600) or changed
     changed = write(paths["unit"], unit.encode(), 0o644) or changed
+    changed = changed or activation_pending
     service = paths["unit"].name
     if changed:
         run(["systemctl", "daemon-reload"])
@@ -221,6 +229,7 @@ def bootstrap_node(node, version, binary, checksum, *, root=Path("/"), runner=su
     else:
         run(["systemctl", "start", service])
     run(["systemctl", "is-active", "--quiet", service])
+    write(paths["marker"], json.dumps({**marker, "activation_pending": False}, sort_keys=True).encode(), 0o600)
     return {"changed": changed, "service": service}
 
 

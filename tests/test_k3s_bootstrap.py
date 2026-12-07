@@ -97,6 +97,7 @@ class BootstrapTests(unittest.TestCase):
             node = self.plan["nodes"][0]
             first = bootstrap.bootstrap_node(node, self.plan["k3s_version"], binary, digest, root=root, runner=runner)
             self.assertTrue(first["changed"])
+            self.assertEqual((root / "usr/local/bin/k3s").read_bytes(), b"synthetic executable contents")
             self.assertIn(["systemctl", "restart", "k3s.service"], calls)
             calls.clear()
             second = bootstrap.bootstrap_node(node, self.plan["k3s_version"], binary, digest, root=root, runner=runner)
@@ -288,6 +289,58 @@ class BootstrapTests(unittest.TestCase):
         with patch.object(bootstrap.tomllib, "loads", return_value={"kubernetes": {"k3s": {"target": "latest", "status": "candidate"}}}):
             with self.assertRaisesRegex(bootstrap.BootstrapError, "exact k3s"):
                 bootstrap.plan(self.inventory)
+
+    def test_existing_unmanaged_binary_is_preserved(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            staged = root / "staged-k3s"
+            staged.write_bytes(b"new fixture")
+            existing = root / "usr/local/bin/k3s"
+            existing.parent.mkdir(parents=True)
+            existing.write_bytes(b"operator-owned installation")
+
+            def runner(args, **kwargs):
+                return subprocess.CompletedProcess(args, 0, "k3s version " + self.plan["k3s_version"], "")
+
+            with self.assertRaisesRegex(bootstrap.BootstrapError, "unmanaged"):
+                bootstrap.bootstrap_node(self.plan["nodes"][0], self.plan["k3s_version"], staged,
+                                         hashlib.sha256(staged.read_bytes()).hexdigest(), root=root, runner=runner)
+            self.assertEqual(existing.read_bytes(), b"operator-owned installation")
+            self.assertFalse((root / "var/lib/cirrus/k3s-bootstrap.json").exists())
+
+    def test_failed_activation_retries_reload_and_restart_then_becomes_idempotent(self):
+        for failed_command in ("daemon-reload", "enable", "restart", "is-active"):
+            with self.subTest(command=failed_command), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                binary = root / "staged-k3s"
+                binary.write_bytes(b"fixture")
+                digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+                calls = []
+                fail = True
+
+                def runner(args, **kwargs):
+                    calls.append(args)
+                    return subprocess.CompletedProcess(args, int(fail and failed_command in args),
+                                                       "k3s version " + self.plan["k3s_version"], "")
+
+                def invoke():
+                    return bootstrap.bootstrap_node(self.plan["nodes"][0], self.plan["k3s_version"], binary,
+                                                    digest, root=root, runner=runner)
+
+                with self.assertRaises(bootstrap.BootstrapError):
+                    invoke()
+                marker = root / "var/lib/cirrus/k3s-bootstrap.json"
+                self.assertIs(json.loads(marker.read_text())["activation_pending"], True)
+                calls.clear()
+                fail = False
+                self.assertTrue(invoke()["changed"])
+                self.assertIn(["systemctl", "daemon-reload"], calls)
+                self.assertIn(["systemctl", "restart", "k3s.service"], calls)
+                self.assertIs(json.loads(marker.read_text())["activation_pending"], False)
+                calls.clear()
+                self.assertFalse(invoke()["changed"])
+                self.assertNotIn(["systemctl", "daemon-reload"], calls)
+                self.assertNotIn(["systemctl", "restart", "k3s.service"], calls)
 
 
 if __name__ == "__main__":
