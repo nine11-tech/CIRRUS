@@ -18,13 +18,24 @@ By default the history goes in `.local/s04-01/state/releases.jsonl` and the stub
 `.local/s04-01/target/deployed.json`. Both paths are Git-ignored. Use `--state` and `--target` to
 choose other folders. `--repo` names the checkout the image was built from.
 
+## Overlapping commands
+
+`release` and `rollback` take an exclusive lock on `<state>/release.lock` (`flock`) from the drift
+check to the history append. A second command on the same state folder waits, then reads the
+state the first one left, so each record names the release it actually replaced and rollback
+keeps working. Registry verification for a release runs before the lock. The kernel releases the
+lock if the holder dies. The lock covers one state folder on one machine. Two machines sharing a
+target need a shared lock (in a cluster: the Helm release's own lock), which is not written.
+
 ## What a release checks
 
 A release is refused, and nothing changes, unless all of these hold:
 
 1. The service is one of auth, students, attendance, notifications or recognition.
 2. The image is `name:tag@sha256:<64 hex>`, the chart's pattern. A tag alone, `latest` and the
-   all-zero placeholder digest are refused.
+   all-zero placeholder digest are refused. So is a registry host with a port
+   (`localhost:5000/...`): the chart's pattern has no port, so that release could not be
+   rendered. Use a registry on its default port.
 3. The Git tree is clean. A changed or untracked file means HEAD is not what was built.
 4. The registry serves that digest, and the bytes it returns hash to it. This holds for the
    index, each platform manifest and each config.
@@ -66,4 +77,3 @@ It removes only what it created: the clone, the registry container named
 - Registry authentication. ghcr.io needs a pull grant. The script only reads anonymously.
 - Built service images. Every `images.cirrus-*` is still `tbd`, so the rehearsal uses the S01-06
   sample image.
-- Locking. Run one release at a time per state folder.

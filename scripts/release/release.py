@@ -21,6 +21,14 @@ the target reports the new image. The checks, in order:
   rollback  there is a release, the target still runs it, it has a previous release, and the
             registry still serves that previous digest with its recorded commit.
 
+Release and rollback hold an exclusive lock on <state>/release.lock from the drift check to the
+history append, so two overlapping commands on the same state run one after the other and each
+records the release it actually replaced. Registry verification happens before the lock.
+
+Registry hosts with a port (localhost:5000/...) are refused on purpose: the chart's image pattern
+(values.schema.json, the cirrus.image helper, k8s_render.py) has no port, so such a release could
+not be rendered. Use a registry on its default port.
+
 Rollback restores the previous release's digest and records it as a new "rollback" line, so the
 history only grows. A second rollback goes one release further back.
 
@@ -30,7 +38,9 @@ infrastructure/kubernetes/charts/cirrus ({"services": {NAME: {"image": REF}}}). 
 touched. Exit 0 = done, 1 = refused (nothing changed), 2 = usage error.
 """
 import argparse
+from contextlib import contextmanager
 from datetime import datetime, timezone
+import fcntl
 import hashlib
 import json
 import os
@@ -67,6 +77,9 @@ class Refused(Exception):
 def parse_image(ref):
     """(registry host, repository, digest) of a digest-pinned reference, or Refused."""
     match = IMAGE_REF.match(ref or '')
+    if not match and re.match(r'^[a-z0-9][a-z0-9.-]*:[0-9]+/', ref or ''):
+        raise Refused(f'image "{ref}" names a registry port; the chart\'s image pattern has none, '
+                      'so use a registry on its default port')
     if not match:
         raise Refused(f'image "{ref}" must be name:tag@sha256:<64 hex>; a tag alone is not a release')
     if match['tag'].lower() == 'latest':
@@ -216,6 +229,19 @@ class History:
         return record
 
 
+@contextmanager
+def state_lock(history):
+    """Exclusive, inter-process: one release or rollback at a time per state directory. The
+    kernel drops the lock if the holder dies, so a crash never leaves it stuck."""
+    history.state.mkdir(parents=True, exist_ok=True)
+    with open(history.state / 'release.lock', 'a') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
 class StubTarget:
     """Stand-in for the cluster: records which image each service runs."""
 
@@ -256,29 +282,32 @@ def release(service, image, repo, history, target, registry_url=None):
     parse_image(image)
     commit = git_commit(repo)
     digest = verify_image(image, commit, registry_url)
-    current = check_drift(history, target, service)
-    if current and current['digest'] == digest:
-        raise Refused(f'{service}: {digest} is already the deployed release ({current["seq"]})')
-    deploy(target, service, image)
-    return history.append({'action': 'release', 'service': service, 'commit': commit,
-                           'image': image, 'digest': digest,
-                           'previous': current['seq'] if current else None})
+    with state_lock(history):
+        current = check_drift(history, target, service)
+        if current and current['digest'] == digest:
+            raise Refused(f'{service}: {digest} is already the deployed release ({current["seq"]})')
+        deploy(target, service, image)
+        return history.append({'action': 'release', 'service': service, 'commit': commit,
+                               'image': image, 'digest': digest,
+                               'previous': current['seq'] if current else None})
 
 
 def rollback(service, history, target, registry_url=None):
     check_service(service)
-    current = check_drift(history, target, service)
-    if current is None:
-        raise Refused(f'{service}: nothing has been released, so there is nothing to roll back')
-    if current['previous'] is None:
-        raise Refused(f'{service}: release {current["seq"]} has no previous release to roll back to')
-    restored = history.get(current['previous'])
-    verify_image(restored['image'], restored['commit'], registry_url)
-    deploy(target, service, restored['image'])
-    return history.append({'action': 'rollback', 'service': service, 'commit': restored['commit'],
-                           'image': restored['image'], 'digest': restored['digest'],
-                           'previous': restored['previous'], 'restores': restored['seq'],
-                           'replaces': current['seq']})
+    # The registry check needs to know what will be restored, so it runs under the lock here.
+    with state_lock(history):
+        current = check_drift(history, target, service)
+        if current is None:
+            raise Refused(f'{service}: nothing has been released, so there is nothing to roll back')
+        if current['previous'] is None:
+            raise Refused(f'{service}: release {current["seq"]} has no previous release to roll back to')
+        restored = history.get(current['previous'])
+        verify_image(restored['image'], restored['commit'], registry_url)
+        deploy(target, service, restored['image'])
+        return history.append({'action': 'rollback', 'service': service, 'commit': restored['commit'],
+                               'image': restored['image'], 'digest': restored['digest'],
+                               'previous': restored['previous'], 'restores': restored['seq'],
+                               'replaces': current['seq']})
 
 
 def main(argv=None):

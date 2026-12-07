@@ -18,7 +18,9 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / 'scripts/release/release.py'
@@ -331,6 +333,65 @@ class ReleaseTests(unittest.TestCase):
                          ('registry-1.docker.io', 'library/python'))
         self.assertEqual(rel.registry_base('ghcr.io'), 'https://ghcr.io')
         self.assertEqual(rel.registry_base('localhost'), 'http://localhost')
+
+    def test_registry_ports_are_refused_like_the_chart(self):
+        """Review on #128: the chart's image pattern has no port, so refuse it with the reason."""
+        for ref in ('localhost:5000/cirrus/sample:1@sha256:' + 'd' * 64,
+                    'registry.example.test:5000/cirrus/sample:1@sha256:' + 'd' * 64):
+            with self.subTest(ref=ref):
+                self.assertRefused('registry port', self.release, ref)
+
+    # --- overlapping commands -----------------------------------------------------------------
+
+    def test_overlapping_releases_keep_the_predecessor_chain(self):
+        """Review on #128: B must not read the state while A is between its drift check and its
+        append. B starts while A is paused inside that window; with the lock, B waits."""
+        first, _ = self.image('1')
+        second, _ = self.image('2')
+        a_inside, b_inside = threading.Event(), threading.Event()
+        real_check = rel.check_drift
+
+        def check_drift(history, target, service):
+            current = real_check(history, target, service)
+            if threading.current_thread().name == 'A':
+                a_inside.set()
+                b_inside.wait(1.0)  # gives B every chance to overtake; the lock must stop it
+            else:
+                b_inside.set()
+            return current
+        errors = []
+
+        def run(image):
+            try:
+                self.release(image)
+            except Exception as error:  # surfaced below
+                errors.append(error)
+        with mock.patch.object(rel, 'check_drift', check_drift):
+            a = threading.Thread(target=run, args=(first,), name='A')
+            a.start()
+            self.assertTrue(a_inside.wait(5))
+            b = threading.Thread(target=run, args=(second,), name='B')
+            b.start()
+            a.join(10)
+            b.join(10)
+        self.assertEqual(errors, [])
+        chain = [(r['seq'], r['previous'], r['image']) for r in self.history.records()]
+        self.assertEqual(chain, [(1, None, first), (2, 1, second)])
+        self.assertEqual(self.rollback()['image'], first)
+
+    def test_the_lock_is_held_across_processes(self):
+        self.history.state.mkdir(parents=True, exist_ok=True)
+        holder = subprocess.Popen([sys.executable, '-c', (
+            'import fcntl, sys, time\n'
+            'h = open(sys.argv[1], "a"); fcntl.flock(h, fcntl.LOCK_EX); print("held", flush=True)\n'
+            'time.sleep(1.0)'), str(self.history.state / 'release.lock')], stdout=subprocess.PIPE, text=True)
+        self.addCleanup(holder.wait)
+        self.assertEqual(holder.stdout.readline().strip(), 'held')
+        image, _ = self.image('1')
+        started = time.monotonic()
+        self.release(image)
+        self.assertGreaterEqual(time.monotonic() - started, 0.5)  # it waited for the other process
+        holder.stdout.close()
 
     # --- the command line -------------------------------------------------------------------
 
