@@ -1,0 +1,99 @@
+# S03-12 — k3s bootstrap on planned Nova guests
+
+R2 owns guest bootstrap, supported by R5. S03-12 validates it with simulated Nova
+outputs; S03-20 owns the real Heat stack, Ready-node proof, teardown and redeploy.
+
+## Validate a plan without deploying
+
+```sh
+python3 -B scripts/bootstrap/k3s_plan.py tests/fixtures/k3s/nova-valid.json
+python3 -m unittest tests.test_k3s_bootstrap -v
+```
+
+The inventory has `heat_outputs` with the seven S02-03 output keys, plus three
+`servers` records. Each record contains `id`, `name`, `status`, `ram_mib`, `vcpus`.
+For a live inventory, normalize Heat output-key/output-value records into that
+mapping, resolve each Nova server ID and its flavor, and obtain RAM/vCPU values
+from the actual flavor. Verify fixed IPs on the Terraform network independently.
+The planner validates this supplied data; it does not query Nova or verify the
+network binding itself. The committed example uses synthetic IDs and addresses.
+
+The planner rejects inactive guests, duplicate names/addresses, unsafe node names,
+non-RFC1918 IPv4 and any mismatch against 4096/6144/8192 MiB and 2/2/4 vCPUs. A
+test ties these values to the S01-16 architecture file. Addresses and the control
+URL are derived from Heat outputs. k3s comes from `infrastructure/versions.toml`;
+its current `candidate` status is retained in the plan, not silently promoted.
+
+Control is tainted `CriticalAddonsOnly=true:NoExecute` and uses mode-0600
+kubeconfig. Worker labels distinguish general and recognition workloads. Traefik
+and ServiceLB are disabled for R5's separate gateway/release work. One server
+uses k3s's default datastore; no control-plane high availability is claimed.
+
+## Explicit node installation, after live prerequisites pass
+
+Use this only on the matching Nova guest, not on the Ubuntu DevStack host.
+Refresh physical storage/readiness, resolve the candidate version/image approvals,
+verify routing, DNS and required security-group paths first. The S02-16 network
+currently has neither a router nor guest egress; the bootstrap does not add them.
+Allow required API, overlay and kubelet traffic according to the documented k3s
+network requirements; do not expose overlay or API ports to the public internet.
+
+1. Download the exact pinned amd64 k3s release binary separately. Verify its
+   checksum against the trusted release checksum manifest and provenance. Pass
+   that expected SHA-256, not merely a digest calculated from untrusted bytes.
+   No floating installer or network download is executed by this script.
+2. Stage that binary and the verified inventory privately on the guest. Ensure
+   `br_netfilter` and `overlay`, systemd, iptables and k3s's documented OS
+   prerequisites are available. For real installation, the script checks visible
+   RAM (within 5% of the declared nominal flavor) and exact guest vCPU count.
+3. Bootstrap the control guest with the explicit command below. Privately obtain
+   the secure join token from `/var/lib/rancher/k3s/server/node-token`. Transfer it
+   to each worker's `/etc/rancher/k3s/join-token`, owned by root with mode `0600`.
+   Verify the secure token's CA hash through a trusted channel. Never put its
+   contents in an inventory, shell argument, output bundle or Git.
+4. Run the worker command on the appropriate guest. `--apply-node` performs local
+   system changes only; it does not SSH, create guests or distribute tokens.
+
+```sh
+# On the control Nova guest, with independently verified staged binary/checksum:
+sudo python3 scripts/bootstrap/k3s_plan.py /protected/nova.json \
+  --apply-node control --binary /protected/k3s --binary-sha256 "$K3S_EXPECTED_SHA256"
+
+# On the general worker; use recognition_worker on the recognition guest:
+sudo python3 scripts/bootstrap/k3s_plan.py /protected/nova.json \
+  --apply-node general_worker --binary /protected/k3s --binary-sha256 "$K3S_EXPECTED_SHA256"
+```
+
+The bootstrap refuses an incorrect binary hash/version, unmanaged existing
+configuration, changed node identity, symlinked destinations and unsafe/missing
+worker token files. It atomically writes only its binary, config, unit and
+ownership marker. Matching content is retained and starts without a restart;
+changed content triggers daemon reload and service restart. Failures return a
+nonzero result; retry the same managed node to recover. Partial installation can
+leave staged files if a system command fails; this is not a transactional rollback.
+The systemd unit loads both required kernel modules before starting k3s.
+
+The root/config destinations are fixed in normal CLI execution. The Python
+function's alternate root and injected command runner exist for isolated tests.
+The tests do not execute a k3s binary or host systemctl.
+
+## Health and acceptance
+
+Collect `sudo k3s kubectl get nodes -o json` from the control guest after all three
+nodes join. Keep kubeconfig/token material private and provide the NodeList as:
+
+```sh
+python3 scripts/bootstrap/k3s_plan.py /protected/nova.json --health /protected/nodes.json
+```
+
+The health checker requires exactly the three planned names, Ready=True, the
+selected kubelet version, and no reported pressure. It validates the response
+supplied by the operator; service `is-active` alone does not prove cluster health.
+Live routing, scheduling, workload capacity, deployment and recovery evidence are
+S03-20 acceptance work. S03-12 fixture tests demonstrate only these script paths.
+
+Sources: [k3s configuration](https://docs.k3s.io/installation/configuration),
+[server options](https://docs.k3s.io/cli/server),
+[agent options](https://docs.k3s.io/cli/agent),
+[requirements](https://docs.k3s.io/installation/requirements),
+[secure tokens](https://docs.k3s.io/cli/token).
