@@ -103,11 +103,11 @@
       "nova_compute_after_keystone": true
     },
     "limited_profile_global_service_catalog_query": "HTTP 403; permission boundary, not interpreted as service health",
-    "existing_lab_guests": "two shown as SHUTOFF; unchanged",
+    "existing_lab_guests": "two Codex-tagged guests shown as SHUTOFF in the Agent AI panel; the panel is filtered and does not enumerate every project VM. S02-17 separately recorded three pre-existing lab VMs left untouched on 2026-12-05; differing observation dates and scopes are not evidence of a deletion or change",
     "windows_physical_free_space": {
       "bytes_user_reported": 110555688960,
-      "free_gib_approx": 102.94,
-      "margin_above_100_gib_floor": "2.94 GiB",
+      "free_gib_approx": 102.96,
+      "margin_above_100_gib_floor": "2.96 GiB",
       "readiness_probe_rerun": false
     }
   },

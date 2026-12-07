@@ -82,11 +82,15 @@ Neutron, Cinder API/volume, Swift and Heat service units active, with zero faile
 systemd units. Nova compute is active with zero restarts and retains its
 Keystone-after dependency. A global OpenStack service-catalog query using the
 limited project profile returned HTTP 403; this is recorded as a permission
-boundary, not as evidence that services are unhealthy. Horizon still showed the
-two existing lab guests as shut off; neither was changed.
+boundary, not as evidence that services are unhealthy. Horizon's Agent AI panel
+showed two Codex-tagged lab guests as shut off; neither was changed. The S02-17
+report separately says three pre-existing lab VMs were left untouched during the
+5 December tenant test. These observations have different dates and scopes; the
+filtered Agent AI panel does not enumerate all project VMs, and this report does
+not infer that another VM was deleted or changed.
 
 The latest Windows physical-drive reading supplied for this recheck was
-110,555,688,960 bytes free (about 102.94 GiB), about 2.94 GiB above the 100 GiB
+110,555,688,960 bytes free (about 102.96 GiB), about 2.96 GiB above the 100 GiB
 readiness floor. This is a user-reported host measurement, not a new execution
 of the readiness probe. Recheck before any image, snapshot or larger guest
 deployment because the remaining margin is small.
