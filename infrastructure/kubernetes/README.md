@@ -1,4 +1,7 @@
 # infrastructure/kubernetes
+S03-12's [guest bootstrap and fixture validation](../../docs/operations/k3s-bootstrap.md)
+is available separately from R5's application release manifests. Its offline
+results do not claim an installed cluster.
 
 S03-11: the pinned CIRRUS release for the three-VM k3s cluster. One Helm chart,
 [charts/cirrus](charts/cirrus), deploys the five services (auth, students, attendance,
