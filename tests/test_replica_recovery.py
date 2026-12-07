@@ -8,6 +8,7 @@ scripts/kubernetes/replica_recovery_live.py.
 from copy import deepcopy
 import importlib.util
 import json
+import math
 from pathlib import Path
 import unittest
 
@@ -29,7 +30,11 @@ def scenario(name, desired=3, **fields):
             'pods_before': [f'{name}-old'], 'pods_after': [f'{name}-new-{i}' for i in range(desired)],
             'ready_after': desired, 'recovered_after_s': 5.0, 'min_ready': desired - 1,
             'restarts_before': 0, 'restarts_after': 0}
-    return {**base, **fields}
+    result = {**base, **fields}
+    # [seconds, Ready, pods], as replica_recovery_live.py polls them: lowest first, recovered last.
+    result.setdefault('samples', [[0.5, result['min_ready'], result['desired']],
+                                  [result['recovered_after_s'], result['ready_after'], result['desired']]])
+    return result
 
 
 def good_report():
@@ -46,6 +51,9 @@ def good_report():
                   for t, r in ((100, 3), (200, 3), (230, 2), (290, 1))]
                + [{'t': 300, 'phase': 'partial', 'replicas': 1}, {'t': 320, 'phase': 'partial', 'replicas': 2},
                   {'t': 360, 'phase': 'partial', 'replicas': 2}])
+    for row in samples:
+        row['ready'] = row['replicas']
+    samples[4]['ready'] = 1   # the burst ramp: 3 desired, still 1 Ready
     return {'bounds': dict(BOUNDS), 'status': 'PASS',
             'recovery': [scenario('delete-one'), scenario('delete-all', min_ready=0), kill, node,
                          scenario('delete-at-max'), scenario('delete-at-min', desired=1, min_ready=0)],
@@ -251,7 +259,9 @@ class LiveReportTests(unittest.TestCase):
                 row['replicas'] = max(row['replicas'], 2)
         self.assertProblem(report, 'did not return to minReplicaCount')
         report = good_report()
-        report['scaling']['drained_at'] = -100
+        for row in report['scaling']['samples']:
+            if row['phase'] in ('drained', 'partial'):
+                row['t'] += 200
         self.assertProblem(report, 'expected within 300s')
 
     def test_partial_load_gives_exactly_that_many_replicas(self):
@@ -266,6 +276,99 @@ class LiveReportTests(unittest.TestCase):
         report = good_report()
         report['scaling']['samples'] = [r for r in report['scaling']['samples'] if r['phase'] != 'partial']
         self.assertProblem(report, 'scaling phase "partial" not recorded')
+
+    def test_scaling_needs_ready_replicas_at_the_settled_milestones(self):
+        # Review of a5a64d8: every scaling sample Ready=0 passed.
+        report = good_report()
+        for row in report['scaling']['samples']:
+            row['ready'] = 0
+        problems = self.problems(report)
+        for phase, expected in (('idle', 1), ('burst', 3), ('partial', 2)):
+            with self.subTest(phase=phase):
+                self.assertIn(f'the {phase} phase ended with 0 Ready, expected {expected}', problems)
+        self.assertIn('back at the minimum with 0 Ready, expected at least 1', problems)
+        for phase, expected in (('idle', 1), ('burst', 3), ('partial', 2)):
+            report = good_report()
+            last = [r for r in report['scaling']['samples'] if r['phase'] == phase][-1]
+            last['ready'] = expected - 1
+            with self.subTest(phase=phase, ready=expected - 1):
+                self.assertProblem(report, f'the {phase} phase ended with {expected - 1} Ready')
+
+    def test_readiness_may_lag_while_replicas_start(self):
+        report = good_report()
+        rows = report['scaling']['samples']
+        rows[4]['ready'] = 0                                       # burst ramp
+        next(r for r in rows if r['phase'] == 'partial' and r['replicas'] == 2)['ready'] = 1
+        self.assertEqual(self.problems(report), [])
+
+    def test_scaling_counts_and_times_must_be_valid(self):
+        for field, value in (('ready', None), ('ready', -1), ('ready', True), ('ready', 4),
+                             ('ready', 1.0), ('replicas', True), ('t', math.nan), ('t', -5),
+                             ('t', math.inf), ('t', False), ('phase', 'other')):
+            report = good_report()
+            report['scaling']['samples'][1][field] = value
+            with self.subTest(field=field, value=value):
+                self.assertNotEqual(self.problems(report), [])
+        for value in (math.nan, -1, True, '95'):
+            report = good_report()
+            report['scaling']['drained_at'] = value
+            with self.subTest(drained_at=value):
+                self.assertProblem(report, 'drained_at')
+        report = good_report()
+        report['scaling']['load']['partial'] = True
+        self.assertProblem(report, 'the partial load True is not a count')
+        report = good_report()
+        report['scaling']['samples'][2]['t'] = 1
+        self.assertProblem(report, 'times do not increase')
+        report = good_report()
+        report['scaling']['drained_at'] = 30
+        self.assertProblem(report, 'not between the last burst sample')
+
+    def test_recovery_times_and_counts_must_be_valid(self):
+        # Review of a5a64d8: delete-one recovered_after_s = -100 passed.
+        for value in (-100, math.nan, math.inf, -math.inf, True, False, '5'):
+            report = good_report()
+            find(report, 'delete-one')['recovered_after_s'] = value
+            with self.subTest(recovered_after_s=value):
+                self.assertProblem(report, 'delete-one: recovered_after_s')
+        for key in ('desired', 'ready_after', 'min_ready', 'restarts_before', 'restarts_after'):
+            for value in (-1, True, 2.5, None, math.nan):
+                report = good_report()
+                find(report, 'kill-process')[key] = value
+                with self.subTest(key=key, value=value):
+                    self.assertProblem(report, f'kill-process: {key}')
+        for value in (0, -10, math.nan, True, None):
+            report = good_report()
+            find(report, 'node-restart')['node_down_s'] = value
+            with self.subTest(node_down_s=value):
+                self.assertProblem(report, 'node_down_s')
+        report = good_report()
+        find(report, 'delete-all')['removed'] = None
+        self.assertProblem(report, 'delete-all: removed is not a list')
+
+    def test_recovery_must_agree_with_its_samples(self):
+        bad_rows = ([], None, [[1.0, 3]], [[1.0, 4, 3]], [[math.nan, 2, 3]], [[-1, 2, 3]],
+                    [[1.0, True, 3]], [[2.0, 2, 3], [1.0, 3, 3]])
+        for rows in bad_rows:
+            report = good_report()
+            find(report, 'delete-one')['samples'] = rows
+            with self.subTest(samples=rows):
+                self.assertNotEqual(self.problems(report), [])
+        report = good_report()
+        find(report, 'delete-one')['recovered_after_s'] = 3.0        # samples say 5.0
+        self.assertProblem(report, 'delete-one: recovered_after_s 3.0 is not the last sample')
+        report = good_report()
+        find(report, 'delete-one')['samples'][-1][1] = 2              # never all Ready
+        self.assertProblem(report, 'is not the last sample')
+        report = good_report()
+        find(report, 'delete-one')['ready_after'] = 2
+        self.assertProblem(report, 'ready_after 2 but the last sample has 3 Ready')
+        report = good_report()
+        find(report, 'delete-one')['pods_after'].pop()
+        self.assertProblem(report, '2 pods listed after, ready_after 3')
+        report = good_report()
+        find(report, 'delete-all')['min_ready'] = 2                  # samples go down to 0
+        self.assertProblem(report, 'delete-all: min_ready 2 but the samples go down to 0')
 
     def test_evidence_from_other_bounds_is_stale(self):
         report = good_report()

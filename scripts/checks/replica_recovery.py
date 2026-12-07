@@ -8,7 +8,10 @@
    copy the recognition bounds and behavior exactly, so the live run exercises the same limits.
 2. Checks the recorded live run (docs/evidence/sprint-4/S04-02-live.json, written by
    scripts/kubernetes/replica_recovery_live.py) against the recovery and scaling rules below,
-   and that it was recorded with the bounds the manifests have now.
+   and that it was recorded with the bounds the manifests have now. Every count and time must
+   be a real number (not a bool, NaN, infinite or negative), each scenario's summary must agree
+   with its own samples, and the Ready count must reach the intended replicas at the end of each
+   settled scaling phase (idle, burst, partial) and stay above zero when the drain settles.
 3. Checks that the S04-02 documents state the single-host limits as limitations and do not
    claim high availability.
 With --schema, the sample ScaledObject is also validated by kubeconform against the vendored
@@ -17,6 +20,7 @@ Exit 0 = PASS, 1 = FAIL.
 """
 import argparse
 import json
+import math
 from pathlib import Path
 import re
 import subprocess
@@ -50,6 +54,7 @@ REPLACED = {'delete-one', 'delete-all', 'delete-at-max', 'delete-at-min'}
 # While one pod of several is replaced, the others must stay Ready: this is what replicas buy.
 OTHERS_STAY_READY = {'delete-one', 'delete-at-max'}
 HPA_SYNC_SECONDS = 15
+PHASES = ('idle', 'burst', 'drained', 'partial')
 DRAIN_SLACK_SECONDS = 60
 
 LIMITATION_TOPICS = {
@@ -198,6 +203,64 @@ def check_documents(texts):
     return problems
 
 
+def is_count(value):
+    """A replica, pod or restart count: an int, not a bool, not negative."""
+    return isinstance(value, int) and not isinstance(value, bool) and value >= 0
+
+
+def is_seconds(value):
+    """A recorded time: a finite, nonnegative int or float, not a bool."""
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value) and value >= 0)
+
+
+def recovery_field_problems(name, s):
+    """Type problems in one recovery scenario; the rules below assume valid fields."""
+    problems = []
+    for key in ('desired', 'ready_after', 'min_ready', 'restarts_before', 'restarts_after'):
+        if not is_count(s.get(key)):
+            problems.append(f'{name}: {key} {s.get(key)!r} is not a count')
+    after = s.get('recovered_after_s')
+    if after is not None and not is_seconds(after):
+        problems.append(f'{name}: recovered_after_s {after!r} is not a valid time')
+    if name == 'node-restart' and not (is_seconds(s.get('node_down_s')) and s['node_down_s'] > 0):
+        problems.append(f'node-restart: node_down_s {s.get("node_down_s")!r} is not a valid time')
+    for key in ('removed', 'pods_before', 'pods_after'):
+        if not isinstance(s.get(key), list):
+            problems.append(f'{name}: {key} is not a list of pods')
+    samples = s.get('samples')
+    if not isinstance(samples, list) or not samples:
+        return problems + [f'{name}: no samples recorded']
+    previous = -1
+    for row in samples:
+        if not (isinstance(row, list) and len(row) == 3 and is_seconds(row[0])
+                and is_count(row[1]) and is_count(row[2]) and row[1] <= row[2]):
+            problems.append(f'{name}: sample {row!r} is not [seconds, Ready, pods] with Ready <= pods')
+        elif row[0] <= previous:
+            problems.append(f'{name}: sample times do not increase at {row[0]}s')
+        else:
+            previous = row[0]
+    return problems
+
+
+def recovery_sample_problems(name, s):
+    """The summary of a scenario against its own samples, as replica_recovery_live.py writes them."""
+    problems = []
+    samples, last = s['samples'], s['samples'][-1]
+    after = s['recovered_after_s']
+    if after is not None and (after != last[0] or last[1] != s['desired']):
+        problems.append(f'{name}: recovered_after_s {after} is not the last sample, where '
+                        f'{s["desired"]} pods are Ready (last sample {last})')
+    if s['ready_after'] != last[1]:
+        problems.append(f'{name}: ready_after {s["ready_after"]} but the last sample has {last[1]} Ready')
+    if len(s['pods_after']) != s['ready_after']:
+        problems.append(f'{name}: {len(s["pods_after"])} pods listed after, ready_after {s["ready_after"]}')
+    lowest = min(row[1] for row in samples)
+    if s['min_ready'] != lowest:
+        problems.append(f'{name}: min_ready {s["min_ready"]} but the samples go down to {lowest}')
+    return problems
+
+
 def evaluate(report, bounds):
     """Problems in a recorded live-run report, including a status that disagrees with them."""
     problems = live_problems(report, bounds)
@@ -218,6 +281,11 @@ def live_problems(report, bounds):
         if s is None:
             problems.append(f'{name}: not recorded')
             continue
+        fields = recovery_field_problems(name, s)
+        if fields:
+            problems += fields
+            continue
+        problems += recovery_sample_problems(name, s)
         after = s.get('recovered_after_s')
         if after is None:
             problems.append(f'{name}: did not recover to {s.get("desired")} Ready replicas')
@@ -250,7 +318,7 @@ def live_problems(report, bounds):
     for name in ('delete-at-max', 'delete-at-min'):
         s = scenarios.get(name, {})
         expected = bounds['max'] if name.endswith('max') else bounds['min']
-        if s and s.get('desired') != expected:
+        if s and s.get('desired') != expected and is_count(s.get('desired')):
             problems.append(f'{name}: KEDA held {s.get("desired")} replicas, expected {expected}')
     return problems + scaling_problems(report.get('scaling', {}), bounds)
 
@@ -259,17 +327,43 @@ def scaling_problems(scaling, bounds):
     problems = []
     samples = scaling.get('samples', [])
     phases = {}
+    previous = -1
     for row in samples:
+        if not (isinstance(row, dict) and row.get('phase') in PHASES and is_seconds(row.get('t'))
+                and is_count(row.get('replicas')) and is_count(row.get('ready'))):
+            problems.append(f'scaling sample {row!r} needs a known phase, a time and replica and '
+                            'Ready counts')
+            continue
+        if row['t'] <= previous:
+            problems.append(f'scaling sample times do not increase at t={row["t"]}s')
+        previous = max(previous, row['t'])
         phases.setdefault(row['phase'], []).append(row)
         if not bounds['min'] <= row['replicas'] <= bounds['max']:
             problems.append(f't={row["t"]}s ({row["phase"]}): {row["replicas"]} replicas, outside '
                             f'{bounds["min"]}..{bounds["max"]}')
+        if row['ready'] > bounds['max']:
+            problems.append(f't={row["t"]}s ({row["phase"]}): {row["ready"]} Ready, above '
+                            f'maxReplicaCount {bounds["max"]}')
     loads = scaling.get('load', {})
-    for phase in ('idle', 'burst', 'drained', 'partial'):
+    for phase in PHASES:
         if not phases.get(phase):
             problems.append(f'scaling phase "{phase}" not recorded')
+    for phase in ('idle', 'burst', 'partial'):
+        if not is_count(loads.get(phase)):
+            problems.append(f'the {phase} load {loads.get(phase)!r} is not a count of pods')
+    drained_at = scaling.get('drained_at')
+    if drained_at is not None and not is_seconds(drained_at):
+        problems.append(f'drained_at {drained_at!r} is not a valid time')
     if problems:
         return problems
+    # Ready replicas at the settled milestones. Readiness may lag the desired count while pods
+    # start (the burst ramp, the first partial samples), but each phase ends settled: idle and
+    # the burst hold and the partial hold end with exactly the intended replicas Ready.
+    for phase, intended in (('idle', bounds['min']), ('burst', bounds['max']),
+                            ('partial', loads['partial'])):
+        last = phases[phase][-1]
+        if last['ready'] != intended:
+            problems.append(f'the {phase} phase ended with {last["ready"]} Ready, expected {intended}')
     if loads.get('idle') != 0 or any(r['replicas'] != bounds['min'] for r in phases['idle']):
         problems.append(f'without load the sample must stay at minReplicaCount {bounds["min"]}')
     if loads.get('burst', 0) <= bounds['max']:
@@ -282,6 +376,16 @@ def scaling_problems(scaling, bounds):
     if drained_at is None or settled is None:
         problems.append('did not return to minReplicaCount after the load was removed')
     else:
+        if not phases['burst'][-1]['t'] <= drained_at <= phases['drained'][0]['t']:
+            problems.append(f'drained_at {drained_at}s is not between the last burst sample and '
+                            'the first drained sample')
+        # The drain ends at the first sample at the minimum. A Ready count briefly above it is a
+        # pod still terminating; zero Ready means the workload is down. delete-at-min, recorded
+        # right after, checks exactly minReplicaCount Ready.
+        settled_row = next(r for r in phases['drained'] if r['t'] == settled)
+        if settled_row['ready'] < bounds['min']:
+            problems.append(f'back at the minimum with {settled_row["ready"]} Ready, expected at '
+                            f'least {bounds["min"]}')
         waited = settled - drained_at
         slowest = (bounds['window'] + (bounds['max'] - bounds['min']) * bounds['period']
                    + DRAIN_SLACK_SECONDS)
