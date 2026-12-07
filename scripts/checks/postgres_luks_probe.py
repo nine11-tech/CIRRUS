@@ -93,12 +93,14 @@ def probe(binary_directory, account):
                 "scope": "disposable 192 MiB LUKS2 image; not existing volumes or application-version qualification"}
     finally:
         # Fail closed: retain the workspace rather than delete through a mount.
-        if started:
+        if started or (data / "postmaster.pid").exists():
             run([binaries / "pg_ctl", "-D", data, "-m", "fast", "-w", "stop"], user=True)
-        if mounted:
+        if mounted or os.path.ismount(mountpoint):
             run(["umount", mountpoint])
-        if opened:
+        if opened or mapper.exists():
             run(["cryptsetup", "close", mapper_name])
+        if os.path.ismount(mountpoint) or mapper.exists():
+            raise RuntimeError("disposable storage remains active; workspace retained")
         shutil.rmtree(workspace)
 
 
