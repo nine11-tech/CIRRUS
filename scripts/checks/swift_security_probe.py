@@ -19,7 +19,13 @@ def integer(value, minimum=0):
     return type(value) is int and value >= minimum
 
 
+def exact_fields(value, fields):
+    if not isinstance(value, dict) or set(value) != set(fields):
+        raise ProbeError("missing or unsupported transcript fields")
+
+
 def headers(response, success):
+    exact_fields(response, ("status", "headers"))
     if not isinstance(response, dict) or type(response.get("status")) is not int or response["status"] not in success:
         raise ProbeError("missing or unsuccessful HTTP response")
     raw = response.get("headers")
@@ -31,11 +37,14 @@ def headers(response, success):
             raise ProbeError("invalid or ambiguous HTTP headers")
         if "\r" in value or "\n" in value:
             raise ProbeError("invalid header value")
+        if name.lower() in {"authorization", "x-auth-token", "x-storage-token", "set-cookie"}:
+            raise ProbeError("credential-bearing response headers must be removed")
         normalized[name.lower()] = value
     return normalized
 
 
 def validate(transcript):
+    exact_fields(transcript, ("schema_version", "observed_at", "max_retention_seconds", "expected_containers", "containers"))
     if not isinstance(transcript, dict) or transcript.get("schema_version") != 1 or type(transcript.get("schema_version")) is not int:
         raise ProbeError("unsupported transcript schema")
     observed = transcript.get("observed_at")
@@ -52,8 +61,7 @@ def validate(transcript):
     seen = set()
     count = 0
     for container in containers:
-        if not isinstance(container, dict):
-            raise ProbeError("invalid container observation")
+        exact_fields(container, ("name", "head", "anonymous_get", "objects"))
         name = container.get("name")
         if name not in expected or name in seen:
             raise ProbeError("unknown or duplicate container")
@@ -74,6 +82,7 @@ def validate(transcript):
             raise ProbeError("each container needs an explicit object sample")
         names = set()
         for obj in objects:
+            exact_fields(obj, ("name", "head", "anonymous_get", "encryption"))
             if not isinstance(obj, dict) or not isinstance(obj.get("name"), str) or not obj["name"] or obj["name"] in names:
                 raise ProbeError("invalid or duplicate object sample")
             names.add(obj["name"])
@@ -83,6 +92,7 @@ def validate(transcript):
                 raise ProbeError("object expiry missing, expired or beyond retention bound")
             headers(obj.get("anonymous_get"), {401, 403})
             evidence = obj.get("encryption")
+            exact_fields(evidence, ("source", "plaintext_sha256", "backend_sha256", "roundtrip_sha256", "missing_key_rejected"))
             if not isinstance(evidence, dict) or evidence.get("source") != "operator-backend-roundtrip":
                 raise ProbeError("independent backend encryption evidence required; API labels are insufficient")
             digests = [evidence.get(key) for key in ("plaintext_sha256", "backend_sha256", "roundtrip_sha256")]

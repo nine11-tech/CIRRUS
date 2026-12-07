@@ -60,11 +60,12 @@ Those require separate live deployment checks and expirer observation.
 
 ## Test evidence
 
-On 2026-12-07, five regression methods passed, including table-driven failures
+On 2026-12-07, six regression methods passed, including table-driven failures
 for either container's public read/write ACL, anonymous 2xx/404, server errors,
 missing samples/ACL/encryption, invalid expiry boundaries, mismatched round-trip
 digests, plaintext backend comparison and malformed/incomplete inventory.
-These results satisfy the response-probe test boundary only, not live acceptance.
+Unexpected fields and credential-bearing headers also fail. These results
+satisfy the response-probe test boundary only, not live acceptance.
 
 Sources: [Swift ACLs](https://docs.openstack.org/swift/2026.1/overview_acl.html),
 [Object Storage API: expiry and response headers](https://docs.openstack.org/api-ref/object-store/),

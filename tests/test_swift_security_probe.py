@@ -66,6 +66,18 @@ class SwiftSecurityProbeTests(unittest.TestCase):
         self.record["containers"][0]["objects"][0]["head"]["headers"]["X-Delete-At"] = "1800003600"
         validate(self.record)
 
+    def test_extra_sensitive_fields_and_headers_are_refused(self):
+        for mutation in (
+            lambda doc: doc.update(auth_token="synthetic-only"),
+            lambda doc: doc["containers"][0].update(secret="synthetic-only"),
+            lambda doc: doc["containers"][0]["head"]["headers"].update({"X-Auth-Token": "synthetic-only"}),
+            lambda doc: doc["containers"][0]["objects"][0]["encryption"].update(key_material="synthetic-only"),
+        ):
+            sample = copy.deepcopy(self.record)
+            mutation(sample)
+            with self.subTest(mutation=mutation), self.assertRaises(ProbeError):
+                validate(sample)
+
     def test_incomplete_duplicate_and_malformed_inventory(self):
         for change in ({"containers": []}, {"expected_containers": []}, {"observed_at": True},
                        {"max_retention_seconds": 1.5}, {"schema_version": True},
