@@ -136,7 +136,8 @@ class BootstrapTests(unittest.TestCase):
             binary.write_bytes(b"fixture")
             digest = hashlib.sha256(binary.read_bytes()).hexdigest()
             node = self.plan["nodes"][0]
-            wrong = lambda args, **kw: subprocess.CompletedProcess(args, 0, "k3s version v0.0.0", "")
+            def wrong(args, **kw):
+                return subprocess.CompletedProcess(args, 0, "k3s version v0.0.0", "")
             with self.assertRaisesRegex(bootstrap.BootstrapError, "version"):
                 bootstrap.bootstrap_node(node, self.plan["k3s_version"], binary, digest, root=root, runner=wrong)
             config = root / "etc/rancher/k3s/config.yaml"
@@ -187,7 +188,8 @@ class BootstrapTests(unittest.TestCase):
             binary = root / "staged-k3s"
             binary.write_bytes(b"fixture")
             (root / "etc").symlink_to(root / "redirect")
-            runner = lambda args, **kw: subprocess.CompletedProcess(args, 0, "k3s version " + self.plan["k3s_version"], "")
+            def runner(args, **kw):
+                return subprocess.CompletedProcess(args, 0, "k3s version " + self.plan["k3s_version"], "")
             with self.assertRaisesRegex(bootstrap.BootstrapError, "symlinks"):
                 bootstrap.bootstrap_node(self.plan["nodes"][0], self.plan["k3s_version"], binary,
                                          hashlib.sha256(binary.read_bytes()).hexdigest(), root=root, runner=runner)
