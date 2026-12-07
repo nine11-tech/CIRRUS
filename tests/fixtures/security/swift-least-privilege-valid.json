@@ -1,0 +1,51 @@
+{
+  "expected_project_id": "synthetic-project-cirrus",
+  "profile": {
+    "auth_type": "v3applicationcredential",
+    "application_credential_id": "synthetic-appcred-reader-01",
+    "credential_ref": "runtime-secret-store:cirrus-swift-reader",
+    "role_names": ["cirrus-swift-reader"]
+  },
+  "requests": [
+    {
+      "case": "scoped_read",
+      "operation": "object.read",
+      "method": "GET",
+      "status": 200,
+      "auth_type": "v3applicationcredential",
+      "credential_authenticated": true,
+      "scope_project_id": "synthetic-project-cirrus",
+      "target_project_id": "synthetic-project-cirrus"
+    },
+    {
+      "case": "write_denied",
+      "operation": "object.write",
+      "method": "PUT",
+      "status": 403,
+      "auth_type": "v3applicationcredential",
+      "credential_authenticated": true,
+      "scope_project_id": "synthetic-project-cirrus",
+      "target_project_id": "synthetic-project-cirrus"
+    },
+    {
+      "case": "cross_project_denied",
+      "operation": "object.read",
+      "method": "GET",
+      "status": 403,
+      "auth_type": "v3applicationcredential",
+      "credential_authenticated": true,
+      "scope_project_id": "synthetic-project-cirrus",
+      "target_project_id": "synthetic-project-other"
+    },
+    {
+      "case": "anonymous_denied",
+      "operation": "object.read",
+      "method": "GET",
+      "status": 401,
+      "auth_type": "none",
+      "credential_authenticated": false,
+      "scope_project_id": null,
+      "target_project_id": "synthetic-project-cirrus"
+    }
+  ]
+}

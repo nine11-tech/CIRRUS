@@ -1,0 +1,89 @@
+# Least-privilege Swift service access
+
+Service-to-Swift access uses a Keystone application credential created while
+scoped to the CIRRUS project, with only the service role it needs. The
+OpenStackSDK supports the `v3applicationcredential` auth type and application
+credential ID/secret fields; Keystone application credentials can delegate a
+subset of the user's project roles. [OpenStackSDK configuration](https://docs.openstack.org/openstacksdk/latest/user/config/configuration.html),
+[Keystone application credentials](https://docs.openstack.org/keystone/2026.2/user/application_credentials.html).
+
+Keep the application credential secret in a runtime secret store and inject it
+only when the service starts. Do not place the secret, token, password, or raw
+HTTP authorization headers in source control, test fixtures, Terraform variables,
+logs, or this evidence. The tested service role is `cirrus-swift-reader`: object
+GET in its own project is allowed; object writes and cross-project reads are
+denied. Swift containers must remain private, and unauthenticated GET must fail.
+[Swift container ACL semantics](https://docs.openstack.org/swift/2026.2/overview_acl.html).
+
+## Offline response-trace tests
+
+```sh
+python3 -B scripts/checks/least_privilege.py
+python3 -m unittest tests.test_least_privilege -v
+```
+
+The fixtures contain only synthetic IDs and status metadata. They require a
+successful scoped read, deny a write and cross-project read, and reject an
+anonymous GET success. The checker rejects password-based profiles, admin roles,
+missing secret-store references, raw credential fields, token material, and
+incomplete or duplicated response cases. These checks validate the policy
+contract, not a live Swift deployment. Record real Keystone/Swift outcomes under
+the powerful-host integration task only after a real application credential has
+been created and secured.
+
+## Runtime credential file boundary
+
+`load_service_credential(path)` validates a JSON runtime file before an integration
+adapter passes its values to Keystone. The file must be owned by the current
+service account, mode `0600`, regular, single-linked, at most 16 KiB and reached
+without following a final symlink. Its exact keys are `auth_type`, `auth_url`,
+`application_credential_id` and `application_credential_secret`. Authentication
+must be `v3applicationcredential` with an HTTPS Keystone v3 URL. Password profiles,
+embedded URL credentials, tokens, extra fields and control characters are refused.
+The parser returns credential values only to its caller; never print that mapping
+or include it in exceptions. Use a protected parent directory and trusted CA bundle.
+This function is an integration boundary; existing service entry points do not
+yet call it and this PR does not claim live service authentication.
+
+## Server-side enforcement and owner handoff
+
+The synthetic `cirrus-swift-reader` role is a desired deployment policy, not a
+built-in Swift role. Creating a role with that name does not make it read-only.
+The owner must delegate an existing role assignment and configure appropriate
+private-container read ACLs, or use an already authorized project role with
+strict application-credential access rules. Do not add the dedicated reader to
+Swift's `operator_roles`: operator roles can perform writes within the account.
+
+`reader_access_rules(project_id)` generates precisely four object-store rules:
+GET and HEAD for each of `cirrus-photos` and `cirrus-references`, under the exact
+`/v1/AUTH_<project_id>/` account. `validate_access_rules` rejects write methods,
+other services, other accounts/containers, duplicate rules and broad account
+wildcards. These helpers validate the requested capability; they do not install
+policy on the server. Create separate credentials for upload, retention deletion
+and recognition reads according to their actual operations. The reader is the
+first tested service policy and is not a universal credential for all services.
+
+Create the credential from the owner's project-scoped session, with an explicit
+subset of roles, a bounded expiry and the generated access rules. Keep
+`unrestricted=false`. Save its one-time secret directly into the private runtime
+file without displaying it in shared logs. Revoke/replace it through the owner
+when expired; an administrator cannot create it on behalf of another owner.
+
+On the Swift proxy verify `authtoken` precedes `keystoneauth`,
+`[filter:authtoken] service_type = object-store`, and
+`include_service_catalog = True`. Swift documents that the catalog is required
+for application-credential access rules; verify middleware support and test the
+deny cases on the installed version before relying on them. Keep read and write
+ACLs free of anonymous/public grants. TLS rollout belongs to S03-17; the existing
+HTTP study cloud does not satisfy this HTTPS service-credential boundary yet.
+
+The live handoff must record a successful read with the intended credential,
+same-project write denied, cross-project access denied, and anonymous GET denied.
+Use disposable synthetic objects, verify that denied writes created nothing, and
+sanitize identifiers before publication. A 401 with the service credential is
+an authentication failure, not proof that a write policy returned 403. The
+current fixtures are authored synthetic response records; they were not captured
+from the live cloud and cannot prove that these server settings are deployed.
+
+References: [Keystone 2026.1 application credentials](https://docs.openstack.org/keystone/2026.1/user/application_credentials.html)
+and [Swift 2026.1 Keystone authentication](https://docs.openstack.org/swift/2026.1/overview_auth.html).
