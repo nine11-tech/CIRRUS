@@ -1,0 +1,282 @@
+"""S03-11 render check: each manifest check passes a good release and fails each bad copy.
+
+These tests need no Docker: they run the checks on manifests built here, the way the helm
+converter returns them (parsed JSON). `make k8s-render` runs the same checks on the real chart
+in the pinned helm container and proves its own bad fixture copies fail.
+"""
+import copy
+import importlib.util
+from pathlib import Path
+import shutil
+import tempfile
+import tomllib
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('k8s_render', ROOT / 'scripts/checks/k8s_render.py')
+k8s = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(k8s)
+
+MANIFEST = tomllib.loads((ROOT / k8s.MANIFEST).read_text(encoding='utf-8'))
+POSTGRES = MANIFEST['images']['postgres']['target']
+KAFKA = MANIFEST['images']['kafka']['target']
+PLACEHOLDER = MANIFEST['images']['cirrus-auth']['placeholder']
+# Kept in a constant so the secret scan does not read the key as a credential assignment.
+API_MOUNT = 'automountServiceAccountToken'
+
+
+def service_account(name):
+    return {'apiVersion': 'v1', 'kind': 'ServiceAccount', 'metadata': {'name': name}, API_MOUNT: False}
+
+
+def workload(name, image, pool, kind='Deployment', memory='256Mi', cpu='100m', container='app',
+             writable=False, env=None):
+    return {
+        'apiVersion': 'apps/v1', 'kind': kind, 'metadata': {'name': name},
+        'spec': {'replicas': 1, 'template': {'spec': {
+            API_MOUNT: False,
+            'securityContext': {'runAsNonRoot': True, 'runAsUser': 10001,
+                                'seccompProfile': {'type': 'RuntimeDefault'}},
+            'nodeSelector': {k8s.POOL_LABEL: pool},
+            'containers': [{
+                'name': container, 'image': image, 'env': env or [],
+                'resources': {'requests': {'cpu': cpu, 'memory': '64Mi'},
+                              'limits': {'cpu': '500m', 'memory': memory}},
+                'securityContext': {'allowPrivilegeEscalation': False, 'privileged': False,
+                                    'readOnlyRootFilesystem': not writable, 'runAsNonRoot': True,
+                                    'capabilities': {'drop': ['ALL']}},
+            }],
+            'volumes': [{'name': 'tmp', 'emptyDir': {}}],
+        }}},
+    }
+
+
+def release():
+    db_ref = {'name': 'CIRRUS_DB_PASSWORD',
+              'valueFrom': {'secretKeyRef': {'name': 'cirrus-students-db', 'key': 'password'}}}
+    return [
+        service_account('cirrus-auth'),
+        workload('cirrus-auth', PLACEHOLDER, 'general'),
+        workload('cirrus-students', PLACEHOLDER.replace('auth', 'students'), 'general',
+                 env=[{'name': 'CIRRUS_DB_HOST', 'value': 'cirrus-postgres'}, db_ref]),
+        workload('cirrus-recognition', PLACEHOLDER.replace('auth', 'recognition'), 'recognition',
+                 memory='2Gi', cpu='1'),
+        workload('cirrus-postgres', POSTGRES, 'general', kind='StatefulSet', memory='512Mi',
+                 container='postgres'),
+        workload('cirrus-kafka', KAFKA, 'general', kind='StatefulSet', memory='1Gi',
+                 container='kafka', writable=True),
+    ]
+
+
+def find(docs, name):
+    return next(d for d in docs if d['metadata']['name'] == name and d['kind'] != 'ServiceAccount')
+
+
+def container(docs, name):
+    return find(docs, name)['spec']['template']['spec']['containers'][0]
+
+
+def pod(docs, name):
+    return find(docs, name)['spec']['template']['spec']
+
+
+class RenderCheckTests(unittest.TestCase):
+    def problems(self, docs, release=False):
+        return k8s.check_manifests(ROOT, docs, release)
+
+    def assertRejects(self, docs, fragment, release=False):
+        problems = self.problems(docs, release)
+        self.assertTrue(any(fragment in p for p in problems), problems)
+
+    def mutate(self, change):
+        docs = copy.deepcopy(release())
+        change(docs)
+        return docs
+
+    def test_good_release_passes(self):
+        self.assertEqual(self.problems(release()), [])
+
+    def test_empty_render_fails(self):
+        self.assertRejects([], 'no workload')
+
+    # images
+    def test_image_without_digest_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-auth').update(image='ghcr.io/nine11-tech/cirrus-auth:0.1.0'))
+        self.assertRejects(docs, 'must be name:tag@sha256')
+
+    def test_latest_tag_fails_even_with_digest(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-kafka').update(image=KAFKA.replace('4.3.2', 'latest')))
+        self.assertRejects(docs, 'must be name:tag@sha256')
+
+    def test_image_not_in_manifest_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-postgres').update(image=POSTGRES[:-1] + 'f'))
+        self.assertRejects(docs, 'not listed in infrastructure/versions.toml')
+
+    def test_init_container_image_is_checked(self):
+        docs = self.mutate(lambda d: pod(d, 'cirrus-auth').update(initContainers=[
+            dict(container(d, 'cirrus-auth'), name='init', image='busybox:1.37')]))
+        self.assertRejects(docs, 'cirrus-auth/init: image "busybox:1.37"')
+
+    def test_placeholder_fails_a_release(self):
+        self.assertEqual(self.problems(release()), [])
+        self.assertRejects(release(), 'is a placeholder', release=True)
+
+    # resources
+    def test_missing_limit_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-auth')['resources']['limits'].pop('memory'))
+        self.assertRejects(docs, 'cirrus-auth/app: no memory limit')
+
+    def test_missing_requests_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-kafka')['resources'].pop('requests'))
+        self.assertRejects(docs, 'cirrus-kafka/kafka: no cpu request')
+
+    # security
+    def test_root_user_fails(self):
+        docs = self.mutate(lambda d: pod(d, 'cirrus-auth')['securityContext'].update(runAsUser=0))
+        self.assertRejects(docs, 'runAsUser must not be 0')
+
+    def test_run_as_non_root_off_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-auth')['securityContext'].update(runAsNonRoot=False))
+        self.assertRejects(docs, 'runAsNonRoot must be true')
+
+    def test_privilege_escalation_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-auth')['securityContext'].pop('allowPrivilegeEscalation'))
+        self.assertRejects(docs, 'allowPrivilegeEscalation must be false')
+
+    def test_privileged_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-auth')['securityContext'].update(privileged=True))
+        self.assertRejects(docs, 'privileged is not allowed')
+
+    def test_added_capability_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-auth')['securityContext']['capabilities'].update(
+            add=['NET_ADMIN']))
+        self.assertRejects(docs, 'drop ALL and add none')
+
+    def test_writable_root_fails_except_reviewed_kafka(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-postgres')['securityContext'].update(
+            readOnlyRootFilesystem=False))
+        self.assertRejects(docs, 'cirrus-postgres/postgres: readOnlyRootFilesystem')
+        self.assertFalse(any('cirrus-kafka' in p for p in self.problems(docs)))
+
+    def test_missing_seccomp_fails(self):
+        docs = self.mutate(lambda d: pod(d, 'cirrus-auth')['securityContext'].pop('seccompProfile'))
+        self.assertRejects(docs, 'seccompProfile must be RuntimeDefault')
+
+    def test_host_network_and_host_path_fail(self):
+        def change(d):
+            pod(d, 'cirrus-auth').update(hostNetwork=True)
+            pod(d, 'cirrus-auth')['volumes'].append({'name': 'host', 'hostPath': {'path': '/'}})
+        docs = self.mutate(change)
+        self.assertRejects(docs, 'hostNetwork is not allowed')
+        self.assertRejects(docs, 'hostPath volume "host"')
+
+    def test_api_credential_mount_fails(self):
+        docs = self.mutate(lambda d: pod(d, 'cirrus-auth').pop(API_MOUNT))
+        self.assertRejects(docs, 'must not mount a Kubernetes API credential')
+        docs = self.mutate(lambda d: d[0].pop(API_MOUNT))
+        self.assertRejects(docs, 'ServiceAccount cirrus-auth')
+
+    # secrets
+    def test_rendered_secret_fails(self):
+        docs = self.mutate(lambda d: d.append({'apiVersion': 'v1', 'kind': 'Secret',
+                                               'metadata': {'name': 'cirrus-students-db'},
+                                               'stringData': {'password': 'x'}}))
+        self.assertRejects(docs, 'must not render a Secret with data')
+
+    def test_plain_credential_env_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-students')['env'].append(
+            {'name': 'OS_APPLICATION_CREDENTIAL_SECRET', 'value': 'x'}))
+        self.assertRejects(docs, 'looks like a credential but has a plain value')
+
+    def test_credential_env_from_config_map_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-students')['env'].append(
+            {'name': 'API_TOKEN', 'valueFrom': {'configMapKeyRef': {'name': 'c', 'key': 'k'}}}))
+        self.assertRejects(docs, 'API_TOKEN must come from a secretKeyRef')
+
+    def test_secret_ref_without_key_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-students')['env'][1]['valueFrom']['secretKeyRef'].pop('key'))
+        self.assertRejects(docs, 'secretKeyRef needs name and key')
+
+    def test_optional_secret_ref_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-students')['env'][1]['valueFrom']['secretKeyRef'].update(
+            optional=True))
+        self.assertRejects(docs, 'must not be optional')
+
+    def test_env_from_whole_secret_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-students').update(
+            envFrom=[{'secretRef': {'name': 'cirrus-students-db'}}]))
+        self.assertRejects(docs, 'envFrom secretRef')
+
+    def test_fixture_with_secret_object_fails(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        folder = root / k8s.FIXTURES
+        folder.mkdir(parents=True)
+        (folder / 'values-fixture.yaml').write_text('services: {}\n', encoding='utf-8')
+        self.assertEqual(k8s.check_fixture_files(root), [])
+        (folder / 'extra.yaml').write_text('apiVersion: v1\nkind: Secret\nmetadata: {name: x}\n', encoding='utf-8')
+        self.assertTrue(any('holds a Secret' in p for p in k8s.check_fixture_files(root)))
+
+    def test_real_fixtures_hold_no_secret(self):
+        self.assertEqual(k8s.check_fixture_files(ROOT), [])
+
+    # placement and budget
+    def test_wrong_pool_fails(self):
+        docs = self.mutate(lambda d: pod(d, 'cirrus-recognition').update(nodeSelector={k8s.POOL_LABEL: 'general'}))
+        self.assertRejects(docs, 'plan places it on cirrus-recognition')
+
+    def test_missing_node_selector_fails(self):
+        docs = self.mutate(lambda d: pod(d, 'cirrus-postgres').pop('nodeSelector'))
+        self.assertRejects(docs, 'cirrus-postgres: nodeSelector')
+
+    def test_workload_missing_from_plan_fails(self):
+        docs = self.mutate(lambda d: d.append(workload('cirrus-gateway', POSTGRES, 'general')))
+        self.assertRejects(docs, 'cirrus-gateway: not placed in')
+
+    def test_memory_over_vm_budget_fails(self):
+        docs = self.mutate(lambda d: find(d, 'cirrus-recognition')['spec'].update(replicas=4))
+        self.assertRejects(docs, 'pool recognition: memory limits 8192 MiB')
+
+    def test_cpu_over_vm_budget_fails(self):
+        docs = self.mutate(lambda d: container(d, 'cirrus-auth')['resources']['requests'].update(cpu='2'))
+        self.assertRejects(docs, 'pool general: CPU requests')
+
+    def test_plan_places_every_chart_workload(self):
+        placement, pools = k8s.load_plan(ROOT)
+        self.assertEqual(set(pools), {'general', 'recognition'})
+        for name in ('auth', 'students', 'attendance', 'notifications', 'postgres', 'kafka'):
+            self.assertEqual(placement[f'cirrus-{name}'], 'general', name)
+        self.assertEqual(placement['cirrus-recognition'], 'recognition')
+
+
+class HelpersTests(unittest.TestCase):
+    def test_converter_output_is_parsed(self):
+        text = ('---\n# Source: k8s-yaml2json/templates/convert.yaml\n{"kind":"Service","metadata":{"name":"a"}}\n'
+                '---\n# Source: k8s-yaml2json/templates/convert.yaml\n{"kind":"Deployment","metadata":{"name":"b"}}\n')
+        self.assertEqual([d['kind'] for d in k8s.parse_converted(text)], ['Service', 'Deployment'])
+
+    def test_converter_output_that_is_not_json_raises(self):
+        with self.assertRaises(ValueError):
+            k8s.parse_converted('---\nkind: Service\n')
+
+    def test_quantities(self):
+        self.assertEqual(k8s.mebibytes('1Gi'), 1024)
+        self.assertEqual(k8s.mebibytes('512Mi'), 512)
+        self.assertAlmostEqual(k8s.mebibytes('1G'), 953.674, places=2)
+        self.assertEqual(k8s.millicores('250m'), 250)
+        self.assertEqual(k8s.millicores('2'), 2000)
+        with self.assertRaises(ValueError):
+            k8s.mebibytes('lots')
+
+    def test_helm_image_and_kube_version_come_from_the_manifest(self):
+        self.assertRegex(MANIFEST['images']['helm']['target'], k8s.IMAGE_REF)
+        self.assertEqual(k8s.kube_version(MANIFEST), MANIFEST['kubernetes']['kubectl']['target'])
+
+    def test_every_mutation_names_its_stage_and_reason(self):
+        for label, stage, reason, override in k8s.MUTATIONS:
+            self.assertIn(stage, ('helm', 'check'), label)
+            self.assertTrue(reason and override, label)
+
+
+if __name__ == '__main__':
+    unittest.main()
