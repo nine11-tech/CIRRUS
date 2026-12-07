@@ -191,59 +191,6 @@ evidence = "S01-06"
 owner = "R5"
 status = "approved"
 
-[images.helm]
-current = "alpine/helm:3.22.1@sha256:8191701ad1f82ee3695c87211fcbfe6d7b1bb7df92ac1c8de9ccdb0995a6a2c1"
-target = "alpine/helm:3.22.1@sha256:8191701ad1f82ee3695c87211fcbfe6d7b1bb7df92ac1c8de9ccdb0995a6a2c1"
-note = "Helm v3.22.1 (kubernetes.helm) for make k8s-render: lint and template only, no cluster access; multi-arch index digest."
-evidence = "S03-11"
-owner = "R5"
-status = "candidate"
-
-# --- Service images (S03-11). Not built yet: "tbd" until each service has a reproducible
-# image. `placeholder` is the clearly fake reference (all-zero digest) the render fixture may
-# use; `make pins` accepts it only under infrastructure/kubernetes/fixtures/ and
-# `make k8s-render --release` rejects it.
-
-[images.cirrus-auth]
-current = "not built"
-target = "TBD"
-placeholder = "ghcr.io/nine11-tech/cirrus-auth:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-evidence = "S03-11"
-owner = "R5"
-status = "tbd"
-
-[images.cirrus-students]
-current = "not built"
-target = "TBD"
-placeholder = "ghcr.io/nine11-tech/cirrus-students:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-evidence = "S03-11"
-owner = "R5"
-status = "tbd"
-
-[images.cirrus-attendance]
-current = "not built"
-target = "TBD"
-placeholder = "ghcr.io/nine11-tech/cirrus-attendance:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-evidence = "S03-11"
-owner = "R5"
-status = "tbd"
-
-[images.cirrus-notifications]
-current = "not built"
-target = "TBD"
-placeholder = "ghcr.io/nine11-tech/cirrus-notifications:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-evidence = "S03-11"
-owner = "R5"
-status = "tbd"
-
-[images.cirrus-recognition]
-current = "not built"
-target = "TBD"
-placeholder = "ghcr.io/nine11-tech/cirrus-recognition:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
-evidence = "S03-11"
-owner = "R5"
-status = "tbd"
-
 # --- CI (GitHub Actions pinned by commit SHA) --------------------------------
 
 [ci.actions-checkout]
