@@ -64,14 +64,19 @@ def plan(inventory):
         if not private or str(address) in addresses:
             raise BootstrapError("guest addresses must be distinct RFC1918 IPv4 addresses")
         addresses.add(str(address))
-        config = {"node-name": name, "node-ip": str(address),
-                  "node-label": ["cirrus.io/workload=" + ("general" if role == "general_worker" else "recognition" if role == "recognition_worker" else "control")]}
+        config = {"node-name": name, "node-ip": str(address)}
         if role == "control":
-            config.update({"write-kubeconfig-mode": "0600", "disable": ["traefik", "servicelb"],
+            config.update({"write-kubeconfig-mode": "0600",
                            "node-taint": ["CriticalAddonsOnly=true:NoExecute"]})
         else:
             config.update({"server": "https://" + outputs["control_address"] + ":6443",
-                           "token-file": "/etc/rancher/k3s/join-token"})
+                           "token-file": "/etc/rancher/k3s/join-token",
+                           "node-label": ["cirrus.nine11.tech/pool=" +
+                                          ("general" if role == "general_worker" else "recognition")]})
+            if role == "general_worker":
+                config["node-label"].append("svccontroller.k3s.cattle.io/enablelb=true")
+            else:
+                config["node-taint"] = ["cirrus.nine11.tech/pool=recognition:NoSchedule"]
         nodes.append({"role": role, "name": name, "ram_mib": ram, "vcpus": cpu,
                       "config": config, "command": "server" if role == "control" else "agent"})
     return {"schema_version": 1, "k3s_version": version["target"], "pin_status": version["status"],
@@ -118,7 +123,10 @@ def bootstrap_node(node, version, binary, checksum, *, root=Path("/"), runner=su
     if not re.fullmatch(r"[0-9a-f]{64}", checksum):
         raise BootstrapError("binary SHA-256 must be supplied explicitly")
     binary = Path(binary)
-    if binary.is_symlink() or not binary.is_file() or hashlib.sha256(binary.read_bytes()).hexdigest() != checksum:
+    if binary.is_symlink() or not binary.is_file():
+        raise BootstrapError("staged binary checksum mismatch or unsafe file")
+    binary_contents = binary.read_bytes()
+    if hashlib.sha256(binary_contents).hexdigest() != checksum:
         raise BootstrapError("staged binary checksum mismatch or unsafe file")
     root = Path(root).absolute()
     if any(c.isspace() for c in str(root)):
@@ -198,10 +206,12 @@ def bootstrap_node(node, version, binary, checksum, *, root=Path("/"), runner=su
                 os.unlink(temp)
         return True
 
-    changed = write(paths["binary"], binary.read_bytes(), 0o755)
+    # Claim this validated identity before any installation write, so partial
+    # managed installs can be retried without accepting pre-existing unmanaged files.
+    write(paths["marker"], json.dumps(marker, sort_keys=True).encode(), 0o600)
+    changed = write(paths["binary"], binary_contents, 0o755)
     changed = write(paths["config"], json.dumps(node["config"], sort_keys=True).encode(), 0o600) or changed
     changed = write(paths["unit"], unit.encode(), 0o644) or changed
-    write(paths["marker"], json.dumps(marker, sort_keys=True).encode(), 0o600)
     service = paths["unit"].name
     if changed:
         run(["systemctl", "daemon-reload"])
@@ -231,6 +241,8 @@ def main():
                 parser.exit(2, "node bootstrap requires a staged binary and its independently verified SHA-256\n")
             node = next(n for n in result["nodes"] if n["role"] == args.apply_node)
             result["bootstrap"] = bootstrap_node(node, result["k3s_version"], args.binary, args.binary_sha256)
+    except BootstrapError as error:
+        parser.exit(2, str(error) + "\n")
     except (OSError, ValueError, TypeError, KeyError, AttributeError):
         parser.exit(2, "invalid bootstrap inventory or health evidence\n")
     print(json.dumps(result, indent=2, sort_keys=True))

@@ -1,11 +1,13 @@
 import hashlib
 import importlib.util
 import json
+import re
 from pathlib import Path
 from copy import deepcopy
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("k3s_plan", ROOT / "scripts/bootstrap/k3s_plan.py")
@@ -30,7 +32,12 @@ class BootstrapTests(unittest.TestCase):
         self.inventory["heat_outputs"]["control_address"] = "172.16.8.10"
         changed = bootstrap.plan(self.inventory)
         self.assertEqual(changed["nodes"][1]["config"]["server"], "https://172.16.8.10:6443")
-        self.assertEqual(recognition["config"]["node-label"], ["cirrus.io/workload=recognition"])
+        self.assertEqual(recognition["config"]["node-label"], ["cirrus.nine11.tech/pool=recognition"])
+        self.assertEqual(recognition["config"]["node-taint"], ["cirrus.nine11.tech/pool=recognition:NoSchedule"])
+        self.assertIn("cirrus.nine11.tech/pool=general", general["config"]["node-label"])
+        self.assertIn("svccontroller.k3s.cattle.io/enablelb=true", general["config"]["node-label"])
+        self.assertNotIn("node-label", control["config"])
+        self.assertNotIn("disable", control["config"])
 
     def test_incorrect_budget_status_names_and_addresses_fail(self):
         edits = [
@@ -193,6 +200,94 @@ class BootstrapTests(unittest.TestCase):
             with self.assertRaisesRegex(bootstrap.BootstrapError, "symlinks"):
                 bootstrap.bootstrap_node(self.plan["nodes"][0], self.plan["k3s_version"], binary,
                                          hashlib.sha256(binary.read_bytes()).hexdigest(), root=root, runner=runner)
+
+    def test_worker_labels_match_release_chart_pool_selectors(self):
+        chart = ROOT / "infrastructure/kubernetes/charts/cirrus/values.yaml"
+        if not chart.exists():
+            chart = ROOT / "tests/fixtures/k3s/release-pools.yaml"
+        text = chart.read_text()
+        for node, pool in zip(self.plan["nodes"][1:], ("general", "recognition")):
+            block = re.search(r"(?ms)^  " + pool + r":\n(.*?)(?=^  [A-Za-z]|^\S|\Z)", text)
+            self.assertIsNotNone(block)
+            selector = re.search(r"(?m)^      (cirrus\.[^:]+): (\S+)\s*$", block[1])
+            self.assertIsNotNone(selector)
+            self.assertIn(selector[1] + "=" + selector[2], node["config"]["node-label"])
+
+    def test_partial_first_install_can_be_retried(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "staged-k3s"
+            binary.write_bytes(b"fixture")
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            real_replace = bootstrap.os.replace
+
+            def fail_unit(source, destination):
+                if Path(destination).suffix == ".service":
+                    raise OSError("injected unit write failure")
+                return real_replace(source, destination)
+
+            def runner(args, **kwargs):
+                return subprocess.CompletedProcess(args, 0, "k3s version " + self.plan["k3s_version"], "")
+
+            with patch.object(bootstrap.os, "replace", side_effect=fail_unit), self.assertRaises(OSError):
+                bootstrap.bootstrap_node(self.plan["nodes"][0], self.plan["k3s_version"], binary,
+                                         digest, root=root, runner=runner)
+            self.assertTrue((root / "var/lib/cirrus/k3s-bootstrap.json").exists())
+            self.assertTrue(bootstrap.bootstrap_node(self.plan["nodes"][0], self.plan["k3s_version"], binary,
+                                                     digest, root=root, runner=runner)["changed"])
+
+    def test_marker_identity_and_final_active_check_are_enforced(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "staged-k3s"
+            binary.write_bytes(b"fixture")
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+
+            def runner(args, **kwargs):
+                return subprocess.CompletedProcess(args, 1 if "is-active" in args else 0,
+                                                   "k3s version " + self.plan["k3s_version"], "")
+
+            with self.assertRaisesRegex(bootstrap.BootstrapError, "command returned"):
+                bootstrap.bootstrap_node(self.plan["nodes"][0], self.plan["k3s_version"], binary,
+                                         digest, root=root, runner=runner)
+            marker = root / "var/lib/cirrus/k3s-bootstrap.json"
+            marker.write_text(json.dumps({"name": "other-node", "command": "server"}))
+            with self.assertRaisesRegex(bootstrap.BootstrapError, "identity differs"):
+                bootstrap.bootstrap_node(self.plan["nodes"][0], self.plan["k3s_version"], binary,
+                                         digest, root=root, runner=runner)
+
+    def test_nonregular_empty_and_wrong_owner_agent_token_are_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            binary = root / "staged-k3s"
+            binary.write_bytes(b"fixture")
+            digest = hashlib.sha256(binary.read_bytes()).hexdigest()
+            join_path = root / "etc/rancher/k3s/join-token"
+            join_path.parent.mkdir(parents=True)
+            join_path.mkdir(mode=0o600)
+
+            def runner(args, **kwargs):
+                return subprocess.CompletedProcess(args, 0, "k3s version " + self.plan["k3s_version"], "")
+
+            def invoke():
+                return bootstrap.bootstrap_node(self.plan["nodes"][1], self.plan["k3s_version"], binary,
+                                                digest, root=root, runner=runner)
+
+            with self.assertRaisesRegex(bootstrap.BootstrapError, "token file"):
+                invoke()
+            join_path.rmdir()
+            join_path.touch(mode=0o600)
+            with self.assertRaisesRegex(bootstrap.BootstrapError, "token file"):
+                invoke()
+            join_path.write_text("synthetic-only")
+            with patch.object(bootstrap.os, "geteuid", return_value=join_path.stat().st_uid + 1):
+                with self.assertRaisesRegex(bootstrap.BootstrapError, "token file"):
+                    invoke()
+
+    def test_floating_version_target_is_refused(self):
+        with patch.object(bootstrap.tomllib, "loads", return_value={"kubernetes": {"k3s": {"target": "latest", "status": "candidate"}}}):
+            with self.assertRaisesRegex(bootstrap.BootstrapError, "exact k3s"):
+                bootstrap.plan(self.inventory)
 
 
 if __name__ == "__main__":

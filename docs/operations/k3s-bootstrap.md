@@ -25,8 +25,13 @@ URL are derived from Heat outputs. k3s comes from `infrastructure/versions.toml`
 its current `candidate` status is retained in the plan, not silently promoted.
 
 Control is tainted `CriticalAddonsOnly=true:NoExecute` and uses mode-0600
-kubeconfig. Worker labels distinguish general and recognition workloads. Traefik
-and ServiceLB are disabled for R5's separate gateway/release work. One server
+kubeconfig. Workers use the release chart's `cirrus.nine11.tech/pool=general`
+and `cirrus.nine11.tech/pool=recognition` labels. Recognition is tainted with
+`cirrus.nine11.tech/pool=recognition:NoSchedule`; the chart tolerates this on
+recognition workloads. Control has no application pool label. Bundled Traefik
+and ServiceLB stay enabled for the S03-18 gateway. Only the general worker gets
+`svccontroller.k3s.cattle.io/enablelb=true`, selecting it for ServiceLB at join.
+One server
 uses k3s's default datastore; no control-plane high availability is claimed.
 
 ## Explicit node installation, after live prerequisites pass
@@ -67,11 +72,20 @@ sudo python3 scripts/bootstrap/k3s_plan.py /protected/nova.json \
 The bootstrap refuses an incorrect binary hash/version, unmanaged existing
 configuration, changed node identity, symlinked destinations and unsafe/missing
 worker token files. It atomically writes only its binary, config, unit and
-ownership marker. Matching content is retained and starts without a restart;
+ownership marker. The validated identity marker is written first, before any
+installation files, so an interrupted first install can be retried as managed.
+Matching content is retained and starts without a restart;
 changed content triggers daemon reload and service restart. Failures return a
 nonzero result; retry the same managed node to recover. Partial installation can
 leave staged files if a system command fails; this is not a transactional rollback.
 The systemd unit loads both required kernel modules before starting k3s.
+It uses `Type=simple`: service activity is not a readiness signal; the NodeList
+health gate below remains mandatory. The 95% visible-RAM lower bound is unchanged;
+confirm it on the real 4 GiB guest in S03-20 before considering a budget change.
+
+The pool-selector regression uses the actual release chart when it is present.
+Until PR #120 merges, it uses a verbatim pools-section snapshot from reviewed
+revision `259d84b380ec3df4c222ea97ff74eae55c7218a9`, with provenance in the fixture.
 
 The root/config destinations are fixed in normal CLI execution. The Python
 function's alternate root and injected command runner exist for isolated tests.
