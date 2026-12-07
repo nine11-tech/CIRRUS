@@ -10,6 +10,14 @@ import subprocess
 import tempfile
 
 
+def verify_key_rejection(run, backing, correct_key, wrong_key):
+    """Distinguish a cryptographic rejection from a missing file/tool failure."""
+    correct = run(["cryptsetup", "open", "--test-passphrase", "--key-file", correct_key, backing], check=False)
+    wrong = run(["cryptsetup", "open", "--test-passphrase", "--key-file", wrong_key, backing], check=False)
+    if correct.returncode != 0 or wrong.returncode != 2:
+        raise ValueError("LUKS key verification requires correct-key success and wrong-key exit 2")
+
+
 def probe(binary_directory, account):
     if os.geteuid() != 0:
         raise ValueError("root is required for a disposable mapper and mount")
@@ -17,20 +25,17 @@ def probe(binary_directory, account):
     if identity.pw_uid == 0:
         raise ValueError("PostgreSQL must run as an unprivileged account")
     binaries = Path(binary_directory).resolve(strict=True)
-    for name in ("initdb", "pg_ctl", "postgres"):
+    for name in ("initdb", "pg_ctl", "postgres", "psql"):
         if not (binaries / name).is_file():
             raise ValueError("PostgreSQL server and client binaries are required")
     client = binaries / "psql"
-    if not client.is_file():
-        client = Path("/usr/lib/postgresql/16/bin/psql")
-    if not client.is_file():
-        raise ValueError("PostgreSQL client is required")
     workspace = Path(tempfile.mkdtemp(prefix="cirrus-encryption-"))
     workspace.chmod(0o711)
     mountpoint = workspace / "mounted"
     mountpoint.mkdir()
     backing = workspace / "disposable.luks"
     keyfile = workspace / "ephemeral.key"
+    wrong_keyfile = workspace / "wrong.key"
     mapper_name = "cirrus-test-" + secrets.token_hex(6)
     mapper = Path("/dev/mapper") / mapper_name
     mounted = opened = started = False
@@ -50,11 +55,11 @@ def probe(binary_directory, account):
             stream.truncate(192 * 1024 * 1024)
         keyfile.touch(mode=0o600)
         keyfile.write_bytes(os.urandom(64))
+        wrong_keyfile.touch(mode=0o600)
+        wrong_keyfile.write_bytes(os.urandom(64))
         run(["cryptsetup", "luksFormat", "--batch-mode", "--type", "luks2", "--pbkdf", "pbkdf2",
              "--iter-time", "10", "--key-file", keyfile, backing])
-        missing = run(["cryptsetup", "open", "--test-passphrase", "--key-file", workspace / "absent.key", backing], check=False)
-        if missing.returncode == 0:
-            raise ValueError("missing key unexpectedly accepted")
+        verify_key_rejection(run, backing, keyfile, wrong_keyfile)
         run(["cryptsetup", "open", "--key-file", keyfile, backing, mapper_name])
         opened = True
         run(["mkfs.ext4", "-q", "-m", "0", mapper])
@@ -89,6 +94,7 @@ def probe(binary_directory, account):
             raise ValueError("database persistence round trip failed")
         version = run([binaries / "postgres", "--version"]).stdout.strip()
         return {"postgres_version": version, "missing_key_rejected": True,
+                "correct_key_accepted": True, "wrong_key_exit_code": 2,
                 "plaintext_absent_from_closed_image": True, "database_reopen_matches": True,
                 "scope": "disposable 192 MiB LUKS2 image; not existing volumes or application-version qualification"}
     finally:

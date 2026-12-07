@@ -3,6 +3,7 @@ import argparse
 import base64
 import configparser
 import hashlib
+from importlib.metadata import version
 import json
 import os
 
@@ -89,7 +90,7 @@ def swift_roundtrip():
         missing_key_rejected = False
     if not missing_key_rejected:
         raise EncryptionError("Swift keymaster accepted missing key configuration")
-    return {"middleware": "Swift keymaster + encryption", "ciphertext_at_receiver": True,
+    return {"middleware": "Swift keymaster + encryption", "swift_version": version("swift"), "ciphertext_at_receiver": True,
             "api_plaintext_matches": True, "missing_key_rejected": True,
             "scope": "isolated middleware with disposable WSGI storage receiver; not a deployed object-server disk"}
 

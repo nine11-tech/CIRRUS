@@ -1,7 +1,7 @@
 # S03-16: independent encryption-at-rest checks
 
 These probes use disposable synthetic data and ephemeral keys. They do not
-enable encryption on the deployed cloud. S03-18 owns activation on the powerful
+enable encryption on the deployed cloud. S03-22 (#59) owns activation on the powerful
 PC; existing volumes must not be reformatted by these checks.
 
 ## Swift
@@ -16,6 +16,9 @@ history, evidence or logs. Back up keys separately from encrypted objects.
 Do not replace a key and discard the previous key: old objects still need it.
 Rotation must retain prior key IDs and secrets until all affected data is
 re-encrypted or expired and the recovery policy permits removal.
+Do not rely on an HTTP error to detect a wrong root key: Ismail observed Swift
+2.37.4 returning HTTP 200 with corrupted bytes when reading through a different
+root key. Verify plaintext integrity and retain recoverable prior key material.
 
 With the existing isolated Swift runtime, run:
 
@@ -36,7 +39,8 @@ replace ACLs, TLS, retention or authenticated access.
 
 The explicit root-only probe creates its own 192 MiB image, random key, mapper,
 filesystem and private PostgreSQL socket. It accepts no existing block-device
-argument. Supply reviewed server binaries and an unprivileged Linux account:
+argument. Supply reviewed `postgres`, `initdb`, `pg_ctl` and matching `psql`
+binaries together in one directory, and an unprivileged Linux account:
 
 ```sh
 sudo python3 scripts/checks/postgres_luks_probe.py \
@@ -45,7 +49,9 @@ sudo python3 scripts/checks/postgres_luks_probe.py \
 
 It initializes a disposable database, inserts synthetic text, checkpoints,
 closes the encrypted filesystem, checks the closed backing image for that text,
-rejects an absent key, then reopens and queries the persisted row. Cleanup stops
+verifies the correct key succeeds (exit 0) and a second existing random key is
+cryptographically rejected (exit 2), then reopens and queries the persisted row.
+File-open errors or a non-LUKS image cannot satisfy this check. Cleanup stops
 only its own PostgreSQL process, unmounts only its own directory and closes only
 its generated mapper. If cleanup fails, retain the directory and investigate;
 never recursively delete a still-mounted filesystem.
