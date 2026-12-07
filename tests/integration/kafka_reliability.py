@@ -420,8 +420,12 @@ def replay_recognition(broker, *, policy, sleep, rand, log=print):
         problems.append('recognition: a valid photo reached the DLQ')
     if len(waits) != 5:
         problems.append(f'recognition: {len(waits)} backoff waits, expected 5')
-    if len(alerts) != 1:  # S04-03: the worker alerts when storage outlasts every retry.
-        problems.append(f'recognition: {len(alerts)} alerts, expected 1 (the exhausted record)')
+    # S04-03: the worker alerts on a recovery after retries (flaky), when storage outlasts every
+    # retry (down), and on each confirmed DLQ hand-off (down, conflict, malformed, invalid).
+    kinds = sorted('recovered' if 'recovered after' in a else 'exhausted' if 'retries exhausted' in a
+                   else 'dlq' if 'sent to the DLQ' in a else 'other' for a in alerts)
+    if kinds != ['dlq'] * 4 + ['exhausted', 'recovered']:
+        problems.append(f'recognition: alerts {kinds}, expected 4 dlq, 1 exhausted, 1 recovered')
     return problems
 
 

@@ -4,11 +4,15 @@ S03-05: `process_message` retries a storage failure with the shared policy
 (scripts/kafka/retry.py) before the DLQ, so the DLQ record carries the real attempt count,
 and a same-photo conflict goes to the DLQ as `conflict`.
 
-S04-03: every retry is logged with its wait, every DLQ hand-off is logged with its trace
-(code, attempt, correlation ID and source coordinates, never the body), and a storage
-failure that outlasts every retry raises an alert (`ALERT ...` on stderr by default, as in
-the notifications runner). So does a broker hand-off (publish and offset commit) that takes
-BROKER_STALL_SECONDS or more: the Kafka client rides out a short broker outage silently.
+S04-03: every retry is logged with its wait, and every injected failure raises an alert
+(`ALERT ...` on stderr by default, as in the notifications runner), with the correlation ID
+and source coordinates, never the body:
+- storage that failed and then answered on a later attempt (recovered after N attempts);
+- storage that outlasts every retry (retries exhausted);
+- a DLQ hand-off, only once the broker has confirmed the DLQ record (with its trace: code,
+  attempt and correlation ID); an unconfirmed publish raises DeliveryNotConfirmed instead;
+- a broker hand-off (publish and offset commit) that takes BROKER_STALL_SECONDS or more: the
+  Kafka client rides out a short broker outage silently.
 """
 
 from dataclasses import dataclass
@@ -161,19 +165,33 @@ def _where(message: object) -> str:
     return f"group={CONSUMER_GROUP} partition={message.partition()} offset={message.offset()}"
 
 
+def _correlation(decision: WorkerDecision) -> str:
+    """The correlation ID of the decision's first record, for an alert line (never the body)."""
+    for _topic, _key, value in decision.records:
+        try:
+            return f" correlation={json.loads(value)['correlation_id']}"
+        except (ValueError, KeyError, TypeError):
+            return ""
+    return ""
+
+
 def decide(worker: RecognitionWorker, message: object, *, policy=retry.DEFAULT, sleep=time.sleep,
            rand=random.random, log=stderr_line, alert=stderr_alert) -> WorkerDecision:
     """worker.handle, tried again after a storage failure with the shared backoff. The last
-    attempt's decision (its DLQ record says attempt=N) is returned if storage never answers,
-    and an alert is raised."""
+    attempt's decision (its DLQ record says attempt=N) is returned if storage never answers.
+    Both a recovery after failed attempts and the exhaustion of every retry raise an alert;
+    the DLQ hand-off is reported by process_message, once the broker has confirmed it."""
     for attempt in range(1, policy.max_attempts + 1):
         decision = worker.handle(message.key(), message.value(), partition=message.partition(),
                                  offset=message.offset(), attempt=attempt)
         if decision.failure_code != TRANSIENT:
+            if attempt > 1:
+                alert(f"{_where(message)}: storage recovered after {attempt} attempts "
+                      f"({attempt - 1} failed, {TRANSIENT}){_correlation(decision)}")
             return decision
         if attempt == policy.max_attempts:
             alert(f"{_where(message)}: {attempt} attempts failed (storage not readable); "
-                  f"sent to the DLQ as {TRANSIENT}")
+                  f"retries exhausted{_correlation(decision)}")
             return decision
         wait = policy.delay(attempt, rand)
         log(f"{_where(message)} retry after attempt {attempt} ({TRANSIENT}) in {wait:.2f} s")
@@ -201,11 +219,14 @@ def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: 
     handed_off = clock()
     if decision.records and not broker.publish(list(decision.records)):
         raise DeliveryNotConfirmed("worker output was not confirmed; source remains uncommitted")
+    trace = _trace(decision)
+    if trace:  # Only now is the DLQ record on the broker.
+        alert(f"{_where(message)}: sent to the DLQ{trace}")
     worker.remember(decision)
     broker.commit(message)
     took = clock() - handed_off
     if took >= BROKER_STALL_SECONDS:
         alert(f"{_where(message)}: broker hand-off (publish, commit) took {took:.1f} s")
     if decision.kind != "completed":
-        log(f"{_where(message)} outcome={decision.kind}{_trace(decision)}")
+        log(f"{_where(message)} outcome={decision.kind}{trace}")
     return decision

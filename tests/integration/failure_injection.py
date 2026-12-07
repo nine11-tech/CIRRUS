@@ -342,8 +342,7 @@ def swift_faults(env):
         attempts = sum(1 for object_id, actor in storage.reads
                        if object_id == photo(name) and actor == pipeline.RECOGNIZER)
         done, failed = mine(results, name), mine(dlq, name)
-        own_alerts = [a for a in alerts if any(f'partition={d["payload"]["source_partition"]} '
-                                                f'offset={d["payload"]["source_offset"]}:' in a for d in failed)]
+        own_alerts = [a for a in alerts if a.endswith(f'correlation={correlation(name)}')]
         row.alerts = own_alerts
         row.retries = f'{reads - 1} on the first pass ({attempts} reads in all)'
         row.dlq = ', '.join(f'{f["payload"]["failure_code"]} attempt {f["payload"]["attempt"]} '
@@ -364,12 +363,17 @@ def swift_faults(env):
             got = [(f['payload']['failure_code'], f['payload']['attempt']) for f in failed]
             if got != [(code, attempt)]:
                 row.problems.append(f'DLQ {got}, expected [{(code, attempt)}]')
-            if attempt > 1 and len(own_alerts) != 1:
-                row.problems.append(f'{len(own_alerts)} alerts, expected 1')
+            want = ([f'{attempt} attempts failed'] if attempt > 1 else []) + \
+                [f'sent to the DLQ code={code} attempt={attempt}']
+            if len(own_alerts) != len(want) or not all(any(w in a for a in own_alerts) for w in want):
+                row.problems.append(f'{len(own_alerts)} alerts, expected {len(want)} ({"; ".join(want)})')
             if not any(f'code={code} attempt={attempt} correlation={correlation(name)}' in line for line in lines):
                 row.problems.append('no DLQ log line with the trace')
-        elif failed:
-            row.problems.append('a recovered photo reached the DLQ')
+        else:
+            if failed:
+                row.problems.append('a recovered photo reached the DLQ')
+            if len(own_alerts) != 1 or f'recovered after {reads} attempts' not in own_alerts[0]:
+                row.problems.append(f'{len(own_alerts)} alerts, expected 1 (recovered after {reads} attempts)')
         if any(pipeline.CONTENT in json.dumps(f).encode() or 'object_ref' in json.dumps(f) for f in failed):
             row.problems.append('a DLQ record carries the source body')
         if replayed:
@@ -672,16 +676,19 @@ def recognition_crash(env):
     class Crash(Delivery):
         def commit(self, message):
             raise Killed('worker killed before the offset commit')
+    alerts = []
     common = {'policy': env.policy, 'sleep': lambda s: None, 'rand': env.rand, 'log': lambda line: None,
-              'alert': lambda line: None}
+              'alert': alerts.append}
     first = recognition.RecognitionWorker(storage, lambda image: seen.append(image) or 'completed',
                                           actor=pipeline.RECOGNIZER)
     messages = env.broker.consume(pipeline.PHOTO, pipeline.GROUP)
     try:
         for message in messages:
             recognition.process_message(first, Crash(env.broker), message, **common)
-    except Killed:
-        pass
+    except Killed as error:
+        # As for the killed notifications consumer: the process cannot alert on its own death,
+        # so the supervisor (in a cluster, the pod restart and its count) records it.
+        alerts.append(f'recognition worker exited ({error}); restarted from the last committed offset')
     finally:
         messages.close()
     second = recognition.RecognitionWorker(storage, lambda image: seen.append(image) or 'completed',
@@ -692,7 +699,9 @@ def recognition_crash(env):
     row.dlq = f'{len(mine(env.broker.records(PHOTO_DLQ), name))} records'
     row.recovery = (f'recognition.completed={len(results)}, result IDs={len({r["payload"]["result_id"] for r in results})}, '
                     f'job IDs={len({r["payload"]["job_id"] for r in results})}, recognizer calls={len(seen)}')
-    row.alerts = []
+    row.alerts = alerts
+    if len(alerts) != 1 or 'restarted from the last committed offset' not in alerts[0]:
+        row.problems.append(f'{len(alerts)} alerts, expected 1 (the restart)')
     if len(results) != 2 or len({r['payload']['result_id'] for r in results}) != 1 \
             or len({r['payload']['job_id'] for r in results}) != 1:
         row.problems.append('the re-read result does not carry the same result_id and job_id')

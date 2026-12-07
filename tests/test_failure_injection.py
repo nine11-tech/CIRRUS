@@ -38,17 +38,18 @@ class FailureInjectionTests(unittest.TestCase):
         for name, retries in (('swift timeout', '2 on'), ('swift 503-once', '1 on')):
             with self.subTest(name):
                 self.assertTrue(rows[name].retries.startswith(retries))
-                self.assertEqual((rows[name].dlq, rows[name].recovery, rows[name].alerts),
-                                 ('none', 'recognition.completed=1', []))
+                self.assertEqual((rows[name].dlq, rows[name].recovery), ('none', 'recognition.completed=1'))
+                self.assertEqual(len(rows[name].alerts), 1)
+                self.assertIn('storage recovered after', rows[name].alerts[0])
 
     def test_permanent_swift_failures_reach_the_dlq_once_with_a_trace_and_an_alert(self):
         env, rows = run()
         failed = {f['correlation_id']: f for f in fi.mine(env.broker.records(fi.PHOTO_DLQ))}
         self.assertEqual(sorted(failed), sorted(fi.correlation(n) for n in
                                                 ('503-until-fixed', 'object-deleted', 'wrong-bytes')))
-        for name, code, attempt, alerts in (('503-until-fixed', 'dependency_unavailable', 4, 1),
-                                            ('object-deleted', 'dependency_unavailable', 4, 1),
-                                            ('wrong-bytes', 'schema_invalid', 1, 0)):
+        for name, code, attempt, alerts in (('503-until-fixed', 'dependency_unavailable', 4, 2),
+                                            ('object-deleted', 'dependency_unavailable', 4, 2),
+                                            ('wrong-bytes', 'schema_invalid', 1, 1)):
             with self.subTest(name):
                 letter = failed[fi.correlation(name)]
                 fi.events.contracts.validate_producer_event('delivery.failed', letter)
@@ -56,6 +57,12 @@ class FailureInjectionTests(unittest.TestCase):
                 self.assertEqual(letter['payload']['source_topic'], 'photo.stored')
                 self.assertNotIn('object_ref', json.dumps(letter))
                 self.assertEqual(len(rows[f'swift {name}'].alerts), alerts)
+                self.assertTrue(rows[f'swift {name}'].alerts[-1].endswith(
+                    f'sent to the DLQ code={code} attempt={attempt} correlation={fi.correlation(name)}'))
+
+    def test_every_injected_failure_records_an_alert(self):
+        _, rows = run()
+        self.assertEqual([name for name, row in rows.items() if not row.alerts], [])
 
     def test_broker_outages_alert_restart_and_apply_each_record_once(self):
         _, rows = run()
@@ -79,8 +86,10 @@ class FailureInjectionTests(unittest.TestCase):
 
     def test_the_recognition_crash_keeps_stable_ids(self):
         _, rows = run()
-        self.assertIn('result IDs=1, job IDs=1, recognizer calls=2',
-                      rows['recognition worker crash after publish (simulated)'].recovery)
+        row = rows['recognition worker crash after publish (simulated)']
+        self.assertIn('result IDs=1, job IDs=1, recognizer calls=2', row.recovery)
+        self.assertEqual(len(row.alerts), 1)
+        self.assertIn('restarted from the last committed offset', row.alerts[0])
 
     def test_the_supervisor_gives_up_after_its_attempts(self):
         alerts = []
@@ -193,6 +202,29 @@ class GuardRemovalTests(unittest.TestCase):
         with mock.patch.object(recognition, 'decide', silent):
             _, rows = run()
         self.assertTrue(any('alerts' in p for p in rows['swift 503-until-fixed'].problems))
+
+    def test_without_the_recovery_alert_the_check_fails(self):
+        decide = recognition.decide
+
+        def quiet_recovery(*args, **kwargs):
+            alert = kwargs.get('alert')
+            kwargs['alert'] = lambda line: None if 'recovered after' in line else alert(line)
+            return decide(*args, **kwargs)
+        with mock.patch.object(recognition, 'decide', quiet_recovery):
+            _, rows = run()
+        for name in ('swift timeout', 'swift 503-once'):
+            self.assertTrue(any('alerts' in p for p in rows[name].problems), name)
+
+    def test_without_the_dlq_alert_the_check_fails(self):
+        process = recognition.process_message
+
+        def no_dlq_alert(*args, **kwargs):
+            alert = kwargs.get('alert')
+            kwargs['alert'] = lambda line: None if 'sent to the DLQ' in line else alert(line)
+            return process(*args, **kwargs)
+        with mock.patch.object(recognition, 'process_message', no_dlq_alert):
+            _, rows = run()
+        self.assertTrue(any('alerts' in p for p in rows['swift wrong-bytes'].problems))
 
     def test_without_the_supervisor_alert_an_outage_goes_unnoticed(self):
         with mock.patch.object(fi, 'supervise', lambda run_once, **k: fi.retry.attempt(
