@@ -1,0 +1,56 @@
+# S03-18: request limits and upstream timeouts for the CIRRUS API routes.
+# Traefik CRDs (traefik.io/v1alpha1), installed with the k3s-bundled Traefik. JSON-flow YAML,
+# validated exactly by scripts/gateway/manifests.py and mirrored by check/dynamic.toml.
+#
+# api-body-limit, JSON APIs: 1 MiB is far above any contract request; larger bodies get 413 at
+# the edge. memRequestBodyBytes caps what one request may hold in gateway memory.
+{
+  "apiVersion": "traefik.io/v1alpha1",
+  "kind": "Middleware",
+  "metadata": {
+    "name": "api-body-limit",
+    "namespace": "cirrus"
+  },
+  "spec": {
+    "buffering": {
+      "maxRequestBodyBytes": 1048576,
+      "memRequestBodyBytes": 1048576
+    }
+  }
+}
+---
+# photo-body-limit: attendance carries the classroom photo upload. 10 MiB is provisional
+# until the S02-08 upload endpoint fixes its own size validation; keep the two equal.
+{
+  "apiVersion": "traefik.io/v1alpha1",
+  "kind": "Middleware",
+  "metadata": {
+    "name": "photo-body-limit",
+    "namespace": "cirrus"
+  },
+  "spec": {
+    "buffering": {
+      "maxRequestBodyBytes": 10485760,
+      "memRequestBodyBytes": 1048576
+    }
+  }
+}
+---
+# api-transport: attached to a Service by the annotation
+#   traefik.ingress.kubernetes.io/service.serverstransport: cirrus-api-transport@kubernetescrd
+# (S03-21 integration; see README). A hung pod gives the client a 504 after 30 s.
+{
+  "apiVersion": "traefik.io/v1alpha1",
+  "kind": "ServersTransport",
+  "metadata": {
+    "name": "api-transport",
+    "namespace": "cirrus"
+  },
+  "spec": {
+    "forwardingTimeouts": {
+      "dialTimeout": "5s",
+      "responseHeaderTimeout": "30s",
+      "idleConnTimeout": "90s"
+    }
+  }
+}

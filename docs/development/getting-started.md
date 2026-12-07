@@ -49,6 +49,11 @@ broker from the pinned image; it needs Docker and the Kafka client lock (`tests/
 `make storage-kafka-ai-check` (S02-14) replays a synthetic upload from stub storage through the same kind of throwaway broker
 to a stub recognizer ([tests/integration](../../tests/integration/README.md)); its offline twin runs in `make test`.
 
+## API gateway check (S03-18)
+[infrastructure/kubernetes/gateway/README.md](../../infrastructure/kubernetes/gateway/README.md) records the exposure decision
+(floating IP + the k3s Traefik ingress, not Octavia) and the routes. `make gateway-check` runs the pinned Traefik in front of two
+sample backends in containers: routing, body limits, timeouts, load distribution, failover and rejoin. It needs only Docker.
+
 make clean removes Python caches only. .env and local credentials remain ignored. Inspect git diff before every commit.
 
 ## Students and official roster import (S02-05)
