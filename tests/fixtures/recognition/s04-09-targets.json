@@ -1,0 +1,9 @@
+{
+  "issue": "S04-09",
+  "workload": "alternate checksum-pinned fictional two-face PNG and zero-filled 320x320 BGR scene",
+  "warmup": 4,
+  "samples": 20,
+  "min_photos_per_second": 1.0,
+  "max_p95_latency_ms": 1000.0,
+  "basis": "Provisional single CPU target based on the one-second-per-class-photo planning estimate in PR #124; team acceptance pending"
+}
