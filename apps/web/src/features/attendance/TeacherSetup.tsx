@@ -160,12 +160,13 @@ export function CurrentRosterStep({ roster, canGoBack, onBack }: {
   );
 }
 
-export function RosterStep({ context, canViewFinal, busy, onContinue, onBack }: {
+export function RosterStep({ context, canViewFinal, busy, onContinue, onBack, onPhoto }: {
   context: SessionRoster;
   canViewFinal: boolean;
   busy: boolean;
   onContinue: () => void;
   onBack: () => void;
+  onPhoto: () => void;
 }) {
   const { session, roster } = context;
   const finalized = session.state === "finalized";
@@ -175,6 +176,7 @@ export function RosterStep({ context, canViewFinal, busy, onContinue, onBack }: 
       <RosterTable students={roster.students} />
       {finalized && !canViewFinal && <p>Attendance is already finalized. Reset the demo to start a new replay.</p>}
       <div className="demo-actions">
+        {!finalized && <button type="button" disabled={busy} onClick={onPhoto}>Choose a classroom photo</button>}
         <button type="button" disabled={busy || (finalized && !canViewFinal)} onClick={onContinue}>
           {finalized ? "View finalized attendance" : "Continue to sample"}
         </button>

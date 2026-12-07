@@ -1,21 +1,9 @@
-import { readFile } from "node:fs/promises";
+/// <reference lib="dom" />
+
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
-import { array, choice, object, readReviewSubmission, readSavedReview, text } from "../src/api/demo-contract.js";
-
-const fixtures = new URL("../../../tests/fixtures/attendance/", import.meta.url);
-
-async function openRoster(page: Page) {
-  await page.getByLabel("Teacher identity").selectOption("synthetic-reviewer");
-  await page.getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Authorized module selection" })).toBeFocused();
-  await page.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
-  await page.getByRole("button", { name: "Load sessions" }).click();
-  await page.getByLabel("Attendance session").selectOption("synthetic-session");
-  await page.getByRole("button", { name: "Open official roster" }).click();
-  await expect(page.getByRole("heading", { name: "Session and official roster" })).toBeFocused();
-  await expect(page.getByRole("table", { name: "Official roster in snapshot order" }).getByRole("row")).toHaveCount(7);
-}
+import { object, readReviewSubmission, readSavedReview } from "../src/api/demo-contract.js";
+import { expectGoldenDownload, fillScriptedReview, openRoster } from "./teacher-helpers.js";
 
 async function runSample(page: Page, caseName: string) {
   await page.getByLabel("Synthetic sample", { exact: true }).selectOption(caseName);
@@ -24,39 +12,6 @@ async function runSample(page: Page, caseName: string) {
   await page.getByRole("button", { name: "Advance demo processing" }).click();
   await expect(page.getByText("Processing", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Advance demo processing" }).click();
-}
-
-async function fillScriptedReview(page: Page) {
-  const scripted = object(
-    JSON.parse(await readFile(new URL("review-decisions.json", fixtures), "utf8")),
-    "review fixture",
-  );
-  for (const { id, selection, reason } of array(scripted.resolutions, "resolutions", (value) => {
-    const entry = object(value, "resolution");
-    return {
-      id: text(entry.detection_id, "detection_id"),
-      selection: entry.student_id === null ? "excluded" : `student:${text(entry.student_id, "student_id")}`,
-      reason: text(entry.reason, "reason"),
-    };
-  })) {
-    await page.getByLabel(`Resolution for ${id}`).selectOption(selection);
-    await page.getByLabel(`Reason for ${id}`, { exact: true }).fill(reason);
-  }
-  for (const { id, status, reason } of array(scripted.decisions, "decisions", (value) => {
-    const entry = object(value, "decision");
-    return {
-      id: text(entry.student_id, "student_id"),
-      status: choice(entry.status, "status", "P", "A"),
-      reason: text(entry.reason, "reason"),
-    };
-  })) {
-    await page.locator(`#decision-${id}-status`).selectOption(status);
-    await page.locator(`#decision-${id}-reason`).fill(reason);
-    if (status === "A") await page.locator(`#decision-${id}-confirm`).check();
-  }
-  const reason = text(scripted.reason, "reason");
-  await page.getByLabel("Session review reason").fill(reason);
-  return reason;
 }
 
 test("teacher reviews all official rows, confirms finalization, and downloads the golden CSV", async ({ page }) => {
@@ -114,20 +69,74 @@ test("teacher reviews all official rows, confirms finalization, and downloads th
   await confirm.click();
   expect((await finalizationRequest).postDataJSON()).toMatchObject({ reason: approval });
   await expect(page.getByRole("heading", { name: "Authorized CSV export" })).toBeFocused();
-  const table = page.getByRole("table", { name: "Finalized attendance in official roster order" });
-  await expect(table.getByRole("rowheader")).toHaveText([
-    "SYN-003", "SYN-001", "SYN-006", "SYN-002", "SYN-005", "SYN-004",
-  ]);
-  const downloadPromise = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download finalized attendance CSV" }).click();
-  const download = await downloadPromise;
-  expect(download.suggestedFilename()).toBe("attendance.csv");
-  const downloadPath = await download.path();
-  if (!downloadPath) throw new Error("The browser download has no local file.");
-  expect(await readFile(downloadPath)).toEqual(await readFile(new URL("expected-reviewed.csv", fixtures)));
+  await expectGoldenDownload(page);
 
   await page.getByRole("button", { name: "Reset demo" }).click();
   await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeFocused();
+});
+
+declare global {
+  interface Window {
+    releaseStaleFinalization?: () => void;
+    probePrematureExport?: () => Promise<unknown>;
+  }
+}
+
+test("premature export stays unavailable while finalization is pending and after HTTP rejection", async ({ page }) => {
+  await page.addInitScript(() => {
+    const original = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      if (typeof input !== "string" || !input.endsWith("/finalize")) return original(input, init);
+      const authorization = new Headers(init?.headers).get("Authorization") ?? "";
+      window.probePrematureExport = async () => {
+        const exportPath = input.replace(/finalize$/, "export.csv");
+        const response = await original(exportPath, { headers: { Authorization: authorization } });
+        return {
+          status: response.status,
+          attachment: response.headers.get("Content-Disposition"),
+          body: await response.json(),
+        };
+      };
+      return new Promise<Response>((resolve, reject) => {
+        window.releaseStaleFinalization = () => {
+          const body = JSON.parse(String(init?.body)) as { revision: number };
+          original(input, { ...init, body: JSON.stringify({ ...body, revision: body.revision + 1 }) })
+            .then(resolve, reject);
+        };
+      });
+    };
+  });
+  const downloads: string[] = [];
+  page.on("download", (download) => downloads.push(download.suggestedFilename()));
+  await page.goto("/");
+  await openRoster(page);
+  await page.getByRole("button", { name: "Continue to sample" }).click();
+  await runSample(page, "reviewed-example");
+  await page.getByRole("button", { name: "Open human review" }).click();
+  await fillScriptedReview(page);
+  await page.getByRole("button", { name: "Review final decisions" }).click();
+
+  const exportButton = page.getByRole("button", { name: "Download finalized attendance CSV" });
+  const exportHeading = page.getByRole("heading", { name: "Authorized CSV export" });
+  await expect(exportButton).toHaveCount(0);
+  await page.getByRole("button", { name: "Finalize attendance", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Confirm attendance finalization" });
+  await dialog.getByLabel("Finalization reason").fill("Synthetic finalization subject to server validation");
+  await dialog.getByRole("button", { name: "Confirm finalization" }).click();
+  await expect.poll(() => page.evaluate(() => Boolean(window.releaseStaleFinalization))).toBe(true);
+
+  async function expectExportBlocked() {
+    await expect(exportButton).toHaveCount(0);
+    await expect(exportHeading).toHaveCount(0);
+    const response = await page.evaluate(() => window.probePrematureExport?.());
+    expect(response).toMatchObject({ status: 409, attachment: null, body: { ok: false, error: { code: "not_finalized" } } });
+    expect(downloads).toEqual([]);
+  }
+
+  await expectExportBlocked();
+  await page.evaluate(() => window.releaseStaleFinalization?.());
+  await expect(page.getByRole("alert")).toContainText("The confirmation does not match the saved review.");
+  await expectExportBlocked();
 });
 
 test("a stale review cannot overwrite a newer review and can reload the current revision", async ({ page }) => {

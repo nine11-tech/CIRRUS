@@ -1,37 +1,36 @@
 import { http } from "msw";
 import { DecodeError, demoApiPrefix, object, text } from "../api/demo-contract.js";
+import { photoSessionsPath, recognitionJobsPath } from "../api/photo-contract.js";
 import type { DemoApiErrorCode } from "../api/types.js";
 import { authMePath, currentRosterSuffix, isContractId, studentsModulesPath } from "../api/teacher-setup-contract.js";
 import { DemoFailure } from "./attendance-rules.js";
 import type { AttendanceState } from "./attendance-state.js";
+import { readPhotoUpload, requiredId } from "./photo-upload.js";
 
 export function isDemoPath(path: string): boolean {
-  return isSetupPath(path) || path === demoApiPrefix || path.startsWith(`${demoApiPrefix}/`);
+  return isContractPath(path) || path === demoApiPrefix || path.startsWith(`${demoApiPrefix}/`);
 }
 
-function isSetupPath(path: string): boolean {
-  return ["/api/v1/auth", "/api/v1/students"].some((prefix) => path === prefix || path.startsWith(prefix + "/"));
+function isContractPath(path: string): boolean {
+  return ["/api/v1/auth", "/api/v1/students", "/api/v1/attendance", "/api/v1/recognition"].some((prefix) => path === prefix || path.startsWith(prefix + "/"));
 }
 
-function setupReply(request: Request, operation: () => object): Response {
-  const correlation = request.headers.get("X-Correlation-ID") ?? "";
-  const validCorrelation = isContractId(correlation);
-  const responseId = validCorrelation ? correlation : globalThis.crypto.randomUUID();
-  const headers = new Headers({ "X-Correlation-ID": responseId, "Cache-Control": "no-store" });
-  function fail(status: number, code: string) {
-    if (status === 401) headers.set("WWW-Authenticate", "Bearer");
-    return Response.json({ code, correlation_id: responseId }, { status, headers });
-  }
-
-  if (!validCorrelation) return fail(400, "validation_error");
+async function contractReply(request: Request, operation: (correlation: string) => object | Promise<object>, status = 200) {
+  const supplied = request.headers.get("X-Correlation-ID") ?? "";
+  const valid = isContractId(supplied);
+  const correlation = valid ? supplied : globalThis.crypto.randomUUID();
+  const headers = new Headers({ "X-Correlation-ID": correlation, "Cache-Control": "no-store" });
   try {
-    return Response.json(operation(), { headers });
+    if (!valid) throw new DecodeError("Invalid correlation identifier.");
+    return Response.json(await operation(correlation), { status, headers });
   } catch (reason) {
-    if (reason instanceof DemoFailure && [401, 403, 404].includes(reason.status)) {
-      return fail(reason.status, reason.code);
-    }
-    if (reason instanceof DecodeError) return fail(400, "validation_error");
-    return fail(503, "dependency_unavailable");
+    const status = reason instanceof DemoFailure ? reason.status : reason instanceof DecodeError ? 400 : 503;
+    const codes: Record<number, string> = {
+      400: "validation_error", 401: "unauthenticated", 403: "forbidden", 404: "not_found",
+      409: "conflict", 412: "precondition_failed", 422: "validation_error", 503: "dependency_unavailable",
+    };
+    if (status === 401) headers.set("WWW-Authenticate", "Bearer");
+    return Response.json({ code: codes[status], correlation_id: correlation }, { status, headers });
   }
 }
 
@@ -87,21 +86,44 @@ export function createDemoHandlers(state: AttendanceState, origin: string) {
   const sessionId = (params: DemoRequest["params"]) => text(params.sessionId, "sessionId");
   const jobId = (params: DemoRequest["params"]) => text(params.jobId, "jobId");
 
-  const setupPath = (suffix: string) => new URL(suffix, origin).href;
+  const contractPath = (suffix: string) => new URL(suffix, origin).href;
 
   return [
-    http.get(setupPath(authMePath), ({ request }) =>
-      setupReply(request, () => state.scopedIdentity(handle(request))),
+    http.get(contractPath(authMePath), ({ request }) =>
+      contractReply(request, () => state.scopedIdentity(handle(request))),
     ),
-    http.get(setupPath(studentsModulesPath), ({ request }) =>
-      setupReply(request, () => state.authorizedModules(handle(request))),
+    http.get(contractPath(studentsModulesPath), ({ request }) =>
+      contractReply(request, () => state.authorizedModules(handle(request))),
     ),
-    http.get(setupPath(studentsModulesPath + "/:moduleId" + currentRosterSuffix), ({ request, params }) =>
-      setupReply(request, () => {
+    http.get(contractPath(studentsModulesPath + "/:moduleId" + currentRosterSuffix), ({ request, params }) =>
+      contractReply(request, () => {
         const moduleId = text(params.moduleId, "moduleId");
         if (!isContractId(moduleId)) throw new DecodeError("Invalid module ID.");
         return state.currentOfficialRoster(handle(request), moduleId);
       }),
+    ),
+    http.post(contractPath(photoSessionsPath + "/:sessionId/photos"), ({ request, params }) =>
+      contractReply(request, async (correlation) => {
+        const session = requiredId(sessionId(params));
+        state.authorizePhotoUpload(handle(request), session);
+        const { key, fingerprint } = await readPhotoUpload(request, correlation);
+        return state.storePhoto(handle(request), session, key, correlation, fingerprint);
+      }, 201),
+    ),
+    http.get(contractPath(photoSessionsPath + "/:sessionId/photos"), ({ request, params }) =>
+      contractReply(request, () => state.listPhotos(handle(request), requiredId(sessionId(params)))),
+    ),
+    http.get(contractPath(recognitionJobsPath), ({ request }) =>
+      contractReply(request, () => {
+        const query = new URL(request.url).searchParams;
+        if (query.getAll("session_id").length !== 1 || query.getAll("photo_id").length !== 1) {
+          throw new DecodeError("Expected one session and one photo identifier.");
+        }
+        return state.discoverPhotoJob(handle(request), requiredId(query.get("session_id")), requiredId(query.get("photo_id")));
+      }),
+    ),
+    http.get(contractPath(recognitionJobsPath + "/:jobId"), ({ request, params }) =>
+      contractReply(request, () => state.readPhotoJob(handle(request), requiredId(jobId(params)))),
     ),
     http.get(path("/identities"), respond(() => state.identities())),
     http.post(path("/auth/sign-in"), respond(async ({ request }) => {
@@ -151,8 +173,8 @@ export function createDemoHandlers(state: AttendanceState, origin: string) {
     http.post(path("/reset"), respond(({ request }) => state.reset(handle(request)))),
     http.all(
       ({ request }) => isDemoPath(new URL(request.url).pathname),
-      ({ request }) => isSetupPath(new URL(request.url).pathname)
-        ? setupReply(request, () => { throw new DemoFailure("not_found", "Resource unavailable.", 404); })
+      ({ request }) => isContractPath(new URL(request.url).pathname)
+        ? contractReply(request, () => { throw new DemoFailure("not_found", "Resource unavailable.", 404); })
         : error("unavailable", "No synthetic handler matches this demo request.", 404),
     ),
   ];
