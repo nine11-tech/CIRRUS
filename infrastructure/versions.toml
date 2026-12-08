@@ -191,6 +191,14 @@ evidence = "S01-06"
 owner = "R5"
 status = "approved"
 
+[images.playwright]
+current = "mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579"
+target = "mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579"
+note = "Chromium for the apps/web browser tests in CI; matches @playwright/test 1.65.1. Multi-arch (amd64, arm64)."
+evidence = "#133, #153"
+owner = "R5"
+status = "approved"
+
 # --- CI (GitHub Actions pinned by commit SHA) --------------------------------
 
 [ci.actions-checkout]
@@ -198,6 +206,14 @@ current = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
 target = "actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683"
 note = "v4.2.2"
 evidence = "S01-06"
+owner = "R5"
+status = "approved"
+
+[ci.actions-setup-node]
+current = "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1"
+target = "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1"
+note = "v7.1.0; Node 24.21.0 for the apps/web job. Release at least two weeks old when pinned."
+evidence = "#133, #153"
 owner = "R5"
 status = "approved"
 

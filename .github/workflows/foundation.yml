@@ -86,6 +86,62 @@ jobs:
       - run: make notifications-check
       # S02-14: a synthetic upload from stub storage through the broker to a stub recognizer.
       - run: make storage-kafka-ai-check
+  web:
+    # apps/web: type check, unit tests, acceptance runner tests, then the browser tests
+    # in the digest-pinned Playwright image with Chromium's sandbox on.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/web
+    env:
+      PLAYWRIGHT_IMAGE: mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          # apps/web/package.json engines; no dependency cache.
+          node-version: 24.21.0
+          package-manager-cache: false
+      - name: Install checksum-pinned npm 12.2.0
+        run: |
+          set -euo pipefail
+          npm_sha512=66c2632a94e796649738b2d7894d710c2cc2e1696893823066687f6b0d8a52e5f2b54eeaeaa32ffdc513ecca1e49ff794a5c2ec3f9515d879f1b3182b291cf35
+          curl --fail --silent --show-error --location \
+            https://registry.npmjs.org/npm/-/npm-12.2.0.tgz --output "$RUNNER_TEMP/npm.tgz"
+          printf '%s  %s\n' "$npm_sha512" "$RUNNER_TEMP/npm.tgz" | sha512sum --check
+          npm install --global --ignore-scripts --no-audit --no-fund "$RUNNER_TEMP/npm.tgz"
+          test "$(npm --version)" = 12.2.0
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npx vitest run
+      # S04-07: the runner tests need Git and Python 3, both on the hosted runner.
+      - name: Acceptance runner tests
+        if: hashFiles('apps/web/scripts/run-acceptance.test.mjs') != ''
+        run: node --test scripts/run-acceptance.test.mjs
+      - name: Browser tests in the pinned Playwright image
+        # Node 24.21.0 and npm 12.2.0 from setup-node are mounted read-only; Chromium comes
+        # from the image. The runner's UID owns the workspace, so the tests run as that UID,
+        # with no effective capabilities. Chromium's sandbox needs user namespaces, which
+        # Docker's default seccomp profile blocks: .github/seccomp/playwright-chromium.json is
+        # Playwright's profile (microsoft/playwright@bbd948344ea9a60bf1e6f125c02ca99b2b51593b,
+        # v1.65.1, utils/docker/seccomp_profile.json): the default plus clone, setns, unshare.
+        # It allows chroot, which the sandbox calls in its own namespace, only while
+        # SYS_CHROOT is in the bounding set, so that is the one capability kept.
+        run: |
+          set -euo pipefail
+          node_home="$(dirname "$(dirname "$(command -v node)")")"
+          docker run --rm --ipc=host --user "$(id -u):$(id -g)" \
+            --cap-drop ALL --cap-add SYS_CHROOT --security-opt no-new-privileges \
+            --security-opt "seccomp=$GITHUB_WORKSPACE/.github/seccomp/playwright-chromium.json" \
+            --env CI=true --env HOME=/tmp/home \
+            --env PATH=/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            --volume "$node_home:/opt/node:ro" \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work/apps/web \
+            "$PLAYWRIGHT_IMAGE" \
+            sh -c 'node --version && npm --version && npm run test:e2e'
   compose-smoke:
     # S01-14: start each Compose profile from the pinned images and compare the smoke
     # output with tests/fixtures/compose; then check Kafka's host listener.
