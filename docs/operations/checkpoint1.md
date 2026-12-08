@@ -6,36 +6,45 @@ recognition worker (R4). See the [workplan on #37](https://github.com/nine11-tec
 
 ```sh
 python3 -m pip install --require-hashes -r tests/contracts/requirements.lock -r tests/kafka/requirements.lock
-make checkpoint1                                        # stand-in rehearsal
+make checkpoint1                                        # rehearsal, stand-in object store
+make checkpoint1-swift                                  # rehearsal, pinned Swift container
 python3 tests/integration/checkpoint1.py --config FILE  # another configuration
 ```
 
-Docker is required for the broker. The record is written to
+Docker is required for the broker (and the Swift container). The record is written to
 `.local/s02-19/checkpoint1-<UTC time>.json` (ignored by Git), or to `--record FILE`.
 
 ## What one run does
 
 1. **Preflight.** The configuration is checked. An evidence run (`"evidence": true`) refuses
-   stand-in services, generated identities and the stand-in storage probe. It also needs a
+   stand-in services, generated identities and rehearsal storage (the stand-in object store
+   and the throwaway Swift container). It also needs a
    clean, identifiable commit.
 2. **Broker.** A throwaway single-node broker starts from the pinned image, using the S02-11
    helper `scripts/kafka/broker_check.py`. The catalogue topics are created with
    auto-create off, and a topic that already holds records stops the run. The broker is
    removed afterwards. Topic names stay the catalogue names, so isolation comes from a fresh
    broker for every run: a run can never write to a shared broker.
-3. **Services.** The configured processes start in order, and the runner waits for each
+3. **Storage.** With `"kind": "saio"`, a throwaway Swift all-in-one container starts from
+   the pinned image (`images.swift-saio`). Its tempauth users are generated for the run, and
+   the image's default test users are removed. The runner then creates the container with a
+   read ACL for the worker and reader identities only. The Swift container is removed
+   afterwards.
+4. **Services.** The configured processes start in order, and the runner waits for each
    `ready_url`. Each process gets:
    - `KAFKA_BOOTSTRAP_SERVERS`: the throwaway broker, and the only way it is given;
+   - `CIRRUS_SWIFT_AUTH_URL`: the Swift v1 auth endpoint;
    - `CIRRUS_RUN_DIR`: an owner-only folder for this run;
    - `CIRRUS_CHECKPOINT_IDENTITIES`: the path of an owner-only JSON file with the identities
-     (`bearer` for the upload; `uploader`, `worker` and `reader` storage identities). The
+     (`bearer` for the upload; under `swift`, the `uploader`, `worker` and `reader`
+     identities as `{"user": "account:name", "key": ...}`). The
      values never appear in the configuration, logs or record;
    - `CIRRUS_CHECKPOINT_BINDING`: the run-unique synthetic binding (`session_id`,
      `module_id`, `snapshot_id`, `roster_version`).
-4. **Upload.** One generated 16×16 PNG, with no faces and no real person, is sent to
+5. **Upload.** One generated 16×16 PNG, with no faces and no real person, is sent to
    `POST /sessions/{session_id}/photos` as in the S01-08 contract: bearer token,
    `X-Correlation-ID`, `Idempotency-Key`, and a multipart `file`.
-5. **Evidence**, from this run only:
+6. **Evidence**, from this run only:
 
    | Check | Pass condition |
    | --- | --- |
@@ -45,18 +54,19 @@ Docker is required for the broker. The record is written to
    | storage | the object named by `photo.stored` exists; its ETag is the MD5 of the upload; the reader identity reads back the same bytes; an anonymous read returns 401 or 403 |
    | references | exactly one reference row for the photo, holding the same container, object ID and ETag, and no copy of the bytes (raw, hex or base64) anywhere in the session's rows |
 
-6. **Cleanup** always runs, and a failed step fails the run. It removes the synthetic object
+7. **Cleanup** always runs, and a failed step fails the run. It removes the synthetic object
    and the session's reference rows (`reference_cleanup`), stops the services, removes the
-   broker and deletes the run folder.
-7. **Record.** A sanitized JSON record holds the UTC times, commit SHA and dirty flag, host,
-   Kafka image, binding, correlation ID, photo SHA-256 and size, event IDs, object
+   Swift container and the broker, and deletes the run folder.
+8. **Record.** A sanitized JSON record holds the UTC times, commit SHA and dirty flag, host,
+   Kafka image, storage kind and image, binding, correlation ID, photo SHA-256 and size, event IDs, object
    reference, each check and cleanup result, and PASS/FAIL. It holds no identities and no
    image bytes.
 
 ## Configuration
 
-`tests/integration/checkpoint1.standins.json` is the rehearsal. A real configuration has the
-same keys:
+`tests/integration/checkpoint1.standins.json` (stand-in object store) and
+`tests/integration/checkpoint1.saio.json` (pinned Swift) are the rehearsals. A real
+configuration has the same keys:
 
 | Key | Meaning |
 | --- | --- |
@@ -64,7 +74,7 @@ same keys:
 | `identities` | `generate` (stand-ins only) or `external`: `CIRRUS_CHECKPOINT_IDENTITIES` names an owner-only file delivered outside GitHub |
 | `ports` | names that get a free local port, used as `{port_<name>}` |
 | `services` | `name`, `command`, optional `env`, `ready_url`; the `uploader` also has `base_url` |
-| `storage_probe` | how the runner reads storage. Only `standin-http` exists now; the Swift probe comes with the S02-08 adapter |
+| `storage` | `kind` (`standin`: the stand-in object store, which needs an `objectstore` service and `auth_url`; `saio`: the pinned Swift container), and the `container` the uploader writes to. The runner reads, checks and deletes the object through the Swift API with Swift v1 auth. Keystone auth for DevStack Swift is added in phase C |
 | `reference_probe` | a command; the runner appends the session ID. It prints a JSON list of rows normalized to `photo_id`, `session_id`, `container`, `object_id`, `etag` (plus any other columns) |
 | `reference_cleanup` | optional command; the runner appends the session ID |
 
@@ -82,24 +92,36 @@ Placeholders: `{python}`, `{root}`, `{run_dir}`, `{bootstrap}`, `{port_<name>}`.
   rule) and the reader/owner credentials for the probe and cleanup, delivered outside
   GitHub.
 
+## Phases
+
+| Phase | Status | Work |
+| --- | --- | --- |
+| A | done | The runner, tested with stand-in processes |
+| B | in progress | The pinned Swift container and the Swift API probe (done). Next, each stand-in is replaced by the real launch command when the upload endpoint (R3), worker entry point (R4) and Swift adapter (R2) land |
+| C | open | Keystone auth for DevStack Swift, then the `"evidence": true` joint run on the powerful PC |
+
 ## Stand-ins
 
 `tests/integration/checkpoint1_standins.py` holds **test stand-ins**, run as separate
 processes:
 
-- **object store:** Swift-shaped HTTP with MD5 ETags, a token per identity, and 401 without
-  a token;
+- **object store:** Swift-shaped HTTP with v1 auth, a container read ACL, MD5 ETags, and
+  401 without a token. It is used only with `"kind": "standin"`;
 - **uploader:** the contract endpoint around the S02-14 upload stand-in, with references
   kept in a JSON-lines file instead of PostgreSQL;
 - **worker:** the S02-12 `RecognitionWorker` and `process_message` in a consumer loop, with
   a stub recognizer.
+
+The uploader and worker stand-ins reach storage only through the Swift API, so the same
+stand-ins run against the stand-in object store and the pinned Swift container.
 
 They exist so the runner is tested before the real pieces land. A stand-in record says
 "stand-in rehearsal: NOT S02-19 evidence", and an evidence configuration refuses them.
 
 ## Limits
 
-- No real Swift, PostgreSQL, upload endpoint or recognition model is exercised yet.
+- The pinned Swift container is real Swift with tempauth, not DevStack Swift with Keystone.
+  No PostgreSQL, upload endpoint or recognition model is exercised yet.
   S02-19's acceptance criteria stay open until the joint run with `"evidence": true` passes
   and its record is attached to #37.
 - The runner checks one upload. Retries, duplicates and failure paths are covered by S02-14,

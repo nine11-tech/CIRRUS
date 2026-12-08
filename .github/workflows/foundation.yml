@@ -88,6 +88,8 @@ jobs:
       - run: make storage-kafka-ai-check
       # S02-19: the checkpoint runner end to end with labelled stand-in processes (not evidence).
       - run: make checkpoint1
+      # S02-19 phase B: the same run against the pinned Swift all-in-one container.
+      - run: make checkpoint1-swift
   compose-smoke:
     # S01-14: start each Compose profile from the pinned images and compare the smoke
     # output with tests/fixtures/compose; then check Kafka's host listener.

@@ -21,7 +21,7 @@ One run, in this order:
    photo.stored to the end.
 5. Cleanup always runs: the synthetic object and reference rows are removed, the services
    stopped, the broker removed and the run folder deleted. A failed step fails the run.
-6. A sanitized JSON record (no keys, no image bytes) is written for the #37 acceptance
+6. A sanitized JSON record (no identities, no image bytes) is written for the #37 acceptance
    record.
 
 The stand-in configuration (checkpoint1.standins.json, checkpoint1_standins.py) exercises
@@ -49,6 +49,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import storage_kafka_ai as s14  # noqa: E402  (also puts ROOT and scripts/kafka on sys.path)
 import events  # noqa: E402
+import checkpoint1_swift as swift  # noqa: E402
 
 PHOTO, RESULT = s14.PHOTO, s14.RESULT
 DLQ = events.topic_entry(PHOTO)['dlq']
@@ -57,9 +58,12 @@ STANDIN_LABEL = 'stand-in rehearsal: NOT S02-19 evidence'
 COMPLETION_SECONDS = 120
 READY_SECONDS = 60
 STOP_SECONDS = 10
-CONFIG_KEYS = {'evidence', 'description', 'ports', 'identities', 'services', 'storage_probe',
+CONFIG_KEYS = {'evidence', 'description', 'ports', 'identities', 'services', 'storage',
                'reference_probe', 'reference_cleanup', 'photo'}
-STORAGE_KINDS = {'standin-http'}   # 'swift' arrives with the S02-08 adapter (phase B)
+# standin: the TEST STAND-IN object store (a configured service); saio: the pinned Swift
+# all-in-one container, started and removed by the runner. Keystone-authenticated DevStack
+# Swift for the evidence run is added in phase C.
+STORAGE_KINDS = {'standin', 'saio'}
 
 
 class ConfigError(ValueError):
@@ -89,16 +93,21 @@ def load_config(path):
         uploader = next((s for s in services if isinstance(s, dict) and s.get('name') == 'uploader'), {})
         if not uploader.get('base_url'):
             problems.append('the uploader needs a base_url')
-    if config.get('storage_probe', {}).get('kind') not in STORAGE_KINDS:
-        problems.append(f'storage_probe kind must be one of {sorted(STORAGE_KINDS)}')
+    storage = config.get('storage') if isinstance(config.get('storage'), dict) else {}
+    if storage.get('kind') not in STORAGE_KINDS:
+        problems.append(f'storage kind must be one of {sorted(STORAGE_KINDS)}')
+    if not storage.get('container'):
+        problems.append('storage needs the container the uploader writes to')
+    if storage.get('kind') == 'standin' and (not storage.get('auth_url') or 'objectstore' not in
+                                             [s.get('name') for s in services or [] if isinstance(s, dict)]):
+        problems.append('standin storage needs an auth_url and an "objectstore" service')
     if not isinstance(config.get('reference_probe'), list):
         problems.append('"reference_probe" must be a command list')
     if config.get('identities') not in ('generate', 'external'):
         problems.append('"identities" must be "generate" (stand-ins) or "external"')
     if config.get('evidence') is True:
         standins = [s['name'] for s in services or [] if isinstance(s, dict) and s.get('standin')]
-        if standins or config.get('identities') == 'generate' or \
-                config.get('storage_probe', {}).get('kind') == 'standin-http':
+        if standins or config.get('identities') == 'generate' or storage.get('kind') in ('standin', 'saio'):
             problems.append(f'an evidence run cannot use stand-ins ({", ".join(standins) or "storage"})')
     if problems:
         raise ConfigError('; '.join(problems))
@@ -254,36 +263,25 @@ def check_offsets(committed, high):
 
 # ------------------------------------------------------------------ probes and processes
 
-class StandinStorageProbe:
-    """Reads the stand-in object store over HTTP as the reader, anonymously, and deletes as
-    the owner (the uploader identity) for cleanup."""
+class StorageProbe:
+    """Reads the object over the Swift API as the reader identity and anonymously, and
+    deletes it as the owner (the uploader identity) for cleanup."""
 
-    def __init__(self, url, keys):
-        self.url, self.keys = url.rstrip('/'), keys
-
-    def _path(self, ref):
-        return f'{self.url}/v1/AUTH_standin/{ref["container"]}/{ref["object_id"]}'
-
-    def _call(self, method, ref, token):
-        request = urllib.request.Request(self._path(ref), method=method,
-                                         headers={'X-Auth-Token': token} if token else {})
-        try:
-            with urllib.request.urlopen(request, timeout=10) as response:
-                return response.status, dict(response.headers), response.read()
-        except urllib.error.HTTPError as error:
-            return error.code, dict(error.headers), b''
+    def __init__(self, auth_url, identities):
+        self.reader = swift.SwiftClient(auth_url, identities['reader'])
+        self.owner = swift.SwiftClient(auth_url, identities['uploader'])
 
     def observe(self, ref):
-        status, headers, _ = self._call('HEAD', ref, self.keys['reader'])
+        status, headers, _ = self.reader.request('HEAD', ref['container'], ref['object_id'])
         if status != 200:
             return {'exists': False}
-        _, _, body = self._call('GET', ref, self.keys['reader'])
-        anonymous, _, _ = self._call('GET', ref, None)
-        return {'exists': True, 'etag': headers.get('ETag', '').strip('"'), 'reader_bytes': body,
-                'anonymous_status': anonymous}
+        _, _, body = self.reader.request('GET', ref['container'], ref['object_id'])
+        anonymous, _, _ = self.reader.request('GET', ref['container'], ref['object_id'], anonymous=True)
+        etag = {key.lower(): value for key, value in headers.items()}.get('etag', '').strip('"')
+        return {'exists': True, 'etag': etag, 'reader_bytes': body, 'anonymous_status': anonymous}
 
     def delete(self, ref):
-        status, _, _ = self._call('DELETE', ref, self.keys['uploader'])
+        status, _, _ = self.owner.request('DELETE', ref['container'], ref['object_id'])
         return status in (204, 404)
 
 
@@ -361,6 +359,46 @@ def commit_state():
         return 'unavailable', True
 
 
+def collect_evidence(record, kafka, bootstrap, reader, uploader, auth_url, identities, config, values, env,
+                     binding, correlation_id, content, run_id):
+    """Upload once, wait for the worker, then check every source. Returns the object reference
+    named by photo.stored (None if there is none), so cleanup can remove the object."""
+    problems = record['problems']
+    status, body = post_photo(uploader['base_url'], binding, content, bearer=identities['bearer'],
+                              correlation_id=correlation_id, idempotency_key=f's0219-idem-{run_id}')
+    photo_id, upload_problems = check_upload_response(status, body, binding=binding, correlation_id=correlation_id)
+    record['checks']['upload'] = upload_problems or 'ok'
+    problems += upload_problems
+    if photo_id is None:
+        return None
+    record['photo_id'] = photo_id
+    deadline, committed, high = time.monotonic() + COMPLETION_SECONDS, {}, {}
+    while time.monotonic() < deadline:
+        done = reader.records(RESULT) or reader.records(DLQ)
+        committed, high = committed_offsets(kafka, bootstrap)
+        if done and not check_offsets(committed, high):
+            break
+        time.sleep(2)
+    stored, results, dlq = reader.records(PHOTO), reader.records(RESULT), reader.records(DLQ)
+    record['records'] = {PHOTO: len(stored), RESULT: len(results), DLQ: len(dlq)}
+    record['event_ids'] = [json.loads(value)['event_id'] for _, value in stored + results]
+    object_ref, event_problems = check_events(stored, results, dlq, photo_id=photo_id,
+                                              correlation_id=correlation_id, binding=binding, content=content)
+    record['object_ref'] = object_ref
+    offset_problems = check_offsets(committed, high)
+    storage_problems = (check_storage(StorageProbe(auth_url, identities['swift']).observe(object_ref), content)
+                        if object_ref else ['no object reference to look up'])
+    rows = json.loads(subprocess.run(expand(config['reference_probe'], values) + [binding['session_id']],
+                                     cwd=ROOT, env=env, capture_output=True, check=True).stdout)
+    reference_problems = check_references(rows, photo_id=photo_id, session_id=binding['session_id'],
+                                          object_ref=object_ref or {}, content=content)
+    for name, found in (('kafka', event_problems), ('offsets', offset_problems),
+                        ('storage', storage_problems), ('references', reference_problems)):
+        record['checks'][name] = found or 'ok'
+        problems += found
+    return object_ref
+
+
 # ------------------------------------------------------------------ the run
 
 def run(config, *, kafka, record_path, log=print):
@@ -380,26 +418,36 @@ def run(config, *, kafka, record_path, log=print):
               'photo_sha256': sha256(content).hexdigest(), 'photo_bytes': len(content),
               'commands': {s['name']: s['command'] for s in config['services']},
               'checks': {}, 'cleanup': {}, 'problems': []}
-    keys = None
     if config['identities'] == 'generate':
-        keys = {name: secrets.token_urlsafe(24) for name in ('bearer', 'uploader', 'worker', 'reader')}
+        new_key = lambda: secrets.token_urlsafe(24)  # noqa: E731
+        identities = {'bearer': new_key(), 'swift': swift.make_identities(new_key)}
         identity_file = run_dir / 'identities.json'
-        identity_file.write_text(json.dumps(keys))
+        identity_file.write_text(json.dumps(identities))
         os.chmod(identity_file, 0o600)
     else:
         identity_file = Path(os.environ.get('CIRRUS_CHECKPOINT_IDENTITIES', ''))
         if not identity_file.is_file() or identity_file.stat().st_mode & 0o077:
             raise ConfigError('CIRRUS_CHECKPOINT_IDENTITIES must name an owner-only file')
-        keys = json.loads(identity_file.read_text())
+        identities = json.loads(identity_file.read_text())
     import broker_check
+    storage = config['storage']
+    record['storage'] = {'kind': storage['kind'], 'container': storage['container'],
+                         'image': swift.image() if storage['kind'] == 'saio' else None}
     record['kafka_image'] = broker_check.kafka_image()
     broker_name, bootstrap = broker_check.start_broker()
-    log(f'run={run_id} broker={bootstrap} kind={record["kind"]}')
+    swift_name = None
+    log(f'run={run_id} broker={bootstrap} storage={storage["kind"]} kind={record["kind"]}')
     values = {'python': sys.executable, 'root': str(ROOT), 'run_dir': str(run_dir), 'bootstrap': bootstrap,
               **{f'port_{name}': str(broker_check.free_port()) for name in config.get('ports', [])}}
-    processes, object_ref, photo_id = {}, None, None
+    processes, object_ref, auth_url = {}, None, None
     problems = record['problems']
     try:
+        if storage['kind'] == 'saio':
+            swift_name, auth_url = swift.start(run_dir, identities['swift'], broker_check.free_port())
+            log(f'swift={auth_url}')
+        else:
+            auth_url = expand(storage['auth_url'], values)
+        values['swift_auth_url'] = auth_url
         broker_check.wait_for_broker(kafka, bootstrap)
         broker_check.apply_topics(kafka, kafka.admin.AdminClient({'bootstrap.servers': bootstrap,
                                                                   **broker_check.QUIET}))
@@ -409,55 +457,31 @@ def run(config, *, kafka, record_path, log=print):
             raise ConfigError('; '.join(used))
         env = {'PATH': os.environ.get('PATH', ''), 'HOME': os.environ.get('HOME', str(run_dir)),
                'PYTHONDONTWRITEBYTECODE': '1', 'KAFKA_BOOTSTRAP_SERVERS': bootstrap,
-               'CIRRUS_RUN_DIR': str(run_dir), 'CIRRUS_CHECKPOINT_IDENTITIES': str(identity_file),
+               'CIRRUS_SWIFT_AUTH_URL': auth_url, 'CIRRUS_RUN_DIR': str(run_dir),
+               'CIRRUS_CHECKPOINT_IDENTITIES': str(identity_file),
                'CIRRUS_CHECKPOINT_BINDING': json.dumps(binding)}
-        for service in expand(config['services'], values):
+        services = expand(config['services'], values)
+        for service in services:
             processes[service['name']] = start_service(service, {**env, **service.get('env', {})}, run_dir)
             if service.get('ready_url') and not http_ready(service['ready_url'], time.monotonic() + READY_SECONDS):
                 raise RuntimeError(f'{service["name"]} was not ready within {READY_SECONDS} s')
             log(f'started {service["name"]}')
-        uploader = next(s for s in expand(config['services'], values) if s['name'] == 'uploader')
-        status, body = post_photo(uploader['base_url'], binding, content, bearer=keys['bearer'],
-                                  correlation_id=correlation_id, idempotency_key=f's0219-idem-{run_id}')
-        photo_id, upload_problems = check_upload_response(status, body, binding=binding,
-                                                          correlation_id=correlation_id)
-        record['checks']['upload'] = upload_problems or 'ok'
-        problems += upload_problems
-        if photo_id is None:
-            return finish(record, record_path)
-        record['photo_id'] = photo_id
-        deadline, committed, high = time.monotonic() + COMPLETION_SECONDS, {}, {}
-        while time.monotonic() < deadline:
-            done = reader.records(RESULT) or reader.records(DLQ)
-            committed, high = committed_offsets(kafka, bootstrap)
-            if done and not check_offsets(committed, high):
-                break
-            time.sleep(2)
-        stored, results, dlq = reader.records(PHOTO), reader.records(RESULT), reader.records(DLQ)
-        record['records'] = {PHOTO: len(stored), RESULT: len(results), DLQ: len(dlq)}
-        record['event_ids'] = [json.loads(value)['event_id'] for _, value in stored + results]
-        object_ref, event_problems = check_events(stored, results, dlq, photo_id=photo_id,
-                                                  correlation_id=correlation_id, binding=binding, content=content)
-        offset_problems = check_offsets(committed, high)
-        probe = StandinStorageProbe(expand(config['storage_probe']['url'], values), keys)
-        storage_problems = (check_storage(probe.observe(object_ref), content) if object_ref
-                            else ['no object reference to look up'])
-        rows = json.loads(subprocess.run(expand(config['reference_probe'], values) + [binding['session_id']],
-                                         cwd=ROOT, env=env, capture_output=True, check=True).stdout)
-        reference_problems = check_references(rows, photo_id=photo_id, session_id=binding['session_id'],
-                                              object_ref=object_ref or {}, content=content)
-        for name, found in (('kafka', event_problems), ('offsets', offset_problems),
-                            ('storage', storage_problems), ('references', reference_problems)):
-            record['checks'][name] = found or 'ok'
-            problems += found
-        record['object_ref'] = object_ref
+        ids = identities['swift']
+        swift.ensure_container(swift.SwiftClient(auth_url, ids['uploader']), storage['container'],
+                               [ids['worker']['user'], ids['reader']['user']])
+        uploader = next(s for s in services if s['name'] == 'uploader')
+        object_ref = collect_evidence(record, kafka, bootstrap, reader, uploader, auth_url, identities,
+                                      config, values, env, binding, correlation_id, content, run_id)
     except (ConfigError, RuntimeError, OSError, subprocess.CalledProcessError, ValueError) as error:
         problems.append(f'run stopped: {error}')
     finally:
         cleanup = record['cleanup']
-        if object_ref and 'storage_probe' in config:
-            probe = StandinStorageProbe(expand(config['storage_probe']['url'], values), keys)
-            cleanup['storage_object'] = 'ok' if probe.delete(object_ref) else 'FAILED'
+        if object_ref and auth_url:
+            try:
+                deleted = StorageProbe(auth_url, identities['swift']).delete(object_ref)
+            except OSError:
+                deleted = False
+            cleanup['storage_object'] = 'ok' if deleted else 'FAILED'
         if config.get('reference_cleanup'):
             result = subprocess.run(expand(config['reference_cleanup'], values) + [binding['session_id']],
                                     cwd=ROOT, capture_output=True)
@@ -468,6 +492,9 @@ def run(config, *, kafka, record_path, log=print):
             for name in processes:
                 tail = (run_dir / f'{name}.log').read_bytes()[-2000:].decode('utf-8', 'replace')
                 log(f'--- {name} log (tail)\n{tail}')
+        if swift_name:
+            swift.stop(swift_name)
+            cleanup['swift'] = 'ok' if not swift.running(swift_name) else 'FAILED'
         broker_check.stop_broker(broker_name)
         cleanup['broker'] = 'ok' if not broker_running(broker_name) else 'FAILED'
         shutil.rmtree(run_dir, ignore_errors=True)

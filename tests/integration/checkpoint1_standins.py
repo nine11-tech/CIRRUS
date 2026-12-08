@@ -1,15 +1,16 @@
 """TEST STAND-INS for the S02-19 checkpoint runner. Not the services, not evidence.
 
     python3 tests/integration/checkpoint1_standins.py objectstore --port N
-    python3 tests/integration/checkpoint1_standins.py uploader --port N --objectstore URL
-    python3 tests/integration/checkpoint1_standins.py worker --objectstore URL
+    python3 tests/integration/checkpoint1_standins.py uploader --port N
+    python3 tests/integration/checkpoint1_standins.py worker
     python3 tests/integration/checkpoint1_standins.py references SESSION_ID
 
 They let checkpoint1.py run end to end as separate processes before the real pieces exist:
 
-- objectstore: a Swift-shaped private object store over HTTP (PUT/GET/HEAD/DELETE under
-  /v1/AUTH_standin/<container>/<object>, MD5 ETags, X-Auth-Token per identity, 401 without
-  a token). It stands in for real Swift (S02-02/S02-08, Khalid).
+- objectstore: a Swift-shaped private object store over HTTP: v1 auth, a container read ACL,
+  MD5 ETags, 401 without a token. It stands in for Swift when the pinned Swift container is
+  not used (storage kind "standin"). The uploader and worker stand-ins talk to either one
+  through the Swift API, at CIRRUS_SWIFT_AUTH_URL.
 - uploader: POST /sessions/{session_id}/photos per the S01-08 contract (bearer token,
   X-Correlation-ID, Idempotency-Key, multipart "file"). It reuses the S02-14 upload stand-in:
   write, confirm by read-back, then announce photo.stored. The reference row goes to a JSON
@@ -33,12 +34,11 @@ import re
 import signal
 import sys
 import threading
-import urllib.error
-import urllib.request
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import storage_kafka_ai as s14  # noqa: E402
 import events  # noqa: E402
+import checkpoint1_swift as cswift  # noqa: E402
 
 from infrastructure.swift import local_adapter  # noqa: E402
 
@@ -58,7 +58,7 @@ class NotFound(swift.ObjectNotFound, local_adapter.ObjectNotFound):
 class Conflict(swift.ObjectConflict, local_adapter.ObjectConflict):
     pass
 
-OBJECT_PATH = re.compile(r'^/v1/AUTH_standin/([A-Za-z0-9][A-Za-z0-9._-]{0,127})/([A-Za-z0-9][A-Za-z0-9._-]{0,127})$')
+OBJECT_PATH = re.compile(r'^/v1/AUTH_[A-Za-z0-9_]+/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:/([A-Za-z0-9][A-Za-z0-9._-]{0,127}))?$')
 UPLOAD_PATH = re.compile(r'^/sessions/([^/]+)/photos$')
 RETENTION_SECONDS = 3600
 
@@ -88,31 +88,49 @@ class Quiet(BaseHTTPRequestHandler):
 # ------------------------------------------------------------------ object store
 
 def objectstore(port):
-    ids = identities()
-    roles = {ids['uploader']: {'PUT', 'GET', 'HEAD', 'DELETE'}, ids['worker']: {'GET', 'HEAD'},
-             ids['reader']: {'GET', 'HEAD'}}
-    objects, lock = {}, threading.Lock()
+    """Swift v1 auth (GET /auth/v1.0) and objects under /v1/AUTH_<account>/<container>/<object>.
+    The uploader identity owns the account; others read only containers whose read ACL names
+    them; no token is 401. PUT with If-None-Match: * refuses to overwrite (412)."""
+    users = {i['user']: (i['key'], role) for role, i in identities()['swift'].items()}
+    sessions, containers, objects, lock = {}, {}, {}, threading.Lock()
 
     class Handler(Quiet):
         def handle_one(self):
             if self.path == '/healthz':
                 return self.reply(200, b'ok')
+            if self.path == '/auth/v1.0':
+                user = users.get(self.headers.get('X-Auth-User', ''))
+                if not user or self.headers.get('X-Auth-Key') != user[0]:
+                    return self.reply(401)
+                issued = 'standin-' + os.urandom(16).hex()
+                sessions[issued] = (self.headers['X-Auth-User'], user[1])
+                account = self.headers['X-Auth-User'].split(':', 1)[0]
+                return self.reply(200, headers={'X-Auth-Token': issued, 'X-Storage-Url':
+                                                f'http://127.0.0.1:{port}/v1/AUTH_{account}'})
             match = OBJECT_PATH.match(self.path)
             if not match:
                 return self.reply(404)
-            key = self.headers.get('X-Auth-Token')
-            if not key or key not in roles:
+            session = sessions.get(self.headers.get('X-Auth-Token', ''))
+            if session is None:
                 return self.reply(401)
-            if self.command not in roles[key]:
-                return self.reply(403)
-            name = match.groups()
+            user, role = session
+            container, object_id = match.groups()
             with lock:
+                if object_id is None:
+                    if self.command != 'PUT' or role != 'uploader':
+                        return self.reply(403)
+                    containers[container] = {name.strip() for name in
+                                             self.headers.get('X-Container-Read', '').split(',') if name.strip()}
+                    return self.reply(201)
+                if container not in containers:
+                    return self.reply(404)
+                if role != 'uploader' and (self.command not in ('GET', 'HEAD') or user not in containers[container]):
+                    return self.reply(403)
+                name = (container, object_id)
                 if self.command == 'PUT':
                     content = self.rfile.read(int(self.headers.get('Content-Length', 0)))
-                    if not content:
-                        return self.reply(400)
-                    if name in objects:
-                        return self.reply(409)
+                    if self.headers.get('If-None-Match') == '*' and name in objects:
+                        return self.reply(412)
                     objects[name] = content
                     return self.reply(201, headers={'ETag': md5(content, usedforsecurity=False).hexdigest()})
                 if name not in objects:
@@ -128,33 +146,34 @@ def objectstore(port):
     serve(port, Handler)
 
 
-class HttpObjectStore:
-    """The S02-14 storage interface (upload, fetch, resolve) over the stand-in object store."""
+class SwiftObjectStore:
+    """The S02-14 storage interface (upload, fetch, resolve) over the Swift API, one client per
+    actor. Works against the stand-in object store and the pinned Swift container alike."""
 
-    def __init__(self, url, keys):
-        self.url, self.keys = url.rstrip('/'), keys
+    def __init__(self, auth_url, clients):
+        self.clients = {actor: cswift.SwiftClient(auth_url, identity) for actor, identity in clients.items()}
 
-    def _call(self, method, container, object_id, actor, data=None):
-        request = urllib.request.Request(f'{self.url}/v1/AUTH_standin/{container}/{object_id}', data=data,
-                                         method=method, headers={'X-Auth-Token': self.keys[actor]})
-        try:
-            with urllib.request.urlopen(request, timeout=10) as response:
-                return response.status, response.headers.get('ETag', ''), response.read()
-        except urllib.error.HTTPError as error:
-            if error.code in (401, 403):
-                raise Denied('stand-in storage denied the request') from None
-            if error.code == 404:
-                raise NotFound('object not found') from None
-            if error.code == 409:
-                raise Conflict('object already exists') from None
-            raise
+    def _call(self, actor, method, container, object_id, data=None, headers=None):
+        status, sent_back, body = self.clients[actor].request(method, container, object_id, data=data,
+                                                              headers=headers)
+        if status in (401, 403):
+            raise Denied('storage denied the request')
+        if status == 404:
+            raise NotFound('object not found')
+        if status == 412:
+            raise Conflict('object already exists')
+        if status >= 300:
+            raise cswift.SwiftError(f'storage returned HTTP {status}')
+        etag = {key.lower(): value for key, value in sent_back.items()}.get('etag', '').strip('"')
+        return etag, body
 
     def upload(self, *, container, object_id, content, actor, retention_seconds, readers=()):
-        _, etag, _ = self._call('PUT', container, object_id, actor, content)
+        etag, _ = self._call(actor, 'PUT', container, object_id, content,
+                             {'If-None-Match': '*', 'X-Delete-After': str(retention_seconds)})
         return swift.ObjectRef(container, object_id, etag, 0)
 
     def fetch(self, ref, *, actor):
-        return self._call('GET', ref.container, ref.object_id, actor)[2]
+        return self._call(actor, 'GET', ref.container, ref.object_id)[1]
 
     def resolve(self, object_ref):
         return swift.ObjectRef(object_ref['container'], object_ref['object_id'], object_ref['etag'], 0)
@@ -162,11 +181,11 @@ class HttpObjectStore:
 
 # ------------------------------------------------------------------ uploader
 
-def uploader(port, objectstore_url):
+def uploader(port):
     import confluent_kafka as kafka
     ids = identities()
     binding = json.loads(os.environ['CIRRUS_CHECKPOINT_BINDING'])
-    storage = HttpObjectStore(objectstore_url, {s14.UPLOADER: ids['uploader']})
+    storage = SwiftObjectStore(os.environ['CIRRUS_SWIFT_AUTH_URL'], {s14.UPLOADER: ids['swift']['uploader']})
     broker = s14.ConfluentBroker(kafka, os.environ['KAFKA_BOOTSTRAP_SERVERS'])
     references = run_dir() / 'references.jsonl'
     done, lock = {}, threading.Lock()
@@ -227,10 +246,10 @@ def uploader(port, objectstore_url):
 
 # ------------------------------------------------------------------ worker
 
-def worker(objectstore_url):
+def worker():
     import confluent_kafka as kafka
     from services.recognition.worker import RecognitionWorker
-    storage = HttpObjectStore(objectstore_url, {s14.RECOGNIZER: identities()['worker']})
+    storage = SwiftObjectStore(os.environ['CIRRUS_SWIFT_AUTH_URL'], {s14.RECOGNIZER: identities()['swift']['worker']})
     recognizer = RecognitionWorker(storage, lambda _image: 'completed', actor=s14.RECOGNIZER)
     broker = s14.ConfluentBroker(kafka, os.environ['KAFKA_BOOTSTRAP_SERVERS'], idle_seconds=2)
     stopping = threading.Event()
@@ -259,18 +278,16 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     sub = parser.add_subparsers(dest='role', required=True)
     sub.add_parser('objectstore').add_argument('--port', type=int, required=True)
-    up = sub.add_parser('uploader')
-    up.add_argument('--port', type=int, required=True)
-    up.add_argument('--objectstore', required=True)
-    sub.add_parser('worker').add_argument('--objectstore', required=True)
+    sub.add_parser('uploader').add_argument('--port', type=int, required=True)
+    sub.add_parser('worker')
     sub.add_parser('references').add_argument('session_id')
     args = parser.parse_args(argv)
     if args.role == 'objectstore':
         objectstore(args.port)
     elif args.role == 'uploader':
-        uploader(args.port, args.objectstore)
+        uploader(args.port)
     elif args.role == 'worker':
-        worker(args.objectstore)
+        worker()
     else:
         references(args.session_id)
 

@@ -202,7 +202,10 @@ class ConfigTests(unittest.TestCase):
                 (lambda c: c.update(evidence='no'), '"evidence" must be true or false'),
                 (lambda c: c['services'].pop(2), 'no "worker" service'),
                 (lambda c: c['services'][1].pop('base_url'), 'base_url'),
-                (lambda c: c['storage_probe'].update(kind='swift'), 'storage_probe kind'),
+                (lambda c: c['storage'].update(kind='swift'), 'storage kind'),
+                (lambda c: c['storage'].pop('container'), 'container'),
+                (lambda c: c['storage'].pop('auth_url'), 'standin storage needs an auth_url'),
+                (lambda c: c['services'].pop(0), 'standin storage needs an auth_url and an "objectstore"'),
                 (lambda c: c.update(reference_probe='cat'), 'reference_probe'),
                 (lambda c: c.update(identities='inline'), '"identities" must be')):
             config = deepcopy(self.standins)
@@ -210,10 +213,46 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(fragment=fragment), self.assertRaisesRegex(checkpoint.ConfigError, fragment):
                 self.load(config)
 
+    def test_pinned_swift_configuration_loads_and_is_not_evidence(self):
+        saio = json.loads((ROOT / 'tests/integration/checkpoint1.saio.json').read_text())
+        config = self.load(saio)
+        self.assertEqual(config['storage']['kind'], 'saio')
+        self.assertNotIn('objectstore', [s['name'] for s in config['services']])
+        saio['evidence'] = True
+        with self.assertRaisesRegex(checkpoint.ConfigError, 'cannot use stand-ins'):
+            self.load(saio)
+        for service in saio['services']:
+            service.pop('standin')
+        saio['identities'] = 'external'
+        with self.assertRaisesRegex(checkpoint.ConfigError, 'cannot use stand-ins'):
+            self.load(saio)   # the throwaway Swift container is rehearsal storage only
+
     def test_placeholders_expand_everywhere(self):
         self.assertEqual(checkpoint.expand({'a': ['{python} x', {'b': '{port_uploader}'}], 'n': 1},
                                            {'python': 'py', 'port_uploader': '8080'}),
                          {'a': ['py x', {'b': '8080'}], 'n': 1})
+
+
+class SwiftContainerTests(unittest.TestCase):
+    BASE = ('[pipeline:main]\npipeline = tempauth proxy-server\n\n[filter:tempauth]\n'
+            'use = egg:swift#tempauth\nuser_admin_admin = admin .admin .reseller_admin\n'
+            'user_test_tester = testing .admin\nuser_test_tester3 = testing3\n\n[filter:staticweb]\n')
+
+    def test_only_the_runs_users_remain(self):
+        ids = checkpoint.swift.make_identities(iter(['k1', 'k2', 'k3']).__next__)
+        self.assertEqual([i['user'] for i in ids.values()], ['s0219:uploader', 's0219:worker', 's0219:reader'])
+        config = checkpoint.swift.replace_users(self.BASE, ids)
+        self.assertIn('user_s0219_uploader = k1 .admin\nuser_s0219_worker = k2\nuser_s0219_reader = k3\n', config)
+        for default in ('user_admin_admin', 'user_test_tester', 'testing'):
+            self.assertNotIn(default, config)
+        self.assertIn('[filter:staticweb]', config)
+
+    def test_an_image_without_a_tempauth_block_is_refused(self):
+        with self.assertRaisesRegex(RuntimeError, 'no tempauth user block'):
+            checkpoint.swift.replace_users('[pipeline:main]\n', checkpoint.swift.make_identities(lambda: 'k'))
+
+    def test_the_image_is_pinned_by_digest(self):
+        self.assertRegex(checkpoint.swift.image(), r'^openstackswift/saio:[\w.-]+@sha256:[0-9a-f]{64}$')
 
 
 class PhotoTests(unittest.TestCase):

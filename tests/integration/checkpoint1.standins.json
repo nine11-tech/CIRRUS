@@ -2,20 +2,12 @@
   "description": "S02-19 runner rehearsal with TEST STAND-INS for storage, upload and worker; not S02-19 evidence",
   "evidence": false,
   "identities": "generate",
+  "storage": {"kind": "standin", "auth_url": "http://127.0.0.1:{port_objectstore}", "container": "synthetic-private"},
   "ports": ["objectstore", "uploader"],
   "services": [
-    {"name": "objectstore", "standin": true,
-     "command": ["{python}", "-B", "tests/integration/checkpoint1_standins.py", "objectstore", "--port", "{port_objectstore}"],
-     "ready_url": "http://127.0.0.1:{port_objectstore}/healthz"},
-    {"name": "uploader", "standin": true,
-     "command": ["{python}", "-B", "tests/integration/checkpoint1_standins.py", "uploader", "--port", "{port_uploader}",
-                 "--objectstore", "http://127.0.0.1:{port_objectstore}"],
-     "ready_url": "http://127.0.0.1:{port_uploader}/healthz",
-     "base_url": "http://127.0.0.1:{port_uploader}"},
-    {"name": "worker", "standin": true,
-     "command": ["{python}", "-B", "tests/integration/checkpoint1_standins.py", "worker",
-                 "--objectstore", "http://127.0.0.1:{port_objectstore}"]}
+    {"name": "objectstore", "standin": true, "command": ["{python}", "-B", "tests/integration/checkpoint1_standins.py", "objectstore", "--port", "{port_objectstore}"], "ready_url": "http://127.0.0.1:{port_objectstore}/healthz"},
+    {"name": "uploader", "standin": true, "command": ["{python}", "-B", "tests/integration/checkpoint1_standins.py", "uploader", "--port", "{port_uploader}"], "ready_url": "http://127.0.0.1:{port_uploader}/healthz", "base_url": "http://127.0.0.1:{port_uploader}"},
+    {"name": "worker", "standin": true, "command": ["{python}", "-B", "tests/integration/checkpoint1_standins.py", "worker"]}
   ],
-  "storage_probe": {"kind": "standin-http", "url": "http://127.0.0.1:{port_objectstore}"},
   "reference_probe": ["{python}", "-B", "tests/integration/checkpoint1_standins.py", "references"]
 }
