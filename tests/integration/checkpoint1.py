@@ -12,8 +12,10 @@ One run, in this order:
    A topic that already holds records stops the run. The broker is removed afterwards, so a
    run can never write into shared topics. Services get its address only as
    KAFKA_BOOTSTRAP_SERVERS.
-3. The configured uploader and worker start as separate processes. One synthetic photo is
-   sent to POST /sessions/{session_id}/photos (S01-08 contract) with a run-unique session.
+3. The configured uploader and worker start as separate processes. Each gets only its own
+   storage credential (the uploader its writer, the worker its reader), in an owner-only
+   file. One synthetic photo is sent to POST /sessions/{session_id}/photos (S01-08 contract)
+   with a run-unique session.
 4. The run's evidence is checked: the object is in private storage with the uploaded bytes
    and refuses anonymous reads; the reference store holds the object reference and not the
    bytes; exactly one contract-valid photo.stored and one recognition.completed carry the
@@ -64,6 +66,10 @@ CONFIG_KEYS = {'evidence', 'description', 'ports', 'identities', 'services', 'st
 # all-in-one container, started and removed by the runner. Keystone-authenticated DevStack
 # Swift for the evidence run is added in phase C.
 STORAGE_KINDS = {'standin', 'saio'}
+# The storage identity each service gets. "users" is the stand-in object store's user table:
+# it is the auth server, as the pinned Swift container's own configuration is.
+SERVICE_IDENTITIES = {'uploader': 'uploader', 'worker': 'reader'}
+IDENTITY_KINDS = {'uploader', 'reader', 'users'}
 
 
 class ConfigError(ValueError):
@@ -93,6 +99,14 @@ def load_config(path):
         uploader = next((s for s in services if isinstance(s, dict) and s.get('name') == 'uploader'), {})
         if not uploader.get('base_url'):
             problems.append('the uploader needs a base_url')
+        for service in (s for s in services if isinstance(s, dict)):
+            wanted, given = SERVICE_IDENTITIES.get(service.get('name')), service.get('swift_identity')
+            if given is not None and given not in IDENTITY_KINDS:
+                problems.append(f'{service.get("name")}: swift_identity must be one of {sorted(IDENTITY_KINDS)}')
+            elif wanted and given != wanted:
+                problems.append(f'{service.get("name")} must get the {wanted} storage identity, not {given}')
+            elif given == 'users' and not service.get('standin'):
+                problems.append(f'{service.get("name")}: only the stand-in object store gets the user table')
     storage = config.get('storage') if isinstance(config.get('storage'), dict) else {}
     if storage.get('kind') not in STORAGE_KINDS:
         problems.append(f'storage kind must be one of {sorted(STORAGE_KINDS)}')
@@ -265,11 +279,11 @@ def check_offsets(committed, high):
 
 class StorageProbe:
     """Reads the object over the Swift API as the reader identity and anonymously, and
-    deletes it as the owner (the uploader identity) for cleanup."""
+    deletes it as the cleanup identity. The runner's own client, not the adapter under check."""
 
-    def __init__(self, auth_url, identities):
-        self.reader = swift.SwiftClient(auth_url, identities['reader'])
-        self.owner = swift.SwiftClient(auth_url, identities['uploader'])
+    def __init__(self, auth_url, identities, cafile=None):
+        self.reader = swift.SwiftClient(auth_url, identities['reader'], cafile=cafile)
+        self.owner = swift.SwiftClient(auth_url, identities['cleanup'], cafile=cafile)
 
     def observe(self, ref):
         status, headers, _ = self.reader.request('HEAD', ref['container'], ref['object_id'])
@@ -359,12 +373,12 @@ def commit_state():
         return 'unavailable', True
 
 
-def collect_evidence(record, kafka, bootstrap, reader, uploader, auth_url, identities, config, values, env,
+def collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, config, values, env,
                      binding, correlation_id, content, run_id):
     """Upload once, wait for the worker, then check every source. Returns the object reference
     named by photo.stored (None if there is none), so cleanup can remove the object."""
     problems = record['problems']
-    status, body = post_photo(uploader['base_url'], binding, content, bearer=identities['bearer'],
+    status, body = post_photo(uploader['base_url'], binding, content, bearer=bearer,
                               correlation_id=correlation_id, idempotency_key=f's0219-idem-{run_id}')
     photo_id, upload_problems = check_upload_response(status, body, binding=binding, correlation_id=correlation_id)
     record['checks']['upload'] = upload_problems or 'ok'
@@ -386,7 +400,7 @@ def collect_evidence(record, kafka, bootstrap, reader, uploader, auth_url, ident
                                               correlation_id=correlation_id, binding=binding, content=content)
     record['object_ref'] = object_ref
     offset_problems = check_offsets(committed, high)
-    storage_problems = (check_storage(StorageProbe(auth_url, identities['swift']).observe(object_ref), content)
+    storage_problems = (check_storage(probe.observe(object_ref), content)
                         if object_ref else ['no object reference to look up'])
     rows = json.loads(subprocess.run(expand(config['reference_probe'], values) + [binding['session_id']],
                                      cwd=ROOT, env=env, capture_output=True, check=True).stdout)
@@ -418,17 +432,13 @@ def run(config, *, kafka, record_path, log=print):
               'photo_sha256': sha256(content).hexdigest(), 'photo_bytes': len(content),
               'commands': {s['name']: s['command'] for s in config['services']},
               'checks': {}, 'cleanup': {}, 'problems': []}
-    if config['identities'] == 'generate':
-        new_key = lambda: secrets.token_urlsafe(24)  # noqa: E731
-        identities = {'bearer': new_key(), 'swift': swift.make_identities(new_key)}
-        identity_file = run_dir / 'identities.json'
-        identity_file.write_text(json.dumps(identities))
-        os.chmod(identity_file, 0o600)
-    else:
-        identity_file = Path(os.environ.get('CIRRUS_CHECKPOINT_IDENTITIES', ''))
-        if not identity_file.is_file() or identity_file.stat().st_mode & 0o077:
-            raise ConfigError('CIRRUS_CHECKPOINT_IDENTITIES must name an owner-only file')
-        identities = json.loads(identity_file.read_text())
+    if config['identities'] != 'generate':
+        shutil.rmtree(run_dir, ignore_errors=True)
+        raise ConfigError('external identities (Keystone application-credential files, one per role, '
+                          'delivered outside GitHub) are added in phase C')
+    new_key = lambda: secrets.token_urlsafe(24)  # noqa: E731
+    bearer, account = new_key(), swift.new_account()
+    identities = swift.make_identities(new_key, account)
     import broker_check
     storage = config['storage']
     record['storage'] = {'kind': storage['kind'], 'container': storage['container'],
@@ -439,15 +449,18 @@ def run(config, *, kafka, record_path, log=print):
     log(f'run={run_id} broker={bootstrap} storage={storage["kind"]} kind={record["kind"]}')
     values = {'python': sys.executable, 'root': str(ROOT), 'run_dir': str(run_dir), 'bootstrap': bootstrap,
               **{f'port_{name}': str(broker_check.free_port()) for name in config.get('ports', [])}}
-    processes, object_ref, auth_url = {}, None, None
+    processes, object_ref, auth_url, probe = {}, None, None, None
     problems = record['problems']
     try:
         if storage['kind'] == 'saio':
-            swift_name, auth_url = swift.start(run_dir, identities['swift'], broker_check.free_port())
+            swift_name, auth_url, ca_file = swift.start(run_dir, identities, broker_check.free_port())
             log(f'swift={auth_url}')
         else:
-            auth_url = expand(storage['auth_url'], values)
+            auth_url, ca_file = expand(storage['auth_url'], values), None
+        record['storage']['tls'] = auth_url.startswith('https:')
         values['swift_auth_url'] = auth_url
+        files = write_credentials(run_dir, identities, auth_url)
+        probe = StorageProbe(auth_url, identities, ca_file)
         broker_check.wait_for_broker(kafka, bootstrap)
         broker_check.apply_topics(kafka, kafka.admin.AdminClient({'bootstrap.servers': bootstrap,
                                                                   **broker_check.QUIET}))
@@ -457,28 +470,34 @@ def run(config, *, kafka, record_path, log=print):
             raise ConfigError('; '.join(used))
         env = {'PATH': os.environ.get('PATH', ''), 'HOME': os.environ.get('HOME', str(run_dir)),
                'PYTHONDONTWRITEBYTECODE': '1', 'KAFKA_BOOTSTRAP_SERVERS': bootstrap,
-               'CIRRUS_SWIFT_AUTH_URL': auth_url, 'CIRRUS_RUN_DIR': str(run_dir),
-               'CIRRUS_CHECKPOINT_IDENTITIES': str(identity_file),
-               'CIRRUS_CHECKPOINT_BINDING': json.dumps(binding)}
+               'CIRRUS_RUN_DIR': str(run_dir), 'CIRRUS_CHECKPOINT_BINDING': json.dumps(binding),
+               # What the #135 reader interface also takes: the account, its HTTPS storage URL
+               # and the CA to verify it with ('' for the system store).
+               'CIRRUS_SWIFT_PROJECT_ID': account, 'CIRRUS_SWIFT_STORAGE_URL': f'{auth_url}/v1/AUTH_{account}',
+               'CIRRUS_SWIFT_CA_FILE': str(ca_file or ''),
+               # Stand-ins only: the uploader checks the bearer against its hash, never the value.
+               'CIRRUS_CHECKPOINT_BEARER_SHA256': sha256(bearer.encode()).hexdigest()}
         services = expand(config['services'], values)
         for service in services:
-            processes[service['name']] = start_service(service, {**env, **service.get('env', {})}, run_dir)
+            processes[service['name']] = start_service(
+                service, {**env, **service_credential(service, files), **service.get('env', {})}, run_dir)
             if service.get('ready_url') and not http_ready(service['ready_url'], time.monotonic() + READY_SECONDS):
                 raise RuntimeError(f'{service["name"]} was not ready within {READY_SECONDS} s')
             log(f'started {service["name"]}')
-        ids = identities['swift']
-        swift.ensure_container(swift.SwiftClient(auth_url, ids['uploader']), storage['container'],
-                               [ids['worker']['user'], ids['reader']['user']])
+        # The uploader reads its write back to confirm it (S02-14), so it is a reader too.
+        swift.ensure_container(probe.owner, storage['container'],
+                               readers=[identities['reader']['user'], identities['uploader']['user']],
+                               writers=[identities['uploader']['user']])
         uploader = next(s for s in services if s['name'] == 'uploader')
-        object_ref = collect_evidence(record, kafka, bootstrap, reader, uploader, auth_url, identities,
+        object_ref = collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer,
                                       config, values, env, binding, correlation_id, content, run_id)
     except (ConfigError, RuntimeError, OSError, subprocess.CalledProcessError, ValueError) as error:
         problems.append(f'run stopped: {error}')
     finally:
         cleanup = record['cleanup']
-        if object_ref and auth_url:
+        if object_ref and probe:
             try:
-                deleted = StorageProbe(auth_url, identities['swift']).delete(object_ref)
+                deleted = probe.delete(object_ref)
             except OSError:
                 deleted = False
             cleanup['storage_object'] = 'ok' if deleted else 'FAILED'
@@ -501,6 +520,30 @@ def run(config, *, kafka, record_path, log=print):
         cleanup['run_dir'] = 'ok' if not run_dir.exists() else 'FAILED'
         problems += [f'cleanup {step} failed' for step, state in cleanup.items() if state != 'ok']
     return finish(record, record_path)
+
+
+def write_credentials(run_dir, identities, auth_url):
+    """One owner-only file per storage identity, plus the stand-in object store's user table."""
+    folder = run_dir / 'credentials'
+    folder.mkdir(mode=0o700)
+    files = {}
+    for kind, content in ({role: swift.credential(identity, auth_url) for role, identity in identities.items()}
+                          | {'users': {i['user']: {'key': i['key'], 'admin': role == swift.ADMIN_ROLE}
+                                       for role, i in identities.items()}}).items():
+        path = folder / f'{kind}.json'
+        path.touch(mode=0o600)
+        path.write_text(json.dumps(content))
+        files[kind] = path
+    return files
+
+
+def service_credential(service, files):
+    """The environment naming the one credential file a service may read."""
+    kind = service.get('swift_identity')
+    if kind is None:
+        return {}
+    name = 'CIRRUS_STANDIN_SWIFT_USERS' if kind == 'users' else 'CIRRUS_SWIFT_CREDENTIAL_FILE'
+    return {name: str(files[kind])}
 
 
 def broker_running(name):

@@ -5,8 +5,8 @@
   "storage": {"kind": "saio", "container": "synthetic-private"},
   "ports": ["uploader"],
   "services": [
-    {"name": "uploader", "standin": true, "command": ["{python}", "-B", "tests/integration/checkpoint1_standins.py", "uploader", "--port", "{port_uploader}"], "ready_url": "http://127.0.0.1:{port_uploader}/healthz", "base_url": "http://127.0.0.1:{port_uploader}"},
-    {"name": "worker", "standin": true, "command": ["{python}", "-B", "tests/integration/checkpoint1_standins.py", "worker"]}
+    {"name": "uploader", "standin": true, "swift_identity": "uploader", "command": ["{python}", "-B", "tests/integration/checkpoint1_standins.py", "uploader", "--port", "{port_uploader}"], "ready_url": "http://127.0.0.1:{port_uploader}/healthz", "base_url": "http://127.0.0.1:{port_uploader}"},
+    {"name": "worker", "standin": true, "swift_identity": "reader", "command": ["{python}", "-B", "tests/integration/checkpoint1_standins.py", "worker"]}
   ],
   "reference_probe": ["{python}", "-B", "tests/integration/checkpoint1_standins.py", "references"]
 }

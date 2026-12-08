@@ -7,10 +7,10 @@
 
 They let checkpoint1.py run end to end as separate processes before the real pieces exist:
 
-- objectstore: a Swift-shaped private object store over HTTP: v1 auth, a container read ACL,
-  MD5 ETags, 401 without a token. It stands in for Swift when the pinned Swift container is
-  not used (storage kind "standin"). The uploader and worker stand-ins talk to either one
-  through the Swift API, at CIRRUS_SWIFT_AUTH_URL.
+- objectstore: a Swift-shaped private object store over HTTP: v1 auth, container read and
+  write ACLs, an account admin, MD5 ETags, 401 without a token. It stands in for Swift when
+  the pinned Swift container is not used (storage kind "standin"). The uploader and worker
+  stand-ins talk to either one through the Swift API.
 - uploader: POST /sessions/{session_id}/photos per the S01-08 contract (bearer token,
   X-Correlation-ID, Idempotency-Key, multipart "file"). It reuses the S02-14 upload stand-in:
   write, confirm by read-back, then announce photo.stored. The reference row goes to a JSON
@@ -19,13 +19,16 @@ They let checkpoint1.py run end to end as separate processes before the real pie
   stub recognizer (no model). It stands in for the runnable worker (S02-12/#30, Anass).
 - references: prints the reference rows of a session, as the PostgreSQL probe will.
 
-The identities come from the run's owner-only file named by CIRRUS_CHECKPOINT_IDENTITIES. The
-broker address comes only from KAFKA_BOOTSTRAP_SERVERS.
+Each stand-in reads only its own credential file, CIRRUS_SWIFT_CREDENTIAL_FILE (the object store:
+the user table in CIRRUS_STANDIN_SWIFT_USERS), and verifies HTTPS against CIRRUS_SWIFT_CA_FILE. The
+uploader checks the bearer against CIRRUS_CHECKPOINT_BEARER_SHA256. The broker address comes
+only from KAFKA_BOOTSTRAP_SERVERS.
 """
 import argparse
 from email.parser import BytesParser
 from email.policy import HTTP
 from hashlib import md5, sha256
+import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import os
@@ -63,8 +66,9 @@ UPLOAD_PATH = re.compile(r'^/sessions/([^/]+)/photos$')
 RETENTION_SECONDS = 3600
 
 
-def identities():
-    return json.loads(Path(os.environ['CIRRUS_CHECKPOINT_IDENTITIES']).read_text())
+def swift_client():
+    return cswift.SwiftClient.from_file(os.environ['CIRRUS_SWIFT_CREDENTIAL_FILE'],
+                                        cafile=os.environ.get('CIRRUS_SWIFT_CA_FILE') or None)
 
 
 def run_dir():
@@ -89,10 +93,14 @@ class Quiet(BaseHTTPRequestHandler):
 
 def objectstore(port):
     """Swift v1 auth (GET /auth/v1.0) and objects under /v1/AUTH_<account>/<container>/<object>.
-    The uploader identity owns the account; others read only containers whose read ACL names
-    them; no token is 401. PUT with If-None-Match: * refuses to overwrite (412)."""
-    users = {i['user']: (i['key'], role) for role, i in identities()['swift'].items()}
+    The admin creates containers and may do anything; other users read containers whose read
+    ACL names them and write or delete objects in containers whose write ACL names them; no
+    token is 401. PUT with If-None-Match: * refuses to overwrite (412)."""
+    users = json.loads(Path(os.environ['CIRRUS_STANDIN_SWIFT_USERS']).read_text())
     sessions, containers, objects, lock = {}, {}, {}, threading.Lock()
+
+    def acl(value):
+        return {name.strip() for name in value.split(',') if name.strip()}
 
     class Handler(Quiet):
         def handle_one(self):
@@ -100,10 +108,10 @@ def objectstore(port):
                 return self.reply(200, b'ok')
             if self.path == '/auth/v1.0':
                 user = users.get(self.headers.get('X-Auth-User', ''))
-                if not user or self.headers.get('X-Auth-Key') != user[0]:
+                if not user or not hmac.compare_digest(self.headers.get('X-Auth-Key', ''), user['key']):
                     return self.reply(401)
                 issued = 'standin-' + os.urandom(16).hex()
-                sessions[issued] = (self.headers['X-Auth-User'], user[1])
+                sessions[issued] = (self.headers['X-Auth-User'], user['admin'])
                 account = self.headers['X-Auth-User'].split(':', 1)[0]
                 return self.reply(200, headers={'X-Auth-Token': issued, 'X-Storage-Url':
                                                 f'http://127.0.0.1:{port}/v1/AUTH_{account}'})
@@ -113,18 +121,19 @@ def objectstore(port):
             session = sessions.get(self.headers.get('X-Auth-Token', ''))
             if session is None:
                 return self.reply(401)
-            user, role = session
+            user, admin = session
             container, object_id = match.groups()
             with lock:
                 if object_id is None:
-                    if self.command != 'PUT' or role != 'uploader':
+                    if self.command != 'PUT' or not admin:
                         return self.reply(403)
-                    containers[container] = {name.strip() for name in
-                                             self.headers.get('X-Container-Read', '').split(',') if name.strip()}
+                    containers[container] = {'read': acl(self.headers.get('X-Container-Read', '')),
+                                             'write': acl(self.headers.get('X-Container-Write', ''))}
                     return self.reply(201)
                 if container not in containers:
                     return self.reply(404)
-                if role != 'uploader' and (self.command not in ('GET', 'HEAD') or user not in containers[container]):
+                allowed = containers[container]['read' if self.command in ('GET', 'HEAD') else 'write']
+                if not admin and user not in allowed:
                     return self.reply(403)
                 name = (container, object_id)
                 if self.command == 'PUT':
@@ -150,8 +159,8 @@ class SwiftObjectStore:
     """The S02-14 storage interface (upload, fetch, resolve) over the Swift API, one client per
     actor. Works against the stand-in object store and the pinned Swift container alike."""
 
-    def __init__(self, auth_url, clients):
-        self.clients = {actor: cswift.SwiftClient(auth_url, identity) for actor, identity in clients.items()}
+    def __init__(self, clients):
+        self.clients = clients
 
     def _call(self, actor, method, container, object_id, data=None, headers=None):
         status, sent_back, body = self.clients[actor].request(method, container, object_id, data=data,
@@ -183,9 +192,9 @@ class SwiftObjectStore:
 
 def uploader(port):
     import confluent_kafka as kafka
-    ids = identities()
+    bearer_sha256 = os.environ['CIRRUS_CHECKPOINT_BEARER_SHA256']
     binding = json.loads(os.environ['CIRRUS_CHECKPOINT_BINDING'])
-    storage = SwiftObjectStore(os.environ['CIRRUS_SWIFT_AUTH_URL'], {s14.UPLOADER: ids['swift']['uploader']})
+    storage = SwiftObjectStore({s14.UPLOADER: swift_client()})
     broker = s14.ConfluentBroker(kafka, os.environ['KAFKA_BOOTSTRAP_SERVERS'])
     references = run_dir() / 'references.jsonl'
     done, lock = {}, threading.Lock()
@@ -205,7 +214,8 @@ def uploader(port):
             match = UPLOAD_PATH.match(self.path)
             if not match:
                 return self.send_json(404, {'error': 'not_found'}, correlation_id)
-            if self.headers.get('Authorization') != f'Bearer {ids["bearer"]}':
+            presented = self.headers.get('Authorization', '').removeprefix('Bearer ')
+            if not hmac.compare_digest(sha256(presented.encode()).hexdigest(), bearer_sha256):
                 return self.send_json(401, {'error': 'unauthenticated'}, correlation_id)
             if match.group(1) != binding['session_id']:
                 return self.send_json(404, {'error': 'session_not_found'}, correlation_id)
@@ -249,7 +259,7 @@ def uploader(port):
 def worker():
     import confluent_kafka as kafka
     from services.recognition.worker import RecognitionWorker
-    storage = SwiftObjectStore(os.environ['CIRRUS_SWIFT_AUTH_URL'], {s14.RECOGNIZER: identities()['swift']['worker']})
+    storage = SwiftObjectStore({s14.RECOGNIZER: swift_client()})
     recognizer = RecognitionWorker(storage, lambda _image: 'completed', actor=s14.RECOGNIZER)
     broker = s14.ConfluentBroker(kafka, os.environ['KAFKA_BOOTSTRAP_SERVERS'], idle_seconds=2)
     stopping = threading.Event()

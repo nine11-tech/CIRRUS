@@ -5,7 +5,11 @@ from copy import deepcopy
 from hashlib import md5
 import importlib.util
 import json
+import os
 from pathlib import Path
+import ssl
+import stat
+import subprocess
 import tempfile
 import unittest
 
@@ -15,6 +19,7 @@ checkpoint = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(checkpoint)
 events = checkpoint.events
 
+ACCOUNT = 'a' * 32
 BINDING = checkpoint.make_binding('abc123')
 CONTENT = checkpoint.synthetic_png('abc123')
 PHOTO_ID = 'photo-abc123'
@@ -227,6 +232,44 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(checkpoint.ConfigError, 'cannot use stand-ins'):
             self.load(saio)   # the throwaway Swift container is rehearsal storage only
 
+    def test_each_service_gets_only_its_own_storage_identity(self):
+        for change, fragment in (
+                (lambda c: c['services'][2].update(swift_identity='uploader'),
+                 'worker must get the reader storage identity, not uploader'),
+                (lambda c: c['services'][1].pop('swift_identity'), 'uploader must get the uploader storage identity'),
+                (lambda c: c['services'][2].update(swift_identity='cleanup'), 'swift_identity must be one of'),
+                (lambda c: c['services'][0].pop('standin'), 'only the stand-in object store gets the user table')):
+            config = deepcopy(self.standins)
+            change(config)
+            with self.subTest(fragment=fragment), self.assertRaisesRegex(checkpoint.ConfigError, fragment):
+                self.load(config)
+
+    def test_credential_files_are_per_identity_and_owner_only(self):
+        ids = checkpoint.swift.make_identities(iter(['k1', 'k2', 'k3']).__next__, ACCOUNT)
+        with tempfile.TemporaryDirectory() as folder:
+            files = checkpoint.write_credentials(Path(folder), ids, 'https://127.0.0.1:1')
+            self.assertEqual(stat.S_IMODE(os.stat(Path(folder) / 'credentials').st_mode), 0o700)
+            for kind, path in files.items():
+                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, kind)
+            self.assertEqual(json.loads(files['reader'].read_text()),
+                             {'auth_type': 'v1tempauth', 'auth_url': 'https://127.0.0.1:1',
+                              'user': f'{ACCOUNT}:reader', 'key': 'k2'})
+            self.assertNotIn('k1', files['reader'].read_text())
+            self.assertEqual(json.loads(files['users'].read_text())[f'{ACCOUNT}:cleanup'], {'key': 'k3', 'admin': True})
+            self.assertEqual(checkpoint.service_credential({'swift_identity': 'reader'}, files),
+                             {'CIRRUS_SWIFT_CREDENTIAL_FILE': str(files['reader'])})
+            self.assertEqual(checkpoint.service_credential({'swift_identity': 'users'}, files),
+                             {'CIRRUS_STANDIN_SWIFT_USERS': str(files['users'])})
+            self.assertEqual(checkpoint.service_credential({}, files), {})
+
+    def test_a_keystone_credential_file_is_not_read_as_tempauth(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'reader.json'
+            path.write_text(json.dumps({'auth_type': 'v3applicationcredential', 'auth_url': 'https://x/v3',
+                                        'application_credential_id': 'a', 'application_credential_secret': 'b'}))
+            with self.assertRaisesRegex(checkpoint.swift.SwiftError, 'phase C'):
+                checkpoint.swift.SwiftClient.from_file(path)
+
     def test_placeholders_expand_everywhere(self):
         self.assertEqual(checkpoint.expand({'a': ['{python} x', {'b': '{port_uploader}'}], 'n': 1},
                                            {'python': 'py', 'port_uploader': '8080'}),
@@ -234,22 +277,54 @@ class ConfigTests(unittest.TestCase):
 
 
 class SwiftContainerTests(unittest.TestCase):
-    BASE = ('[pipeline:main]\npipeline = tempauth proxy-server\n\n[filter:tempauth]\n'
-            'use = egg:swift#tempauth\nuser_admin_admin = admin .admin .reseller_admin\n'
+    BASE = ('[DEFAULT]\nbind_port = 8080\n\n[pipeline:main]\npipeline = tempauth proxy-server\n\n'
+            '[filter:tempauth]\nuse = egg:swift#tempauth\nuser_admin_admin = admin .admin .reseller_admin\n'
             'user_test_tester = testing .admin\nuser_test_tester3 = testing3\n\n[filter:staticweb]\n')
 
     def test_only_the_runs_users_remain(self):
-        ids = checkpoint.swift.make_identities(iter(['k1', 'k2', 'k3']).__next__)
-        self.assertEqual([i['user'] for i in ids.values()], ['s0219:uploader', 's0219:worker', 's0219:reader'])
+        ids = checkpoint.swift.make_identities(iter(['k1', 'k2', 'k3']).__next__, ACCOUNT)
+        self.assertEqual([i['user'] for i in ids.values()],
+                         [f'{ACCOUNT}:uploader', f'{ACCOUNT}:reader', f'{ACCOUNT}:cleanup'])
         config = checkpoint.swift.replace_users(self.BASE, ids)
-        self.assertIn('user_s0219_uploader = k1 .admin\nuser_s0219_worker = k2\nuser_s0219_reader = k3\n', config)
+        # Only cleanup is the account admin; uploader and reader get access through ACLs alone.
+        self.assertIn(f'user_{ACCOUNT}_uploader = k1\nuser_{ACCOUNT}_reader = k2\n'
+                      f'user_{ACCOUNT}_cleanup = k3 .admin\n', config)
         for default in ('user_admin_admin', 'user_test_tester', 'testing'):
             self.assertNotIn(default, config)
         self.assertIn('[filter:staticweb]', config)
 
+    def test_the_account_is_a_32_hex_project_id(self):
+        self.assertRegex(checkpoint.swift.new_account(), r'^[0-9a-f]{32}$')
+        with self.assertRaisesRegex(ValueError, '32 lowercase hex'):
+            checkpoint.swift.make_identities(lambda: 'k', 's0219')
+
+    def test_the_proxy_serves_https_only(self):
+        config = checkpoint.swift.enable_tls(self.BASE)
+        self.assertTrue(config.startswith('[DEFAULT]\ncert_file = /etc/swift/tls/server.crt\n'
+                                          'key_file = /etc/swift/tls/server.key\n'))
+        with self.assertRaisesRegex(RuntimeError, 'no \\[DEFAULT\\] section'):
+            checkpoint.swift.enable_tls('[pipeline:main]\n')
+
     def test_an_image_without_a_tempauth_block_is_refused(self):
         with self.assertRaisesRegex(RuntimeError, 'no tempauth user block'):
-            checkpoint.swift.replace_users('[pipeline:main]\n', checkpoint.swift.make_identities(lambda: 'k'))
+            checkpoint.swift.replace_users('[pipeline:main]\n', checkpoint.swift.make_identities(lambda: 'k', ACCOUNT))
+
+    def test_the_run_certificate_verifies_for_127_0_0_1_and_the_ca_key_is_gone(self):
+        with tempfile.TemporaryDirectory() as folder:
+            ca, server = checkpoint.swift.make_tls(folder)
+            self.assertEqual(sorted(p.name for p in Path(folder).iterdir()), ['ca.crt', 'server'])
+            self.assertEqual(stat.S_IMODE((server / 'server.key').stat().st_mode), 0o600)
+            verified = subprocess.run(['openssl', 'verify', '-CAfile', str(ca), '-verify_ip', '127.0.0.1',
+                                       '-purpose', 'sslserver', str(server / 'server.crt')],
+                                      capture_output=True, text=True)
+            self.assertEqual(verified.returncode, 0, verified.stderr)
+            wrong = subprocess.run(['openssl', 'verify', '-CAfile', str(ca), '-verify_hostname', 'swift.example',
+                                    str(server / 'server.crt')], capture_output=True, text=True)
+            self.assertNotEqual(wrong.returncode, 0)
+            context = checkpoint.swift.tls_context(str(ca))
+            self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+            self.assertTrue(context.check_hostname)
+            self.assertGreaterEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
 
     def test_the_image_is_pinned_by_digest(self):
         self.assertRegex(checkpoint.swift.image(), r'^openstackswift/saio:[\w.-]+@sha256:[0-9a-f]{64}$')

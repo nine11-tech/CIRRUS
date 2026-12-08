@@ -26,21 +26,30 @@ Docker is required for the broker (and the Swift container). The record is writt
    removed afterwards. Topic names stay the catalogue names, so isolation comes from a fresh
    broker for every run: a run can never write to a shared broker.
 3. **Storage.** With `"kind": "saio"`, a throwaway Swift all-in-one container starts from
-   the pinned image (`images.swift-saio`). Its tempauth users are generated for the run, and
-   the image's default test users are removed. The runner then creates the container with a
-   read ACL for the worker and reader identities only. The Swift container is removed
-   afterwards.
+   the pinned image (`images.swift-saio`). For the run, the runner generates:
+   - a random 32-hex account, so storage URLs have the `/v1/AUTH_<project_id>` shape the
+     #135 reader checks;
+   - three tempauth users, replacing the image's default test users (see Identities below);
+   - a CA and a server certificate for `127.0.0.1`, so the Swift proxy serves HTTPS only.
+     The CA key is deleted as soon as it has signed, and clients verify the CA and hostname.
+
+   The runner then creates the container as the cleanup identity, with reads for the reader
+   and uploader and object writes for the uploader only. The Swift container, the
+   certificates and the users are removed afterwards.
 4. **Services.** The configured processes start in order, and the runner waits for each
    `ready_url`. Each process gets:
    - `KAFKA_BOOTSTRAP_SERVERS`: the throwaway broker, and the only way it is given;
-   - `CIRRUS_SWIFT_AUTH_URL`: the Swift v1 auth endpoint;
+   - `CIRRUS_SWIFT_CREDENTIAL_FILE`: the path of an owner-only file holding **only that
+     service's** storage identity (its `swift_identity`), as `{"auth_type": "v1tempauth",
+     "auth_url", "user", "key"}`. The values never appear in the configuration, logs or record;
+   - `CIRRUS_SWIFT_PROJECT_ID`, `CIRRUS_SWIFT_STORAGE_URL` and `CIRRUS_SWIFT_CA_FILE`: the
+     account, its HTTPS storage URL and the CA certificate to verify it (empty for the
+     system store), the same inputs the #135 reader takes;
    - `CIRRUS_RUN_DIR`: an owner-only folder for this run;
-   - `CIRRUS_CHECKPOINT_IDENTITIES`: the path of an owner-only JSON file with the identities
-     (`bearer` for the upload; under `swift`, the `uploader`, `worker` and `reader`
-     identities as `{"user": "account:name", "key": ...}`). The
-     values never appear in the configuration, logs or record;
    - `CIRRUS_CHECKPOINT_BINDING`: the run-unique synthetic binding (`session_id`,
-     `module_id`, `snapshot_id`, `roster_version`).
+     `module_id`, `snapshot_id`, `roster_version`);
+   - for stand-ins, `CIRRUS_CHECKPOINT_BEARER_SHA256`: the hash the uploader stand-in checks
+     the upload's bearer against. No service receives the bearer itself.
 5. **Upload.** One generated 16×16 PNG, with no faces and no real person, is sent to
    `POST /sessions/{session_id}/photos` as in the S01-08 contract: bearer token,
    `X-Correlation-ID`, `Idempotency-Key`, and a multipart `file`.
@@ -58,7 +67,7 @@ Docker is required for the broker (and the Swift container). The record is writt
    and the session's reference rows (`reference_cleanup`), stops the services, removes the
    Swift container and the broker, and deletes the run folder.
 8. **Record.** A sanitized JSON record holds the UTC times, commit SHA and dirty flag, host,
-   Kafka image, storage kind and image, binding, correlation ID, photo SHA-256 and size, event IDs, object
+   Kafka image, storage kind, image and whether it was HTTPS, binding, correlation ID, photo SHA-256 and size, event IDs, object
    reference, each check and cleanup result, and PASS/FAIL. It holds no identities and no
    image bytes.
 
@@ -71,14 +80,29 @@ configuration has the same keys:
 | Key | Meaning |
 | --- | --- |
 | `evidence` | `true` only for the joint run on the powerful PC |
-| `identities` | `generate` (stand-ins only) or `external`: `CIRRUS_CHECKPOINT_IDENTITIES` names an owner-only file delivered outside GitHub |
+| `identities` | `generate`: the runner creates them for the run (rehearsals only). `external`, for the evidence run, comes in phase C: one Keystone application-credential file per role, delivered outside GitHub |
 | `ports` | names that get a free local port, used as `{port_<name>}` |
-| `services` | `name`, `command`, optional `env`, `ready_url`; the `uploader` also has `base_url` |
+| `services` | `name`, `command`, optional `env`, `ready_url`, and `swift_identity`: the one storage identity the service may read (`uploader` for the uploader, `reader` for the worker; `users` only for the stand-in object store, which is the auth server). The `uploader` also has `base_url` |
 | `storage` | `kind` (`standin`: the stand-in object store, which needs an `objectstore` service and `auth_url`; `saio`: the pinned Swift container), and the `container` the uploader writes to. The runner reads, checks and deletes the object through the Swift API with Swift v1 auth. Keystone auth for DevStack Swift is added in phase C |
 | `reference_probe` | a command; the runner appends the session ID. It prints a JSON list of rows normalized to `photo_id`, `session_id`, `container`, `object_id`, `etag` (plus any other columns) |
 | `reference_cleanup` | optional command; the runner appends the session ID |
 
 Placeholders: `{python}`, `{root}`, `{run_dir}`, `{bootstrap}`, `{port_<name>}`.
+
+## Identities
+
+Rehearsal and acceptance use separate providers, which are never converted into each other.
+
+| Role | Rehearsal (`saio`, `standin`) | Acceptance (phase C) | Used by |
+| --- | --- | --- | --- |
+| `uploader` | tempauth user; object writes through the container write ACL, reads its own write back | Keystone application credential | the uploader |
+| `reader` | tempauth user; reads through the container read ACL | Keystone application credential with only `cirrus-swift-reader` | the worker and the runner's storage probe |
+| `cleanup` | tempauth account admin: creates the container, deletes the run's object | Keystone application credential (owner to be confirmed, #148) | the runner only |
+
+The runner's storage probe and cleanup use their own minimal client
+(`tests/integration/checkpoint1_swift.py`), not the storage adapter the checkpoint checks.
+Note that a Swift write ACL also allows `DELETE`, so the uploader can remove objects in its
+container. Anonymous requests get 401.
 
 ## What the real pieces need to provide
 
@@ -97,16 +121,17 @@ Placeholders: `{python}`, `{root}`, `{run_dir}`, `{bootstrap}`, `{port_<name>}`.
 | Phase | Status | Work |
 | --- | --- | --- |
 | A | done | The runner, tested with stand-in processes |
-| B | in progress | The pinned Swift container and the Swift API probe (done). Next, each stand-in is replaced by the real launch command when the upload endpoint (R3), worker entry point (R4) and Swift adapter (R2) land |
-| C | open | Keystone auth for DevStack Swift, then the `"evidence": true` joint run on the powerful PC |
+| B | in progress | Done: the pinned Swift container over HTTPS with a per-run CA, the Swift API probe, and one storage identity per service. Next, each stand-in is replaced by the real launch command when the upload endpoint (R3), worker entry point (R4) and Swift adapter (R2) land |
+| C | open | Keystone application-credential files per role (`identities: external`), the agreed HTTPS endpoint and CA (#148), then the `"evidence": true` joint run on the powerful PC |
 
 ## Stand-ins
 
 `tests/integration/checkpoint1_standins.py` holds **test stand-ins**, run as separate
 processes:
 
-- **object store:** Swift-shaped HTTP with v1 auth, a container read ACL, MD5 ETags, and
-  401 without a token. It is used only with `"kind": "standin"`;
+- **object store:** Swift-shaped HTTP with v1 auth, container read and write ACLs, an
+  account admin, MD5 ETags, and 401 without a token. It is used only with
+  `"kind": "standin"`, over plain HTTP on loopback;
 - **uploader:** the contract endpoint around the S02-14 upload stand-in, with references
   kept in a JSON-lines file instead of PostgreSQL;
 - **worker:** the S02-12 `RecognitionWorker` and `process_message` in a consumer loop, with
