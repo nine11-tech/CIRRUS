@@ -31,6 +31,25 @@ jobs:
       - run: make setup validate
       # S01-11 gate: locks, lint, secrets (working tree and history) and tests.
       - run: make ci
+  observability-postgresql:
+    # S03-14: verify telemetry preserves actual Students commits and rollbacks.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Install isolated PostgreSQL test prerequisites
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes --no-install-recommends postgresql libpq-dev
+      - name: Install existing hash-locked Python dependencies
+        run: |
+          python3 -m venv .venv
+          .venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock -r services/students/requirements.lock
+          echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
+      - run: make test-postgresql
+      - run: make observability-check
   ci-fixtures:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

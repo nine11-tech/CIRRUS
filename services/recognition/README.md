@@ -26,3 +26,10 @@ means asynchronous creation is still pending. GET `/jobs/{job_id}` exposes a
 nullable result reference until terminal status. POST `/jobs` is service-only.
 Result/event/job bindings and detection IDs must validate before attendance
 consumption. See the [workflow](../../contracts/README.md#frontend-workflow-and-refresh-recovery).
+# S03-14 instrumentation
+
+RecognitionWorker accepts optional Telemetry. It records processing attempts and
+confirmed publication separately, preserves envelope correlation and supports an
+optional header-capable broker without changing business event bytes. See the
+[runbook](../../docs/operations/observability.md) and
+[evidence](../../docs/evidence/sprint-3/S03-14.md).

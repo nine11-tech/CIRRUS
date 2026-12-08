@@ -77,3 +77,10 @@ cd services/notifications && python3 -m notifications --bootstrap localhost:9092
 times: first, after a restart, and replaying both groups from the beginning. After each
 run there must be one request (`sent`), one inbox entry and one `notification.requested`
 record on the broker.
+# S03-14 instrumentation
+
+Handlers/runner accept optional Telemetry and the CLI supports synthetic-only
+CIRRUS_OBSERVABILITY_ENABLED=true. Existing receipt/outbox/domain transactions and
+correlation are preserved; telemetry does not replace the local persistence
+adapter or add external delivery. See the
+[runbook](../../docs/operations/observability.md).

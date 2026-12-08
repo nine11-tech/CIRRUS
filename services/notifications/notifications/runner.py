@@ -18,6 +18,7 @@ import time
 
 from . import handlers, store
 from .handlers import events
+from services.observability.context import carrier_headers
 
 FLUSH_SECONDS = 30
 OUTBOX_RETRY_SECONDS = 5
@@ -108,7 +109,7 @@ def publish_outbox(p, conn):
 
 
 def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY), idle_seconds=None,
-        from_beginning=False, log=print, outbox_retry_seconds=OUTBOX_RETRY_SECONDS):
+        from_beginning=False, log=print, outbox_retry_seconds=OUTBOX_RETRY_SECONDS, telemetry=None):
     """Consume until no record arrives for `idle_seconds` after every group has its partitions
     (None: forever). Returns how many records ended in each outcome."""
     check_retry_seconds(outbox_retry_seconds)
@@ -137,7 +138,8 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
                     raise RuntimeError(f'{group}: consume error {message.error().code()}')
                 last_record = time.monotonic()
                 outcome = handlers.handle(conn, group, message.key(), message.value(),
-                                          partition=message.partition(), offset=message.offset())
+                                          partition=message.partition(), offset=message.offset(), telemetry=telemetry,
+                                          trace_headers=carrier_headers(message) if telemetry is not None else ())
                 if outcome.kind == 'rejected':
                     rejected = outcome.dlq
                     if not send(p, [(rejected.dlq_topic, None, events.compact(rejected.dlq_event))]):
@@ -148,19 +150,37 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
                 commit(c, group, message)
                 stats[outcome.kind] += 1
                 code = f' code={outcome.dlq.failure_code}' if outcome.dlq else ''
-                log(f'group={group} partition={message.partition()} offset={message.offset()} '
-                    f'outcome={outcome.kind}{code}')
+                if telemetry is None:
+                    log(f'group={group} partition={message.partition()} offset={message.offset()} '
+                        f'outcome={outcome.kind}{code}')
             if not got_any and time.monotonic() - last_outbox >= outbox_retry_seconds:
                 if store.unpublished(conn):
-                    log(f'outbox retry: sent={publish_outbox(p, conn)}')
+                    sent = publish_outbox(p, conn)
+                    if telemetry is None:
+                        log(f'outbox retry: sent={sent}')
+                    else:
+                        observe_outbox(telemetry, 'retry')
                 last_outbox = time.monotonic()
             if idle_seconds is not None and not got_any and len(assigned) == len(consumers) \
                     and time.monotonic() - last_record >= idle_seconds:
                 pending = len(store.unpublished(conn))
                 if pending:
-                    log(f'stopping with {pending} outbox rows unsent; they are sent on the next start')
+                    if telemetry is None:
+                        log(f'stopping with {pending} outbox rows unsent; they are sent on the next start')
+                    else:
+                        observe_outbox(telemetry, 'failure')
                 return stats
     finally:
         for c in consumers.values():
             c.close()
         p.flush(FLUSH_SECONDS)
+
+
+def observe_outbox(telemetry, outcome):
+    # This signal describes a batch attempt, not a particular recipient/event.
+    try:
+        context = telemetry.context(telemetry.make_id())
+        telemetry.safe_record('kafka.outbox', 'kafka.publish', outcome, context=context,
+                              error_category='delivery')
+    except Exception:
+        telemetry.metrics.dropped('notifications', 'invalid_signal')

@@ -2,6 +2,10 @@
 SCAFFOLDED — Human-reviewed attendance and P/A exports.
 No runnable implementation or passing deployment is implied.
 
+S03-14 observes the preserved acceptance adapter's human review/finalization in an
+explicit [synthetic observability rehearsal](../../docs/operations/observability.md).
+No Attendance runtime, S03-01 implementation or database write path is added.
+
 S01-08 [OpenAPI v1](../../contracts/http/v1/attendance.openapi.json) describes session
 snapshots, photo coordination, reconciliation, explicit human review, finalization
 and P/A export. See [business constraints and pending team decisions](../../contracts/README.md).

@@ -1,5 +1,9 @@
 # S01-08 — Service boundaries and versioned contracts
 
+S03-14 defines an [internal telemetry contract](observability-v1.md) for structured
+logs, metrics, context propagation and alert checks. Published HTTP/Kafka schemas
+are unchanged; traceparent uses optional transport headers, not new event fields.
+
 Status: **R3 proposal; R1, R4 and R5 confirmation pending**. Contract examples and
 offline checks only: no production microservices, IAM, database migrations,
 Kafka/Swift deployment or delivery guarantees are implemented.

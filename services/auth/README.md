@@ -124,3 +124,10 @@ the deployment secret store and must never be forwarded to clients. Configure
 the least-privilege Keystone access, project and module bindings, TLS and
 sanitized operational logging with R2 before deployment. This MVP requires
 neither a running Keystone installation nor PostgreSQL.
+# S03-14 instrumentation
+
+auth_server accepts optional Telemetry for structured request observations,
+validated correlation and W3C propagation. The development CLI opts in with
+CIRRUS_OBSERVABILITY_ENABLED=true under its existing synthetic/fake-mode guards.
+Keystone authorization remains separate. See the
+[runbook](../../docs/operations/observability.md).
