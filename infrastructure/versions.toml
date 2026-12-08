@@ -203,7 +203,7 @@ status = "candidate"
 [images.k3s]
 current = "rancher/k3s:v1.35.10-k3s1@sha256:8262ca99a558dca0c0437443421986480b2359f9118f2371359f88a41514522f"
 target = "rancher/k3s:v1.35.10-k3s1@sha256:8262ca99a558dca0c0437443421986480b2359f9118f2371359f88a41514522f"
-note = "Same release as kubernetes.k3s; used only by the optional S03-13 live autoscaling check."
+note = "Same release as kubernetes.k3s; used only by the optional S03-13 and S04-02 live checks."
 evidence = "S03-13, #89"
 owner = "R5"
 status = "candidate"
