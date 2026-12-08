@@ -10,6 +10,8 @@ from uuid import uuid4
 from scripts.checks import contracts
 from services.auth.http import RequestError, verified_identity
 from services.auth.policy import Identity
+from services.observability.context import bind
+from services.observability.telemetry import begin_http, observe_http
 
 from . import store
 from .store import ServiceError
@@ -185,7 +187,7 @@ def written_resource(db, operation_id, result):
     raise RuntimeError('Unknown Students write response')
 
 
-def students_server(address, connect, token_validator: TokenValidator, *, project_id):
+def students_server(address, connect, token_validator: TokenValidator, *, project_id, telemetry=None):
     """Host the Students API for one configured Keystone project and Students database."""
     if not valid_id(project_id):
         raise ValueError('Students requires a valid configured project ID')
@@ -268,17 +270,23 @@ def students_server(address, connect, token_validator: TokenValidator, *, projec
             return status, payload
 
         def respond(self, status, payload, correlation):
+            context = getattr(self, '_telemetry_context', None)
+            if context is None or context.correlation_id != correlation:
+                context, self._telemetry_started = begin_http(telemetry, getattr(self, 'headers', None), correlation)
             wire = json.dumps(payload, separators=(',', ':')).encode('utf-8')
             self.send_response(status)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(wire)))
             self.send_header('X-Correlation-ID', correlation)
+            if context is not None:
+                self.send_header('traceparent', context.traceparent)
             self.send_header('Cache-Control', 'no-store')
             if status == 401:
                 self.send_header('WWW-Authenticate', 'Bearer')
             self.end_headers()
             if self.command != 'HEAD':
                 self.wfile.write(wire)
+            observe_http(telemetry, context, status, getattr(self, '_telemetry_started', 0))
 
         def send_error(self, code, message=None, explain=None):
             self.close_connection = True
@@ -289,21 +297,24 @@ def students_server(address, connect, token_validator: TokenValidator, *, projec
         def dispatch(self):
             values = self.headers.get_all('X-Correlation-ID', ())
             correlation = values[0] if len(values) == 1 and valid_id(values[0]) else None
-            try:
-                if correlation is None:
-                    correlation = uuid4().hex
-                    raise ServiceError(400)
-                status, payload = self.execute(correlation)
-            except ServiceError as error:
-                status = error.status
-                payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
-            except Exception as error:
-                sqlstate = getattr(error, 'sqlstate', None)
-                if isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate):
-                    # No SQL, parameters, database diagnostics or exception text are logged.
-                    LOGGER.error('Students database failure (SQLSTATE %s)', sqlstate)
-                status = 503
-                payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
+            valid = correlation is not None
+            correlation = correlation if valid else uuid4().hex
+            self._telemetry_context, self._telemetry_started = begin_http(telemetry, self.headers, correlation)
+            with bind(self._telemetry_context):
+                try:
+                    if not valid:
+                        raise ServiceError(400)
+                    status, payload = self.execute(correlation)
+                except ServiceError as error:
+                    status = error.status
+                    payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
+                except Exception as error:
+                    sqlstate = getattr(error, 'sqlstate', None)
+                    if telemetry is None and isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate):
+                        # Preserve the existing sanitized logger for uninstrumented callers.
+                        LOGGER.error('Students database failure (SQLSTATE %s)', sqlstate)
+                    status = 503
+                    payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
             self.respond(status, payload, correlation)
 
         do_GET = do_POST = do_PUT = dispatch

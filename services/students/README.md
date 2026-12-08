@@ -157,3 +157,10 @@ The acceptance suite starts PostgreSQL on a private Unix socket and sends HTTP
 requests to a loopback test listener. It creates and cleans up its own database
 cluster. It does not use a supplied deployment DSN. See the
 [PostgreSQL runbook](../../docs/operations/postgresql.md).
+# S03-14 instrumentation
+
+students_server accepts optional Telemetry for closed JSON HTTP signals and
+finite-label metrics. The owning service retains all identity, permission and SQL
+transaction decisions. Real temporary PostgreSQL tests verify sink failure does
+not change commit/rollback behavior. See the
+[runbook](../../docs/operations/observability.md).
