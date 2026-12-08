@@ -17,6 +17,9 @@ instead of injecting local storage. This validates the protected application
 credential, authenticates the expected project/reader role over HTTPS and installs
 a read-only Swift adapter. See the [least-privilege runbook](../../docs/operations/least-privilege-swift.md)
 for required endpoint, CA and byte-limit inputs and the remaining live acceptance.
+The [S02-19 handoff](../../docs/operations/swift-worker-handoff.md) records the
+stable reader signature, current host observations and the separate Sprint 2
+adapter proposal; it does not make the frozen Sprint 3 PR a checkpoint dependency.
 
 S01-08 [OpenAPI v1](../../contracts/http/v1/recognition.openapi.json) describes jobs
 and protected identity proposals. See [event ownership and pending team decisions](../../contracts/README.md).

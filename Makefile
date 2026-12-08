@@ -1,7 +1,7 @@
 .PHONY: setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
 	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check clean up-data up-events up-full down smoke-data \
-	smoke-events smoke-full check-kafka-host
+	smoke-events smoke-full check-kafka-host tls-check
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -44,6 +44,8 @@ notifications-check:
 	python3 services/notifications/broker_check.py
 storage-kafka-ai-check:
 	python3 tests/integration/storage_kafka_ai.py
+tls-check:
+	python3 -B scripts/tls/tls_check.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 up-data up-events up-full:
