@@ -324,7 +324,7 @@ class SwiftContainerTests(unittest.TestCase):
             context = checkpoint.swift.tls_context(str(ca))
             self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
             self.assertTrue(context.check_hostname)
-            self.assertGreaterEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
+            self.assertEqual(context.minimum_version, ssl.TLSVersion.TLSv1_2)
 
     def test_the_image_is_pinned_by_digest(self):
         self.assertRegex(checkpoint.swift.image(), r'^openstackswift/saio:[\w.-]+@sha256:[0-9a-f]{64}$')

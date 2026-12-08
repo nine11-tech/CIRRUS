@@ -43,9 +43,12 @@ class SwiftError(OSError):
 
 
 def tls_context(cafile):
-    """Verify against `cafile` (hostname included), or the system store for None. The default
-    context already refuses anything below TLS 1.2."""
-    return ssl.create_default_context(cafile=cafile or None)
+    """Verify against `cafile` (hostname included), or the system store for None. TLS 1.2 is
+    set explicitly: the default minimum depends on the platform's OpenSSL configuration (on
+    GitHub's Ubuntu runner it is MINIMUM_SUPPORTED)."""
+    context = ssl.create_default_context(cafile=cafile or None)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
 
 
 class SwiftClient:
