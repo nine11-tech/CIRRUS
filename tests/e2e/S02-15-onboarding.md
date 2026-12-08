@@ -10,12 +10,10 @@
 **AC1 PASSED in the recorded environment.** The clean install, frontend
 checks, dev-server journey, and both byte-for-byte CSV comparisons succeeded.
 
-**AC2 PENDING independent teammate evidence or both formal acceptance of the alternative method and evidence satisfying that method.** On 2026-12-05, the team
-approved an independently supervised, AI-assisted Codex clean-room rehearsal
-as an alternative verification method, as confirmed by R1. The original AC2
-criterion and teammate checklist remain in effect. The available run records
-support the technical results. Independent supervision of the recorded run
-is unverified.
+**AC2 PENDING.** Record an unaided teammate rehearsal under the original
+criterion, or record formal acceptance of the alternative and evidence of
+independent supervision. The original criterion and teammate checklist remain
+in effect. The separate S01-01-Q07 scope review is pending.
 
 ## AC2 scope decision for independent review
 
@@ -25,8 +23,8 @@ is unverified.
 | Approval source | R1 (Abderrahman Chaoui), S02-15 owner and decision-log maintainer, directly confirmed the collective decision for this preparation. Individual approvals and course-lead approval are unrecorded. |
 | Original criterion | A teammate other than the owner follows the onboarding steps without help. |
 | Rationale for review | A fresh checkout at the fixed baseline, a pinned install, recorded command outcomes and an exact fixture comparison let a reviewer judge whether the written guide is reproducible. Independent supervision is part of the team-approved alternative. |
-| Supporting evidence | The [initial rehearsal](#initial-linked-worktree-rehearsal-environment), [Ismail's reported second rehearsal](#ismails-reported-second-ai-assisted-rehearsal), and [focused setup validation](#focused-validation-of-the-readme-follow-up) document the technical outcomes. |
-| Independent supervision | The second run's transcript identifies the simulation as R1-operated and AI-assisted. Ismail (R5) reported its results. A named independent supervisor, an observation record, and manual participation are unrecorded. |
+| Supporting evidence | The [initial rehearsal](#initial-linked-worktree-rehearsal-environment), [Ismail's reported second rehearsal](#ismails-reported-second-ai-assisted-rehearsal), [focused setup validation](#focused-validation-of-the-readme-follow-up), and [Khalid's R2-session rehearsal](#khalids-r2-session-technical-rehearsal) document the technical outcomes. |
+| Independent supervision | The second run's transcript identifies the simulation as R1-operated and AI-assisted. Ismail (R5) reported its results. A named independent supervisor, an observation record, and manual participation are unrecorded. Khalid's R2 report likewise leaves live human supervision and manual participation unverified. |
 | Separate scope review | Pending. Record the independent reviewer's decision, date, reviewed revision and evidence. |
 
 The [decision and risk log](../../docs/sprints/S01-01-scope-and-work-packages.md#4-decision-and-risk-log)
@@ -193,8 +191,8 @@ from the earlier AI-assisted rehearsal. R5 confirmed participation
 in that earlier rehearsal and clarified that his approval does
 not establish independent supervision or separate scope acceptance.
 
-The original AC2 remains pending. The independence and assistance
-conditions of the latest rehearsal have not yet been fully recorded.
+The original AC2 remained pending after that review. In his later PR comment,
+Ismail clarified that his earlier verification was assistant-run in his session.
 
 ## Integrated onboarding correction validation
 
@@ -254,21 +252,64 @@ revision.
 
 Validation covered synthetic fixtures only. AC2 remains pending.
 
+## Khalid's R2-session technical rehearsal
+
+On 2026-12-07, Khalid (R2, Local Cloud / IaC) reported an independent
+technical reproduction at PR #126 commit
+`1be3d9733cc00bdf03a6fd2ed585f6d9184488fe`. A fresh standalone clone was
+seeded from the local repository, then the PR head was fetched directly from
+GitHub and checked out detached. The checkout started without frontend
+artifacts and used a fresh runtime directory and empty npm cache. The
+environment was Kali GNU/Linux Rolling 2026.1 on x86-64, Node.js 24.21.0,
+npm 12.2.0, and system Chromium 147.0.7727.101 as a regular user with the
+sandbox enabled. The headed walkthrough used display `:0.0` and a fresh
+browser context. The rehearsal used synthetic fixtures and covered the
+frontend. Foundation and backend suites were outside its scope.
+[Khalid's exact report on PR #126](https://github.com/nine11-tech/CIRRUS/pull/126#issuecomment-7490655525)
+
+| Check | Exit | Reported result |
+| --- | ---: | --- |
+| Pinned runtime setup and `npm ci` | 0 each | Archive checksums and version checks passed. npm installed 95 packages. |
+| Typecheck, unit tests and build | 0 each | Both TypeScript configurations passed. 60/60 unit tests passed in four files. Vite built with the documented chunk-size warning. |
+| `npm run test:e2e` with system Chromium | 0 | 24/24 tests passed in 26.4 seconds, including a byte-for-byte browser-download check. |
+| Separate headed walkthrough | 0 | Current and session-bound rosters displayed six students. The mixed sample progressed from Queued to Processing to human review. Four detections and six decisions were reviewed, both absences confirmed, and a separate finalization reason supplied. Export showed six read-only rows, with 4 P and 2 A. Reset returned to sign-in and Vite was stopped. |
+| `cmp` of the walkthrough download and golden CSV | 0 | Exact match across 235 bytes, with a header and six official-order rows. |
+
+Both CSV files had SHA-256
+`ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4`.
+
+The assistant operated the run in Khalid's R2 session, independently of R1's
+execution environment and without execution-time technical help from R1 or R5.
+Existing browser test source informed the locators. A temporary Playwright
+script used the visible browser controls for the separate headed walkthrough.
+Application source was unchanged, and the script made no direct API calls in
+place of UI actions. Khalid's personal unaided execution and live independent
+human supervision or manual participation remain unverified.
+
 ## Independent teammate checklist
 
-A teammate other than R1 checks out the exact revision under test in a fresh clone.
-Before merge, use the specified reviewed onboarding branch commit. After merge,
-check out `dev` at the revision under test. Follow the [onboarding guide](../../apps/web/README.md)
-on your own. If a step fails or you receive help, record the details.
+Ismail (R5) offered to do the manual walkthrough. He assessed Khalid's report
+as a technical pass and left both AC2 and the independently supervised Q07
+route pending. Record the completed checklist for Anass and Ismail to review.
+[Ismail's assessment and offer on PR #126](https://github.com/nine11-tech/CIRRUS/pull/126#issuecomment-7492974178)
 
-- Teammate and role ____________________  Date ____________________
-- Tested revision (`git rev-parse HEAD`) and any applied documentation diff ____________________
-- OS, CPU, Node version, npm version and Chromium version/path ____________________
-- Clean checkout and cache conditions ____________________
-- [ ] Verify the runtime versions and run `npm ci`. Exit and observations ____________________
-- [ ] Run typecheck, unit tests, build and browser tests. Exits, unit count and browser count ____________________
-- [ ] Start Vite, sign in, open the roster and complete the mixed-detections review. Observations ____________________
-- [ ] Confirm both absences and finalize with a separate reason. Observed P/A total ____________________
-- [ ] Download `attendance.csv`, compare it with the golden file using `cmp`, reset the demo and stop Vite. Comparison exit and observations ____________________
-- Assistance received (write “none” if applicable) ____________________
-- Failures, recovery steps and actual results ____________________
+Start with a fresh clone, check out the exact revision under review, and
+record `git rev-parse HEAD`. Use the specified PR commit while the PR is open
+or the specified `dev` commit after merge. For an uncommitted review
+candidate, record the base commit and the applied documentation patch's
+SHA-256. Use the [onboarding guide](../../apps/web/README.md) on your own.
+Perform section 4 with the browser controls yourself. Record steps actually
+performed, outcomes, and any assistance received.
+
+- Teammate, role and date ____________________
+- Tested commit and documentation patch SHA-256, if applicable ____________________
+- OS, CPU, Node and npm versions, Chromium version/path, and sandbox status ____________________
+- Starting checkout, cache and browser profile conditions ____________________
+- [ ] Verify the runtime versions and run `npm ci`. Record exits and observations ____________________
+- [ ] Run typecheck, unit tests, build and browser tests. Record exits and test counts ____________________
+- [ ] Start Vite, sign in, inspect both official rosters, and advance Mixed detections to human review. Record roster provenance and status changes ____________________
+- [ ] Review all four detections and six student decisions, confirm both absences, and finalize with a separate reason. Record the observed P/A total ____________________
+- [ ] Verify six read-only export rows and download `attendance.csv`. Record the `cmp` exit against `expected-reviewed.csv`, download byte count and SHA-256 ____________________
+- [ ] Reset the demo and stop Vite. Record observations ____________________
+- Assistance received, including any AI or human help (write “none” if applicable) ____________________
+- Failures, recovery steps and skipped steps ____________________

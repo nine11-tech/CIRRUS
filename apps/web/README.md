@@ -13,9 +13,8 @@ root. A clean run starts without `apps/web/node_modules`, `apps/web/dist`,
 
 The verified environments include Kali rolling 2026.3 and, as reported by R5,
 Debian trixie on Linux x86-64 with a regular user account and system Chromium.
-The commands use Git, Bash,
-curl, tar with xz support, sha256sum, cmp, and HTTPS access to nodejs.org and
-registry.npmjs.org. Use a desktop Chromium session for the walkthrough. The
+The commands use Git, Bash, curl, tar with xz support, sha256sum, cmp, and
+HTTPS access to nodejs.org and registry.npmjs.org. Use a desktop Chromium session for the walkthrough. The
 browser suite runs headless. Other operating systems and CPU architectures
 need their own verification.
 
@@ -103,7 +102,9 @@ Run from `apps/web` after installation.
 
 From `apps/web`, run `npm run dev`. Keep it running in the foreground and
 open <http://127.0.0.1:5173> in Chromium. Vite prints the local URL and MSW
-starts before **Teacher sign-in** appears.
+starts before **Teacher sign-in** appears. For an independent teammate
+rehearsal, operate the controls yourself in the browser and record your
+observations in the [teammate checklist](../../tests/e2e/S02-15-onboarding.md#independent-teammate-checklist).
 
 1. Choose **Synthetic teacher** in **Teacher identity** and click **Sign in**.
    Select **Synthetic module** and click **View current official roster**.
@@ -140,7 +141,9 @@ starts before **Teacher sign-in** appears.
    ```
 
    An exact match prints nothing and exits 0. The golden file has one header
-   and six student rows in official-roster order.
+   and six student rows in official-roster order, totaling 235 bytes. For the
+   teammate checklist, record the `cmp` exit before running other commands,
+   then run `wc -c` and `sha256sum` on the same download.
 
 Click **Reset demo** to clear the synthetic session and return to sign-in.
 Once you have the CSV and any observations, close the demo tab and press
@@ -191,7 +194,6 @@ Transient setup failures offer **Retry**.
 Leaving the current-roster screen or signing out cancels a pending
 current-roster read. Returning from the current roster requires loading
 attendance sessions again.
-
 
 The replay keeps its React draft and MSW state in page memory. Refresh returns
 to sign-in and starts a fresh mock session, so drafts, saved reviews, job

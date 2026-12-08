@@ -43,7 +43,7 @@ owner = "R2"
 status = "candidate"
 
 [cloud.heat]
-current = "not installed"
+current = "stable/2026.1@93d92b631af81b93b539af8c3366769f77f3c7ab"
 target = "stable/2026.1@93d92b631af81b93b539af8c3366769f77f3c7ab"
 note = "Immutable Heat plugin pin paired with the DevStack 2026.1 specification."
 evidence = "#89, S01-13"

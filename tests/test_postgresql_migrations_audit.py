@@ -19,6 +19,14 @@ SEED = ROOT / 'tests/fixtures/postgresql/s02_seed.sql'
 
 @unittest.skipUnless(os.environ.get('CIRRUS_POSTGRES_TESTS') == '1', 'PostgreSQL opt-in')
 class PostgreSQLMigrationsAuditTests(unittest.TestCase):
+    @staticmethod
+    def audit_only_database(cluster):
+        cluster.env['PGDATABASE'] = 'postgres'
+        cluster.sql('CREATE DATABASE cirrus_audit_test;')
+        cluster.env['PGDATABASE'] = 'cirrus_audit_test'
+        with patch.dict(os.environ, cluster.env, clear=True):
+            migrate.apply('cirrus_audit_test', cluster.bins['psql'], migrate.MIGRATIONS[:4])
+
     @classmethod
     def setUpClass(cls):
         cls.cluster = postgresql.TemporaryPostgres()
@@ -29,7 +37,7 @@ class PostgreSQLMigrationsAuditTests(unittest.TestCase):
         before = self.cluster.sql("SELECT count(*) FROM cirrus_migrations.history;").strip()
         self.cluster.migrate()
         self.assertEqual(self.cluster.sql("SELECT count(*) FROM cirrus_migrations.history;").strip(), before)
-        self.assertEqual(before, '4')
+        self.assertEqual(before, '5')
         self.assertEqual(self.cluster.sql("SELECT count(*) FROM students.sensitive_audit;").strip(), '0')
         with patch.dict(os.environ, self.cluster.env, clear=True):
             with patch.object(migrate, 'file_sql', return_value=('SELECT 1;', '0' * 64)):
@@ -123,6 +131,7 @@ class PostgreSQLMigrationsAuditTests(unittest.TestCase):
 
     def test_truncate_direct_and_cascade_preserve_rows(self):
         with postgresql.TemporaryPostgres() as cluster:
+            self.audit_only_database(cluster)
             cluster.sql("BEGIN;\\ir '" + str(SEED) + "'\nCOMMIT;")
             sql = "BEGIN; "
             for table in ('students', 'modules', 'enrollments', 'reference_objects', 'sensitive_audit'):
@@ -139,7 +148,7 @@ class PostgreSQLMigrationsAuditTests(unittest.TestCase):
             self.assertEqual(result, '1|6')
             with patch.dict(os.environ, cluster.env, clear=True):
                 with self.assertRaisesRegex(RuntimeError, 'Historical audit rows'):
-                    migrate.rollback_audit('cirrus_schema_test', cluster.bins['psql'])
+                    migrate.rollback_audit('cirrus_audit_test', cluster.bins['psql'])
 
     def test_service_role_with_truncate_grant_still_cannot_truncate(self):
         sql = "BEGIN;\\ir '" + str(SEED) + "'\n"
@@ -170,7 +179,7 @@ class PostgreSQLMigrationsAuditTests(unittest.TestCase):
                         "AND student_id='SYN-006'; COMMIT;")
             self.assertEqual(cluster.sql('SELECT module_id FROM students.sensitive_audit ORDER BY audit_id DESC LIMIT 1;').strip(),
                              'synthetic-module')
-            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '4')
+            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '5')
 
     def test_concurrent_apply_fails_safe_and_history_is_complete(self):
         with postgresql.TemporaryPostgres() as cluster:
@@ -184,11 +193,11 @@ class PostgreSQLMigrationsAuditTests(unittest.TestCase):
                          for _ in range(2)]
             results = [process.communicate(timeout=120) for process in processes]
             self.assertTrue(any(process.returncode == 0 for process in processes), results)
-            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '4')
-            self.assertEqual(cluster.sql('SELECT count(DISTINCT migration) FROM cirrus_migrations.history;').strip(), '4')
+            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '5')
+            self.assertEqual(cluster.sql('SELECT count(DISTINCT migration) FROM cirrus_migrations.history;').strip(), '5')
             with patch.dict(os.environ, cluster.env, clear=True):
                 migrate.apply('cirrus_concurrent_test', cluster.bins['psql'])
-            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '4')
+            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '5')
 
     def test_malformed_actor_is_rejected(self):
         with self.assertRaises(subprocess.CalledProcessError):
@@ -244,8 +253,9 @@ class PostgreSQLMigrationsAuditTests(unittest.TestCase):
 
     def test_rollback_reapply_without_history_loss(self):
         with postgresql.TemporaryPostgres() as cluster:
+            self.audit_only_database(cluster)
             with patch.dict(os.environ, cluster.env, clear=True):
-                migrate.rollback_audit('cirrus_schema_test', cluster.bins['psql'])
+                migrate.rollback_audit('cirrus_audit_test', cluster.bins['psql'])
             self.assertEqual(cluster.sql("SELECT to_regclass('students.sensitive_audit') IS NULL;").strip(), 't')
             original = migrate.file_sql
             def broken(name):
@@ -255,19 +265,31 @@ class PostgreSQLMigrationsAuditTests(unittest.TestCase):
             with patch.dict(os.environ, cluster.env, clear=True):
                 with patch.object(migrate, 'file_sql', side_effect=broken):
                     with self.assertRaisesRegex(RuntimeError, '002_sensitive_audit'):
-                        migrate.apply('cirrus_schema_test', cluster.bins['psql'])
+                        migrate.apply('cirrus_audit_test', cluster.bins['psql'])
             self.assertEqual(cluster.sql("SELECT to_regclass('students.partial_probe') IS NULL;").strip(), 't')
             self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '6')
-            cluster.migrate()
+            with patch.dict(os.environ, cluster.env, clear=True):
+                migrate.apply('cirrus_audit_test', cluster.bins['psql'])
             self.assertEqual(cluster.sql("SELECT to_regclass('students.sensitive_audit') IS NOT NULL;").strip(), 't')
-            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '8')
+            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '9')
+
+    def test_later_receipts_migration_blocks_audit_rollback(self):
+        with postgresql.TemporaryPostgres() as cluster:
+            before = cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip()
+            with patch.dict(os.environ, cluster.env, clear=True):
+                with self.assertRaisesRegex(RuntimeError, 'Only the latest applied audit migrations'):
+                    migrate.rollback_audit('cirrus_schema_test', cluster.bins['psql'])
+            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), before)
+            self.assertEqual(cluster.sql("SELECT to_regclass('students.mutation_receipts') IS NOT NULL;").strip(), 't')
+            self.assertEqual(cluster.sql("SELECT to_regclass('students.sensitive_audit') IS NOT NULL;").strip(), 't')
 
     def test_historical_audit_blocks_rollback(self):
         with postgresql.TemporaryPostgres() as cluster:
+            self.audit_only_database(cluster)
             cluster.sql("BEGIN;\n\\ir '" + str(SEED) + "'\nCOMMIT;")
             with patch.dict(os.environ, cluster.env, clear=True):
                 with self.assertRaisesRegex(RuntimeError, 'Historical audit rows'):
-                    migrate.rollback_audit('cirrus_schema_test', cluster.bins['psql'])
+                    migrate.rollback_audit('cirrus_audit_test', cluster.bins['psql'])
             self.assertEqual(cluster.sql('SELECT count(*) FROM students.sensitive_audit;').strip(), '1')
             self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '4')
 
@@ -307,6 +329,68 @@ class PostgreSQLMigrationsAuditTests(unittest.TestCase):
                     migrate.apply('cirrus_legacy_test', cluster.bins['psql'])
                 self.assertEqual(cluster.sql("SELECT student_name FROM students.students WHERE student_id='SYN-LEGACY';").strip(),
                                  'Synthetic Legacy')
-                self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '4')
+                self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '5')
             finally:
                 cluster.env['PGDATABASE'] = old_database
+
+    def test_receipts_checksum_and_atomic_retry(self):
+        with postgresql.TemporaryPostgres() as cluster:
+            self.audit_only_database(cluster)
+            cluster.sql("BEGIN;\n\\ir '" + str(SEED) + "'\nCOMMIT;")
+            history = cluster.sql('SELECT * FROM cirrus_migrations.history ORDER BY event_id;')
+            audit = cluster.sql('SELECT * FROM students.sensitive_audit ORDER BY audit_id;')
+            receipts = migrate.MIGRATIONS[4]
+            self.assertEqual(receipts, 'students/004_mutation_receipts.sql')
+            original = migrate.file_sql
+
+            def broken(name):
+                sql, checksum = original(name)
+                return (sql + '\nSELECT missing_column;', checksum) if name == receipts else (sql, checksum)
+
+            with patch.dict(os.environ, cluster.env, clear=True):
+                with patch.object(migrate, 'file_sql', side_effect=broken):
+                    with self.assertRaisesRegex(RuntimeError, '004_mutation_receipts'):
+                        migrate.apply('cirrus_audit_test', cluster.bins['psql'])
+            self.assertEqual(cluster.sql("SELECT to_regclass('students.mutation_receipts') IS NULL;").strip(), 't')
+            self.assertEqual(cluster.sql('SELECT * FROM cirrus_migrations.history ORDER BY event_id;'), history)
+            self.assertEqual(cluster.sql('SELECT * FROM students.sensitive_audit ORDER BY audit_id;'), audit)
+            with patch.dict(os.environ, cluster.env, clear=True):
+                migrate.apply('cirrus_audit_test', cluster.bins['psql'])
+            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), '5')
+            self.assertEqual(cluster.sql('SELECT * FROM students.sensitive_audit ORDER BY audit_id;'), audit)
+            applied = cluster.sql('SELECT * FROM cirrus_migrations.history ORDER BY event_id;')
+
+            def drift(name):
+                sql, checksum = original(name)
+                return (sql, '0' * 64) if name == receipts else (sql, checksum)
+
+            with patch.dict(os.environ, cluster.env, clear=True):
+                with patch.object(migrate, 'file_sql', side_effect=drift):
+                    with self.assertRaisesRegex(RuntimeError, 'Checksum drift: students/004'):
+                        migrate.apply('cirrus_audit_test', cluster.bins['psql'])
+            self.assertEqual(cluster.sql('SELECT * FROM cirrus_migrations.history ORDER BY event_id;'), applied)
+
+    def test_receipts_preserve_audit_on_refused_rollback(self):
+        with postgresql.TemporaryPostgres() as cluster:
+            cluster.sql("BEGIN;\n\\ir '" + str(SEED) + "'\nCOMMIT;")
+            cluster.sql("""
+                INSERT INTO students.mutation_receipts
+                    (subject_id, operation, resource, idempotency_key, request_digest, result_value)
+                VALUES ('synthetic-admin', 'setEnrollment', 'synthetic-module/SYN-006',
+                        'synthetic-retained-receipt', repeat('a', 64), 'withdrawn');
+            """)
+            queries = (
+                'SELECT * FROM cirrus_migrations.history ORDER BY event_id;',
+                'SELECT * FROM students.sensitive_audit ORDER BY audit_id;',
+                'SELECT * FROM students.mutation_receipts;',
+                'SELECT * FROM students.enrollments ORDER BY module_id, student_id;',
+            )
+            before = [cluster.sql(sql) for sql in queries]
+            with patch.dict(os.environ, cluster.env, clear=True):
+                with self.assertRaisesRegex(RuntimeError, 'Only the latest applied audit migrations'):
+                    migrate.rollback_audit('cirrus_schema_test', cluster.bins['psql'])
+                migrate.apply('cirrus_schema_test', cluster.bins['psql'])
+            self.assertEqual([cluster.sql(sql) for sql in queries], before)
+            with self.assertRaises(subprocess.CalledProcessError):
+                cluster.sql('DELETE FROM students.sensitive_audit;')
+            self.assertEqual(cluster.sql(queries[1]), before[1])
