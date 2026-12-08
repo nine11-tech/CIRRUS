@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import { maxPhotoBytes, photoMediaTypes } from "../../api/photo-contract.js";
 import type { PhotoJob } from "../../api/photo-contract.js";
 import type { PhotoScreen } from "./replay-state.js";
@@ -13,6 +14,16 @@ export function PhotoStep({ screen, busy, canReselect, onSelect, onUpload, onRev
   onBack: () => void;
 }) {
   const { file, attempt, photo, job } = screen;
+  const picker = useRef<HTMLInputElement>(null);
+  const restorePickerFocus = useRef(false);
+
+  useEffect(() => {
+    if (!attempt && restorePickerFocus.current) {
+      restorePickerFocus.current = false;
+      picker.current?.focus();
+    }
+  }, [attempt]);
+
   const validFile = file && file.size > 0 && file.size <= maxPhotoBytes && photoMediaTypes.includes(file.type);
   const resultId = job?.result_id;
   const terminal = resultId != null;
@@ -26,7 +37,7 @@ export function PhotoStep({ screen, busy, canReselect, onSelect, onUpload, onRev
         }}>
           <p>Use a synthetic image for this mock workflow.</p>
           <label htmlFor="classroom-photo">Classroom photo</label>
-          <input id="classroom-photo" type="file" accept={photoMediaTypes.join(",")}
+          <input ref={picker} id="classroom-photo" type="file" accept={photoMediaTypes.join(",")}
             onChange={(event) => onSelect(event.currentTarget.files?.[0] ?? null)} />
           <p>JPEG, PNG or WebP, up to 10 MiB.</p>
           {file && !validFile && <p role="alert">Choose a supported, nonempty image up to 10 MiB.</p>}
@@ -49,7 +60,10 @@ export function PhotoStep({ screen, busy, canReselect, onSelect, onUpload, onRev
       {resultId && <p>Result {resultId}</p>}
       <div className="demo-actions">
         {(terminal || canReselect) && <button type="button" className="demo-secondary" disabled={busy}
-          onClick={onReselect}>Choose another photo</button>}
+          onClick={() => {
+            restorePickerFocus.current = true;
+            onReselect();
+          }}>Choose another photo</button>}
         {(!attempt || terminal || canReselect) && <button type="button" className="demo-secondary" disabled={busy}
           onClick={onBack}>Back to roster</button>}
       </div>

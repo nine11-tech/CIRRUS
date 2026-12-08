@@ -231,8 +231,10 @@ for (const status of ["failed", "incomplete"] as const) {
     await expect(page.getByRole("alert")).toContainText(status);
     await expect(page.getByRole("button", { name: "Open human review" })).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Download finalized attendance CSV" })).toHaveCount(0);
-    await page.getByRole("button", { name: "Choose another photo" }).click();
-    await expect(page.getByLabel("Classroom photo", { exact: true })).toBeVisible();
+    const chooseAnother = page.getByRole("button", { name: "Choose another photo" });
+    await chooseAnother.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByLabel("Classroom photo", { exact: true })).toBeFocused();
     const upload = page.getByRole("button", { name: "Upload photo" });
     await expect(upload).toBeDisabled();
     await page.getByLabel("Classroom photo", { exact: true }).setInputFiles(image);
@@ -317,7 +319,27 @@ test("an upload validation error before receipt allows a valid replacement file"
   expect(uploads[0].key).not.toBe(uploads[1].key);
 });
 
-test("classroom photo progresses through human review and finalization to the exact golden CSV", async ({ page }) => {
+async function alterNextExport(page: Page) {
+  await page.evaluate(() => {
+    const fetchExport = window.fetch.bind(window);
+    window.fetch = async (input, init) => {
+      const response = await fetchExport(input, init);
+      if (typeof input !== "string" || new URL(input, location.href).pathname !==
+        "/demo-api/sessions/synthetic-session/export.csv" || !response.ok) return response;
+      window.fetch = fetchExport;
+      const bytes = new Uint8Array(await response.arrayBuffer());
+      // Flip a single ASCII P/A field and leave every other byte intact.
+      const statusIndex = bytes.findIndex((byte, index) =>
+        byte === 65 && bytes[index - 1] === 44 && bytes[index + 1] === 10);
+      if (statusIndex < 0) throw new Error("Expected an absent row in the synthetic CSV");
+      bytes[statusIndex] = 80;
+      return new Response(bytes, { status: response.status, headers: response.headers });
+    };
+  });
+}
+
+test("classroom photo progresses through human review and finalization to the exact golden CSV",
+  { tag: "@s04-07" }, async ({ page }) => {
   await openPhotoPicker(page);
   await page.getByLabel("Classroom photo", { exact: true }).setInputFiles(image);
   await page.getByRole("button", { name: "Upload photo" }).click();
@@ -334,5 +356,6 @@ test("classroom photo progresses through human review and finalization to the ex
   await dialog.getByLabel("Finalization reason").fill("Synthetic teacher approves the classroom photo review");
   await dialog.getByRole("button", { name: "Confirm finalization" }).click();
   await expect(page.getByRole("heading", { name: "Authorized CSV export" })).toBeFocused();
+  if (process.env.CIRRUS_ACCEPTANCE_FLIP_PA === "1") await alterNextExport(page);
   await expectGoldenDownload(page);
 });
