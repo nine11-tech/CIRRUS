@@ -28,3 +28,12 @@ class ResourceCostTests(unittest.TestCase):
             report({**SAMPLE, "observations": SAMPLE["observations"] * 2})
         with self.assertRaises(ValueError):
             report({**SAMPLE, "assumptions": [{**SAMPLE["assumptions"][0], "rate": -1}]})
+
+    def test_rejects_overflowing_estimate_and_duplicate_cost_basis(self):
+        huge = {"observations": [{**SAMPLE["observations"][0], "value": 1e308}],
+                "assumptions": [{**SAMPLE["assumptions"][0], "rate": 1e308}]}
+        with self.assertRaisesRegex(ValueError, "not finite"):
+            report(huge)
+        duplicate = {**SAMPLE, "assumptions": SAMPLE["assumptions"] + [dict(SAMPLE["assumptions"][0])]}
+        with self.assertRaisesRegex(ValueError, "Duplicate cost assumption"):
+            report(duplicate)
