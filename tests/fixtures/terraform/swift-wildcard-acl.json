@@ -1,0 +1,6 @@
+{
+  "containers": {
+    "photos": {"name": "cirrus-photos", "read_acl": "*:*"},
+    "references": {"name": "cirrus-references"}
+  }
+}

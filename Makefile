@@ -1,7 +1,7 @@
 .PHONY: setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
-	network-image-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
+	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
 	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check clean up-data up-events up-full down smoke-data \
-	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check
+	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check tls-check
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -20,11 +20,13 @@ swift-contract:
 	python3 -B scripts/checks/swift_contract.py
 network-image-plan:
 	python3 -B scripts/checks/network_image_plan.py
+swift-container-plan:
+	python3 -B scripts/checks/swift_container_plan.py
 devstack-bootstrap-check:
 	python3 scripts/bootstrap/devstack.py --check
 devstack-bootstrap:
 	python3 scripts/bootstrap/devstack.py
-validate: lint pins heat-template architecture-plan swift-contract devstack-config network-image-plan
+validate: lint pins heat-template architecture-plan swift-contract devstack-config network-image-plan swift-container-plan
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 	python3 scripts/kafka/events.py
@@ -46,6 +48,8 @@ autoscaling-check:
 	python3 -B scripts/checks/recognition_autoscaling.py --schema
 keda-live-check:
 	bash scripts/kubernetes/keda_live_check.sh
+tls-check:
+	python3 -B scripts/tls/tls_check.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 up-data up-events up-full:
