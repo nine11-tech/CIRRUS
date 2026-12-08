@@ -1,0 +1,485 @@
+"""Real PostgreSQL/HTTP S03-01 acceptance. Opt in with make test-postgresql."""
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from copy import deepcopy
+from dataclasses import replace
+from http.client import HTTPConnection
+import json
+import os
+import threading
+import unittest
+from unittest.mock import patch
+
+from scripts.checks.postgresql import TemporaryPostgres
+from services.auth.policy import Identity
+from services.attendance import store, outbox
+from services.attendance.http import attendance_server
+from tests.test_attendance_service import fixtures, FIXTURES
+
+PROJECT = 'synthetic-project'
+MODULE = 'synthetic-module'
+TRACE = 'synthetic-trace'
+
+
+@unittest.skipUnless(os.getenv('CIRRUS_POSTGRES_TESTS') == '1', 'PostgreSQL opt-in: make test-postgresql')
+class AttendanceMigrationTests(unittest.TestCase):
+    def test_additive_upgrade_rollback_on_error_and_reapply_preserve_evidence(self):
+        from database import migrate
+        from pathlib import Path
+
+        with TemporaryPostgres() as cluster:
+            cluster.sql('CREATE DATABASE attendance_upgrade;')
+            cluster.env['PGDATABASE'] = 'attendance_upgrade'
+            with patch.dict(os.environ, cluster.env, clear=True):
+                migrate.apply('attendance_upgrade', cluster.bins['psql'], migrate.MIGRATIONS[:5])
+            base = Path(__file__).parent / 'fixtures/postgresql'
+            cluster.sql('BEGIN;\n' + (base / 'base.sql').read_text() + (base / 'review.sql').read_text() + 'COMMIT;')
+            history = cluster.sql('SELECT * FROM cirrus_migrations.history ORDER BY event_id;')
+            decisions = cluster.sql('SELECT * FROM attendance.review_decisions ORDER BY student_id;')
+            original = migrate.file_sql
+
+            def broken(name):
+                sql, checksum = original(name)
+                return (sql + '\nSELECT missing_column;', checksum) if name == migrate.MIGRATIONS[-1] else (sql, checksum)
+
+            with patch.dict(os.environ, cluster.env, clear=True):
+                with patch.object(migrate, 'file_sql', broken):
+                    with self.assertRaisesRegex(RuntimeError, '002_service_runtime'):
+                        migrate.apply('attendance_upgrade', cluster.bins['psql'])
+                self.assertEqual(cluster.sql("SELECT to_regclass('attendance.outbox') IS NULL;"), 't\n')
+                self.assertEqual(cluster.sql('SELECT * FROM cirrus_migrations.history ORDER BY event_id;'), history)
+                migrate.apply('attendance_upgrade', cluster.bins['psql'])
+                applied = cluster.sql('SELECT * FROM cirrus_migrations.history ORDER BY event_id;')
+                migrate.apply('attendance_upgrade', cluster.bins['psql'])
+            self.assertEqual(cluster.sql('SELECT * FROM cirrus_migrations.history ORDER BY event_id;'), applied)
+            self.assertTrue(applied.startswith(history))
+            self.assertEqual(cluster.sql('SELECT * FROM attendance.review_decisions ORDER BY student_id;'), decisions)
+
+
+class Dependencies:
+    def __init__(self):
+        self.roster, self.record, self.review = fixtures()
+
+    def current_roster(self, _module, _trace):
+        return deepcopy(self.roster)
+
+    def result(self, _result, _trace):
+        return deepcopy(self.record)
+
+
+class Validator:
+    def __init__(self):
+        permissions = frozenset('attendance.' + p for p in ('create', 'read', 'reconcile', 'review', 'finalize', 'export', 'upload'))
+        identity = Identity('synthetic-reviewer', PROJECT, frozenset({'teacher'}), True,
+                            module_permissions={MODULE: permissions})
+        self.identities = {'teacher': identity, 'worker': replace(identity, human=False, roles=frozenset({'worker'})),
+                           'service': replace(identity, human=False),
+                           'other-module': replace(identity, module_permissions={'other': permissions}),
+                           'other-project': replace(identity, project_id='other'),
+                           'bad': replace(identity, human='yes')}
+
+    def validate(self, token):
+        if token == 'unavailable':
+            raise RuntimeError('synthetic-secret-detail')
+        return self.identities.get(token)
+
+
+@unittest.skipUnless(os.getenv('CIRRUS_POSTGRES_TESTS') == '1', 'PostgreSQL opt-in: make test-postgresql')
+class AttendancePostgresTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cluster = TemporaryPostgres()
+        cls.cluster.__enter__()
+        cls.addClassCleanup(cls.cluster.__exit__, None, None, None)
+        from psycopg.conninfo import make_conninfo
+        cls.connect = staticmethod(store.postgres_connector(make_conninfo(**{
+            name: cls.cluster.env[pg] for name, pg in (
+                ('host', 'PGHOST'), ('port', 'PGPORT'), ('user', 'PGUSER'), ('dbname', 'PGDATABASE'))})))
+
+    def setUp(self):
+        self.dependencies = Dependencies()
+        self.validator = Validator()
+        self.opened = []
+
+        def connect():
+            db = self.connect()
+            self.opened.append(db)
+            return db
+
+        self.server = attendance_server(('127.0.0.1', 0), connect, self.validator, self.dependencies, project_id=PROJECT)
+        thread = threading.Thread(target=self.server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.shutdown)
+        # Result IDs are globally immutable. Give each synthetic test its own identity.
+        suffix = self._testMethodName.removeprefix('test_')[:24]
+        self.dependencies.record['result_id'] = 'result-' + suffix
+        self.dependencies.review['recognition_result_id'] = self.dependencies.record['result_id']
+        body = {k: self.dependencies.roster[k] for k in ('module_id', 'snapshot_id', 'roster_version')}
+        status, payload = self.request('POST', '/sessions', body, key='create-' + suffix)
+        self.assertEqual(status, 201, payload)
+        self.sid = payload['session_id']
+        self.path = '/sessions/' + self.sid
+        self.dependencies.record['session_id'] = self.sid
+
+    def request(self, method, path, body=None, *, actor='teacher', key='synthetic-key', headers=None):
+        selected = {'X-Correlation-ID': TRACE, 'Idempotency-Key': key}
+        if actor is not None:
+            selected['Authorization'] = 'Bearer ' + actor
+        if body is not None:
+            selected['Content-Type'] = 'application/json'
+            body = json.dumps(body) if not isinstance(body, bytes) else body
+        selected.update(headers or {})
+        with closing(HTTPConnection('127.0.0.1', self.server.server_port, timeout=20)) as connection:
+            connection.request(method, '/api/v1/attendance' + path, body, selected)
+            response = connection.getresponse()
+            data = response.read()
+            self.assertEqual(response.getheader('Cache-Control'), 'no-store')
+            return response.status, data.decode() if response.getheader('Content-Type').startswith('text/csv') else json.loads(data)
+
+    def reconcile(self, revision=1, key='reconcile'):
+        return self.request('POST', self.path + '/reconciliations',
+                            {'recognition_result_id': self.dependencies.record['result_id'], 'expected_revision': revision}, key=key)
+
+    def reviewed(self):
+        status, response = self.reconcile()
+        self.assertEqual(status, 200, response)
+        status, response = self.request('POST', self.path + '/reviews', self.dependencies.review, key='review')
+        self.assertEqual(status, 201, response)
+        return response
+
+    def final_body(self):
+        review = self.reviewed()
+        return dict(review_id=review['review_id'], expected_revision=review['revision'], reason='Synthetic final approval')
+
+    def counts(self):
+        with self.connect() as db:
+            return tuple(db.execute('SELECT count(*) AS n FROM attendance.' + table + ' WHERE session_id=%s',
+                                     (self.sid,)).fetchone()['n'] for table in ('finalizations', 'outbox', 'audit_log'))
+
+    def test_golden_export_and_replay(self):
+        body = self.final_body()
+        status, final = self.request('POST', self.path + '/finalizations', body, key='final')
+        self.assertEqual(status, 201, final)
+        self.assertEqual(self.request('GET', self.path + '/export'), (200, (FIXTURES / 'expected-reviewed.csv').read_text()))
+        counts = self.counts()
+        self.assertEqual(self.request('POST', self.path + '/finalizations', body, key='final'), (201, final))
+        self.assertEqual(self.counts(), counts)
+        self.assertEqual(counts[:2], (1, 1))
+        self.assertEqual(self.request('POST', self.path + '/finalizations', dict(body, reason='different'), key='final')[0], 409)
+        self.assertEqual(self.request('POST', self.path + '/reconciliations',
+                                      {'recognition_result_id': 'late', 'expected_revision': 3}, key='late')[0], 409)
+        self.assertTrue(all(db.closed for db in self.opened))
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM attendance.outbox WHERE session_id=%s', (self.sid,)).fetchone()
+            event = store.outbox_event(db, row)
+            self.assertEqual(event['payload'], final)
+            self.assertNotIn('students', json.dumps(event))
+
+    def test_concurrent_finalization(self):
+        body = self.final_body()
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda key: self.request('POST', self.path + '/finalizations', body, key=key), ('one', 'two')))
+        self.assertEqual(sorted(r[0] for r in results), [201, 409], results)
+        self.assertEqual(self.counts()[:2], (1, 1))
+
+    def test_drafts_stale_review_and_complete_submission(self):
+        self.assertEqual(self.reconcile()[0], 200)
+        partial = dict(self.dependencies.review, decisions=self.dependencies.review['decisions'][:2],
+                       resolutions=self.dependencies.review['resolutions'][:2])
+        status, draft = self.request('PUT', self.path + '/review-draft', partial)
+        self.assertEqual(status, 200, draft)
+        self.assertEqual(draft['reviewer_id'], 'synthetic-reviewer')
+        self.assertEqual(self.request('GET', self.path + '/review')[1], draft)
+        self.assertEqual(self.request('PUT', self.path + '/review-draft', partial), (200, draft))
+        self.assertEqual(self.request('POST', self.path + '/finalizations',
+                                      dict(review_id=draft['review_id'], expected_revision=3, reason='test'))[0], 409)
+        self.assertEqual(self.request('POST', self.path + '/reviews', self.dependencies.review, key='stale')[0], 412)
+        complete = dict(self.dependencies.review, expected_revision=3)
+        status, submitted = self.request('POST', self.path + '/reviews', complete, key='complete')
+        self.assertEqual(status, 201)
+        with self.connect() as db:
+            row = db.execute('SELECT before_review_id,after_review_id,before_revision,after_revision '
+                              "FROM attendance.audit_log WHERE session_id=%s AND action='review_submitted'", (self.sid,)).fetchone()
+            self.assertEqual(tuple(row.values()), (draft['review_id'], submitted['review_id'], 3, 4))
+        from psycopg import errors
+        with self.assertRaises(errors.CheckViolation), self.connect() as db:
+            db.execute('INSERT INTO attendance.draft_decisions VALUES (%s,%s,%s,%s,%s,3,%s,%s)',
+                       (draft['review_id'], self.sid, partial['recognition_result_id'], partial['snapshot_id'],
+                        self.dependencies.roster['students'][2]['student_id'], 'P', 'Late append is refused'))
+        self.dependencies.record['result_id'] += '-new'
+        self.assertEqual(self.reconcile(4, key='new-result')[0], 200)
+        self.assertEqual(self.request('GET', self.path + '/review')[1]['state'], 'stale')
+        self.assertEqual(self.request('PUT', self.path + '/review-draft', partial), (200, draft))
+        self.assertEqual(self.request('POST', self.path + '/reviews', dict(complete, expected_revision=5), key='old-result')[0], 409)
+
+    def test_incomplete_decisions_flags_and_invalid_resolutions(self):
+        self.assertEqual(self.reconcile()[0], 200)
+        for body, expected in [
+            (dict(self.dependencies.review, decisions=self.dependencies.review['decisions'][:-1]), 409),
+            (dict(self.dependencies.review, resolutions=[]), 409),
+            (dict(self.dependencies.review, decisions=self.dependencies.review['decisions'] * 2), 422),
+            (dict(self.dependencies.review, resolutions=[{'detection_id': 'unknown', 'student_id': None, 'reason': 'Exclude'}]), 422),
+            (dict(self.dependencies.review, decisions=[{'student_id': 'outsider', 'status': 'A', 'reason': 'No'}]), 422),
+        ]:
+            with self.subTest(body=body):
+                self.assertEqual(self.request('POST', self.path + '/reviews', body)[0], expected)
+        self.assertEqual(self.request('GET', self.path)[1]['revision'], 2)
+
+    def test_zero_faces_requires_manual_verification(self):
+        self.dependencies.record['detections'] = []
+        self.assertEqual(self.reconcile()[0], 200)
+        body = dict(self.dependencies.review, resolutions=[])
+        self.assertEqual(self.request('POST', self.path + '/reviews', body)[0], 409)
+        body['no_faces_reason'] = 'Synthetic roll call checked every official student'
+        self.assertEqual(self.request('POST', self.path + '/reviews', body)[0], 201)
+
+    def test_failed_and_invalid_results_preserve_current(self):
+        self.assertEqual(self.reconcile()[0], 200)
+        original = deepcopy(self.dependencies.record)
+        for changes in ({'outcome': 'incomplete'}, {'snapshot_id': 'other'}, {'roster_version': 9},
+                        {'detections': original['detections'] * 2}, {'session_id': 'other'}):
+            self.dependencies.record = dict(original, result_id=original['result_id'] + '-bad', **changes)
+            self.assertIn(self.reconcile(2, key='bad')[0], (409, 422))
+            self.assertEqual(self.request('GET', self.path)[1]['revision'], 2)
+        self.dependencies.record = original
+        self.assertEqual(self.request('POST', self.path + '/reviews', self.dependencies.review)[0], 201)
+
+    def test_authorization_on_every_operation_and_export_revocation(self):
+        body = self.final_body()
+        self.assertEqual(self.request('POST', self.path + '/finalizations', body)[0], 201)
+        for actor, expected in [(None, 401), ('missing', 401), ('other-module', 403), ('other-project', 403),
+                                ('worker', 403), ('unavailable', 503), ('bad', 503)]:
+            self.assertEqual(self.request('GET', self.path + '/export', actor=actor)[0], expected)
+        teacher = self.validator.identities['teacher']
+        self.validator.identities['teacher'] = replace(teacher, module_permissions={MODULE: frozenset({'attendance.read'})})
+        self.assertEqual(self.request('GET', self.path + '/export')[0], 403)
+        self.validator.identities.pop('teacher')
+        self.assertEqual(self.request('GET', self.path + '/export')[0], 401)
+
+    def test_human_review_and_finalize_only(self):
+        self.assertEqual(self.reconcile()[0], 200)
+        for actor in ('worker', 'service', 'other-module'):
+            self.assertEqual(self.request('POST', self.path + '/reviews', self.dependencies.review, actor=actor)[0], 403)
+            self.assertEqual(self.request('PUT', self.path + '/review-draft', self.dependencies.review, actor=actor)[0], 403)
+            self.assertEqual(self.request('POST', self.path + '/finalizations',
+                                          dict(review_id='forged', expected_revision=2, reason='test'), actor=actor)[0], 403)
+
+    def test_transaction_rollback_and_connection_cleanup(self):
+        body = self.final_body()
+        before = self.counts()
+        original = store.audit
+
+        def failing_audit(*args):
+            original(*args)
+            raise RuntimeError('synthetic failure after finalization and outbox insert')
+
+        with patch.object(store, 'audit', failing_audit):
+            self.assertEqual(self.request('POST', self.path + '/finalizations', body)[0], 503)
+        self.assertEqual(self.counts(), before)
+        self.assertTrue(all(db.closed for db in self.opened))
+        self.assertEqual(self.request('POST', self.path + '/finalizations', body)[0], 201)
+
+    def test_outbox_retry_and_crash_after_ack(self):
+        self.assertEqual(self.request('POST', self.path + '/finalizations', self.final_body())[0], 201)
+        # Limit dispatcher to this session without changing production queries.
+        with self.connect() as db:
+            db.execute("UPDATE attendance.outbox SET available_at=clock_timestamp()+interval '1 day' WHERE session_id<>%s", (self.sid,))
+
+        class Publisher:
+            records = []
+            mode = 'fail'
+
+            def publish(inner, topic, key, value):
+                inner.records.append((topic, key, value))
+                if inner.mode == 'crash':
+                    raise KeyboardInterrupt()
+                return inner.mode == 'ok'
+
+        publisher = Publisher()
+        self.assertTrue(outbox.dispatch_one(self.connect, publisher))
+        self.assertFalse(outbox.dispatch_one(self.connect, publisher))
+        with self.connect() as db:
+            db.execute('UPDATE attendance.outbox SET available_at=clock_timestamp() WHERE session_id=%s', (self.sid,))
+        publisher.mode = 'crash'
+        with self.assertRaises(KeyboardInterrupt):
+            outbox.dispatch_one(self.connect, publisher)
+        publisher.mode = 'ok'
+        self.assertTrue(outbox.dispatch_one(self.connect, publisher))
+        self.assertEqual(len(publisher.records), 3)
+        self.assertEqual(publisher.records[0], publisher.records[1])
+        self.assertEqual(publisher.records[1], publisher.records[2])
+        self.assertEqual(publisher.records[0][1], self.sid.encode())
+        self.assertFalse(outbox.dispatch_one(self.connect, publisher))
+
+    def test_headers_schema_and_photo_dependency(self):
+        self.assertEqual(self.request('GET', self.path, headers={'X-Correlation-ID': 'bad trace'})[0], 400)
+        self.assertEqual(self.request('POST', self.path + '/reconciliations',
+                                      {'recognition_result_id': 'x', 'expected_revision': 1, 'correlation_id': 'other'})[0], 400)
+        self.assertEqual(self.request('GET', self.path + '/photos'), (200, {'items': []}))
+        self.assertEqual(self.request('POST', self.path + '/photos')[0], 503)
+
+    def test_reviewed_evidence_and_audit_are_immutable(self):
+        body = self.final_body()
+        self.assertEqual(self.request('POST', self.path + '/finalizations', body)[0], 201)
+        from psycopg import errors
+        statements = (
+            ('UPDATE attendance.roster_rows SET student_name=%s WHERE snapshot_id=%s', ('changed', 'synthetic-roster')),
+            ('DELETE FROM attendance.audit_log WHERE session_id=%s', (self.sid,)),
+            ('UPDATE attendance.finalizations SET reason=%s WHERE session_id=%s', ('changed', self.sid)),
+            ('UPDATE attendance.outbox SET event_id=%s WHERE session_id=%s', ('changed-event', self.sid)),
+            ('UPDATE attendance.sessions SET revision=revision+1 WHERE session_id=%s', (self.sid,)),
+            ('TRUNCATE attendance.outbox', ()),
+            ('TRUNCATE attendance.sessions CASCADE', ()),
+        )
+        for sql, params in statements:
+            with self.subTest(sql=sql), self.assertRaises(errors.CheckViolation), self.connect() as db:
+                db.execute(sql, params)
+        self.assertEqual(self.counts()[:2], (1, 1))
+
+    def test_result_identity_conflicts_and_stale_revision(self):
+        self.assertEqual(self.reconcile()[0], 200)
+        before = self.counts()
+        self.assertEqual(self.reconcile()[0], 200)  # same idempotency key
+        self.assertEqual(self.counts(), before)
+        self.assertEqual(self.reconcile(key='different-key')[0], 412)
+        self.assertEqual(self.reconcile(2, key='current-key')[0], 200)
+        self.dependencies.record['detections'] = []
+        self.assertEqual(self.reconcile(2, key='conflicting-record')[0], 409)
+        self.assertEqual(self.counts(), before)
+
+    def test_concurrent_identical_idempotency_key(self):
+        body = self.final_body()
+        with ThreadPoolExecutor(2) as pool:
+            results = list(pool.map(lambda _: self.request('POST', self.path + '/finalizations', body, key='same'), range(2)))
+        self.assertEqual(results[0][0], 201)
+        self.assertEqual(results[0], results[1])
+        self.assertEqual(self.counts()[:2], (1, 1))
+
+    def test_students_rest_binding_and_superseded_roster(self):
+        from services.students.http import students_server
+        from services.students import store as students
+        from services.attendance.clients import RestClient, Dependencies as RestDependencies
+        module = 'module-rest-' + self.sid[:8]
+        identity = self.validator.identities['teacher']
+        self.validator.identities['teacher'] = replace(identity, module_permissions={
+            **identity.module_permissions, module: identity.module_permissions[MODULE] | frozenset({'students.roster.read'})})
+        with self.connect() as db:
+            db.execute('SELECT students.bind_verified_actor(%s,%s)', ('synthetic-reviewer', TRACE))
+            students.create_module(db, {'module_id': module, 'module_name': 'Synthetic REST module'})
+            rows = []
+            for number in (3, 1, 2):
+                row = {'student_id': 'SYN-' + self.sid[:8] + '-' + str(number), 'student_name': 'Synthetic, "Name" ' + str(number)}
+                rows.append(row)
+                students.create_student(db, row)
+                students.set_enrollment(db, module, row['student_id'], 'enrolled')
+            snapshot_id = students.import_snapshot(db, module, {'expected_roster_version': 0, 'source_id': 'synthetic-source',
+                                                               'students': rows}, 'synthetic-reviewer', TRACE)
+        upstream = students_server(('127.0.0.1', 0), self.connect, self.validator, project_id=PROJECT)
+        thread = threading.Thread(target=upstream.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(upstream.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(upstream.shutdown)
+        client = RestClient(f'http://127.0.0.1:{upstream.server_port}/api/v1/students', lambda: 'teacher', synthetic_http=True)
+        dependencies = RestDependencies(client, None)
+        with patch.object(self.dependencies, 'current_roster', dependencies.current_roster):
+            body = {'module_id': module, 'snapshot_id': snapshot_id, 'roster_version': 1}
+            status, value = self.request('POST', '/sessions', body, key='rest-create')
+            self.assertEqual(status, 201, value)
+            with self.connect() as db:
+                self.assertEqual(store.roster(db, snapshot_id), rows)
+                db.execute('SELECT students.bind_verified_actor(%s,%s)', ('synthetic-reviewer', TRACE))
+                students.import_snapshot(db, module, {'expected_roster_version': 1, 'source_id': 'synthetic-source',
+                                                       'students': rows}, 'synthetic-reviewer', TRACE)
+            self.assertEqual(self.request('POST', '/sessions', body, key='superseded')[0], 409)
+            self.assertEqual(self.request('GET', '/sessions/' + value['session_id'])[1]['snapshot_id'], snapshot_id)
+
+    def test_roster_failure_is_atomic(self):
+        before = self.cluster.sql('SELECT count(*) FROM attendance.sessions;')
+        for field, value in [('official', False), ('current', False), ('students', self.dependencies.roster['students'] * 2)]:
+            original = self.dependencies.roster
+            self.dependencies.roster = dict(original, **{field: value})
+            body = {k: original[k] for k in ('module_id', 'snapshot_id', 'roster_version')}
+            self.assertEqual(self.request('POST', '/sessions', body, key='invalid-' + field)[0], 503)
+            self.dependencies.roster = original
+        self.assertEqual(self.cluster.sql('SELECT count(*) FROM attendance.sessions;'), before)
+
+    def test_outbox_process_death_releases_lock_and_preserves_event(self):
+        import subprocess
+        import sys
+
+        self.assertEqual(self.request('POST', self.path + '/finalizations', self.final_body())[0], 201)
+        with self.connect() as db:
+            db.execute("UPDATE attendance.outbox SET available_at=clock_timestamp()+interval '1 day' WHERE session_id<>%s", (self.sid,))
+            row = db.execute('SELECT * FROM attendance.outbox WHERE session_id=%s', (self.sid,)).fetchone()
+            before = store.outbox_event(db, row)
+        # Hard process death skips all Python transaction cleanup, like a lost worker.
+        code = '''
+import os
+from psycopg.conninfo import make_conninfo
+from services.attendance.store import postgres_connector
+from services.attendance.outbox import dispatch_one
+class Publisher:
+    def publish(self, topic, key, value):
+        os._exit(29)
+dispatch_one(postgres_connector(make_conninfo()), Publisher())
+'''
+        result = subprocess.run([sys.executable, '-c', code], env=self.cluster.env, timeout=20)
+        self.assertEqual(result.returncode, 29)
+        with self.connect() as db:
+            row = db.execute('SELECT * FROM attendance.outbox WHERE session_id=%s FOR UPDATE NOWAIT', (self.sid,)).fetchone()
+            self.assertEqual(store.outbox_event(db, row), before)
+            self.assertIsNone(row['delivered_at'])
+        records = []
+
+        class Publisher:
+            def publish(self, topic, key, value):
+                records.append((topic, key, json.loads(value)))
+                return True
+
+        self.assertTrue(outbox.dispatch_one(self.connect, Publisher()))
+        self.assertEqual(records, [('attendance.generated', self.sid.encode(), before)])
+
+    def test_runtime_role_has_no_students_access_and_can_finalize(self):
+        from psycopg import errors, sql
+
+        role = 'attendance_runtime_' + self.sid[:8]
+        with self.connect() as db:
+            db.execute(sql.SQL('CREATE ROLE {}').format(sql.Identifier(role)))
+            db.execute(sql.SQL('GRANT USAGE ON SCHEMA attendance TO {}').format(sql.Identifier(role)))
+            db.execute(sql.SQL('GRANT SELECT,INSERT ON ALL TABLES IN SCHEMA attendance TO {}').format(sql.Identifier(role)))
+            db.execute(sql.SQL('GRANT UPDATE ON attendance.sessions TO {}').format(sql.Identifier(role)))
+            db.execute(sql.SQL('GRANT UPDATE(row_count) ON attendance.roster_snapshots TO {}').format(sql.Identifier(role)))
+            db.execute(sql.SQL('GRANT USAGE ON ALL SEQUENCES IN SCHEMA attendance TO {}').format(sql.Identifier(role)))
+        owner_connect = self.connect
+
+        def restricted():
+            db = owner_connect()
+            db.execute(sql.SQL('SET ROLE {}').format(sql.Identifier(role)))
+            return db
+
+        with self.assertRaises(errors.InsufficientPrivilege), restricted() as db:
+            db.execute('SELECT * FROM students.students')
+        server = attendance_server(('127.0.0.1', 0), restricted, self.validator, self.dependencies, project_id=PROJECT)
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        self.server = server
+        snapshot = 'roster-role-' + self.sid[:8]
+        module = 'module-role-' + self.sid[:8]
+        identity = self.validator.identities['teacher']
+        self.validator.identities['teacher'] = replace(identity, module_permissions={
+            **identity.module_permissions, module: identity.module_permissions[MODULE]})
+        self.dependencies.roster.update(module_id=module, snapshot_id=snapshot)
+        body = {k: self.dependencies.roster[k] for k in ('module_id', 'snapshot_id', 'roster_version')}
+        status, response = self.request('POST', '/sessions', body, key='restricted-create')
+        self.assertEqual(status, 201, response)
+        self.sid, self.path = response['session_id'], '/sessions/' + response['session_id']
+        self.dependencies.record.update(snapshot_id=snapshot, session_id=self.sid)
+        self.dependencies.review['snapshot_id'] = snapshot
+        self.assertEqual(self.request('POST', self.path + '/finalizations', self.final_body())[0], 201)
+        self.assertEqual(self.request('GET', self.path + '/export'), (200, (FIXTURES / 'expected-reviewed.csv').read_text()))

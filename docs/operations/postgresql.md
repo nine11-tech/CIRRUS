@@ -5,7 +5,9 @@
 `database/migrate.py` applique dans cet ordre fixe : `students/001_initial.sql`,
 `attendance/001_initial.sql`, `students/002_sensitive_audit.sql`,
 `students/003_enrollment_identity_truncate.sql`, puis
-`students/004_mutation_receipts.sql`. Le runner
+`students/004_mutation_receipts.sql`, puis `attendance/002_service_runtime.sql`.
+La dernière migration ajoute brouillons, reçus, audit et outbox Attendance,
+sans modifier les migrations publiées ni les tables Students. Le runner
 exige `--database` explicite et utilise `psql -X -1 -v ON_ERROR_STOP=1` : chaque
 migration et son entrée d'historique sont atomiques. La table d'historique
 `cirrus_migrations.history` contient le chemin, le SHA-256 du fichier original,

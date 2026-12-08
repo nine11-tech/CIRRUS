@@ -25,6 +25,12 @@ VERSIONED_RESULT = """INSERT INTO attendance.recognition_results
 
 
 class MigrationPolicyTests(unittest.TestCase):
+    def test_runtime_migration_keeps_typed_service_local_storage(self):
+        sql = (ROOT / 'database/migrations/attendance/002_service_runtime.sql').read_text()
+        sql = re.sub(r'--[^\n]*', '', sql)
+        self.assertEqual(set(re.findall(r'REFERENCES\s+(\w+)\.', sql, re.I)), {'attendance'})
+        self.assertNotRegex(sql.lower(), r'\b(?:bytea|oid|jsonb?|vector)\b|\b(?:real|double precision)\s*\[\]')
+
     def test_only_service_local_foreign_keys(self):
         # Guard the architectural boundary even when PostgreSQL is unavailable.
         for service in ('students', 'attendance'):
@@ -70,7 +76,12 @@ class PostgreSQLSchemaTests(unittest.TestCase):
 
     def test_fresh_database_tables_constraints_and_ownership(self):
         self.assertEqual(self.cluster.sql("""SELECT count(*) FROM information_schema.tables
-            WHERE table_schema IN ('students', 'attendance') AND table_type = 'BASE TABLE';""").strip(), '20')
+            WHERE table_schema IN ('students', 'attendance') AND table_type = 'BASE TABLE';""").strip(), '27')
+        # S03-01 adds seven normalized runtime tables; the no-JSON policy below stays intact.
+        self.assertEqual(self.cluster.sql("""SELECT count(*) FROM information_schema.tables
+            WHERE table_schema='attendance' AND table_name IN
+            ('mutation_receipts','result_receipts','review_drafts','draft_decisions',
+             'draft_resolutions','audit_log','outbox');""").strip(), '7')
         self.assertEqual(self.cluster.sql("""SELECT count(*) FROM pg_constraint c
             JOIN pg_class a ON a.oid=c.conrelid JOIN pg_class b ON b.oid=c.confrelid
             WHERE c.contype='f' AND a.relnamespace<>b.relnamespace
