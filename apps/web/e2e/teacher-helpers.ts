@@ -1,5 +1,6 @@
+import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
-import { expect } from "@playwright/test";
+import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
 import { array, choice, object, text } from "../src/api/demo-contract.js";
 
@@ -61,5 +62,11 @@ export async function expectGoldenDownload(page: Page) {
   expect(download.suggestedFilename()).toBe("attendance.csv");
   const downloadPath = await download.path();
   if (!downloadPath) throw new Error("The browser download has no local file.");
-  expect(await readFile(downloadPath)).toEqual(await readFile(new URL("expected-reviewed.csv", fixtures)));
+  const actual = await readFile(downloadPath);
+  const expected = await readFile(new URL("expected-reviewed.csv", fixtures));
+  test.info().annotations.push({
+    type: "downloaded-csv-sha256",
+    description: createHash("sha256").update(actual).digest("hex"),
+  });
+  expect(actual.equals(expected), "Downloaded P/A CSV differs from the golden fixture").toBe(true);
 }
