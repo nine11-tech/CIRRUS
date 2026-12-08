@@ -45,7 +45,12 @@ The credential JSON has exactly these fields:
 
 The issued token must use the application-credential method, match `project_id`,
 have only `cirrus-swift-reader` as its role, and be unexpired. Token expiry fails
-closed; automatic renewal and password/anonymous fallback are not implemented.
+fatally: `services.recognition.swift_reader.ServiceAuthenticationRequired`
+escapes `process_message` without any DLQ/result publish or offset commit. A
+server 401 has the same fatal, latched behavior. R4's consumer must let this
+exception stop the loop so its supervisor can restart with a newly validated
+credential; never catch-and-continue or commit the source in a `finally` block.
+Automatic renewal and password/anonymous fallback are not implemented.
 
 ## Object interface and policy
 
@@ -80,8 +85,9 @@ Do not copy the whole Sprint 3 PR into the checkpoint or bypass peer review.
   termination/CA plan is needed before live use; do not weaken the reader or
   relabel the HTTP endpoint as HTTPS.
 - The local Docker daemon is on Kali, not evidence of Docker on Windows. Its
-  filesystem had approximately 9.1 GiB free. Windows physical backing capacity
-  needs a fresh reading before deployment or snapshot changes.
+  filesystem had approximately 9.1 GiB free. A subsequent user-reported Windows
+  reading was 115,103,051,776 bytes (107.20 GiB); refresh it before later deployment
+  or snapshot changes rather than treating this as permanent capacity.
 - Reader credential availability, its role/access rules and host delivery are
   not yet verified. The credential owner must provision it; transfer through
   authenticated SSH/SFTP into a protected directory outside the checkout, then
@@ -93,9 +99,12 @@ Do not copy the whole Sprint 3 PR into the checkpoint or bypass peer review.
   one in-place update: the image's `image_cache_path` changes from the old
   HOME-derived path to `./.terraform/image_cache`. Source file hashes match the
   reviewed module; the original state remained unchanged. No create/delete was
-  planned, and no apply was performed. Applying the verified change and recording
-  a subsequent no-change plan still require approval and execution. No
-  rebuild, apply or cloud resource mutation is authorized by these observations.
+  planned. After explicit user approval, the module/state were backed up, the
+  reviewed source synced and a newly guarded saved plan applied. IDs and the
+  image checksum were preserved, and the subsequent plan returned no changes.
+  Evidence is in [PR #151](https://github.com/nine11-tech/CIRRUS/pull/151), pending
+  peer acceptance. That one-change approval is not authority for a rebuild or
+  any further cloud mutation.
 
 R5's #146 Swift rehearsal uses tempauth, not Keystone application credentials.
 Its identity file is not interchangeable with this credential JSON. R2/R4/R5

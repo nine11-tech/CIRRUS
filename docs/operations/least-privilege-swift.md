@@ -63,9 +63,14 @@ worker = RecognitionWorker.from_service_credential(
 
 The byte limit is an explicit deployment input, not a newly guessed upload-policy
 default. Only `cirrus-photos` and `cirrus-references` can be read; the adapter has
-no upload/delete operation. Token expiry and Swift 401/403 fail closed without
-password or anonymous fallback. A supervisor must restart with a valid credential
-after expiry; automatic renewal is not implemented. The injected local adapter
+no upload/delete operation. Token expiry and a Swift 401 raise the fatal
+`ServiceAuthenticationRequired` error, deliberately outside `SwiftAdapterError`.
+It escapes `handle`/`process_message` without a result, DLQ publish, receipt or
+source-offset commit. The reader stays failed until replaced. The consumer must
+let this error terminate its loop; do not catch-and-continue or commit it in a
+`finally` block. Its supervisor must restart the process with freshly validated
+credentials. Automatic renewal is not implemented, and no password or anonymous
+fallback exists. A Swift 403 remains an object-authorization error. The injected local adapter
 remains for deterministic tests. This change supplies the cloud worker constructor,
 not a new Kafka daemon, and does not prove deployed service authentication.
 

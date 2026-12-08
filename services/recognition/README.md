@@ -20,6 +20,9 @@ for required endpoint, CA and byte-limit inputs and the remaining live acceptanc
 The [S02-19 handoff](../../docs/operations/swift-worker-handoff.md) records the
 stable reader signature, current host observations and the separate Sprint 2
 adapter proposal; it does not make the frozen Sprint 3 PR a checkpoint dependency.
+The cloud reader raises `ServiceAuthenticationRequired` on token expiry or HTTP
+401. Let it escape the consumer loop for supervised restart; `process_message`
+does not publish or commit the affected input. Do not catch-and-continue.
 
 S01-08 [OpenAPI v1](../../contracts/http/v1/recognition.openapi.json) describes jobs
 and protected identity proposals. See [event ownership and pending team decisions](../../contracts/README.md).

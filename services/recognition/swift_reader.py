@@ -46,6 +46,14 @@ class ReadRef:
     etag: str
 
 
+class ServiceAuthenticationRequired(RuntimeError):
+    """Fatal worker authentication failure: do not DLQ, publish or commit the input.
+
+    Deliberately not a SwiftAdapterError: the consumer must let this terminate
+    its loop so a supervisor can restart with freshly validated credentials.
+    """
+
+
 class SwiftReader:
     """Authenticated reader for the two private containers in one exact project."""
 
@@ -71,6 +79,7 @@ class SwiftReader:
         self._context.minimum_version = ssl.TLSVersion.TLSv1_2
         self._url = storage_url.rstrip("/")
         self._limit = max_photo_bytes
+        self._auth_failed = False
         payload = {"auth": {"identity": {"methods": ["application_credential"],
                    "application_credential": {"id": credential["application_credential_id"],
                                               "secret": credential["application_credential_secret"]}}}}
@@ -111,11 +120,15 @@ class SwiftReader:
         if actor != "recognition-worker" or not isinstance(object_ref, ReadRef):
             raise AccessDenied("recognition reader requires a validated reference and actor")
         ref = self.resolve(vars(object_ref))
-        if self._expires <= datetime.now(timezone.utc):
-            raise AccessDenied("recognition token expired; restart with a valid credential")
+        if self._auth_failed or self._expires <= datetime.now(timezone.utc):
+            self._auth_failed = True
+            raise ServiceAuthenticationRequired("recognition authentication expired; stop worker and restart")
         url = self._url + "/" + quote(ref.container, safe="") + "/" + quote(ref.object_id, safe="")
         status, _, content = self._request("GET", url, {"X-Auth-Token": self._token}, None, self._limit, self._context)
-        if status in (401, 403):
+        if status == 401:
+            self._auth_failed = True
+            raise ServiceAuthenticationRequired("Swift authentication failed; stop worker and restart")
+        if status == 403:
             raise AccessDenied("Swift rejected recognition reader")
         if status == 404:
             raise ObjectNotFound("Swift object is unavailable")

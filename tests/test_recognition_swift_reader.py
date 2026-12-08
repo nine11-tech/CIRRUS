@@ -1,6 +1,6 @@
 """Synthetic transport records only; never live cloud authorization evidence."""
 from copy import deepcopy
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import md5
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -16,8 +16,8 @@ from unittest.mock import patch
 from infrastructure.swift.local_adapter import AccessDenied, InvalidObject, ObjectNotFound, SwiftAdapterError
 from scripts.checks.least_privilege import PolicyError
 from services.recognition import swift_reader as reader
-from services.recognition.worker import RecognitionWorker
-from tests.test_recognition_worker import photo_event
+from services.recognition.worker import RecognitionWorker, process_message
+from tests.test_recognition_worker import Broker, Message, photo_event
 from scripts.kafka import events
 
 
@@ -133,7 +133,7 @@ class RecognitionSwiftReaderTests(unittest.TestCase):
     def test_read_denials_and_size_fail_without_retry_or_fallback(self):
         storage = self.start().storage
         ref = storage.resolve(self.ref())
-        for status, error in ((401, AccessDenied), (403, AccessDenied), (404, ObjectNotFound),
+        for status, error in ((403, AccessDenied), (404, ObjectNotFound),
                                (302, SwiftAdapterError), (500, SwiftAdapterError)):
             self.status = status
             before = len(self.calls)
@@ -165,9 +165,59 @@ class RecognitionSwiftReaderTests(unittest.TestCase):
         storage = self.start().storage
         storage._expires = datetime(2000, 1, 1, tzinfo=timezone.utc)
         before = len(self.calls)
-        with self.assertRaises(AccessDenied):
+        with self.assertRaises(reader.ServiceAuthenticationRequired):
             storage.fetch(storage.resolve(self.ref()), actor="recognition-worker")
         self.assertEqual(len(self.calls), before)
+
+    def test_crossing_token_expiry_is_fatal_without_dlq_publish_or_offset_commit(self):
+        current = [datetime(2030, 1, 1, tzinfo=timezone.utc)]
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return current[0]
+
+        self.token["token"]["expires_at"] = (current[0] + timedelta(seconds=2)).isoformat()
+        with patch.object(reader, "datetime", Clock):
+            worker = self.start()
+            def message(name, offset):
+                event = photo_event(object_id=name)
+                event["payload"]["object_ref"] = {**self.ref(), "object_id": name}
+                key, value = events.encode("photo.stored", event)
+                return Message(key, value, offset=offset)
+            first_broker = Broker()
+            self.assertEqual(process_message(worker, first_broker, message("before-expiry", 0)).kind, "completed")
+            self.assertEqual(len(first_broker.committed), 1)
+            current[0] += timedelta(seconds=2)
+            before = len(self.calls)
+            for offset in (1, 2):
+                broker = Broker()
+                with self.assertRaises(reader.ServiceAuthenticationRequired):
+                    process_message(worker, broker, message(f"after-expiry-{offset}", offset))
+                self.assertEqual(broker.published, [])
+                self.assertEqual(broker.committed, [])
+            self.assertEqual(len(self.calls), before)
+            self.assertEqual(sum(call[0] == "POST" for call in self.calls), 1)
+            self.assertEqual(len(worker.jobs), 1)
+
+    def test_server_401_is_fatal_and_latched_without_committing(self):
+        worker = self.start()
+        event = photo_event()
+        event["payload"]["object_ref"] = self.ref()
+        key, value = events.encode("photo.stored", event)
+        self.status = 401
+        broker = Broker()
+        before = len(self.calls)
+        with self.assertRaises(reader.ServiceAuthenticationRequired):
+            process_message(worker, broker, Message(key, value))
+        self.assertEqual(len(self.calls), before + 1)
+        self.status = 200
+        with self.assertRaises(reader.ServiceAuthenticationRequired):
+            process_message(worker, broker, Message(key, value))
+        self.assertEqual(len(self.calls), before + 1)
+        self.assertEqual(broker.published, [])
+        self.assertEqual(broker.committed, [])
+        self.assertEqual(worker.jobs, {})
 
     def test_transport_bounds_response_and_does_not_follow_redirects(self):
         from unittest.mock import MagicMock
