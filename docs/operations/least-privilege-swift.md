@@ -42,8 +42,32 @@ must be `v3applicationcredential` with an HTTPS Keystone v3 URL. Password profil
 embedded URL credentials, tokens, extra fields and control characters are refused.
 The parser returns credential values only to its caller; never print that mapping
 or include it in exceptions. Use a protected parent directory and trusted CA bundle.
-This function is an integration boundary; existing service entry points do not
-yet call it and this PR does not claim live service authentication.
+The cloud construction path `RecognitionWorker.from_service_credential` calls
+this loader through `services/recognition/swift_reader.py` before accepting broker
+work. It authenticates with the v3 application-credential method, checks the
+returned project, dedicated reader role and expiry, then sends the resulting token
+only to an explicitly configured HTTPS Swift account endpoint. Password/HTTP
+profiles fail before any network call. TLS uses the trusted CA bundle, hostname
+verification and TLS 1.2+, and credential-bearing redirects are refused.
+
+```python
+worker = RecognitionWorker.from_service_credential(
+    credential_file, recognize,
+    project_id=approved_project_id,
+    storage_url=approved_https_swift_account_url,
+    max_photo_bytes=approved_upload_limit,
+    cafile=trusted_ca_file,
+)
+# Pass worker to the existing process_message broker boundary.
+```
+
+The byte limit is an explicit deployment input, not a newly guessed upload-policy
+default. Only `cirrus-photos` and `cirrus-references` can be read; the adapter has
+no upload/delete operation. Token expiry and Swift 401/403 fail closed without
+password or anonymous fallback. A supervisor must restart with a valid credential
+after expiry; automatic renewal is not implemented. The injected local adapter
+remains for deterministic tests. This change supplies the cloud worker constructor,
+not a new Kafka daemon, and does not prove deployed service authentication.
 
 ## Server-side enforcement and owner handoff
 
@@ -97,6 +121,18 @@ The cross-project target must be a different valid project ID. The default
 remains synthetic-fixture mode. Neither mode authenticates requests or verifies
 the provenance of a supplied record: retain capture context separately, without
 secrets. A successful schema check is not itself live authorization evidence.
+
+Run captured-record validation with:
+
+```sh
+python3 -B scripts/checks/least_privilege.py --live /protected/path/redacted-trace.json
+```
+
+Only the minimized case/status summary is printed, not the project IDs or raw
+capture. Malformed input exits nonzero without echoing its content.
+
+The reader uses the documented [Keystone authentication API](https://docs.openstack.org/api-ref/identity/v3/)
+and [Swift object API](https://docs.openstack.org/api-ref/object-store/).
 
 References: [Keystone 2026.1 application credentials](https://docs.openstack.org/keystone/2026.1/user/application_credentials.html)
 and [Swift 2026.1 Keystone authentication](https://docs.openstack.org/swift/2026.1/overview_auth.html).

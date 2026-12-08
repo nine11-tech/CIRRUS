@@ -1,4 +1,5 @@
-"""Validate redacted, synthetic Keystone/Swift least-privilege response traces."""
+"""Validate redacted Keystone/Swift traces in fixture or captured-record mode."""
+import argparse
 import json
 import os
 import re
@@ -190,10 +191,17 @@ def load(name):
     return json.loads((FIXTURES / name).read_text(encoding="utf-8"))
 
 
-def main():
-    plan = validate_trace(load("swift-least-privilege-valid.json"))
+def main(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--live", type=Path, metavar="FILE", help="validate a sanitized captured response trace")
+    args = parser.parse_args(argv)
+    try:
+        document = json.loads(args.live.read_text(encoding="utf-8")) if args.live else load("swift-least-privilege-valid.json")
+        plan = validate_trace(document, live=args.live is not None)
+    except (OSError, ValueError, UnicodeError):
+        parser.exit(1, "FAIL: invalid or unreadable response trace; no trace values displayed\n")
     print(json.dumps(plan, sort_keys=True))
-    print("PASS: S03-06 synthetic least-privilege response contract")
+    print("PASS: S03-06 " + ("captured-record schema (provenance not verified)" if args.live else "synthetic least-privilege response contract"))
 
 
 if __name__ == "__main__":

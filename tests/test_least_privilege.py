@@ -2,6 +2,8 @@ import importlib.util
 import json
 import os
 import tempfile
+import subprocess
+import sys
 from copy import deepcopy
 from pathlib import Path
 import unittest
@@ -69,6 +71,47 @@ class LeastPrivilegeTests(unittest.TestCase):
         item["status"] = 401
         with self.assertRaisesRegex(policy.PolicyError, "object writes"):
             policy.validate_trace(self.trace)
+
+    def test_live_project_regex_cannot_hide_behind_scope_mismatch(self):
+        trace = deepcopy(self.trace)
+        trace["profile"]["application_credential_id"] = "b" * 32
+        with self.assertRaisesRegex(policy.PolicyError, "live project identifier"):
+            policy.validate_trace(trace, live=True)
+
+    def test_target_identifier_modes_are_enforced(self):
+        cross = next(item for item in self.trace["requests"] if item["case"] == "cross_project_denied")
+        cross["target_project_id"] = "arbitrary-distinct-target"
+        with self.assertRaisesRegex(policy.PolicyError, "outside its project"):
+            policy.validate_trace(self.trace)
+        project = "a" * 32
+        self.trace["expected_project_id"] = project
+        self.trace["profile"]["application_credential_id"] = "b" * 32
+        for item in self.trace["requests"]:
+            item["scope_project_id"] = None if item["case"] == "anonymous_denied" else project
+            item["target_project_id"] = "synthetic-project-other" if item is cross else project
+        with self.assertRaisesRegex(policy.PolicyError, "outside its project"):
+            policy.validate_trace(self.trace, live=True)
+
+    def test_live_cli_accepts_valid_capture_and_minimizes_failure_output(self):
+        project = "a" * 32
+        self.trace["expected_project_id"] = project
+        self.trace["profile"]["application_credential_id"] = "b" * 32
+        for item in self.trace["requests"]:
+            item["scope_project_id"] = None if item["case"] == "anonymous_denied" else project
+            item["target_project_id"] = "c" * 32 if item["case"] == "cross_project_denied" else project
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "capture.json"
+            path.write_text(json.dumps(self.trace))
+            command = [sys.executable, str(ROOT / "scripts/checks/least_privilege.py"), "--live", str(path)]
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn('"synthetic_only": false', result.stdout)
+            self.assertNotIn(project, result.stdout)
+            path.write_text("private-value-not-json")
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 1)
+            self.assertNotIn("private-value", result.stderr)
+            self.assertNotIn("Traceback", result.stderr)
 
     def test_write_and_cross_project_read_must_be_denied(self):
         trace = deepcopy(self.trace)

@@ -12,6 +12,12 @@ Swift storage and the pinned broker. Durable shared job receipts and final model
 selection remain planned; YuNet and SFace are
 provisional CPU baseline candidates.
 
+Cloud callers construct the worker with `RecognitionWorker.from_service_credential`
+instead of injecting local storage. This validates the protected application
+credential, authenticates the expected project/reader role over HTTPS and installs
+a read-only Swift adapter. See the [least-privilege runbook](../../docs/operations/least-privilege-swift.md)
+for required endpoint, CA and byte-limit inputs and the remaining live acceptance.
+
 S01-08 [OpenAPI v1](../../contracts/http/v1/recognition.openapi.json) describes jobs
 and protected identity proposals. See [event ownership and pending team decisions](../../contracts/README.md).
 Kafka carries result references, never images or embeddings. Recognition cannot finalize attendance.

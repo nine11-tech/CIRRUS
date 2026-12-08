@@ -53,6 +53,15 @@ class WorkerDecision:
 class RecognitionWorker:
     """Validate, fetch and recognize one stored-photo event."""
 
+    @classmethod
+    def from_service_credential(cls, credential_file, recognize, *, project_id,
+                                storage_url, max_photo_bytes, cafile=None):
+        """Cloud startup: validate and authenticate before accepting broker work."""
+        from services.recognition.swift_reader import SwiftReader
+        storage = SwiftReader(credential_file, project_id=project_id, storage_url=storage_url,
+                              max_photo_bytes=max_photo_bytes, cafile=cafile)
+        return cls(storage, recognize)
+
     def __init__(self, storage: ImageAdapter, recognize: Callable[[bytes], str], *,
                  now=events.utc_now, make_id=events.new_id, actor=WORKER_ACTOR):
         self.storage = storage
