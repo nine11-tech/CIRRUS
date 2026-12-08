@@ -1,17 +1,21 @@
 """Run the S02-19 Attendance photo uploader and durable event outbox."""
 
 from importlib import import_module
+import argparse
 import logging
 import os
 import re
 import stat
 from threading import Event, Thread
+import sys
+import time
 
 from infrastructure.swift.http_adapter import SwiftObjectAdapter
 from services.attendance.http import attendance_server
 from services.attendance.outbox import run as run_outbox
 from services.attendance.photos import PhotoUploadService
 from services.attendance.store import postgres_connector
+from services.attendance.finalization_outbox import dispatch_one as dispatch_finalization
 
 
 LOGGER = logging.getLogger(__name__)
@@ -132,6 +136,34 @@ def main():
         server.server_close()
 
 
+def runtime_main():
+    parser = argparse.ArgumentParser(description='Run Attendance with a trusted integration factory')
+    parser.add_argument('--factory', required=True)
+    parser.add_argument('--mode', choices=('http', 'outbox'), default='http')
+    parser.add_argument('--bind', default='127.0.0.1')
+    parser.add_argument('--port', type=int, default=8083)
+    args = parser.parse_args()
+    try:
+        module, function = args.factory.split(':', 1)
+        config = getattr(import_module(module), function)()
+        if args.mode == 'outbox':
+            while True:
+                if not dispatch_finalization(config['connect'], config['publisher']):
+                    time.sleep(1)
+        else:
+            with attendance_server((args.bind, args.port), config['connect'], config['validator'],
+                                   config['dependencies'], project_id=config['project_id'],
+                                   upload_service=config.get('upload_service')) as server:
+                server.serve_forever()
+    except KeyboardInterrupt:
+        return
+    except Exception:
+        parser.exit(1, 'Attendance dependency unavailable; inspect protected service health.\n')
+
+
 if __name__ == "__main__":
     logging.basicConfig(level=logging.INFO)
-    main()
+    if len(sys.argv) > 1:
+        runtime_main()
+    else:
+        main()

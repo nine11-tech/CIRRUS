@@ -7,7 +7,9 @@
 `students/003_enrollment_identity_truncate.sql`, puis
 `students/004_mutation_receipts.sql`, puis
 `attendance/002_photo_upload_outbox.sql` pour les réservations d'upload et
-l'outbox `photo.stored` de S02-19. Le runner
+l'outbox `photo.stored` de S02-19, puis `attendance/003_service_runtime.sql`.
+La dernière migration ajoute brouillons, reçus, audit et outbox Attendance,
+sans modifier les migrations publiées ni les tables Students. Le runner
 exige `--database` explicite et utilise `psql -X -1 -v ON_ERROR_STOP=1` : chaque
 migration et son entrée d'historique sont atomiques. La table d'historique
 `cirrus_migrations.history` contient le chemin, le SHA-256 du fichier original,
