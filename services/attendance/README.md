@@ -1,6 +1,11 @@
 # services/attendance
 SCAFFOLDED — Human-reviewed attendance and P/A exports.
-No runnable implementation or passing deployment is implied.
+No Attendance HTTP runtime or passing deployment is implied.
+
+S03-07 adds the independent `retention.worker` maintenance library for private
+synthetic photo metadata. It does not depend on S03-01 or implement attendance
+decisions. See the [runbook](../../docs/operations/privacy-retention.md) and
+[evidence](../../docs/evidence/sprint-3/S03-07.md).
 
 S01-08 [OpenAPI v1](../../contracts/http/v1/attendance.openapi.json) describes session
 snapshots, photo coordination, reconciliation, explicit human review, finalization

@@ -1,5 +1,13 @@
 # S01-09 — ERD et schéma PostgreSQL
 
+S03-07 adds owner-local `retention_jobs` and `retention_audit` in Students and
+Attendance through new additive migrations. No initial migration or cross-service
+boundary changes. Expired synthetic object references are removed only after
+observed Swift API absence; retained intents and audit survive cleanup. Attendance
+photo deletion has a transaction-local expiry/absence guard, with review and
+finalization evidence preserved. See [ADR 0006](../decisions/0006-synthetic-retention.md)
+and the [runbook](../operations/privacy-retention.md).
+
 Statut : proposition R3, données synthétiques uniquement. Le registre ci-dessous
 identifie les responsables des décisions à confirmer. Ce travail définit le
 stockage et ses contraintes. S02-05 réutilise ce schéma pour le

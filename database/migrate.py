@@ -18,6 +18,8 @@ MIGRATIONS = (
     'students/002_sensitive_audit.sql',
     'students/003_enrollment_identity_truncate.sql',
     'students/004_mutation_receipts.sql',
+    'students/005_synthetic_retention.sql',
+    'attendance/002_synthetic_retention.sql',
 )
 AUDIT = MIGRATIONS[2]
 AUDIT_HARDENING = MIGRATIONS[3]

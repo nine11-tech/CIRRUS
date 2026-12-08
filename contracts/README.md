@@ -1,5 +1,8 @@
 # S01-08 — Service boundaries and versioned contracts
 
+S03-07 defines an [internal synthetic retention contract](privacy-retention-v1.md)
+for owner-local maintenance. No public REST route or Kafka payload changes.
+
 Status: **R3 proposal; R1, R4 and R5 confirmation pending**. Contract examples and
 offline checks only: no production microservices, IAM, database migrations,
 Kafka/Swift deployment or delivery guarantees are implemented.

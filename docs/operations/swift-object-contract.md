@@ -1,5 +1,12 @@
 # Swift object contract (offline)
 
+S03-07 supplements this preserved offline experiment with the
+[synthetic retention workflow](privacy-retention.md). The new SwiftExpiry boundary
+uses HEAD/POST via an injected transport, supports both Swift expiry headers and
+verifies the stored absolute deadline. Owner-local PostgreSQL reconciliation and
+audit distinguish scheduling from API absence and metadata deletion. It does not
+establish live Swift, physical deletion or backup erasure evidence.
+
 ## Scope
 
 S01-10 defines a replaceable object-storage boundary and checks it without a live
