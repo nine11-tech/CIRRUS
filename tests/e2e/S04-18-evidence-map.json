@@ -31,11 +31,12 @@
       ],
       "report_fields": [
         "deployments",
+        "performance_targets.frozen_at",
         "performance_targets",
         "issues.S04-18.two-clean-devstack-deployments",
         "issues.S04-18.all-mandatory-tests-and-frozen-targets-passed"
       ],
-      "verification": "Verify two independent clean starts and teardown records, both complete mandatory result sets and both measurements against the same prior approved plan."
+      "verification": "Verify two independent clean starts and teardown records, both complete mandatory result sets and both measurements against the same prior approved plan. Record approval time in performance_targets.frozen_at. Preserve approval source, immutable plan reference and plan SHA-256 in the checksummed issue artifact referenced by issues.S04-18.all-mandatory-tests-and-frozen-targets-passed.artifact."
     },
     {
       "criterion": "Two real evidence bundles map each brief requirement to observed results and record commit, model and image digests",
@@ -287,14 +288,13 @@
       "brief_lines": "30",
       "owner": "R1",
       "blocking_dependencies": [
-        "S04-17",
         "S04-10"
       ],
       "report_fields": [
         "deployments[].brief_observations.architecture-diagram",
         "deployments[].collector_artifact"
       ],
-      "verification": "Capture both live inventories including PostgreSQL and Swift. After both runs, compare the completed diagram with both inventories, document limits and attach the reviewed final SVG/PNG references before qualification.",
+      "verification": "Capture both live inventories including PostgreSQL and Swift. After both runs, R1 leads final architecture with R2/R5 supporting. Use a separately reviewed renderer or transformation that represents observed deviations, compare the diagram with both inventories and attach the reviewed final SVG/PNG references before qualification.",
       "post_run_dependencies": [
         "S04-17"
       ]
@@ -310,7 +310,7 @@
         "deployments[].brief_observations.technical-documentation",
         "deployments[].collector_artifact"
       ],
-      "verification": "Review revisioned operations, recovery and technical rationale against the actual configuration and observed results."
+      "verification": "R3 leads technical-documentation evidence and reviews revisioned operations, recovery and technical rationale against observed results. R1 handles recording and report handoff."
     },
     "teacher-guide-and-demo-flow": {
       "brief_lines": "32",
@@ -329,9 +329,7 @@
       "brief_lines": "34–38",
       "owner": "R1",
       "blocking_dependencies": [
-        "S01-15",
-        "S04-12",
-        "S04-19"
+        "S01-15"
       ],
       "report_fields": [
         "deployments[].brief_observations.team-and-defense-deliverables",
