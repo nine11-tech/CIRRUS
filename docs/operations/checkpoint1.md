@@ -6,13 +6,16 @@ recognition worker (R4). See the [workplan on #37](https://github.com/nine11-tec
 
 ```sh
 python3 -m pip install --require-hashes -r tests/contracts/requirements.lock -r tests/kafka/requirements.lock
-make checkpoint1                                        # rehearsal, stand-in object store
-make checkpoint1-swift                                  # rehearsal, pinned Swift container
-python3 tests/integration/checkpoint1.py --config FILE  # another configuration
+sudo env "PATH=$PATH" make checkpoint1                  # rehearsal, stand-in object store
+sudo env "PATH=$PATH" make checkpoint1-swift            # rehearsal, pinned Swift container
+sudo env "PATH=$PATH" python3 tests/integration/checkpoint1.py --config FILE  # another configuration
 ```
 
-Docker is required for the broker (and the Swift container). The record is written to
-`.local/s02-19/checkpoint1-<UTC time>.json` (ignored by Git), or to `--record FILE`.
+Docker is required for the broker (and the Swift container). The runner needs root on Linux
+(sudo, or a container): it runs each service under its own UID. The service UIDs must be able
+to reach the checkout and the Python environment (traverse permission on the parent folders).
+The record is written to `.local/s02-19/checkpoint1-<UTC time>.json` (ignored by Git), or to
+`--record FILE`.
 
 ## What one run does
 
@@ -33,23 +36,36 @@ Docker is required for the broker (and the Swift container). The record is writt
    - a CA and a server certificate for `127.0.0.1`, so the Swift proxy serves HTTPS only.
      The CA key is deleted as soon as it has signed, and clients verify the CA and hostname.
 
-   The runner then creates the container as the cleanup identity, with reads for the reader
-   and uploader and object writes for the uploader only. The Swift container, the
-   certificates and the users are removed afterwards.
+   The proxy configuration (which holds every key of the run) and the TLS files stay in a
+   root-only folder. The runner then creates the container as the cleanup identity, with
+   reads for the reader and uploader and object writes for the uploader only. The Swift
+   container, the certificates and the users are removed afterwards.
 4. **Services.** The configured processes start in order, and the runner waits for each
-   `ready_url`. Each process gets:
+   `ready_url`. Each process runs under **its own run-unique UID and GID**, with no
+   supplementary groups, umask 077, and its own process group. Its folder
+   (`services/<name>`, mode 0700, owned by that UID) holds only its own files, each mode 0400.
+   The runner then checks the isolation as each UID: every other service's folder, files and
+   `/proc/<pid>/environ`, and the runner's own files (logs, Swift configuration), must be
+   unreadable, and its own credential readable. Any failure stops the run. Each process gets:
    - `KAFKA_BOOTSTRAP_SERVERS`: the throwaway broker, and the only way it is given;
-   - `CIRRUS_SWIFT_CREDENTIAL_FILE`: the path of an owner-only file holding **only that
-     service's** storage identity (its `swift_identity`), as `{"auth_type": "v1tempauth",
-     "auth_url", "user", "key"}`. The values never appear in the configuration, logs or record;
+   - `CIRRUS_SWIFT_CREDENTIAL_FILE`: the path of a file readable only by that service's UID,
+     holding **only that service's** storage identity (its `swift_identity`), as
+     `{"auth_type": "v1tempauth", "auth_url", "user", "key"}`. The cleanup identity is never
+     written to disk: only the runner holds it;
    - `CIRRUS_SWIFT_PROJECT_ID`, `CIRRUS_SWIFT_STORAGE_URL` and `CIRRUS_SWIFT_CA_FILE`: the
-     account, its HTTPS storage URL and the CA certificate to verify it (empty for the
-     system store), the same inputs the #135 reader takes;
-   - `CIRRUS_RUN_DIR`: an owner-only folder for this run;
+     account, its HTTPS storage URL and the service's own copy of the CA certificate (empty
+     for the system store), the same inputs the #135 reader takes;
+   - `HOME` and `CIRRUS_SERVICE_DIR`: its own folder;
    - `CIRRUS_CHECKPOINT_BINDING`: the run-unique synthetic binding (`session_id`,
      `module_id`, `snapshot_id`, `roster_version`);
    - for stand-ins, `CIRRUS_CHECKPOINT_BEARER_SHA256`: the hash the uploader stand-in checks
-     the upload's bearer against. No service receives the bearer itself.
+     the upload's bearer against (no service receives the bearer itself), and
+     `CIRRUS_STANDIN_REFERENCES`: the uploader's reference-row file, in its own folder.
+
+   The runner's Swift client never follows a redirect. Before it sends a token, it checks that
+   the storage URL Swift returned has the same scheme, host and port as the authenticated
+   endpoint and lies under `/v1/`. It requires HTTPS, except on a loopback address (the
+   stand-in object store). The upload request does not follow redirects either.
 5. **Upload.** One generated 16×16 PNG, with no faces and no real person, is sent to
    `POST /sessions/{session_id}/photos` as in the S01-08 contract: bearer token,
    `X-Correlation-ID`, `Idempotency-Key`, and a multipart `file`.
@@ -63,13 +79,26 @@ Docker is required for the broker (and the Swift container). The record is writt
    | storage | the object named by `photo.stored` exists; its ETag is the MD5 of the upload; the reader identity reads back the same bytes; an anonymous read returns 401 or 403 |
    | references | exactly one reference row for the photo, holding the same container, object ID and ETag, and no copy of the bytes (raw, hex or base64) anywhere in the session's rows |
 
-7. **Cleanup** always runs, and a failed step fails the run. It removes the synthetic object
-   and the session's reference rows (`reference_cleanup`), stops the services, removes the
-   Swift container and the broker, and deletes the run folder.
+7. **Cleanup** always runs. Each resource is registered for removal as soon as it is acquired:
+   the broker and Swift containers under a name chosen before they start, each service right
+   after it is launched. The steps run in reverse order, each on its own, and each is checked
+   afterwards: a container must be gone (a Docker error counts as a failure, not as removed),
+   and a service's whole process group must have exited. A step that raises or leaves its
+   resource behind is recorded as `FAILED` and fails the run, and the other steps still run.
+   The steps remove the synthetic object and the session's reference rows
+   (`reference_cleanup`), stop the services, remove the Swift container and the broker, and
+   delete the run folder.
 8. **Record.** A sanitized JSON record holds the UTC times, commit SHA and dirty flag, host,
    Kafka image, storage kind, image and whether it was HTTPS, binding, correlation ID, photo SHA-256 and size, event IDs, object
    reference, each check and cleanup result, and PASS/FAIL. It holds no identities and no
    image bytes.
+
+   Diagnostics pass through a redactor that holds every key and token of the run (raw,
+   JSON-escaped, base64 and hex) and also removes Swift-token-shaped values and auth headers.
+   This covers problems, exception messages, the service log tails printed on failure, and the
+   record, which is checked once more before it is written. A failed command is reported by
+   its program name and exit status only, never its arguments or output. No secret may appear
+   on a command line. Service logs are root-only.
 
 ## Configuration
 

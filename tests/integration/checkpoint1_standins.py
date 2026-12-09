@@ -14,7 +14,7 @@ They let checkpoint1.py run end to end as separate processes before the real pie
 - uploader: POST /sessions/{session_id}/photos per the S01-08 contract (bearer token,
   X-Correlation-ID, Idempotency-Key, multipart "file"). It reuses the S02-14 upload stand-in:
   write, confirm by read-back, then announce photo.stored. The reference row goes to a JSON
-  lines file in the run folder instead of PostgreSQL. It stands in for S02-08/#23 (Hamza).
+  lines file in its own service folder (CIRRUS_STANDIN_REFERENCES) instead of PostgreSQL. It stands in for S02-08/#23 (Hamza).
 - worker: a consumer loop around the S02-12 RecognitionWorker and process_message with a
   stub recognizer (no model). It stands in for the runnable worker (S02-12/#30, Anass).
 - references: prints the reference rows of a session, as the PostgreSQL probe will.
@@ -71,8 +71,8 @@ def swift_client():
                                         cafile=os.environ.get('CIRRUS_SWIFT_CA_FILE') or None)
 
 
-def run_dir():
-    return Path(os.environ['CIRRUS_RUN_DIR'])
+def references_file():
+    return Path(os.environ['CIRRUS_STANDIN_REFERENCES'])
 
 
 class Quiet(BaseHTTPRequestHandler):
@@ -196,7 +196,7 @@ def uploader(port):
     binding = json.loads(os.environ['CIRRUS_CHECKPOINT_BINDING'])
     storage = SwiftObjectStore({s14.UPLOADER: swift_client()})
     broker = s14.ConfluentBroker(kafka, os.environ['KAFKA_BOOTSTRAP_SERVERS'])
-    references = run_dir() / 'references.jsonl'
+    references = references_file()
     done, lock = {}, threading.Lock()
 
     class Handler(Quiet):
@@ -272,7 +272,7 @@ def worker():
 # ------------------------------------------------------------------ helpers
 
 def references(session_id):
-    path = run_dir() / 'references.jsonl'
+    path = references_file()
     rows = [json.loads(line) for line in path.read_text().splitlines()] if path.exists() else []
     print(json.dumps([row for row in rows if row['session_id'] == session_id]))
 

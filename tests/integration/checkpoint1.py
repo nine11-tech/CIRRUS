@@ -12,19 +12,27 @@ One run, in this order:
    A topic that already holds records stops the run. The broker is removed afterwards, so a
    run can never write into shared topics. Services get its address only as
    KAFKA_BOOTSTRAP_SERVERS.
-3. The configured uploader and worker start as separate processes. Each gets only its own
-   storage credential (the uploader its writer, the worker its reader), in an owner-only
-   file. One synthetic photo is sent to POST /sessions/{session_id}/photos (S01-08 contract)
+3. The configured uploader and worker start as separate processes, each under its own
+   run-unique UID and GID with no supplementary groups, so the operating system keeps them
+   apart (this needs root: run it with sudo or in a container). Each gets only its own storage
+   credential (the uploader its writer, the worker its reader), in a file readable only by
+   that UID inside a folder only it can enter. The cleanup identity is never written to disk.
+   The runner checks the isolation: no service UID can read another's credential, folder or
+   process environment. One synthetic photo is sent to POST /sessions/{session_id}/photos (S01-08 contract)
    with a run-unique session.
 4. The run's evidence is checked: the object is in private storage with the uploaded bytes
    and refuses anonymous reads; the reference store holds the object reference and not the
    bytes; exactly one contract-valid photo.stored and one recognition.completed carry the
    upload's correlation ID and binding; the DLQ is empty; the worker's group has committed
    photo.stored to the end.
-5. Cleanup always runs: the synthetic object and reference rows are removed, the services
-   stopped, the broker removed and the run folder deleted. A failed step fails the run.
+5. Cleanup always runs. Every resource is registered for removal as soon as it is acquired
+   (containers under a name chosen before they start), and each step runs and is verified
+   on its own: a step that raises or leaves its resource behind is FAILED and fails the run,
+   and the remaining steps still run.
 6. A sanitized JSON record (no identities, no image bytes) is written for the #37 acceptance
-   record.
+   record. Diagnostics (problems, exception messages, service log tails) pass through a
+   redactor holding every key and token of the run; exception messages never include
+   command arguments, and no secret may appear in a command line.
 
 The stand-in configuration (checkpoint1.standins.json, checkpoint1_standins.py) exercises
 this runner before the real upload endpoint, Swift adapter and worker entry point exist. Its
@@ -37,7 +45,9 @@ import json
 import os
 from pathlib import Path
 import platform
+import pwd
 import secrets
+import signal
 import shutil
 import subprocess
 import sys
@@ -70,6 +80,8 @@ STORAGE_KINDS = {'standin', 'saio'}
 # it is the auth server, as the pinned Swift container's own configuration is.
 SERVICE_IDENTITIES = {'uploader': 'uploader', 'worker': 'reader'}
 IDENTITY_KINDS = {'uploader', 'reader', 'users'}
+# Each service runs under UID = GID = UID_BASE + random offset + index; no account has these.
+UID_BASE, UID_SPAN = 2_000_000_000, 100_000_000
 
 
 class ConfigError(ValueError):
@@ -281,9 +293,9 @@ class StorageProbe:
     """Reads the object over the Swift API as the reader identity and anonymously, and
     deletes it as the cleanup identity. The runner's own client, not the adapter under check."""
 
-    def __init__(self, auth_url, identities, cafile=None):
-        self.reader = swift.SwiftClient(auth_url, identities['reader'], cafile=cafile)
-        self.owner = swift.SwiftClient(auth_url, identities['cleanup'], cafile=cafile)
+    def __init__(self, auth_url, identities, cafile=None, redactor=None):
+        self.reader = swift.SwiftClient(auth_url, identities['reader'], cafile=cafile, redactor=redactor)
+        self.owner = swift.SwiftClient(auth_url, identities['cleanup'], cafile=cafile, redactor=redactor)
 
     def observe(self, ref):
         status, headers, _ = self.reader.request('HEAD', ref['container'], ref['object_id'])
@@ -300,9 +312,10 @@ class StorageProbe:
 
 
 def http_ready(url, deadline):
+    opener = swift.no_redirect_opener()
     while time.monotonic() < deadline:
         try:
-            with urllib.request.urlopen(url, timeout=2) as response:
+            with opener.open(url, timeout=2) as response:
                 if response.status == 200:
                     return True
         except OSError:
@@ -312,6 +325,7 @@ def http_ready(url, deadline):
 
 
 def post_photo(base_url, binding, content, *, bearer, correlation_id, idempotency_key):
+    """The bearer goes to `base_url` only: a redirect is not followed."""
     boundary = uuid.uuid4().hex
     body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="photo.png"\r\n'
             'Content-Type: image/png\r\n\r\n').encode() + content + f'\r\n--{boundary}--\r\n'.encode()
@@ -321,9 +335,10 @@ def post_photo(base_url, binding, content, *, bearer, correlation_id, idempotenc
                  'Idempotency-Key': idempotency_key,
                  'Content-Type': f'multipart/form-data; boundary={boundary}'})
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with swift.no_redirect_opener().open(request, timeout=30) as response:
             return response.status, json.loads(response.read() or b'null')
     except urllib.error.HTTPError as error:
+        error.close()
         return error.code, None
 
 
@@ -342,24 +357,215 @@ def committed_offsets(kafka, bootstrap):
         c.close()
 
 
-def start_service(service, env, run_dir):
-    log = open(run_dir / f'{service["name"]}.log', 'wb')
-    process = subprocess.Popen(service['command'], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT,
-                               start_new_session=True)
+# ------------------------------------------------------------------ diagnostics
+
+def describe(error, redact):
+    """An exception as text with no command arguments or output and no known secret."""
+    if isinstance(error, subprocess.CalledProcessError):
+        program = Path(str(error.cmd[0] if isinstance(error.cmd, (list, tuple)) else error.cmd).split()[0]).name
+        return f'{program} exited with status {error.returncode}'
+    if isinstance(error, subprocess.TimeoutExpired):
+        return 'a command timed out'
+    return f'{type(error).__name__}: {redact(error)}'
+
+
+def guard_argv(argv, redact):
+    """No secret may appear on a command line (visible to every process on the host)."""
+    if any(redact.leaks(arg) for arg in argv):
+        raise ConfigError('a command line would carry a run secret; pass it in a file instead')
+    return argv
+
+
+def log_tail(path, redact, size=2000):
+    return redact(path.read_bytes()[-size:].decode('utf-8', 'replace'))
+
+
+# ------------------------------------------------------------------ isolation
+
+def require_isolation():
+    """Running each service under its own UID needs root on Linux."""
+    if platform.system() != 'Linux' or os.geteuid() != 0:
+        raise ConfigError('service isolation runs each service under its own UID, which needs root on Linux; '
+                          'run the checkpoint with sudo or in a container')
+
+
+def service_uids(names):
+    """A run-unique UID (= GID) per service, none of them an existing account."""
+    base = UID_BASE + secrets.randbelow(UID_SPAN - len(names))
+    uids = {name: base + index for index, name in enumerate(names)}
+    for uid in uids.values():
+        try:
+            pwd.getpwuid(uid)
+        except KeyError:
+            continue
+        raise ConfigError(f'UID {uid} belongs to an existing account')
+    return uids
+
+
+def _private_file(path, content, uid):
+    """Created exclusively, mode 0400, owned by `uid`; never readable by anyone else."""
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o400)
+    try:
+        os.fchown(fd, uid, uid)
+        os.write(fd, content.encode() if isinstance(content, str) else content)
+    finally:
+        os.close(fd)
+    return path
+
+
+def prepare_services(run_dir, services, uids, identities, auth_url, ca_file):
+    """One folder per service (mode 0700, owned by its UID) holding only that service's
+    credential and a copy of the CA. Returns {name: {uid, home, env}}; the env names the files."""
+    base = run_dir / 'services'
+    base.mkdir(mode=0o711)
+    os.chmod(base, 0o711)
+    prepared = {}
+    for service in services:
+        name, uid = service['name'], uids[service['name']]
+        home = base / name
+        home.mkdir(mode=0o700)
+        os.chown(home, uid, uid)
+        env = {'HOME': str(home), 'CIRRUS_SERVICE_DIR': str(home)}
+        if ca_file:
+            env['CIRRUS_SWIFT_CA_FILE'] = str(_private_file(home / 'ca.crt', Path(ca_file).read_bytes(), uid))
+        kind = service.get('swift_identity')
+        if kind == 'users':
+            table = {i['user']: {'key': i['key'], 'admin': role == swift.ADMIN_ROLE} for role, i in identities.items()}
+            env['CIRRUS_STANDIN_SWIFT_USERS'] = str(_private_file(home / 'users.json', json.dumps(table), uid))
+        elif kind:
+            credential = swift.credential(identities[kind], auth_url)
+            env['CIRRUS_SWIFT_CREDENTIAL_FILE'] = str(_private_file(home / 'credential.json',
+                                                                    json.dumps(credential), uid))
+        prepared[name] = {'uid': uid, 'home': home, 'env': env}
+    return prepared
+
+
+ISOLATION_PROBE = r'''
+import json, sys
+seen = {}
+for path in json.loads(sys.argv[1]):
+    try:
+        with open(path, 'rb') as handle:
+            handle.read(1)
+        seen[path] = 'readable'
+    except PermissionError:
+        seen[path] = 'denied'
+    except OSError as error:
+        seen[path] = type(error).__name__
+print(json.dumps(seen))
+'''
+
+
+def check_isolation(prepared, pids, run_dir):
+    """As each service UID, try to read every other service's files and process environment
+    and the runner's own files. Everything must be denied; its own credential readable."""
+    problems = []
+    runner_files = [str(p) for p in run_dir.rglob('*')
+                    if p.is_file() and 'services' not in p.relative_to(run_dir).parts]
+    for name, mine in prepared.items():
+        others = [str(p) for other, info in prepared.items() if other != name
+                  for p in [info['home'], *info['home'].iterdir()]]
+        others += [f'/proc/{pid}/environ' for other, pid in pids.items() if other != name]
+        own = [value for key, value in mine['env'].items() if key.endswith(('_FILE', '_USERS'))]
+        result = subprocess.run([sys.executable, '-I', '-c', ISOLATION_PROBE, json.dumps(others + runner_files + own)],
+                                user=mine['uid'], group=mine['uid'], extra_groups=[], capture_output=True,
+                                text=True, timeout=30)
+        if result.returncode != 0:
+            problems.append(f'isolation probe as {name} failed')
+            continue
+        seen = json.loads(result.stdout)
+        for path in others + runner_files:
+            if seen.get(path) not in ('denied', 'FileNotFoundError', 'ProcessLookupError'):
+                problems.append(f'{name} can read {Path(path).relative_to(run_dir) if path.startswith(str(run_dir)) else path}')
+        for path in own:
+            if seen.get(path) != 'readable':
+                problems.append(f'{name} cannot read its own {Path(path).name}')
+    return problems
+
+
+# ------------------------------------------------------------------ processes and cleanup
+
+def start_service(service, env, run_dir, uid, redact):
+    # Root-only: a service's output may hold its own credentials or tokens.
+    log = os.fdopen(os.open(run_dir / f'{service["name"]}.log', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb')
+    try:
+        process = subprocess.Popen(guard_argv(service['command'], redact), cwd=ROOT, env=env, stdout=log,
+                                   stderr=subprocess.STDOUT, start_new_session=True, user=uid, group=uid,
+                                   extra_groups=[], umask=0o077)
+    except BaseException:
+        log.close()
+        raise
     process.log_file = log
     return process
 
 
+def _group_alive(pgid):
+    try:
+        os.killpg(pgid, 0)
+    except ProcessLookupError:
+        return False
+    return True
+
+
 def stop_service(process):
-    if process.poll() is None:
-        process.terminate()
-        try:
-            process.wait(STOP_SECONDS)
-        except subprocess.TimeoutExpired:
-            process.kill()
-            process.wait(STOP_SECONDS)
-    process.log_file.close()
-    return process.poll() is not None
+    """Stop the service's whole process group. True once the group is gone."""
+    try:
+        for sig in (signal.SIGTERM, signal.SIGKILL):
+            if _group_alive(process.pid):
+                os.killpg(process.pid, sig)
+            try:
+                process.wait(STOP_SECONDS)
+            except subprocess.TimeoutExpired:
+                continue
+            deadline = time.monotonic() + STOP_SECONDS
+            while _group_alive(process.pid) and time.monotonic() < deadline:
+                time.sleep(0.1)
+            if not _group_alive(process.pid):
+                break
+        return process.poll() is not None and not _group_alive(process.pid)
+    finally:
+        process.log_file.close()
+
+
+def docker_absent(name):
+    """True if no container `name` exists; raises if Docker cannot answer."""
+    result = subprocess.run(['docker', 'ps', '-a', '--filter', f'name=^{name}$', '--format', '{{.Names}}'],
+                            capture_output=True, text=True, timeout=60)
+    if result.returncode != 0:
+        raise RuntimeError('docker ps failed')
+    return name not in result.stdout.split()
+
+
+def remove_container(name):
+    result = subprocess.run(['docker', 'rm', '-f', name], capture_output=True, text=True, timeout=120)
+    if result.returncode != 0 and 'no such container' not in result.stderr.lower():
+        raise RuntimeError('docker rm failed')
+
+
+class Cleanup:
+    """Steps registered as resources are acquired; run in reverse, each on its own. A step is
+    (name, action, verify): `action` removes the resource, `verify` returns True once it is gone
+    (None: the action's own result decides). Results go to record['cleanup']."""
+
+    def __init__(self, results, redact):
+        self.steps, self.results, self.redact = [], results, redact
+
+    def add(self, name, action, verify=None):
+        self.steps.append((name, action, verify))
+
+    def run(self):
+        for name, action, verify in reversed(self.steps):
+            try:
+                outcome = action()
+                if outcome == 'not needed':
+                    self.results[name] = 'not needed'
+                    continue
+                gone = verify() if verify else outcome is not False
+                self.results[name] = 'ok' if gone else 'FAILED: still present'
+            except Exception as error:   # every step runs, whatever the others do
+                self.results[name] = f'FAILED: {describe(error, self.redact)}'
+        self.steps = []
+        return [f'cleanup {name} {state}' for name, state in self.results.items() if state.startswith('FAILED')]
 
 
 def commit_state():
@@ -374,9 +580,10 @@ def commit_state():
 
 
 def collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, config, values, env,
-                     binding, correlation_id, content, run_id):
-    """Upload once, wait for the worker, then check every source. Returns the object reference
-    named by photo.stored (None if there is none), so cleanup can remove the object."""
+                     binding, correlation_id, content, run_id, uploaded):
+    """Upload once, wait for the worker, then check every source. `uploaded` receives the
+    photo ID and the object reference named by photo.stored as soon as each is known, so the
+    registered cleanup can remove the object."""
     problems = record['problems']
     status, body = post_photo(uploader['base_url'], binding, content, bearer=bearer,
                               correlation_id=correlation_id, idempotency_key=f's0219-idem-{run_id}')
@@ -384,8 +591,8 @@ def collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, 
     record['checks']['upload'] = upload_problems or 'ok'
     problems += upload_problems
     if photo_id is None:
-        return None
-    record['photo_id'] = photo_id
+        return
+    record['photo_id'] = uploaded['photo_id'] = photo_id
     deadline, committed, high = time.monotonic() + COMPLETION_SECONDS, {}, {}
     while time.monotonic() < deadline:
         done = reader.records(RESULT) or reader.records(DLQ)
@@ -398,19 +605,18 @@ def collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, 
     record['event_ids'] = [json.loads(value)['event_id'] for _, value in stored + results]
     object_ref, event_problems = check_events(stored, results, dlq, photo_id=photo_id,
                                               correlation_id=correlation_id, binding=binding, content=content)
-    record['object_ref'] = object_ref
+    record['object_ref'] = uploaded['object_ref'] = object_ref
     offset_problems = check_offsets(committed, high)
     storage_problems = (check_storage(probe.observe(object_ref), content)
                         if object_ref else ['no object reference to look up'])
     rows = json.loads(subprocess.run(expand(config['reference_probe'], values) + [binding['session_id']],
-                                     cwd=ROOT, env=env, capture_output=True, check=True).stdout)
+                                     cwd=ROOT, env=env, capture_output=True, check=True, timeout=60).stdout)
     reference_problems = check_references(rows, photo_id=photo_id, session_id=binding['session_id'],
                                           object_ref=object_ref or {}, content=content)
     for name, found in (('kafka', event_problems), ('offsets', offset_problems),
                         ('storage', storage_problems), ('references', reference_problems)):
         record['checks'][name] = found or 'ok'
         problems += found
-    return object_ref
 
 
 # ------------------------------------------------------------------ the run
@@ -419,48 +625,57 @@ def run(config, *, kafka, record_path, log=print):
     sha, dirty = commit_state()
     if config['evidence'] and (dirty or sha == 'unavailable'):
         raise ConfigError('an evidence run needs a clean, identifiable commit')
+    if config['identities'] != 'generate':
+        raise ConfigError('external identities (Keystone application-credential files, one per role, '
+                          'delivered outside GitHub) are added in phase C')
+    require_isolation()
     run_id = uuid.uuid4().hex[:12]
-    run_dir = Path(tempfile.mkdtemp(prefix=f'cirrus-s0219-{run_id}-'))
-    os.chmod(run_dir, 0o700)
     binding = make_binding(run_id)
     correlation_id = f's0219-corr-{run_id}'
     content = synthetic_png(run_id)
+    storage = config['storage']
     record = {'issue': 'S02-19', 'kind': 'evidence run' if config['evidence'] else STANDIN_LABEL,
               'run_id': run_id, 'started_at': events.utc_now(), 'commit': sha, 'dirty_tree': dirty,
               'host': {'architecture': platform.machine(), 'python': platform.python_version()},
               'kafka_image': None, 'binding': binding, 'correlation_id': correlation_id,
               'photo_sha256': sha256(content).hexdigest(), 'photo_bytes': len(content),
               'commands': {s['name']: s['command'] for s in config['services']},
+              'storage': {'kind': storage['kind'], 'container': storage['container']},
               'checks': {}, 'cleanup': {}, 'problems': []}
-    if config['identities'] != 'generate':
-        shutil.rmtree(run_dir, ignore_errors=True)
-        raise ConfigError('external identities (Keystone application-credential files, one per role, '
-                          'delivered outside GitHub) are added in phase C')
-    new_key = lambda: secrets.token_urlsafe(24)  # noqa: E731
-    bearer, account = new_key(), swift.new_account()
-    identities = swift.make_identities(new_key, account)
-    import broker_check
-    storage = config['storage']
-    record['storage'] = {'kind': storage['kind'], 'container': storage['container'],
-                         'image': swift.image() if storage['kind'] == 'saio' else None}
-    record['kafka_image'] = broker_check.kafka_image()
-    broker_name, bootstrap = broker_check.start_broker()
-    swift_name = None
-    log(f'run={run_id} broker={bootstrap} storage={storage["kind"]} kind={record["kind"]}')
-    values = {'python': sys.executable, 'root': str(ROOT), 'run_dir': str(run_dir), 'bootstrap': bootstrap,
-              **{f'port_{name}': str(broker_check.free_port()) for name in config.get('ports', [])}}
-    processes, object_ref, auth_url, probe = {}, None, None, None
     problems = record['problems']
+    redact = swift.Redactor()
+    say = lambda line: log(redact(line))  # noqa: E731
+    cleanup = Cleanup(record['cleanup'], redact)
+    run_dir = Path(tempfile.mkdtemp(prefix=f'cirrus-s0219-{run_id}-'))
+    cleanup.add('run_dir', lambda: shutil.rmtree(run_dir), lambda: not run_dir.exists())
+    processes, uploaded = {}, {'photo_id': None, 'object_ref': None}
     try:
+        os.chmod(run_dir, 0o711)   # services traverse to their own folder; nothing here is listable
+        new_key = lambda: redact.add(secrets.token_urlsafe(24))  # noqa: E731
+        bearer, account = new_key(), swift.new_account()
+        identities = swift.make_identities(new_key, account)
+        import broker_check
+        record['storage']['image'] = swift.image() if storage['kind'] == 'saio' else None
+        record['kafka_image'] = broker_check.kafka_image()
+        broker_name = broker_check.broker_name()
+        cleanup.add('broker', lambda: remove_container(broker_name), lambda: docker_absent(broker_name))
+        _, bootstrap = broker_check.start_broker(broker_name)
+        say(f'run={run_id} broker={bootstrap} storage={storage["kind"]} kind={record["kind"]}')
+        values = {'python': sys.executable, 'root': str(ROOT), 'run_dir': str(run_dir), 'bootstrap': bootstrap,
+                  **{f'port_{name}': str(broker_check.free_port()) for name in config.get('ports', [])}}
         if storage['kind'] == 'saio':
-            swift_name, auth_url, ca_file = swift.start(run_dir, identities, broker_check.free_port())
-            log(f'swift={auth_url}')
+            swift_name = swift.container_name()
+            cleanup.add('swift', lambda: remove_container(swift_name), lambda: docker_absent(swift_name))
+            auth_url, ca_file = swift.start(run_dir, identities, broker_check.free_port(), swift_name)
+            say(f'swift={auth_url}')
         else:
             auth_url, ca_file = expand(storage['auth_url'], values), None
         record['storage']['tls'] = auth_url.startswith('https:')
         values['swift_auth_url'] = auth_url
-        files = write_credentials(run_dir, identities, auth_url)
-        probe = StorageProbe(auth_url, identities, ca_file)
+        services = expand(config['services'], values)
+        prepared = prepare_services(run_dir, services, service_uids([s['name'] for s in services]),
+                                    identities, auth_url, ca_file)
+        probe = StorageProbe(auth_url, identities, ca_file, redact)
         broker_check.wait_for_broker(kafka, bootstrap)
         broker_check.apply_topics(kafka, kafka.admin.AdminClient({'bootstrap.servers': bootstrap,
                                                                   **broker_check.QUIET}))
@@ -468,94 +683,75 @@ def run(config, *, kafka, record_path, log=print):
         used = s14.used_topics(reader)
         if used:
             raise ConfigError('; '.join(used))
-        env = {'PATH': os.environ.get('PATH', ''), 'HOME': os.environ.get('HOME', str(run_dir)),
-               'PYTHONDONTWRITEBYTECODE': '1', 'KAFKA_BOOTSTRAP_SERVERS': bootstrap,
-               'CIRRUS_RUN_DIR': str(run_dir), 'CIRRUS_CHECKPOINT_BINDING': json.dumps(binding),
-               # What the #135 reader interface also takes: the account, its HTTPS storage URL
-               # and the CA to verify it with ('' for the system store).
+        references = prepared['uploader']['home'] / 'references.jsonl'
+        env = {'PATH': os.environ.get('PATH', ''), 'PYTHONDONTWRITEBYTECODE': '1',
+               'KAFKA_BOOTSTRAP_SERVERS': bootstrap, 'CIRRUS_CHECKPOINT_BINDING': json.dumps(binding),
+               # What the #135 reader interface also takes: the account and its HTTPS storage URL.
                'CIRRUS_SWIFT_PROJECT_ID': account, 'CIRRUS_SWIFT_STORAGE_URL': f'{auth_url}/v1/AUTH_{account}',
-               'CIRRUS_SWIFT_CA_FILE': str(ca_file or ''),
-               # Stand-ins only: the uploader checks the bearer against its hash, never the value.
+               'CIRRUS_SWIFT_CA_FILE': '',
+               # Stand-ins only: the uploader's reference rows (read back by the runner's probe),
+               # and the bearer's hash, which the uploader checks; never the value.
+               'CIRRUS_STANDIN_REFERENCES': str(references),
                'CIRRUS_CHECKPOINT_BEARER_SHA256': sha256(bearer.encode()).hexdigest()}
-        services = expand(config['services'], values)
         for service in services:
-            processes[service['name']] = start_service(
-                service, {**env, **service_credential(service, files), **service.get('env', {})}, run_dir)
+            mine = prepared[service['name']]
+            process = start_service(service, {**env, **mine['env'], **service.get('env', {})}, run_dir,
+                                    mine['uid'], redact)
+            processes[service['name']] = process
+            cleanup.add(f'stop_{service["name"]}', lambda process=process: stop_service(process))
             if service.get('ready_url') and not http_ready(service['ready_url'], time.monotonic() + READY_SECONDS):
                 raise RuntimeError(f'{service["name"]} was not ready within {READY_SECONDS} s')
-            log(f'started {service["name"]}')
+            say(f'started {service["name"]} as UID {mine["uid"]}')
+        isolation = check_isolation(prepared, {name: p.pid for name, p in processes.items()}, run_dir)
+        record['checks']['isolation'] = isolation or 'ok'
+        problems += isolation
+        if isolation:
+            raise RuntimeError('service isolation failed')
         # The uploader reads its write back to confirm it (S02-14), so it is a reader too.
         swift.ensure_container(probe.owner, storage['container'],
                                readers=[identities['reader']['user'], identities['uploader']['user']],
                                writers=[identities['uploader']['user']])
-        uploader = next(s for s in services if s['name'] == 'uploader')
-        object_ref = collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer,
-                                      config, values, env, binding, correlation_id, content, run_id)
-    except (ConfigError, RuntimeError, OSError, subprocess.CalledProcessError, ValueError) as error:
-        problems.append(f'run stopped: {error}')
-    finally:
-        cleanup = record['cleanup']
-        if object_ref and probe:
-            try:
-                deleted = probe.delete(object_ref)
-            except OSError:
-                deleted = False
-            cleanup['storage_object'] = 'ok' if deleted else 'FAILED'
+
+        def remove_object():
+            if uploaded['object_ref']:
+                if not probe.delete(uploaded['object_ref']):
+                    raise RuntimeError('the storage object could not be deleted')
+                return True
+            # No reference: nothing was announced. Throwaway storage goes with its container.
+            return 'not needed' if uploaded['photo_id'] is None or storage['kind'] in ('standin', 'saio') else False
+        cleanup.add('storage_object', remove_object)
         if config.get('reference_cleanup'):
-            result = subprocess.run(expand(config['reference_cleanup'], values) + [binding['session_id']],
-                                    cwd=ROOT, capture_output=True)
-            cleanup['reference_rows'] = 'ok' if result.returncode == 0 else 'FAILED'
-        for name, process in reversed(list(processes.items())):
-            cleanup[f'stop_{name}'] = 'ok' if stop_service(process) else 'FAILED'
+            command = expand(config['reference_cleanup'], values) + [binding['session_id']]
+            cleanup.add('reference_rows', lambda: subprocess.run(command, cwd=ROOT, env=env, capture_output=True,
+                                                                 timeout=60).returncode == 0)
+        uploader = next(s for s in services if s['name'] == 'uploader')
+        collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, config, values, env,
+                         binding, correlation_id, content, run_id, uploaded)
+    except Exception as error:   # any failure is recorded; cleanup still runs below
+        problems.append(f'run stopped: {describe(error, redact)}')
+    finally:
         if problems:
             for name in processes:
-                tail = (run_dir / f'{name}.log').read_bytes()[-2000:].decode('utf-8', 'replace')
-                log(f'--- {name} log (tail)\n{tail}')
-        if swift_name:
-            swift.stop(swift_name)
-            cleanup['swift'] = 'ok' if not swift.running(swift_name) else 'FAILED'
-        broker_check.stop_broker(broker_name)
-        cleanup['broker'] = 'ok' if not broker_running(broker_name) else 'FAILED'
-        shutil.rmtree(run_dir, ignore_errors=True)
-        cleanup['run_dir'] = 'ok' if not run_dir.exists() else 'FAILED'
-        problems += [f'cleanup {step} failed' for step, state in cleanup.items() if state != 'ok']
-    return finish(record, record_path)
+                try:
+                    say(f'--- {name} log (tail, redacted)\n{log_tail(run_dir / f"{name}.log", redact)}')
+                except OSError:
+                    pass
+        problems += cleanup.run()
+        finish(record, record_path, redact)
+    return record
 
 
-def write_credentials(run_dir, identities, auth_url):
-    """One owner-only file per storage identity, plus the stand-in object store's user table."""
-    folder = run_dir / 'credentials'
-    folder.mkdir(mode=0o700)
-    files = {}
-    for kind, content in ({role: swift.credential(identity, auth_url) for role, identity in identities.items()}
-                          | {'users': {i['user']: {'key': i['key'], 'admin': role == swift.ADMIN_ROLE}
-                                       for role, i in identities.items()}}).items():
-        path = folder / f'{kind}.json'
-        path.touch(mode=0o600)
-        path.write_text(json.dumps(content))
-        files[kind] = path
-    return files
-
-
-def service_credential(service, files):
-    """The environment naming the one credential file a service may read."""
-    kind = service.get('swift_identity')
-    if kind is None:
-        return {}
-    name = 'CIRRUS_STANDIN_SWIFT_USERS' if kind == 'users' else 'CIRRUS_SWIFT_CREDENTIAL_FILE'
-    return {name: str(files[kind])}
-
-
-def broker_running(name):
-    result = subprocess.run(['docker', 'ps', '-q', '--filter', f'name=^{name}$'], capture_output=True, text=True)
-    return bool(result.stdout.strip())
-
-
-def finish(record, record_path):
+def finish(record, record_path, redact):
     record['finished_at'] = events.utc_now()
+    record['problems'] = [redact(problem) for problem in record['problems']]
     record['status'] = 'FAIL' if record['problems'] else 'PASS'
+    text = json.dumps(record, indent=1, sort_keys=True) + '\n'
+    if redact.leaks(text):   # a last guard: the record never carries a run secret
+        record['problems'].append('the record held a run secret; it was redacted')
+        record['status'] = 'FAIL'
+        text = redact(json.dumps(record, indent=1, sort_keys=True)) + '\n'
     record_path.parent.mkdir(parents=True, exist_ok=True)
-    record_path.write_text(json.dumps(record, indent=1, sort_keys=True) + '\n', encoding='utf-8')
+    record_path.write_text(text, encoding='utf-8')
     return record
 
 

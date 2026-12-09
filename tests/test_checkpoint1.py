@@ -3,15 +3,21 @@ synthetic photo. The end-to-end run (`make checkpoint1`) needs Docker and a brok
 import base64
 from copy import deepcopy
 from hashlib import md5
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import importlib.util
 import json
 import os
 from pathlib import Path
+import platform
 import ssl
 import stat
 import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('checkpoint1', ROOT / 'tests/integration/checkpoint1.py')
@@ -244,23 +250,6 @@ class ConfigTests(unittest.TestCase):
             with self.subTest(fragment=fragment), self.assertRaisesRegex(checkpoint.ConfigError, fragment):
                 self.load(config)
 
-    def test_credential_files_are_per_identity_and_owner_only(self):
-        ids = checkpoint.swift.make_identities(iter(['k1', 'k2', 'k3']).__next__, ACCOUNT)
-        with tempfile.TemporaryDirectory() as folder:
-            files = checkpoint.write_credentials(Path(folder), ids, 'https://127.0.0.1:1')
-            self.assertEqual(stat.S_IMODE(os.stat(Path(folder) / 'credentials').st_mode), 0o700)
-            for kind, path in files.items():
-                self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600, kind)
-            self.assertEqual(json.loads(files['reader'].read_text()),
-                             {'auth_type': 'v1tempauth', 'auth_url': 'https://127.0.0.1:1',
-                              'user': f'{ACCOUNT}:reader', 'key': 'k2'})
-            self.assertNotIn('k1', files['reader'].read_text())
-            self.assertEqual(json.loads(files['users'].read_text())[f'{ACCOUNT}:cleanup'], {'key': 'k3', 'admin': True})
-            self.assertEqual(checkpoint.service_credential({'swift_identity': 'reader'}, files),
-                             {'CIRRUS_SWIFT_CREDENTIAL_FILE': str(files['reader'])})
-            self.assertEqual(checkpoint.service_credential({'swift_identity': 'users'}, files),
-                             {'CIRRUS_STANDIN_SWIFT_USERS': str(files['users'])})
-            self.assertEqual(checkpoint.service_credential({}, files), {})
 
     def test_a_keystone_credential_file_is_not_read_as_tempauth(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -342,6 +331,366 @@ class PhotoTests(unittest.TestCase):
         self.assertNotEqual(binding, checkpoint.make_binding('def456'))
         for field in ('session_id', 'snapshot_id', 'module_id'):
             self.assertTrue(events._valid_id(binding[field]), field)
+
+
+AS_ROOT = platform.system() == 'Linux' and os.geteuid() == 0
+
+
+def _ownership_enforced():
+    """True if the temporary folder's file system keeps another UID out of a 0700 folder
+    (some shared mounts, such as a desktop VM's host share, do not)."""
+    if not AS_ROOT:
+        return False
+    with tempfile.TemporaryDirectory() as folder:
+        os.chmod(folder, 0o711)
+        owner, other = checkpoint.service_uids(['a', 'b']).values()
+        private = Path(folder) / 'private'
+        private.mkdir(mode=0o700)
+        os.chown(private, owner, owner)
+        result = subprocess.run([sys.executable, '-I', '-c', f'import os; os.listdir({str(private)!r})'],
+                                user=other, group=other, extra_groups=[], capture_output=True)
+        return result.returncode != 0
+
+
+ISOLATED = _ownership_enforced()
+ISOLATION_SKIP = 'needs root on Linux and a temporary folder that enforces file ownership'
+SERVICES = [{'name': 'objectstore', 'swift_identity': 'users'}, {'name': 'uploader', 'swift_identity': 'uploader'},
+            {'name': 'worker', 'swift_identity': 'reader'}]
+
+
+def identities():
+    return checkpoint.swift.make_identities(iter(['key-uploader-1', 'key-reader-22', 'key-cleanup-333']).__next__,
+                                            ACCOUNT)
+
+
+class IsolationTests(unittest.TestCase):
+    """High 1: each service runs under its own UID and reads only its own credential."""
+
+    def test_isolation_needs_root_on_linux(self):
+        with mock.patch.object(checkpoint.os, 'geteuid', return_value=1000), \
+                mock.patch.object(checkpoint.platform, 'system', return_value='Linux'):
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'needs root'):
+                checkpoint.require_isolation()
+
+    def test_service_uids_are_distinct_and_belong_to_no_account(self):
+        uids = checkpoint.service_uids(['objectstore', 'uploader', 'worker'])
+        self.assertEqual(len(set(uids.values())), 3)
+        self.assertTrue(all(uid >= checkpoint.UID_BASE for uid in uids.values()))
+        with mock.patch.object(checkpoint.pwd, 'getpwuid', return_value=object()):
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'existing account'):
+                checkpoint.service_uids(['uploader'])
+
+    @unittest.skipUnless(ISOLATED, ISOLATION_SKIP)
+    def test_each_service_folder_holds_only_its_own_credential(self):
+        ids = identities()
+        with tempfile.TemporaryDirectory() as folder:
+            run_dir = Path(folder)
+            os.chmod(run_dir, 0o711)   # as run() leaves it
+            uids = checkpoint.service_uids([s['name'] for s in SERVICES])
+            prepared = checkpoint.prepare_services(run_dir, SERVICES, uids, ids, 'https://127.0.0.1:1', None)
+            for name, info in prepared.items():
+                home = info['home'].stat()
+                self.assertEqual((home.st_uid, stat.S_IMODE(home.st_mode)), (uids[name], 0o700), name)
+                for path in info['home'].iterdir():
+                    self.assertEqual((path.stat().st_uid, stat.S_IMODE(path.stat().st_mode)), (uids[name], 0o400))
+            reader = Path(prepared['worker']['env']['CIRRUS_SWIFT_CREDENTIAL_FILE'])
+            self.assertEqual(json.loads(reader.read_text()), {'auth_type': 'v1tempauth', 'auth_url': 'https://127.0.0.1:1',
+                                                              'user': f'{ACCOUNT}:reader', 'key': 'key-reader-22'})
+            everything = b''.join(p.read_bytes() for p in run_dir.rglob('*') if p.is_file()
+                                  and 'objectstore' not in p.parts)
+            self.assertNotIn(b'key-cleanup-333', everything)   # only the object store's user table has it
+            self.assertEqual(checkpoint.check_isolation(prepared, {}, run_dir), [])
+
+    @unittest.skipUnless(ISOLATED, ISOLATION_SKIP)
+    def test_a_readable_credential_or_runner_file_fails_the_check(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run_dir = Path(folder)
+            os.chmod(run_dir, 0o711)
+            uids = checkpoint.service_uids([s['name'] for s in SERVICES])
+            prepared = checkpoint.prepare_services(run_dir, SERVICES, uids, identities(), 'https://127.0.0.1:1', None)
+            os.chmod(prepared['uploader']['home'], 0o755)
+            os.chmod(prepared['uploader']['home'] / 'credential.json', 0o444)
+            (run_dir / 'proxy-server.conf').write_text('user_x = key\n')
+            os.chmod(run_dir / 'proxy-server.conf', 0o644)
+            problems = checkpoint.check_isolation(prepared, {}, run_dir)
+            self.assertIn('worker can read services/uploader/credential.json', problems)
+            self.assertIn('worker can read proxy-server.conf', problems)
+
+    @unittest.skipUnless(ISOLATED, ISOLATION_SKIP)
+    def test_a_service_runs_under_its_uid_with_no_other_groups(self):
+        with tempfile.TemporaryDirectory() as folder:
+            run_dir = Path(folder)
+            uid = checkpoint.service_uids(['probe'])['probe']
+            service = {'name': 'probe', 'command': [sys.executable, '-c',
+                                                    'import os; print(os.getuid(), os.getgid(), os.getgroups())']}
+            process = checkpoint.start_service(service, {}, run_dir, uid, checkpoint.swift.Redactor())
+            process.wait(30)
+            checkpoint.stop_service(process)
+            self.assertEqual((run_dir / 'probe.log').read_text().split(), [str(uid), str(uid), '[]'])
+            self.assertEqual(stat.S_IMODE((run_dir / 'probe.log').stat().st_mode), 0o600)
+
+
+class _Server:
+    """A loopback HTTP server answering with `respond(handler)`; records what reached it."""
+
+    def __init__(self, respond):
+        self.requests = []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def handle_one(self):
+                outer.requests.append((self.command, self.path, dict(self.headers)))
+                status, headers = respond(self)
+                self.send_response(status)
+                for key, value in headers.items():
+                    self.send_header(key, value)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+            do_GET = do_HEAD = do_PUT = do_POST = do_DELETE = handle_one
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.url = f'http://127.0.0.1:{self.server.server_address[1]}'
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+class RedirectTests(unittest.TestCase):
+    """High 2: no redirect is followed, and a token goes only to the authenticated endpoint."""
+
+    def setUp(self):
+        self.elsewhere = _Server(lambda h: (200, {}))
+        self.addCleanup(self.elsewhere.close)
+
+    def serve(self, respond):
+        server = _Server(respond)
+        self.addCleanup(server.close)
+        return server
+
+    def client(self, server):
+        return checkpoint.swift.SwiftClient(server.url, {'user': f'{ACCOUNT}:reader', 'key': 'key-reader-22'})
+
+    def assertNothingReachedElsewhere(self):
+        self.assertEqual(self.elsewhere.requests, [])
+
+    def test_an_authentication_redirect_is_refused(self):
+        server = self.serve(lambda h: (302, {'Location': f'{self.elsewhere.url}/auth/v1.0'}))
+        with self.assertRaisesRegex(checkpoint.swift.SwiftError, 'redirected .*HTTP 302'):
+            self.client(server).authenticate()
+        self.assertNothingReachedElsewhere()
+
+    def test_a_storage_redirect_is_refused_and_the_token_is_not_resent(self):
+        def respond(handler):
+            if handler.path == '/auth/v1.0':
+                port = handler.server.server_address[1]
+                return 200, {'X-Auth-Token': 'AUTH_tk' + 'a' * 32,
+                             'X-Storage-Url': f'http://127.0.0.1:{port}/v1/AUTH_{ACCOUNT}'}
+            return 307, {'Location': f'{self.elsewhere.url}/v1/AUTH_{ACCOUNT}/c/o'}
+        server = self.serve(respond)
+        with self.assertRaisesRegex(checkpoint.swift.SwiftError, 'redirected the request .*HTTP 307'):
+            self.client(server).request('GET', 'c', 'o')
+        self.assertNothingReachedElsewhere()
+        self.assertEqual([path for _, path, _ in server.requests], ['/auth/v1.0', f'/v1/AUTH_{ACCOUNT}/c/o'])
+
+    def test_a_storage_url_off_the_authenticated_endpoint_gets_no_token(self):
+        for storage_url in (f'{self.elsewhere.url}/v1/AUTH_{ACCOUNT}',              # another port
+                            f'http://localhost:{{port}}/v1/AUTH_{ACCOUNT}',          # another host name
+                            'https://127.0.0.1:{port}/v1/AUTH_' + ACCOUNT,           # another scheme
+                            'http://127.0.0.1:{port}/auth/AUTH_' + ACCOUNT,          # not under /v1/
+                            'http://' + 'user:pw@127.0.0.1:{port}/v1/AUTH_' + ACCOUNT):   # userinfo
+            with self.subTest(storage_url=storage_url):
+                def respond(handler, storage_url=storage_url):
+                    port = handler.server.server_address[1]
+                    return 200, {'X-Auth-Token': 'AUTH_tk' + 'b' * 32, 'X-Storage-Url': storage_url.format(port=port)}
+                server = self.serve(respond)
+                client = self.client(server)
+                with self.assertRaises(checkpoint.swift.SwiftError):
+                    client.request('GET', 'c', 'o')
+                self.assertIsNone(client.token)
+                self.assertEqual([path for _, path, _ in server.requests], ['/auth/v1.0'])
+        self.assertNothingReachedElsewhere()
+
+    def test_plain_http_is_refused_off_loopback(self):
+        for url in ('http://swift.example:8080', 'http://10.0.0.5:8080', 'ftp://127.0.0.1', 'https://' + 'u:p@swift.example'):
+            with self.subTest(url=url), self.assertRaises(checkpoint.swift.SwiftError):
+                checkpoint.swift.SwiftClient(url, {'user': 'a:b', 'key': 'k'})
+        checkpoint.swift.SwiftClient('https://swift.example:8080', {'user': 'a:b', 'key': 'k'})
+
+    def test_names_cannot_change_the_request_path(self):
+        client = checkpoint.swift.SwiftClient('http://127.0.0.1:1', {'user': 'a:b', 'key': 'k'})
+        for container, object_id in (('c', '../other'), ('c/d', 'o'), ('c', 'o?x=1'), ('', 'o')):
+            with self.subTest(container=container, object_id=object_id), \
+                    self.assertRaisesRegex(checkpoint.swift.SwiftError, 'allowed characters'):
+                client.request('GET', container, object_id)
+
+    def test_the_upload_bearer_is_not_sent_on_after_a_redirect(self):
+        server = self.serve(lambda h: (307, {'Location': f'{self.elsewhere.url}/sessions/x/photos'}))
+        status, body = checkpoint.post_photo(server.url, BINDING, CONTENT, bearer='bearer-value-1234',
+                                             correlation_id=CORRELATION, idempotency_key='k')
+        self.assertEqual((status, body), (307, None))
+        self.assertNothingReachedElsewhere()
+
+
+class CleanupTests(unittest.TestCase):
+    """Medium 3: every registered step runs and is verified on its own."""
+
+    def test_every_step_runs_and_failures_are_named(self):
+        ran = []
+        results = {}
+        cleanup = checkpoint.Cleanup(results, checkpoint.swift.Redactor())
+
+        def boom():
+            ran.append('raises')
+            raise RuntimeError('docker rm failed')
+        cleanup.add('first', lambda: ran.append('first'))
+        cleanup.add('raises', boom)
+        cleanup.add('left_behind', lambda: ran.append('left_behind'), lambda: False)
+        cleanup.add('skipped', lambda: 'not needed')
+        cleanup.add('false', lambda: False)
+        problems = cleanup.run()
+        self.assertEqual(ran, ['left_behind', 'raises', 'first'])
+        self.assertEqual(results, {'skipped': 'not needed', 'false': 'FAILED: still present',
+                                   'left_behind': 'FAILED: still present',
+                                   'raises': 'FAILED: RuntimeError: docker rm failed', 'first': 'ok'})
+        self.assertEqual(len(problems), 3)
+
+    def test_docker_that_cannot_answer_is_not_reported_as_removed(self):
+        failed = subprocess.CompletedProcess([], 1, '', 'Cannot connect to the Docker daemon')
+        with mock.patch.object(checkpoint.subprocess, 'run', return_value=failed):
+            with self.assertRaisesRegex(RuntimeError, 'docker ps failed'):
+                checkpoint.docker_absent('cirrus-kafka-check-x')
+            with self.assertRaisesRegex(RuntimeError, 'docker rm failed'):
+                checkpoint.remove_container('cirrus-kafka-check-x')
+        gone = subprocess.CompletedProcess([], 1, '', 'Error response from daemon: No such container: x')
+        with mock.patch.object(checkpoint.subprocess, 'run', return_value=gone):
+            checkpoint.remove_container('cirrus-kafka-check-x')
+        listed = subprocess.CompletedProcess([], 0, 'cirrus-kafka-check-x\n', '')
+        with mock.patch.object(checkpoint.subprocess, 'run', return_value=listed):
+            self.assertFalse(checkpoint.docker_absent('cirrus-kafka-check-x'))
+
+    def test_stopping_a_service_stops_its_whole_process_group(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = open(Path(folder) / 'x.log', 'wb')
+            process = subprocess.Popen(['sh', '-c', 'trap "" TERM; sleep 60 & sleep 60 & wait'], stdout=log,
+                                       start_new_session=True)
+            process.log_file = log
+            time.sleep(0.3)
+            with mock.patch.object(checkpoint, 'STOP_SECONDS', 2):
+                self.assertTrue(checkpoint.stop_service(process))
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(process.pid, 0)
+            self.assertTrue(log.closed)
+
+    def run_with_failing_start(self, *, absent):
+        """run() where the broker fails after its container may exist."""
+        import broker_check
+        removed = []
+        config = checkpoint.load_config(ROOT / 'tests/integration/checkpoint1.standins.json')
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(checkpoint, 'require_isolation'), \
+                mock.patch.object(broker_check, 'start_broker', side_effect=RuntimeError('broker failed to start')), \
+                mock.patch.object(checkpoint, 'remove_container', side_effect=removed.append), \
+                mock.patch.object(checkpoint, 'docker_absent', return_value=absent):
+            record = checkpoint.run(config, kafka=None, record_path=Path(folder) / 'record.json', log=lambda _: None)
+            written = json.loads((Path(folder) / 'record.json').read_text())
+        return record, written, removed
+
+    def test_a_broker_that_fails_to_start_is_still_removed(self):
+        record, written, removed = self.run_with_failing_start(absent=True)
+        self.assertEqual(len(removed), 1)
+        self.assertTrue(removed[0].startswith('cirrus-kafka-check-'))
+        self.assertEqual(written['cleanup'], {'broker': 'ok', 'run_dir': 'ok'})
+        self.assertEqual(written['status'], 'FAIL')
+        self.assertIn('run stopped: RuntimeError: broker failed to start', written['problems'])
+
+    def test_a_container_left_behind_fails_the_run(self):
+        record, written, _ = self.run_with_failing_start(absent=False)
+        self.assertEqual(written['cleanup']['broker'], 'FAILED: still present')
+        self.assertIn('cleanup broker FAILED: still present', written['problems'])
+
+
+class LeakageTests(unittest.TestCase):
+    """Medium 4: no run secret in problems, the record, log tails or command lines."""
+    RUN_KEY = 'key-reader-22-abcdefgh'
+
+    def redactor(self):
+        redact = checkpoint.swift.Redactor()
+        redact.add(self.RUN_KEY)
+        return redact
+
+    def assertClean(self, text):
+        for form in (self.RUN_KEY, base64.b64encode(self.RUN_KEY.encode()).decode(), self.RUN_KEY.encode().hex()):
+            self.assertNotIn(form, text)
+
+    def test_known_secrets_and_token_shapes_are_redacted_in_every_encoding(self):
+        redact = self.redactor()
+        text = (f'raw {self.RUN_KEY} json {json.dumps({"key": self.RUN_KEY})} '
+                f'b64 {base64.b64encode(self.RUN_KEY.encode()).decode()} hex {self.RUN_KEY.encode().hex()} '
+                f'X-Auth-Token: AUTH_tk{"c" * 32} standin-{"d" * 32} Authorization: Bearer other-bearer '
+                f'"X-Auth-Key": "unseen-key"')
+        cleaned = redact(text)
+        self.assertClean(cleaned)
+        for leftover in ('AUTH_tk', 'standin-d', 'other-bearer', 'unseen-key'):
+            self.assertNotIn(leftover, cleaned)
+        self.assertTrue(redact.leaks(text))
+        self.assertFalse(redact.leaks(cleaned))
+
+    def test_a_failed_command_is_described_without_its_arguments(self):
+        error = subprocess.CalledProcessError(1, ['docker', 'run', '-e', f'KEY={self.RUN_KEY}', 'image'],
+                                              output=self.RUN_KEY, stderr=self.RUN_KEY)
+        text = checkpoint.describe(error, self.redactor())
+        self.assertEqual(text, 'docker exited with status 1')
+        self.assertClean(checkpoint.describe(ValueError(f'bad key {self.RUN_KEY}'), self.redactor()))
+
+    def test_a_secret_never_goes_on_a_command_line(self):
+        with self.assertRaisesRegex(checkpoint.ConfigError, 'command line would carry a run secret'):
+            checkpoint.guard_argv(['python3', '-c', f'print("{self.RUN_KEY}")'], self.redactor())
+        self.assertEqual(checkpoint.guard_argv(['python3', '-V'], self.redactor()), ['python3', '-V'])
+
+    def test_a_service_log_that_printed_its_credential_is_redacted(self):
+        with tempfile.TemporaryDirectory() as folder:
+            log = Path(folder) / 'worker.log'
+            log.write_text('Traceback ...\n' + json.dumps({'user': 'a:reader', 'key': self.RUN_KEY}) +
+                           f'\nX-Auth-Token: AUTH_tk{"e" * 32}\n')
+            tail = checkpoint.log_tail(log, self.redactor())
+            self.assertClean(tail)
+            self.assertNotIn('AUTH_tke', tail)
+
+    def test_the_record_never_carries_a_secret(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'record.json'
+            record = {'problems': [f'run stopped: {self.RUN_KEY}'], 'commands': {'x': ['--key', self.RUN_KEY]}}
+            checkpoint.finish(record, path, self.redactor())
+            text = path.read_text()
+            self.assertClean(text)
+            self.assertEqual(json.loads(text)['status'], 'FAIL')
+            self.assertIn('the record held a run secret; it was redacted', text)
+
+    def test_the_client_registers_its_key_and_tokens(self):
+        issued = 'AUTH_tk' + 'f' * 32
+
+        def respond(handler):
+            if handler.path == '/auth/v1.0':
+                if handler.headers.get('X-Auth-Key') != self.RUN_KEY:
+                    return 401, {}
+                port = handler.server.server_address[1]
+                return 200, {'X-Auth-Token': issued, 'X-Storage-Url': f'http://127.0.0.1:{port}/v1/AUTH_{ACCOUNT}'}
+            return 204, {}
+        server = _Server(respond)
+        self.addCleanup(server.close)
+        redact = checkpoint.swift.Redactor()
+        client = checkpoint.swift.SwiftClient(server.url, {'user': 'a:reader', 'key': self.RUN_KEY}, redactor=redact)
+        self.assertEqual(client.request('DELETE', 'c', 'o')[0], 204)
+        self.assertTrue(redact.leaks(issued) and redact.leaks(self.RUN_KEY))
+        wrong = checkpoint.swift.SwiftClient(server.url, {'user': 'a:reader', 'key': 'wrong-key-12345'})
+        with self.assertRaises(checkpoint.swift.SwiftError) as caught:
+            wrong.authenticate()
+        self.assertNotIn('wrong-key-12345', str(caught.exception))
 
 
 if __name__ == '__main__':
