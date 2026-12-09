@@ -38,6 +38,19 @@ class RecordingRecoveryTests(release_tests.ReportTestCase):
             for name in ("owner", "evidence", "verification"):
                 self.assertTrue(row[name].strip())
 
+    def test_rehearsal_requires_portable_text_and_final_architecture_requires_review(self):
+        runbook = (ROOT / "tests/e2e/S04-19-recording-recovery.md").read_text(encoding="utf-8")
+        inputs = runbook.split("## Inputs and responsibilities", 1)[1].split("## Timed sequence", 1)[0]
+        for text in ("local-only, untracked", "portability gate remains open", "approved immutable retrievable text",
+                     "verified SHA-256", "independent tester must demonstrate access"):
+            self.assertIn(text, inputs)
+        self.assertIn("Final observed architecture remains blocked", inputs)
+        self.assertIn("separately reviewed renderer or transformation", inputs)
+        self.assertIn("R2 presents slide 4", inputs)
+        brief = CHECKLIST["brief_requirements"]
+        self.assertEqual(brief["technical-documentation"]["owner"], "R3")
+        self.assertEqual(brief["architecture-diagram"]["owner"], "R1")
+
     def test_fixture_passes_but_cannot_qualify_live(self):
         self.write_report()
         self.assert_verdict(self.run_cli(), 0, "CHECKLIST TEST PASS")

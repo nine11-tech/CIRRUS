@@ -210,16 +210,16 @@
     },
     "architecture-diagram": {
       "brief_lines": "30",
-      "owner": "R1/R2",
+      "owner": "R1",
       "evidence": "Final S04-17 diagram and observed inventory distinguishing PostgreSQL and Swift.",
-      "verification": "Match inventory and diagram to S04-18 candidate services and storage.",
+      "verification": "R1 leads final architecture with R2/R5 supporting. Use a separately reviewed renderer or transformation to represent observed deviations. Match the diagram to the candidate inventories.",
       "report_field": "deployments[].brief_observations.architecture-diagram"
     },
     "technical-documentation": {
       "brief_lines": "31",
-      "owner": "R1 with R2–R5",
+      "owner": "R3",
       "evidence": "Final technical report and deployment limitations.",
-      "verification": "Review claims against per-run observations and referenced checkpoint evidence.",
+      "verification": "R3 leads technical-documentation evidence and reviews claims against per-run and checkpoint evidence. R1 handles recording and report handoff.",
       "report_field": "deployments[].brief_observations.technical-documentation"
     },
     "teacher-guide-and-demo-flow": {
