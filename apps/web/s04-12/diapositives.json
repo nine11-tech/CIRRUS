@@ -52,7 +52,7 @@
       "platform": ["Kafka · événements", "PostgreSQL · données"],
       "cloud": ["Keystone · Nova · Neutron", "Glance · Heat · Swift"],
       "evidence": "#79 · Inventaire réel et schéma revérifié",
-      "note": "Lire les bandes du haut vers le bas. Le navigateur vise une passerelle REST devant les cinq services, placés sur k3s dans la cible. Les événements Kafka portent des références et PostgreSQL conserve les données structurées. Keystone sert l’IAM et Swift conserve les photos privées. La vue agrège l’inventaire synthétique de la PR #156 à la révision exacte indiquée dans la trace, dont les liens REST, Kafka, SQL et objet sont plus fins. Les bandes décrivent des couches et des relations fonctionnelles. Seul le futur inventaire de #79 établira quelles ressources ont effectivement tourné."
+      "note": "Lire les bandes du haut vers le bas. Le navigateur vise une passerelle REST devant les cinq services, placés sur k3s dans la cible. Les événements Kafka portent des références et PostgreSQL conserve les données structurées. Keystone sert l’IAM et Swift conserve les photos privées. La vue agrège l’inventaire synthétique de la PR #156 à la révision exacte indiquée dans la trace, dont les liens REST, Kafka, SQL et objet sont plus fins. Les bandes décrivent des couches et des relations fonctionnelles. Seul le futur inventaire de #79 établira quelles ressources ont effectivement tourné. Le moteur de la PR #156 produit des schémas synthétiques. R1 pilote le schéma final avec R2 et R5. R2 présente cette diapo. La version observée exige un moteur de rendu ou une transformation revus séparément, capables de représenter les écarts."
     },
     {
       "speaker": "R2", "seconds": 55, "layout": "rows",
@@ -145,11 +145,12 @@
       "status": "PLAN PROPOSÉ · ENREGISTREMENT ATTENDU",
       "items": [
         ["Diaporama", "Cinq interventions · 12 min proposées"],
-        ["Vidéo · 10 min", "Photo, Swift, Kafka, revue puis CSV P/A"],
+        ["Vidéo · ≤10 min", "Photo → Swift → reconnaissance → Kafka",
+         "PostgreSQL → liste officielle → revue → CSV P/A"],
         ["Tests en salle", "Parcours nominal, refus d’accès et reprise"]
       ],
       "evidence": "#79 · Captures et résultats · S04-19 · Vidéo et secours",
-      "note": "Proposer cinq prises de parole distinctes de la vidéo demandée par le brief. Pour la vidéo, montrer de 0 à 2 min l’accès et le dépôt, de 2 à 4 min Swift et la reconnaissance, de 4 à 6 min Kafka et le rapprochement avec PostgreSQL, de 6 à 8 min la revue, puis de 8 à 10 min le CSV P/A et ses preuves. En salle, présenter le scénario nominal et un refus d’accès ou de finalisation prématurée. Montrer une reprise vérifiée si le jury la demande. Prévoir le snapshot de secours et la vidéo réelle conformément à S04-19. La répétition des cinq personnes reste à consigner."
+      "note": "Les cinq prises de parole de la soutenance totalisent 12 minutes proposées. Suivre le minutage S04-19 pour la vidéo.\n\n- 00:00–00:45 — Objectif, photo synthétique autorisée, alternative non biométrique et identification de la recette source.\n- 00:45–01:45 — Connexion Keystone, module autorisé, séance et version de la liste officielle.\n- 01:45–02:35 — Sélection et dépôt de la photo, puis reçu lié à la séance.\n- 02:35–03:25 — Métadonnées de l’objet Swift privé, contrôle d’accès, expiration et chiffrement.\n- 03:25–04:25 — Reconnaissance depuis Swift, provenance du modèle Hugging Face et résultat corrélé.\n- 04:25–05:25 — Événements Kafka v1 et ordre causal. Montrer la notification après finalisation.\n- 05:25–07:05 — Données PostgreSQL, comparaison à la liste officielle versionnée et ouverture de la revue.\n- 07:05–08:10 — Revue humaine des cas à vérifier, motifs de décision et confirmation des absences.\n- 08:10–09:15 — Finalisation auditée, notification et export CSV P/A exactement égal à la référence.\n- 09:15–10:00 — Comparaison, architecture observée et limites. Terminer la narration à 09:45 et réserver les 15 dernières secondes à la conclusion.\n\nEn salle, montrer le parcours nominal et un refus d’accès ou de finalisation prématurée. R3 pilote les preuves de la documentation technique. R1 coordonne la transmission de l’enregistrement et de ses références au rapport. Prévoir la restauration vérifiée du secours et la vidéo finale selon S04-19. La répétition des cinq personnes reste à consigner."
     }
   ]
 }

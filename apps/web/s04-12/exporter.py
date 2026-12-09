@@ -76,14 +76,16 @@ def cover(slide, date):
 
 def rows(items):
     blocks = []
-    for index, (heading, body) in enumerate(items):
+    for index, (heading, *body) in enumerate(items):
         y = 145 + 95 * index
         blocks.extend([
             Block(52, y, 856, 80, WHITE),
             Block(52, y, 5, 80, TEAL),
             label(72, y + 20, 232, 40, heading, 28, bold=True),
-            label(302, y + 20, 588, 40, body, 26),
         ])
+        line_y, line_height = (y + 20, 40) if len(body) == 1 else (y + 8, 32)
+        for line_index, line in enumerate(body):
+            blocks.append(label(302, line_y + line_index * line_height, 588, line_height, line, 26))
     return blocks
 
 
