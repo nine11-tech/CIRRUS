@@ -1,0 +1,155 @@
+{
+  "title": "CIRRUS · Soutenance préliminaire",
+  "date": "15 janvier 2027",
+  "baseline": "b3c202e125b819fda54dd64d75277d93ec3c0f09",
+  "architecture": "e6252a03cc6189a617a4ec9f8cea0a6a01480533",
+  "speakers": [
+    {"id": "R1", "name": "Abderrahman Chaoui", "role": "Produit, interface et parcours de présence"},
+    {"id": "R2", "name": "Khalid", "role": "OpenStack et infrastructure cloud"},
+    {"id": "R3", "name": "Hamza", "role": "Backend, données et sécurité"},
+    {"id": "R4", "name": "Anass", "role": "Reconnaissance, ML et confidentialité"},
+    {"id": "R5", "name": "Ismail", "role": "DevOps, CI/CD et validation opérationnelle"}
+  ],
+  "slides": [
+    {
+      "speaker": "R1", "seconds": 40, "layout": "cover",
+      "title": "CIRRUS",
+      "subtitle": ["De la photo de classe", "à la présence validée"],
+      "status": "OBJECTIF DU PROJET",
+      "note": "Présenter le groupe et le cours Architecture des services cloud. Notre objectif est de réduire la ressaisie des présences. L’enseignant prend une photo de la séance et obtient une proposition comparée à la liste officielle. Il conserve la responsabilité des décisions individuelles. Situer la présentation au stade préliminaire. Les preuves du déploiement final sont attendues dans S04-18 (#79)."
+    },
+    {
+      "speaker": "R1", "seconds": 55, "layout": "rows",
+      "title": "Le parcours de l’enseignant",
+      "status": "FUSIONNÉ · REJEU SYNTHÉTIQUE",
+      "items": [
+        ["Préparer", "Choisir le module et la séance autorisés"],
+        ["Examiner", "Résoudre les ambiguïtés et décider P/A"],
+        ["Finaliser", "Motiver la validation, puis exporter le CSV"]
+      ],
+      "evidence": "#79 · Captures du parcours et CSV comparé à l’attendu",
+      "note": "Suivre le rejeu web avec ses données fictives et sa progression simulée. La version de liste officielle fixe les étudiants concernés. L’enseignant traite les visages inconnus, ambigus ou dupliqués, puis justifie les corrections et confirme les absences. Une nouvelle reconnaissance rend la revue précédente obsolète. Après confirmation, le CSV ne contient que le périmètre autorisé. Le rejeu conserve son état en mémoire. La capture finale devra montrer la même logique sur le déploiement de #79, avec un CSV expurgé ou synthétique."
+    },
+    {
+      "speaker": "R1", "seconds": 55, "layout": "steps",
+      "title": "De la photo au relevé P/A",
+      "status": "FLUX CIBLE · PR #133 GELÉE",
+      "items": [
+        ["Dépôt", "Photo dans", "Swift"],
+        ["Traitement", "Événements", "via Kafka"],
+        ["Comparaison", "Liste officielle", "via PostgreSQL"],
+        ["Décision", "Revue humaine", "puis export"]
+      ],
+      "evidence": "#79 · Parcours corrélé du dépôt jusqu’à l’export",
+      "note": "Parcourir le flux de gauche à droite. Le dépôt crée un objet privé dans Swift. photo.stored déclenche le traitement par recognition. recognition.completed transmet le résultat référencé à attendance, qui prépare les décisions selon l’instantané de liste officielle. L’enseignant relit et confirme avant l’export. La PR #133 regroupe le parcours photo et export en cours de revue, dans le périmètre gelé. Laisser Khalid situer les services et le stockage derrière ce parcours."
+    },
+    {
+      "speaker": "R2", "seconds": 65, "layout": "architecture",
+      "title": "Architecture cible sur un seul PC",
+      "status": "SCHÉMA SYNTHÉTIQUE · PR #156 GELÉE",
+      "web": ["Enseignant · Web → passerelle REST"],
+      "services": ["auth", "students", "recognition", "attendance", "notifications"],
+      "platform": ["Kafka · événements", "PostgreSQL · données"],
+      "cloud": ["Keystone · Nova · Neutron", "Glance · Heat · Swift"],
+      "evidence": "#79 · Inventaire réel et schéma revérifié",
+      "note": "Lire les bandes du haut vers le bas. Le navigateur vise une passerelle REST devant les cinq services, placés sur k3s dans la cible. Les événements Kafka portent des références et PostgreSQL conserve les données structurées. Keystone sert l’IAM et Swift conserve les photos privées. La vue agrège l’inventaire synthétique de la PR #156 à la révision exacte indiquée dans la trace, dont les liens REST, Kafka, SQL et objet sont plus fins. Les bandes décrivent des couches et des relations fonctionnelles. Seul le futur inventaire de #79 établira quelles ressources ont effectivement tourné."
+    },
+    {
+      "speaker": "R2", "seconds": 55, "layout": "rows",
+      "title": "Provisionnement et résilience",
+      "status": "CONFIGURATIONS FUSIONNÉES · INTÉGRATION CIBLE",
+      "items": [
+        ["IaaS", "Terraform configure · Heat crée les VM Nova"],
+        ["PaaS autogéré", "k3s sur trois VM · Kafka et PostgreSQL autogérés"],
+        ["SaaS", "Interface de présence pour les enseignants"]
+      ],
+      "evidence": "#79 · Topologie mesurée, ressources et reprise",
+      "note": "Terraform couvre réseau, groupes de sécurité, image et conteneurs Swift. Heat décrit les VM Nova, avec réseau Neutron et image Glance. Montrer la répartition cible entre contrôle k3s, charges générales et worker CPU dédié. Les images Docker alimentent k3s. Le socle fournit l’IaaS, la plateforme de données et d’exécution est autogérée, et le service rendu à l’enseignant relève du SaaS. Les mesures de dimensionnement et de reprise doivent venir du PC d’intégration. La panne du PC affecte toutes les VM. Passer la parole à Hamza pour les frontières de données."
+    },
+    {
+      "speaker": "R3", "seconds": 55, "layout": "rows",
+      "title": "Les frontières de données",
+      "status": "CONTRATS ET COMPOSANTS FUSIONNÉS",
+      "items": [
+        ["Swift", "Photos privées de séance et de référence"],
+        ["PostgreSQL", "Références d’objets et données structurées"],
+        ["REST et Kafka v1", "Contrats explicites et identifiants corrélés"]
+      ],
+      "evidence": "#79 · Journaux expurgés et résultat du rapprochement",
+      "note": "Expliquer que Swift conserve les photos de séance et de référence. PostgreSQL conserve les identifiants d’objets et les enregistrements structurés. Chaque service possède ses écritures et les autres passent par ses interfaces. Les enveloppes Kafka portent des références et une corrélation. Elles excluent les octets des photos et les embeddings. Distinguer la portée des contrats et composants fusionnés de celle de leur exécution distribuée. Exposer la liaison séance, version officielle, résultat et révision de revue pour retrouver l’origine d’une décision."
+    },
+    {
+      "speaker": "R3", "seconds": 65, "layout": "rows",
+      "title": "Sécurité et confidentialité",
+      "status": "CONTRÔLES LOCAUX · VALIDATION SUR CIBLE ATTENDUE",
+      "items": [
+        ["Accès", "Keystone et droits limités au module"],
+        ["Protection", "ACL Swift privées, TLS, secrets et audit"],
+        ["Vie privée", "Données minimisées et revue obligatoire"]
+      ],
+      "evidence": "#79 · Refus d’accès, TLS et contrôles de stockage",
+      "note": "Keystone reste la source d’identité. Un enseignant agit dans ses modules et les comptes de traitement ont des privilèges distincts. Présenter les sondes et configurations de sécurité fusionnées, dont TLS et les contrôles Swift, puis demander les résultats cible, y compris les refus et le chiffrement au repos. Garder les données personnelles hors des captures et des journaux. Le traitement biométrique réel dépend des autorisations institutionnelles, d’une base valide et d’une politique approuvée de rétention et d’effacement, avec une alternative non biométrique. Basculer vers Anass pour expliquer les cas d’incertitude."
+    },
+    {
+      "speaker": "R4", "seconds": 65, "layout": "steps",
+      "title": "Du visage à la proposition",
+      "status": "WORKER FUSIONNÉ · APPARIEMENT CIBLE",
+      "items": [
+        ["Charger", "Objet Swift", "autorisé"],
+        ["Détecter", "Visages", "avec YuNet"],
+        ["Comparer", "Descripteurs", "SFace"],
+        ["Signaler", "Incertitudes", "à revoir"]
+      ],
+      "evidence": "#79 · Modèles identifiés et exécution corrélée",
+      "note": "Décrire la séparation entre détection YuNet et descripteurs SFace, testés sur CPU avec des modèles verrouillés issus de Hugging Face. Dans la cible, la comparaison aux références autorisées propose une identité ou un cas incertain. Le worker fusionné fournit le traitement de jobs et le socle CPU a été exercé séparément. L’appariement d’identité reste à intégrer au worker. Une faible confiance, un inconnu ou un doublon doit rester visible pour la revue. L’absence de détection n’est pas une décision d’absence."
+    },
+    {
+      "speaker": "R4", "seconds": 55, "layout": "rows",
+      "title": "Ce que mesure l’essai ML",
+      "status": "ESSAI SYNTHÉTIQUE LOCAL · S03-08",
+      "items": [
+        ["Jeu d’essai", "Deux identités fictives · quatre variantes"],
+        ["Mesure", "Similarités et seuil exploratoire sur CPU"],
+        ["Limite", "Variantes corrélées d’une seule image"]
+      ],
+      "evidence": "#79 · Mesures sur cible et limites du jeu autorisé",
+      "note": "Les variantes changent la luminosité ou appliquent un flou léger. Les comparaisons positives et négatives partagent la même source et sont corrélées. Le seuil exploratoire privilégie la réduction des fausses associations sur cet essai. La précision en salle réelle, le comportement démographique et la performance de bout en bout restent non établis. Pour la démonstration, présenter le protocole et les limites de la fixture autorisée. Confier à Ismail le lien entre les essais locaux et la preuve de déploiement."
+    },
+    {
+      "speaker": "R5", "seconds": 65, "layout": "rows",
+      "title": "Du contrôle local à la recette",
+      "status": "CI FUSIONNÉE · DÉPLOIEMENT COMPLET À PROUVER",
+      "items": [
+        ["Fondation", "Verrous, lint, contrôle de secrets et tests"],
+        ["Exploitation", "Relances Kafka, quarantaine et corrélation"],
+        ["Cible", "Métriques, alertes et élasticité par retard Kafka"]
+      ],
+      "evidence": "#79 · Traces de CI, perturbations et reprise sur cible",
+      "note": "Distinguer le pipeline de qualité fusionné, le catalogue Kafka v1 et les capacités opérationnelles en attente. Les quatre routes associent des groupes consommateurs et des files d’échec dédiées. Les PR #121, #124 et #152 restent gelées pour la fiabilité, l’autoscaling et l’observabilité. La PR #155 isole un projet de contrôle web hébergé. Les vérifications locales d’acceptation S04-15 utilisent des exemples et ne qualifient pas une version réelle. Sur le PC désigné, relever le retard Kafka, les reprises et les alertes corrélées si les essais les confirment. Rapporter également les défaillances."
+    },
+    {
+      "speaker": "R5", "seconds": 65, "layout": "rows",
+      "title": "Deux recettes DevStack propres",
+      "status": "RÉSULTATS DU DÉPLOIEMENT FINAL INDISPONIBLES",
+      "items": [
+        ["Exécuter", "Lanceur S04-07 et collecteur S04-10"],
+        ["Comparer", "Tests obligatoires et cibles de performance"],
+        ["Documenter", "Révision, modèles, images et écarts"]
+      ],
+      "evidence": "#79 · Deux dossiers réels et un testeur indépendant",
+      "note": "Rappeler la dépendance officielle. Deux déploiements propres sont requis sur le PC désigné. Chacun doit passer 100 % des tests fonctionnels obligatoires et les cibles de performance gelées. Rattacher chaque résultat au commit candidat et aux empreintes des images et modèles. Le testeur indépendant déroule le runbook et le guide enseignant. Ses captures expurgées, les résultats négatifs et les limitations rejoignent les deux dossiers. Les exercices Sprint 2 et les fixtures restent des preuves de portée différente. Le bilan de recette finale est toujours attendu."
+    },
+    {
+      "speaker": "R5", "seconds": 80, "layout": "rows",
+      "title": "Le jour de la soutenance",
+      "status": "PLAN PROPOSÉ · ENREGISTREMENT ATTENDU",
+      "items": [
+        ["Diaporama", "Cinq interventions · 12 min proposées"],
+        ["Vidéo · 10 min", "Photo, Swift, Kafka, revue puis CSV P/A"],
+        ["Tests en salle", "Parcours nominal, refus d’accès et reprise"]
+      ],
+      "evidence": "#79 · Captures et résultats · S04-19 · Vidéo et secours",
+      "note": "Proposer cinq prises de parole distinctes de la vidéo demandée par le brief. Pour la vidéo, montrer de 0 à 2 min l’accès et le dépôt, de 2 à 4 min Swift et la reconnaissance, de 4 à 6 min Kafka et le rapprochement avec PostgreSQL, de 6 à 8 min la revue, puis de 8 à 10 min le CSV P/A et ses preuves. En salle, présenter le scénario nominal et un refus d’accès ou de finalisation prématurée. Montrer une reprise vérifiée si le jury la demande. Prévoir le snapshot de secours et la vidéo réelle conformément à S04-19. La répétition des cinq personnes reste à consigner."
+    }
+  ]
+}
