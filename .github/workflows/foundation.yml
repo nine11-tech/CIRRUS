@@ -118,9 +118,16 @@ jobs:
       - run: npm run typecheck
       - run: npx vitest run
       # S04-07: the runner tests need Git and Python 3, both on the hosted runner.
+      # Skipped only before the runner lands; once it exists its tests must exist too.
       - name: Acceptance runner tests
-        if: hashFiles('apps/web/scripts/run-acceptance.test.mjs') != ''
-        run: node --test scripts/run-acceptance.test.mjs
+        if: hashFiles('apps/web/scripts/run-acceptance.mjs') != ''
+        run: |
+          set -euo pipefail
+          if [ ! -f scripts/run-acceptance.test.mjs ]; then
+            echo "::error file=apps/web/scripts/run-acceptance.test.mjs::run-acceptance.mjs exists but its tests are missing"
+            exit 1
+          fi
+          node --test scripts/run-acceptance.test.mjs
       - name: Browser tests in the pinned Playwright image
         # Node 24.21.0 and npm 12.2.0 from setup-node are mounted read-only; Chromium comes
         # from the image. The runner's UID owns the workspace, so the tests run as that UID,
