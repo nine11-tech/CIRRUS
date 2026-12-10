@@ -1,11 +1,13 @@
 """S02-12 asynchronous recognition worker boundary."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from hashlib import md5, sha256
+import json
 from typing import Callable, Protocol
 
 from infrastructure.swift.local_adapter import SwiftAdapterError
 from scripts.kafka import events
+from services.observability.context import bind, carrier_headers, kafka_context, reference
 
 
 PHOTO_TOPIC = "photo.stored"
@@ -48,21 +50,65 @@ class WorkerDecision:
     kind: str = "completed"
     photo_id: str | None = None
     digest: str | None = None
+    telemetry_context: object | None = None
 
 
 class RecognitionWorker:
     """Validate, fetch and recognize one stored-photo event."""
 
     def __init__(self, storage: ImageAdapter, recognize: Callable[[bytes], str], *,
-                 now=events.utc_now, make_id=events.new_id, actor=WORKER_ACTOR):
+                 now=events.utc_now, make_id=events.new_id, actor=WORKER_ACTOR, telemetry=None):
         self.storage = storage
         self.recognize = recognize
         self.now = now
         self.make_id = make_id
         self.actor = actor
+        self.telemetry = telemetry
         self.jobs = {}  # Local receipt adapter; a durable shared store is required for multi-replica use.
 
-    def handle(self, key, value, *, partition: int, offset: int, attempt: int = 1) -> WorkerDecision:
+    def handle(self, key, value, *, partition: int, offset: int, attempt: int = 1, trace_headers=()) -> WorkerDecision:
+        if self.telemetry is None:
+            return self._handle(key, value, partition=partition, offset=offset, attempt=attempt)
+        context, attributes, started = None, {}, 0
+        try:
+            checked = events.check_record(PHOTO_TOPIC, key, value, partition=partition, offset=offset, attempt=attempt)
+            if isinstance(checked, events.Accepted):
+                source = checked.event
+                context = kafka_context(source, trace_headers, make_id=self.telemetry.make_id)
+                attributes = {'photo_ref': reference('photo', source['payload']['photo_id']),
+                              'session_ref': reference('session', source['payload']['session_id']),
+                              'result_ref': reference('result', _stable_id('result', source['payload']['photo_id'])),
+                              'event_id': source['event_id'], 'attempt': attempt}
+            else:
+                context = self.telemetry.context(self.telemetry.make_id())
+            started = self.telemetry.monotonic()
+        except Exception:
+            self.telemetry.metrics.dropped('recognition', 'invalid_signal')
+        with bind(context):
+            try:
+                decision = self._handle(key, value, partition=partition, offset=offset, attempt=attempt)
+            except Exception:
+                self.telemetry.safe_record('service.error', 'recognition.process', 'failure',
+                                           context=context, error_category='processing', attributes=attributes,
+                                           duration_ns=elapsed(self.telemetry, started))
+                raise
+        outcome, category = 'success', 'none'
+        if decision.kind == 'duplicate':
+            outcome = 'duplicate'
+        elif decision.kind in ('rejected', 'conflict'):
+            outcome, category = 'failure', 'dependency' if decision.failure_code == 'dependency_unavailable' else 'validation'
+        elif decision.records:
+            # Output is produced by our existing strict result builder, not untrusted JSON.
+            result = json.loads(decision.records[0][2])
+            result_outcome = result['payload'].get('outcome')
+            if result_outcome in ('failed', 'incomplete'):
+                outcome, category = ('failure' if result_outcome == 'failed' else 'incomplete'), 'processing'
+        duration = elapsed(self.telemetry, started)
+        self.telemetry.safe_record('recognition.processed', 'recognition.process', outcome,
+                                  context=context, error_category=category, duration_ns=duration, attributes=attributes)
+        return replace(decision, telemetry_context=context)
+
+    def _handle(self, key, value, *, partition: int, offset: int, attempt: int = 1) -> WorkerDecision:
         """Return a result, DLQ record, or known duplicate/conflict decision."""
         checked = events.check_record(
             PHOTO_TOPIC, key, value, partition=partition, offset=offset,
@@ -130,15 +176,62 @@ class RecognitionWorker:
         }
 
 
-def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: object) -> WorkerDecision:
+def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: object, *, attempt=1) -> WorkerDecision:
     """Publish the decision before committing the source offset."""
     if hasattr(message, "error") and message.error():
         raise RuntimeError("broker delivered an error record")
     decision = worker.handle(
-        message.key(), message.value(), partition=message.partition(), offset=message.offset(),
+        message.key(), message.value(), partition=message.partition(), offset=message.offset(), attempt=attempt,
+        trace_headers=carrier_headers(message) if worker.telemetry is not None else (),
     )
-    if decision.records and not broker.publish(list(decision.records)):
-        raise DeliveryNotConfirmed("worker output was not confirmed; source remains uncommitted")
+    publication_context = None
+    if worker.telemetry is not None and decision.telemetry_context is not None:
+        try:
+            publication_context = decision.telemetry_context.child(make_id=worker.telemetry.make_id)
+        except Exception:
+            worker.telemetry.metrics.dropped('recognition', 'invalid_signal')
+    if decision.records:
+        try:
+            publish_headers = getattr(broker, 'publish_with_headers', None) if publication_context is not None else None
+            if publication_context is not None and callable(publish_headers):
+                confirmed = publish_headers(list(decision.records), publication_context.kafka_headers())
+            else:
+                confirmed = broker.publish(list(decision.records))
+        except Exception:
+            observe_publish_failure(worker, decision)
+            raise
+        if not confirmed:
+            observe_publish_failure(worker, decision)
+            raise DeliveryNotConfirmed("worker output was not confirmed; source remains uncommitted")
+    if worker.telemetry is not None and decision.records and decision.records[0][0] == RESULT_TOPIC:
+        try:
+            source = json.loads(message.value())
+            result = json.loads(decision.records[0][2])
+            context = publication_context
+            worker.telemetry.safe_record('recognition.published', 'kafka.publish', 'success', context=context,
+                                         attributes={'photo_ref': reference('photo', source['payload']['photo_id']),
+                                                     'session_ref': reference('session', source['payload']['session_id']),
+                                                     'result_ref': reference('result', result['payload']['result_id']),
+                                                     'event_id': result['event_id']})
+        except Exception:
+            worker.telemetry.metrics.dropped('recognition', 'invalid_signal')
     worker.remember(decision)
     broker.commit(message)
     return decision
+
+
+def observe_publish_failure(worker, decision):
+    if worker.telemetry is not None:
+        try:
+            context = decision.telemetry_context.child(make_id=worker.telemetry.make_id)
+            worker.telemetry.safe_record('service.error', 'kafka.publish', 'failure', context=context,
+                                         error_category='delivery')
+        except Exception:
+            worker.telemetry.metrics.dropped('recognition', 'invalid_signal')
+
+
+def elapsed(telemetry, started):
+    try:
+        return max(0, telemetry.monotonic() - started)
+    except Exception:
+        return 0

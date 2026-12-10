@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "observed_at": 1800000000.04,
+  "operations": [
+    [
+      "attendance",
+      "kafka.publish",
+      "success",
+      1
+    ],
+    [
+      "attendance",
+      "photo.store",
+      "success",
+      1
+    ],
+    [
+      "recognition",
+      "recognition.process",
+      "failure",
+      2
+    ]
+  ],
+  "errors": [
+    [
+      "recognition",
+      "recognition.process",
+      "processing",
+      2
+    ]
+  ]
+}

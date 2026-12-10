@@ -17,10 +17,12 @@ from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT))  # Shared library also works from this service's documented CLI directory.
 sys.path.insert(0, str(ROOT / 'scripts/kafka'))
 import events  # noqa: E402
 
 from . import store  # noqa: E402
+from services.observability.context import kafka_context  # noqa: E402
 
 DISPATCH = 'notifications-dispatch'
 DELIVERY = 'notifications-delivery'
@@ -52,7 +54,33 @@ def stable_id(prefix, *parts):
     return f'{prefix}-{digest[:40]}'
 
 
-def handle(conn, consumer, key, value, *, partition, offset, now=events.utc_now):
+def handle(conn, consumer, key, value, *, partition, offset, now=events.utc_now, telemetry=None, trace_headers=()):
+    if telemetry is None:
+        return _handle(conn, consumer, key, value, partition=partition, offset=offset, now=now)
+    context, attributes = None, {}
+    operation = 'notification.dispatch' if consumer == DISPATCH else 'notification.deliver'
+    event_name = 'notification.dispatched' if consumer == DISPATCH else 'notification.delivered'
+    try:
+        checked = events.check_record(TOPICS[consumer], key, value, partition=partition, offset=offset, now=now)
+        context = (kafka_context(checked.event, trace_headers, make_id=telemetry.make_id)
+                   if isinstance(checked, events.Accepted) else telemetry.context(telemetry.make_id()))
+        if isinstance(checked, events.Accepted):
+            attributes = {'event_id': checked.event['event_id']}
+    except Exception:
+        telemetry.metrics.dropped('notifications', 'invalid_signal')
+    try:
+        result = _handle(conn, consumer, key, value, partition=partition, offset=offset, now=now)
+    except Exception:
+        telemetry.safe_record('service.error', operation, 'failure', context=context, error_category='database')
+        raise
+    outcome = {'created': 'success', 'duplicate': 'duplicate', 'conflict': 'rejected', 'rejected': 'rejected'}[result.kind]
+    telemetry.safe_record(event_name, operation, outcome, context=context,
+                          error_category='none' if outcome in ('success', 'duplicate') else 'validation',
+                          attributes=attributes)
+    return result
+
+
+def _handle(conn, consumer, key, value, *, partition, offset, now=events.utc_now):
     topic = TOPICS[consumer]
     result = events.check_record(topic, key, value, partition=partition, offset=offset, now=now)
     if isinstance(result, events.Rejected):

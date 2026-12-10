@@ -7,6 +7,8 @@ import re
 from uuid import uuid4
 
 from scripts.checks import contracts
+from services.observability.context import bind
+from services.observability.telemetry import begin_http, observe_http
 
 from .policy import Identity, Scope, allows, authenticate
 
@@ -146,7 +148,7 @@ def reject_constant(_value):
     raise ValueError('Invalid JSON constant')
 
 
-def make_handler(validator, operations):
+def make_handler(validator, operations, telemetry=None):
     class Handler(BaseHTTPRequestHandler):
         def setup(self):
             self.request.settimeout(5)
@@ -163,17 +165,23 @@ def make_handler(validator, operations):
             self.respond(code, {'code': 'validation_error', 'correlation_id': trace}, trace)
 
         def respond(self, status, payload, correlation):
+            context = getattr(self, '_telemetry_context', None)
+            if context is None or context.correlation_id != correlation:
+                context, self._telemetry_started = begin_http(telemetry, getattr(self, 'headers', None), correlation)
             body = json.dumps(payload, separators=(',', ':')).encode('utf-8')
             self.send_response(status)
             self.send_header('Content-Type', 'application/json')
             self.send_header('Content-Length', str(len(body)))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Correlation-ID', correlation)
+            if context is not None:
+                self.send_header('traceparent', context.traceparent)
             if status == 401:
                 self.send_header('WWW-Authenticate', 'Bearer')
             self.end_headers()
             if self.command != 'HEAD':
                 self.wfile.write(body)
+            observe_http(telemetry, context, status, getattr(self, '_telemetry_started', 0))
 
         def read_json(self):
             lengths = self.headers.get_all('Content-Length', ())
@@ -240,19 +248,21 @@ def make_handler(validator, operations):
 
         def dispatch(self):
             values = self.headers.get_all('X-Correlation-ID', ())
-            correlation = uuid4().hex
-            try:
-                if len(values) != 1 or not ID_SCHEMA.is_valid(values[0]):
-                    raise RequestError(400)
-                correlation = values[0]
-                status, payload = self.execute(correlation)
-            except RequestError as exc:
-                status = exc.status
-                payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
-            except Exception:
-                # Validator and dependency failures must fail closed without exposing exception text.
-                status = 503
-                payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
+            valid = len(values) == 1 and ID_SCHEMA.is_valid(values[0])
+            correlation = values[0] if valid else uuid4().hex
+            self._telemetry_context, self._telemetry_started = begin_http(telemetry, self.headers, correlation)
+            with bind(self._telemetry_context):
+                try:
+                    if not valid:
+                        raise RequestError(400)
+                    status, payload = self.execute(correlation)
+                except RequestError as exc:
+                    status = exc.status
+                    payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
+                except Exception:
+                    # Validator and dependency failures must fail closed without exposing exception text.
+                    status = 503
+                    payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
             self.respond(status, payload, correlation)
 
         do_GET = dispatch
@@ -262,8 +272,8 @@ def make_handler(validator, operations):
     return Handler
 
 
-def auth_server(address, validator, resolve_module, *, extra_operations=()):
-    return ThreadingHTTPServer(address, make_handler(validator, (*auth_operations(resolve_module), *extra_operations)))
+def auth_server(address, validator, resolve_module, *, extra_operations=(), telemetry=None):
+    return ThreadingHTTPServer(address, make_handler(validator, (*auth_operations(resolve_module), *extra_operations), telemetry))
 
 
 def single_module(project_id, module_id):
