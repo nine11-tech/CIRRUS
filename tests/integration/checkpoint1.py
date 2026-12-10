@@ -1069,6 +1069,9 @@ def main(argv=None, guard=None):
     parser.add_argument('--record', type=Path, help='where to write the JSON record '
                         '(default .local/s02-19/checkpoint1-<run>.json)')
     args = parser.parse_args(argv)
+    record_path = args.record or ROOT / '.local/s02-19' / f'checkpoint1-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}.json'
+    if os.geteuid() == 0 and record_folder_problem(record_path):   # before anything else is loaded
+        raise SystemExit(f'FAIL: root will not write the record there: {record_folder_problem(record_path)}')
     try:
         import confluent_kafka as kafka
         import confluent_kafka.admin  # noqa: F401
@@ -1081,9 +1084,6 @@ def main(argv=None, guard=None):
         config = load_config(args.config)
     except (ConfigError, OSError, ValueError) as error:
         raise SystemExit(f'FAIL: configuration: {error}')
-    record_path = args.record or ROOT / '.local/s02-19' / f'checkpoint1-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}.json'
-    if os.geteuid() == 0 and record_folder_problem(record_path):
-        raise SystemExit(f'FAIL: root will not write the record there: {record_folder_problem(record_path)}')
     try:
         record = run(config, kafka=kafka, record_path=record_path)
     except ConfigError as error:

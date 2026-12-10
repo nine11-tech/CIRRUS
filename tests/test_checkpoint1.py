@@ -1059,6 +1059,34 @@ class LauncherTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, '-I -S'):
                 launcher.launch([])
 
+    def test_a_virtual_environment_is_found_under_dash_s_without_processing_pth_files(self):
+        """-S leaves sys.prefix at the base interpreter: the venv is found from its pyvenv.cfg,
+        only its own site-packages are added, its .pth never runs, and an untrusted pyvenv.cfg
+        is refused."""
+        with self.folder() as prefix:
+            version = f'python{sys.version_info[0]}.{sys.version_info[1]}'
+            (Path(prefix) / 'bin').mkdir()
+            executable = Path(prefix) / 'bin' / 'python'
+            executable.write_text('')
+            config = Path(prefix) / 'pyvenv.cfg'
+            config.write_text('home = /usr/bin\ninclude-system-site-packages = false\n')
+            packages = Path(prefix) / 'lib' / version / 'site-packages'
+            packages.mkdir(parents=True)
+            marker = Path(prefix) / 'ran'
+            (packages / 'evil.pth').write_text(f'import os; open({str(marker)!r}, "w").close()\n')
+            with mock.patch.object(sys, 'executable', str(executable)):
+                self.assertEqual(launcher.virtual_environment()[:2], (prefix, False))
+                self.assertEqual(launcher.site_folders(launcher.CheckpointImportGuard(self.accounts(prefix))),
+                                 [str(packages)])
+                os.chmod(config, 0o666)
+                with self.assertRaisesRegex(launcher.Untrusted, 'pyvenv.cfg is writable'):
+                    launcher.site_folders(launcher.CheckpointImportGuard(self.accounts(prefix)))
+                config.write_text('home = /usr/bin\ninclude-system-site-packages = true\n')
+                self.assertEqual(launcher.virtual_environment()[1], True)
+            self.assertFalse(marker.exists())
+        with mock.patch.object(sys, 'executable', '/nonexistent/bin/python'):
+            self.assertIsNone(launcher.virtual_environment())
+
     def test_the_checkout_must_belong_to_root_or_the_sudo_account(self):
         with mock.patch.dict(os.environ, {'SUDO_UID': '1000'}):
             self.assertEqual(launcher.trusted_accounts(), {0, 1000})

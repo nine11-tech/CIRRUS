@@ -123,6 +123,46 @@ class CheckpointImportGuard:
         return None
 
 
+def virtual_environment(executable=None):
+    """(prefix, include_system_site_packages) of the virtual environment `executable` belongs to,
+    found as site.venv() finds it (a pyvenv.cfg beside the executable or one folder up), or None.
+    -S skips site, so sys.prefix still names the base interpreter."""
+    folder = os.path.dirname(os.path.abspath(executable or sys.executable))
+    for candidate in (folder, os.path.dirname(folder)):
+        config = os.path.join(candidate, 'pyvenv.cfg')
+        if os.path.isfile(config):
+            include = False
+            with open(config, encoding='utf-8') as handle:
+                for line in handle:
+                    key, _, value = line.partition('=')
+                    if key.strip().lower() == 'include-system-site-packages':
+                        include = value.strip().lower() == 'true'
+            return candidate, include, config
+    return None
+
+
+def site_folders(guard=None):
+    """The interpreter's own site-packages folders, which -S leaves off the path, found without
+    running site.main(), so no .pth file is processed: a virtual environment's own folder (and
+    the base interpreter's only if the environment includes them), else the base interpreter's
+    folders as site and sysconfig report them. A pyvenv.cfg is checked by `guard` first."""
+    import site        # loaded through the guard; only its path helpers are used
+    import sysconfig
+    version = f'python{sys.version_info[0]}.{sys.version_info[1]}'
+    venv = virtual_environment()
+    candidates = []
+    if venv:
+        prefix, include_system, config = venv
+        if guard:
+            guard.check(config)
+        candidates += [os.path.join(prefix, 'lib', version, 'site-packages'),
+                       os.path.join(prefix, 'lib64', version, 'site-packages')]
+    if not venv or venv[1]:
+        paths = sysconfig.get_paths()
+        candidates += [*site.getsitepackages([sys.base_prefix]), paths['purelib'], paths['platlib']]
+    return [folder for folder in dict.fromkeys(candidates) if os.path.isdir(folder)]
+
+
 def install(accounts):
     guard = CheckpointImportGuard(accounts)
     sys.meta_path.insert(0, guard)
@@ -148,11 +188,13 @@ def launch(argv=None):
             problems.append(untrusted(origin, accounts))
     if problems:
         raise SystemExit('FAIL: root would run untrusted code: ' + '; '.join(problems))
-    import sysconfig   # through the guard
-    paths = sysconfig.get_paths()
-    for key in ('purelib', 'platlib'):
-        if paths[key] not in sys.path and os.path.isdir(paths[key]):
-            sys.path.append(paths[key])
+    try:
+        folders = site_folders(guard)
+    except Untrusted as error:
+        raise SystemExit(f'FAIL: {error}')
+    for folder in folders:
+        if folder not in sys.path:
+            sys.path.append(folder)
     sys.path.insert(0, here)
     try:
         import checkpoint1
