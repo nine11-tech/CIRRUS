@@ -377,8 +377,80 @@ class IsolationTests(unittest.TestCase):
         self.assertEqual(len(set(uids.values())), 3)
         self.assertTrue(all(uid >= checkpoint.UID_BASE for uid in uids.values()))
         with mock.patch.object(checkpoint.pwd, 'getpwuid', return_value=object()):
-            with self.assertRaisesRegex(checkpoint.ConfigError, 'existing account'):
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'an existing account'):
                 checkpoint.service_uids(['uploader'])
+
+    def test_a_uid_whose_gid_is_a_group_or_that_runs_processes_is_refused(self):
+        with mock.patch.object(checkpoint.grp, 'getgrgid', return_value=object()):
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'an existing group'):
+                checkpoint.service_uids(['uploader'])
+        with mock.patch.object(checkpoint, 'uid_processes', return_value=[4242]):
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'processes already run as UID'):
+                checkpoint.service_uids(['uploader'])
+
+    def run_until_isolation(self, first_check):
+        """run() with everything before the first isolation check stubbed; returns the record and
+        whether any service was started."""
+        import broker_check
+        config = checkpoint.load_config(ROOT / 'tests/integration/checkpoint1.standins.json')
+        prepared = {name: {'uid': 1, 'home': Path('/nonexistent'), 'env': {}}
+                    for name in ('objectstore', 'uploader', 'worker', checkpoint.REFERENCE_PROBE)}
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(checkpoint, 'require_isolation'), \
+                mock.patch.object(broker_check, 'start_broker', return_value=(None, '127.0.0.1:1')), \
+                mock.patch.object(broker_check, 'free_port', return_value=1), \
+                mock.patch.object(checkpoint, 'remove_container'), \
+                mock.patch.object(checkpoint, 'docker_absent', return_value=True), \
+                mock.patch.object(checkpoint, 'service_uids',
+                                  return_value={n: 2_000_000_100 + i for i, n in enumerate(prepared)}), \
+                mock.patch.object(checkpoint, 'kill_uid', return_value=True), \
+                mock.patch.object(checkpoint, 'uid_processes', return_value=[]), \
+                mock.patch.object(checkpoint, 'scratch_leftovers', return_value=[]), \
+                mock.patch.object(checkpoint, 'prepare_services', return_value=prepared), \
+                mock.patch.object(checkpoint, 'reference_store', return_value=Path('/nonexistent/store')), \
+                mock.patch.object(checkpoint, 'check_isolation', return_value=first_check), \
+                mock.patch.object(broker_check, 'wait_for_broker', side_effect=RuntimeError('stop here')), \
+                mock.patch.object(checkpoint, 'start_service') as start:
+            record = checkpoint.run(config, kafka=None, record_path=Path(folder) / 'r.json', log=lambda _: None)
+        return record, start.called
+
+    def test_isolation_is_checked_before_any_service_starts(self):
+        record, started = self.run_until_isolation(['worker can read services/uploader/credential.json'])
+        self.assertFalse(started)
+        self.assertIn('worker can read services/uploader/credential.json', record['problems'])
+        self.assertIn('run stopped: RuntimeError: service isolation failed before start', record['problems'])
+        record, _ = self.run_until_isolation([])
+        self.assertIn('run stopped: RuntimeError: stop here', record['problems'])
+
+    @unittest.skipUnless(ISOLATED, ISOLATION_SKIP)
+    def test_no_service_uid_reaches_the_docker_socket(self):
+        import socket
+        with tempfile.TemporaryDirectory() as folder:
+            run_dir = Path(folder)
+            os.chmod(run_dir, 0o711)
+            uids = checkpoint.service_uids([s['name'] for s in SERVICES])
+            prepared = checkpoint.prepare_services(run_dir, SERVICES, uids, identities(), 'https://127.0.0.1:1', None)
+            path = str(run_dir / 'docker.sock')
+            with socket.socket(socket.AF_UNIX) as server:
+                server.bind(path)
+                server.listen()
+                with mock.patch.object(checkpoint, 'PRIVILEGED_SOCKETS', (path,)):
+                    os.chmod(path, 0o600)
+                    self.assertEqual(checkpoint.check_isolation(prepared, {}, run_dir), [])
+                    os.chmod(path, 0o666)
+                    self.assertIn('worker can read docker.sock', checkpoint.check_isolation(prepared, {}, run_dir))
+
+    @unittest.skipUnless(AS_ROOT, 'needs root on Linux')
+    def test_a_service_has_a_process_limit(self):
+        with tempfile.TemporaryDirectory() as folder:
+            os.chmod(folder, 0o711)
+            uid = checkpoint.service_uids(['limited'])['limited']
+            service = {'name': 'limited', 'command': [sys.executable, '-I', '-c',
+                                                      'import resource; print(*resource.getrlimit(resource.RLIMIT_NPROC))']}
+            process = checkpoint.start_service(service, {}, Path(folder), uid, checkpoint.swift.Redactor())
+            process.wait(30)
+            checkpoint.stop_service(process, uid)
+            self.assertEqual((Path(folder) / 'limited.log').read_text().split(), [str(checkpoint.SERVICE_NPROC)] * 2)
 
     @unittest.skipUnless(ISOLATED, ISOLATION_SKIP)
     def test_each_service_folder_holds_only_its_own_credential(self):
@@ -820,7 +892,7 @@ class RootBoundaryTests(unittest.TestCase):
             with mock.patch.object(checkpoint.shutil, 'which',
                                    side_effect=lambda name, path=None: str(fake) if name == 'docker'
                                    else real_which(name, path=path)) as which:
-                with self.assertRaisesRegex(checkpoint.ConfigError, 'root would run untrusted code: docker'):
+                with self.assertRaisesRegex(checkpoint.ConfigError, 'root would run untrusted code: .*docker: '):
                     checkpoint.harden_root()
             self.assertEqual(os.environ['PATH'], checkpoint.SAFE_PATH)
             self.assertTrue(all(call.kwargs['path'] == checkpoint.SAFE_PATH for call in which.call_args_list))
@@ -918,6 +990,262 @@ class RootBoundaryTests(unittest.TestCase):
             os.chmod(rows, 0o644)
             problems = checkpoint.check_isolation(prepared, {}, run_dir, shared=shared)
             self.assertIn('worker can read services/reference-store/references.jsonl', problems)
+
+
+launch_spec = importlib.util.spec_from_file_location('checkpoint1_launch', ROOT / 'tests/integration/checkpoint1_launch.py')
+launcher = importlib.util.module_from_spec(launch_spec)
+launch_spec.loader.exec_module(launcher)
+
+
+class LauncherTests(unittest.TestCase):
+    """R1 P2-1/P2-2: nothing another account can change runs as root, checked before it runs."""
+
+    def folder(self):
+        return tempfile.TemporaryDirectory(dir='/tmp' if os.path.isdir('/tmp') else None)
+
+    def accounts(self, path):
+        return {Path(path).stat().st_uid} | {p.stat().st_uid for p in Path(path).parents}
+
+    def test_a_module_someone_else_can_change_is_refused_before_it_runs(self):
+        with self.folder() as folder:
+            module = Path(folder) / 'planted_ok.py'
+            module.write_text('RAN = True\n')
+            os.chmod(module, 0o644)
+            guard = launcher.CheckpointImportGuard(self.accounts(folder))
+            self.assertIsNotNone(guard.find_spec('planted_ok', [folder]))
+            os.chmod(module, 0o666)
+            guard = launcher.CheckpointImportGuard(self.accounts(folder))
+            with self.assertRaisesRegex(launcher.Untrusted, 'planted_ok.py is writable by group or others'):
+                guard.find_spec('planted_ok', [folder])
+            os.chmod(module, 0o644)
+            os.chmod(folder, 0o777)
+            guard = launcher.CheckpointImportGuard(self.accounts(folder))
+            with self.assertRaisesRegex(launcher.Untrusted, 'writable by group or others'):
+                guard.find_spec('planted_ok', [folder])
+            guard = launcher.CheckpointImportGuard(self.accounts(folder) - {module.stat().st_uid})
+            os.chmod(folder, 0o755)
+            with self.assertRaisesRegex(launcher.Untrusted, 'belongs to UID'):
+                guard.find_spec('planted_ok', [folder])
+
+    def test_cached_bytecode_and_extension_libraries_are_checked(self):
+        with self.folder() as folder:
+            module = Path(folder) / 'cached_mod.py'
+            module.write_text('')
+            cache = Path(importlib.util.cache_from_source(str(module)))
+            cache.parent.mkdir()
+            cache.write_bytes(b'')
+            os.chmod(cache, 0o666)
+            with self.assertRaisesRegex(launcher.Untrusted, '.pyc is writable'):
+                launcher.CheckpointImportGuard(self.accounts(folder)).find_spec('cached_mod', [folder])
+            package = Path(folder) / 'extpkg'
+            package.mkdir()
+            (package / '__init__.py').write_text('')
+            (package / f'_ext{importlib.machinery.EXTENSION_SUFFIXES[0]}').write_bytes(b'')
+            libs = Path(folder) / 'extpkg.libs'
+            libs.mkdir()
+            (libs / 'librdkafka.so.1').write_bytes(b'')
+            os.chmod(libs / 'librdkafka.so.1', 0o666)
+            guard = launcher.CheckpointImportGuard(self.accounts(folder))
+            with mock.patch.object(sys, 'path', [folder] + sys.path):
+                with self.assertRaisesRegex(launcher.Untrusted, 'librdkafka.so.1 is writable'):
+                    guard.find_spec('extpkg._ext', [str(package)])
+
+    def test_the_launcher_needs_root_and_an_isolated_interpreter_without_site(self):
+        with mock.patch.object(launcher.os, 'geteuid', return_value=1000):
+            with self.assertRaisesRegex(SystemExit, 'needs root'):
+                launcher.launch([])
+        with mock.patch.object(launcher.os, 'geteuid', return_value=0), \
+                mock.patch.object(sys, 'flags', mock.Mock(isolated=0, no_site=0)):
+            with self.assertRaisesRegex(SystemExit, '-I -S'):
+                launcher.launch([])
+
+    def test_the_checkout_must_belong_to_root_or_the_sudo_account(self):
+        with mock.patch.dict(os.environ, {'SUDO_UID': '1000'}):
+            self.assertEqual(launcher.trusted_accounts(), {0, 1000})
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(launcher.trusted_accounts(), {0})
+        with mock.patch.object(launcher.os, 'geteuid', return_value=0), \
+                mock.patch.object(sys, 'flags', mock.Mock(isolated=1, no_site=1)), \
+                mock.patch.dict(os.environ, {'SUDO_UID': '1000'}), \
+                mock.patch.object(launcher.os, 'stat', return_value=mock.Mock(st_uid=1001)):
+            with self.assertRaisesRegex(SystemExit, 'belongs to UID 1001, not root or the account that ran sudo'):
+                launcher.launch([])
+        with mock.patch.dict(os.environ, {'SUDO_UID': '1000'}), \
+                mock.patch.object(checkpoint, 'ROOT', mock.Mock(stat=lambda: mock.Mock(st_uid=1001))), \
+                mock.patch.object(checkpoint, 'untrusted', return_value=None), \
+                mock.patch.dict(os.environ):
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'checkout belongs to UID 1001'):
+                checkpoint.harden_root()
+
+    def test_the_runner_refuses_root_without_the_launcher_guard(self):
+        with mock.patch.object(checkpoint.os, 'geteuid', return_value=0):
+            with self.assertRaisesRegex(SystemExit, 'checkpoint1_launch.py'):
+                checkpoint.main([])
+            guard = launcher.CheckpointImportGuard({0})
+            with self.assertRaisesRegex(SystemExit, 'checkpoint1_launch.py'):   # not installed, not -I -S
+                checkpoint.main([], guard=guard)
+        self.assertFalse(checkpoint.guarded(None))
+
+    def test_git_and_the_record_go_to_the_sudo_account_not_the_folder_owner(self):
+        with mock.patch.dict(os.environ, {'SUDO_UID': '1500', 'SUDO_GID': '1501'}):
+            self.assertEqual(checkpoint.repository_owner(), (1500, 1501))
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(checkpoint.repository_owner(), (0, 0))
+
+class CleanupScopeTests(unittest.TestCase):
+    """R1 P2-3 and P3-2: cleanup touches only the run's own object and files."""
+
+    def test_an_event_naming_another_container_is_not_followed(self):
+        other = deepcopy(REF)
+        other['container'] = 'someone-elses'
+        object_ref, problems = checkpoint.check_events([stored_record(object_ref=other)], [result_record()], [],
+                                                       photo_id=PHOTO_ID, correlation_id=CORRELATION, binding=BINDING,
+                                                       content=CONTENT, container='synthetic-private')
+        self.assertIsNone(object_ref)
+        self.assertIn('photo.stored names an object outside the configured container', problems)
+
+    def probe(self, objects):
+        """A StorageProbe against a loopback server holding `objects` {path: etag}."""
+        def respond(handler):
+            if handler.path == '/auth/v1.0':
+                port = handler.server.server_address[1]
+                return 200, {'X-Auth-Token': 'AUTH_tk' + 'a' * 32, 'X-Storage-Url': f'http://127.0.0.1:{port}/v1/AUTH_{ACCOUNT}'}
+            path = handler.path.split(f'/v1/AUTH_{ACCOUNT}/', 1)[1]
+            if path not in objects:
+                return 404, {}
+            if handler.command == 'DELETE':
+                del objects[path]
+                return 204, {}
+            return 200, {'ETag': objects[path]}
+        server = _Server(respond)
+        self.addCleanup(server.close)
+        return checkpoint.StorageProbe(server.url, identities()), server
+
+    def test_cleanup_deletes_only_the_runs_own_object_in_the_configured_container(self):
+        etag = REF['etag']
+        objects = {f'synthetic-private/{PHOTO_ID}': etag, f'other/{PHOTO_ID}': etag,
+                   'synthetic-private/someone-else': 'f' * 32}
+        probe, server = self.probe(objects)
+        with self.assertRaisesRegex(RuntimeError, 'outside the configured container'):
+            probe.delete({'container': 'other', 'object_id': PHOTO_ID}, container='synthetic-private', etag=etag)
+        with self.assertRaisesRegex(RuntimeError, "does not hold this run's photo"):
+            probe.delete({'container': 'synthetic-private', 'object_id': 'someone-else'},
+                         container='synthetic-private', etag=etag)
+        self.assertTrue(probe.delete(REF, container='synthetic-private', etag=etag))
+        self.assertEqual(set(objects), {f'other/{PHOTO_ID}', 'synthetic-private/someone-else'})
+        touched = [(command, path) for command, path, _ in server.requests if 'other' in path or 'someone' in path]
+        self.assertNotIn('DELETE', [command for command, _ in touched])
+        self.assertFalse(any('/other/' in path for _, path in touched))   # refused before any request
+        self.assertTrue(probe.delete(REF, container='synthetic-private', etag=etag))   # already gone
+
+    @unittest.skipUnless(AS_ROOT, 'needs root on Linux')
+    def test_leftovers_of_run_uids_in_scratch_folders_are_removed_without_following_links(self):
+        uid = checkpoint.service_uids(['leftover'])['leftover']
+        with tempfile.TemporaryDirectory() as scratch, tempfile.TemporaryDirectory() as outside:
+            os.chmod(scratch, 0o1777)
+            keep = Path(outside) / 'precious'
+            keep.write_text('keep')
+            run_dir = Path(scratch) / 'cirrus-s0219-run'
+            run_dir.mkdir()
+            os.chown(run_dir / '..' / 'cirrus-s0219-run', 0, 0)
+            (run_dir / 'service-file').write_text('x')
+            os.chown(run_dir / 'service-file', uid, uid)
+            mine = Path(scratch) / 'left.tmp'
+            mine.write_text('x')
+            nested = Path(scratch) / 'shared' / 'deep'
+            nested.mkdir(parents=True)
+            (nested / 'cache').mkdir()
+            (nested / 'cache' / 'blob').write_text('x')
+            os.chown(nested / 'cache', uid, uid)
+            link = Path(scratch) / 'link'
+            link.symlink_to(keep)
+            folder_link = Path(scratch) / 'folder-link'   # a link to a folder must not be emptied
+            folder_link.symlink_to(outside)
+            for path in (mine, link, folder_link):
+                os.chown(path, uid, uid, follow_symlinks=False)
+            other = Path(scratch) / 'not-ours'
+            other.write_text('x')
+            found = checkpoint.scratch_leftovers({uid}, run_dir, (scratch,))
+            self.assertEqual(set(found), {str(mine), str(link), str(folder_link), str(nested / 'cache')})
+            checkpoint.sweep_scratch({uid}, run_dir, (scratch,))
+            self.assertEqual(checkpoint.scratch_leftovers({uid}, run_dir, (scratch,)), [])
+            self.assertEqual(keep.read_text(), 'keep')
+            self.assertTrue(other.exists() and (run_dir / 'service-file').exists() and nested.exists())
+
+
+class DiagnosticsTests(unittest.TestCase):
+    """R1 P3-1/P3-3 and Phase C token shapes."""
+    RUN_KEY = 'key-reader-22-' + 'q' * 18
+
+    def redactor(self):
+        redact = checkpoint.swift.Redactor()
+        redact.add(self.RUN_KEY)
+        return redact
+
+    def log_with_key_across(self, folder, *, size, boundary_from_end, filler, total=40_000):
+        """A log whose last bytes are `filler` lines, with the run key straddling the position
+        `boundary_from_end` characters before the end."""
+        line = filler + '\n'
+        text = line * (total // len(line))
+        start = len(text) - boundary_from_end - len(self.RUN_KEY) // 2
+        text = text[:start] + self.RUN_KEY + text[start + len(self.RUN_KEY):]
+        path = Path(folder) / 'worker.log'
+        path.write_text(text)
+        return checkpoint.log_tail(path, self.redactor(), size=size)
+
+    def assertNoFragment(self, shown):
+        for cut in range(8, len(self.RUN_KEY)):
+            self.assertNotIn(self.RUN_KEY[-cut:], shown)
+            self.assertNotIn(self.RUN_KEY[:cut], shown)
+
+    def test_a_secret_across_the_shown_cut_is_redacted_before_cutting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            # A log shorter than the read window: nothing is dropped, so only redacting before
+            # cutting keeps the key out.
+            shown = self.log_with_key_across(folder, size=200, boundary_from_end=200, filler='c' * 49, total=1000)
+        self.assertLessEqual(len(shown), 200)
+        self.assertNoFragment(shown)
+
+    def test_a_secret_across_the_read_window_start_is_dropped(self):
+        """Many redactions shrink the window below `size`, so its first bytes would be shown."""
+        with tempfile.TemporaryDirectory() as folder:
+            size = 3000
+            shown = self.log_with_key_across(folder, size=size, boundary_from_end=size + checkpoint.LOG_MARGIN,
+                                             filler=self.RUN_KEY)
+        self.assertIn('[REDACTED]', shown)
+        self.assertNoFragment(shown)
+
+    def test_keystone_tokens_and_secret_fields_are_redacted(self):
+        redact = checkpoint.swift.Redactor()
+        fernet = 'gAAAAAB' + 'Q' * 120
+        for text, leftover in ((f'X-Subject-Token: {"d" * 32}', 'dddd'), (f'token {fernet} issued', 'QQQQ'),
+                               ('{"application_credential_secret": "s3cr3t-value"}', 's3cr3t-value'),
+                               ('password=hunter2-hunter2', 'hunter2'), ('"secret": "abc-def-ghi"', 'abc-def')):
+            with self.subTest(text=text):
+                self.assertNotIn(leftover, redact(text))
+        self.assertEqual(redact('idempotency_key=s0219-idem-1'), 'idempotency_key=s0219-idem-1')
+
+    def test_only_literal_loopback_addresses_may_use_plain_http(self):
+        with self.assertRaises(checkpoint.swift.SwiftError):
+            checkpoint.swift.SwiftClient('http://localhost:8080', {'user': 'a:b', 'key': 'k'})
+        checkpoint.swift.SwiftClient('http://127.0.0.1:8080', {'user': 'a:b', 'key': 'k'})
+        checkpoint.swift.SwiftClient('http://[::1]:8080', {'user': 'a:b', 'key': 'k'})
+
+    def test_root_will_not_write_the_record_into_a_folder_others_control(self):
+        with tempfile.TemporaryDirectory(dir='/tmp' if os.path.isdir('/tmp') else None) as folder:
+            with mock.patch.object(checkpoint, 'repository_owner', return_value=(Path(folder).stat().st_uid, 0)):
+                os.chmod(folder, 0o755)
+                self.assertIsNone(checkpoint.record_folder_problem(Path(folder) / 'new' / 'record.json'))
+                os.chmod(folder, 0o777)
+                self.assertRegex(checkpoint.record_folder_problem(Path(folder) / 'new' / 'record.json'),
+                                 'writable by group or others')
+                os.chmod(folder, 0o1777)
+                self.assertIsNone(checkpoint.record_folder_problem(Path(folder) / 'record.json'))
+            with mock.patch.object(checkpoint.os, 'geteuid', return_value=0), \
+                    mock.patch.object(checkpoint, 'guarded', return_value=True), \
+                    mock.patch.object(checkpoint, 'record_folder_problem', return_value='x is writable'):
+                with self.assertRaisesRegex(SystemExit, 'will not write the record there'):
+                    checkpoint.main(['--record', str(Path(folder) / 'r.json')])
 
 
 if __name__ == '__main__':

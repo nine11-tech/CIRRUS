@@ -44,11 +44,18 @@ TLS_DIR = '/etc/swift/tls'
 TEMPAUTH_USERS = re.compile(r'(\[filter:tempauth\]\nuse = egg:swift#tempauth\n)(?:user_[^\n]*\n)+')
 ACCOUNT = re.compile(r'[0-9a-f]{32}')
 NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,255}')
-LOOPBACK = {'127.0.0.1', '::1', 'localhost'}
-# Token shapes redacted even when the runner never saw the value (a service's own session).
+# Literal addresses only: a name such as "localhost" is resolved through /etc/hosts and DNS.
+LOOPBACK = {'127.0.0.1', '::1'}
+# Token shapes redacted even when the runner never saw the value (a service's own session):
+# Swift tempauth tokens, the stand-in's tokens, Keystone Fernet tokens (gAAAAA...), auth
+# headers (X-Subject-Token is Keystone's) and application-credential secrets or passwords in
+# JSON or key=value form.
 REDACT_PATTERNS = (re.compile(r'AUTH_tk[0-9a-f]{16,}'), re.compile(r'standin-[0-9a-f]{32}'),
-                  re.compile(r'(?i)((?:x-auth-(?:key|token)|x-storage-token|authorization)["\']?\s*[:=]\s*)'
-                             r'(?:bearer\s+)?["\']?[^\s"\',}]+'))
+                   re.compile(r'gAAAAA[A-Za-z0-9_=-]{40,}'),
+                   re.compile(r'(?i)((?:x-auth-(?:key|token)|x-storage-token|x-subject-token|authorization)["\']?\s*[:=]\s*)'
+                              r'(?:bearer\s+)?["\']?[^\s"\',}]+'),
+                   re.compile(r'(?i)(\b(?:application_credential_secret|secret|password|key)["\']?\s*[:=]\s*)'
+                              r'["\']?[^\s"\',}]+'))
 
 
 class SwiftError(OSError):

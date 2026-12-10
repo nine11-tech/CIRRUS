@@ -9,28 +9,44 @@ python3 -m venv .venv
 .venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock -r tests/kafka/requirements.lock
 sudo make checkpoint1 PYTHON="$PWD/.venv/bin/python"          # rehearsal, stand-in object store
 sudo make checkpoint1-swift PYTHON="$PWD/.venv/bin/python"    # rehearsal, pinned Swift container
-sudo "$PWD/.venv/bin/python" tests/integration/checkpoint1.py --config FILE  # another configuration
+sudo "$PWD/.venv/bin/python" -I -S -B tests/integration/checkpoint1_launch.py --config FILE  # another configuration
 ```
 
 Docker is required for the broker (and the Swift container). The runner needs root on Linux
-(sudo, or a container): it runs each service under its own UID. The service UIDs must be able
-to reach the checkout and the Python environment (traverse permission on the parent folders).
-Do not pass your own `PATH` through sudo; name the interpreter (`PYTHON=`) instead.
+(sudo, or a container): it runs each service under its own UID. Do not pass your own `PATH`
+through sudo; name the interpreter (`PYTHON=`) instead.
+
+**Host change on a shared machine.** The service UIDs must reach the checkout and the Python
+environment, so every folder above them needs traverse permission for others, for example
+`chmod o+x "$HOME"` when the checkout is in a home folder. This lets any local account enter
+(not list) that folder: on the shared powerful PC, agree it with the machine's owner, or keep
+the checkout outside the home folder. CI does this on its throwaway runner.
 
 **What runs as root.** Only the runner itself: it creates the service UIDs and folders, starts
-the broker and Swift containers and the services, and cleans up. As root it runs only trusted
-code, and refuses to start otherwise:
+the broker and Swift containers and the services, and cleans up. As root it runs only code
+that no other account can change, and refuses to start otherwise:
+- The trusted accounts are root and the account that ran sudo (`SUDO_UID`). The checkout must
+  belong to one of them.
+- Root starts `tests/integration/checkpoint1_launch.py` with `-I -S`: no `PYTHONPATH`, no user
+  site, no site-packages processing, so no `.pth` file, `sitecustomize` or `usercustomize`
+  runs. The launcher checks the interpreter and itself, then installs an import guard that
+  checks every module before it executes: its source or extension, its cached bytecode, and
+  for an extension the whole package and the libraries shipped beside it (`*.libs`). Each file
+  and every folder above it must belong to a trusted account and be writable by no one else
+  (a sticky folder such as `/tmp` is allowed). The runner refuses to run as root without the
+  guard. Only then are the interpreter's own site-packages added (without `.pth` processing).
 - `PATH` is reset to `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, and
-  `docker`, `openssl` and `git` found there must be owned by root, as must every folder above
-  them, with no group or other write permission;
-- the interpreter and every module the runner has loaded (its own files, the Kafka client)
-  must belong to root or to the checkout's owner (the account that already has sudo), and
-  neither they nor a folder above them may be writable by anyone else (a sticky folder such
-  as `/tmp` is allowed);
-- `git`, which reads the checkout's own configuration (hooks, filters), runs as the
-  checkout's owner;
-- the `reference_probe` and `reference_cleanup` commands run under a run-unique UID of their
+  `docker`, `openssl`, `git` and `prlimit` found there must be owned by root, as must every
+  folder above them, with no group or other write permission.
+- `git`, which reads the checkout's own configuration (hooks, filters), runs as the invoking
+  account.
+- The `reference_probe` and `reference_cleanup` commands run under a run-unique UID of their
   own, with no supplementary groups and no storage credential, never as root.
+- The record's folder must belong to a trusted account and be writable by no one else.
+
+The launcher's own file is executed before it can check itself: keep the checkout writable by
+its owner only.
+
 The record is written to `.local/s02-19/checkpoint1-<UTC time>.json` (ignored by Git), or to
 `--record FILE`.
 
@@ -59,11 +75,15 @@ The record is written to `.local/s02-19/checkpoint1-<UTC time>.json` (ignored by
    container, the certificates and the users are removed afterwards.
 4. **Services.** The configured processes start in order, and the runner waits for each
    `ready_url`. Each process runs under **its own run-unique UID and GID**, with no
-   supplementary groups, umask 077, and its own process group. Its folder
+   supplementary groups, umask 077, its own process group, and a limit of 512 processes and
+   threads for its UID (`prlimit --nproc`), so a fork loop cannot exhaust the host. No account
+   or group may already have the UID/GID, and no process may already run under it. Its folder
    (`services/<name>`, mode 0700, owned by that UID) holds only its own files, each mode 0400.
-   The runner then checks the isolation as each UID: every other service's folder, files and
-   `/proc/<pid>/environ`, and the runner's own files (logs, Swift configuration), must be
-   unreadable, and its own credential readable. Any failure stops the run. Each process gets:
+   The runner checks the isolation as each UID, once before any service starts and again once
+   they run: every other service's folder, files and `/proc/<pid>/environ`, the runner's own
+   files (logs, Swift configuration), and the Docker and containerd sockets (which would make
+   a service root on the host) must be out of reach, and its own credential readable. Any
+   failure stops the run. Each process gets:
    - `KAFKA_BOOTSTRAP_SERVERS`: the throwaway broker, and the only way it is given;
    - `CIRRUS_SWIFT_CREDENTIAL_FILE`: the path of a file readable only by that service's UID,
      holding **only that service's** storage identity (its `swift_identity`), as
@@ -84,8 +104,9 @@ The record is written to `.local/s02-19/checkpoint1-<UTC time>.json` (ignored by
 
    The runner's Swift client never follows a redirect. Before it sends a token, it checks that
    the storage URL Swift returned has the same scheme, host and port as the authenticated
-   endpoint and lies under `/v1/`. It requires HTTPS, except on a loopback address (the
-   stand-in object store). The upload request does not follow redirects either.
+   endpoint and lies under `/v1/`. It requires HTTPS, except on a literal loopback address
+   (`127.0.0.1` or `::1`, never a name such as `localhost`; the stand-in object store). The
+   upload request does not follow redirects either.
 5. **Upload.** One generated 16×16 PNG, with no faces and no real person, is sent to
    `POST /sessions/{session_id}/photos` as in the S01-08 contract: bearer token,
    `X-Correlation-ID`, `Idempotency-Key`, and a multipart `file`.
@@ -107,26 +128,38 @@ The record is written to `.local/s02-19/checkpoint1-<UTC time>.json` (ignored by
    group; then everything still running under its UID is killed with `kill(-1, SIGKILL)` sent
    from that UID, which reaches every process of the UID in one pass (a child that started
    its own session or keeps forking included), and `/proc` is checked until none is left. A
-   final step does the same for every run UID, the reference probe's included. A step that raises or leaves its
+   final step does the same for every run UID, the reference probe's included. After that,
+   anything a run UID left in `/tmp`, `/var/tmp` or `/dev/shm` is removed (links are never
+   followed) and the folders are checked again. A step that raises or leaves its
    resource behind is recorded as `FAILED` and fails the run, and the other steps still run.
    The steps remove the synthetic object and the session's reference rows
    (`reference_cleanup`), stop the services, remove the Swift container and the broker, and
    delete the run folder.
+
+   The cleanup identity deletes only the run's own object: a `photo.stored` reference outside
+   the configured container is a failed check and is never read or deleted, and right before
+   the delete the object must still hold the run's synthetic photo (its ETag is the MD5 of
+   the run-unique bytes). Object names are immutable (create-only uploads, #148), so that
+   check cannot be raced into deleting another object. The object must be gone afterwards.
 8. **Record.** A sanitized JSON record holds the UTC times, commit SHA and dirty flag, host,
    Kafka image, storage kind, image and whether it was HTTPS, binding, correlation ID, photo SHA-256 and size, event IDs, object
    reference, each check and cleanup result, and PASS/FAIL. It holds no identities and no
    image bytes.
 
    Diagnostics pass through a redactor that holds every key and token of the run (raw,
-   JSON-escaped, base64 and hex) and also removes Swift-token-shaped values and auth headers.
-   This covers problems, exception messages and the service log tails printed on failure. In
+   JSON-escaped, base64 and hex) and also removes token-shaped values (Swift tempauth tokens,
+   Keystone Fernet tokens), auth headers (including Keystone's `X-Subject-Token`) and
+   `secret`, `password` or `key` values in JSON or key=value form. This covers problems,
+   exception messages and the service log tails printed on failure; a log tail is redacted
+   before it is cut, and the part of the read window where a secret could be cut in half is
+   dropped first. In
    the record, every string (keys included, every check and cleanup result) is redacted, not
    only the problems. If the record held a secret, the run fails and says so; if any secret or
    token shape would survive redaction, only a bare failure with no diagnostics is written. A
    failed command is reported by its program name and exit status only, never its arguments
    or output. No secret may appear on a command line. Service logs are root-only. The record
    file is created new (mode 0600, never written through a link at its path), then renamed
-   into place, and given to the checkout's owner along with any folder created for it.
+   into place, and given to the account that ran sudo along with any folder created for it.
 
 ## Configuration
 

@@ -54,6 +54,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import grp
 import pwd
 import secrets
 import signal
@@ -98,7 +99,11 @@ UID_BASE, UID_SPAN = 2_000_000_000, 100_000_000
 REFERENCE_PROBE, REFERENCE_STORE = 'reference_probe', 'reference-store'
 # Root runs programs only from these folders, whatever PATH the caller had.
 SAFE_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
-ROOT_PROGRAMS = ('docker', 'openssl', 'git')
+ROOT_PROGRAMS = ('docker', 'openssl', 'git', 'prlimit')
+# Per-service process limit (threads count: librdkafka starts several per client).
+SERVICE_NPROC = 512
+# Shared scratch folders a service UID can write to; swept for its leftovers at cleanup.
+SCRATCH_DIRS = ('/tmp', '/var/tmp', '/dev/shm')
 
 
 class ConfigError(ValueError):
@@ -260,7 +265,7 @@ def check_references(rows, *, photo_id, session_id, object_ref, content):
     return problems
 
 
-def check_events(stored, results, dlq, *, photo_id, correlation_id, binding, content):
+def check_events(stored, results, dlq, *, photo_id, correlation_id, binding, content, container=None):
     """Exactly one photo.stored for the upload and one recognition.completed for it, both with
     the upload's correlation ID and binding, no bytes, no DLQ record. Returns (object_ref,
     problems)."""
@@ -286,6 +291,9 @@ def check_events(stored, results, dlq, *, photo_id, correlation_id, binding, con
             problems.append(f'photo.stored {field} differs from the upload')
     if payload['object_ref'].get('etag') != md5(content, usedforsecurity=False).hexdigest():
         problems.append('photo.stored ETag is not the MD5 of the uploaded bytes')
+    if container is not None and payload['object_ref'].get('container') != container:
+        # Not returned: the runner never reads or deletes outside the configured container.
+        return None, problems + ['photo.stored names an object outside the configured container']
     if len(results) != 1:
         return payload['object_ref'], problems + [f'{len(results)} recognition.completed records, expected 1']
     done = events.check_record(RESULT, *results[0], partition=0, offset=0)
@@ -328,9 +336,23 @@ class StorageProbe:
         etag = {key.lower(): value for key, value in headers.items()}.get('etag', '').strip('"')
         return {'exists': True, 'etag': etag, 'reader_bytes': body, 'anonymous_status': anonymous}
 
-    def delete(self, ref):
+    def delete(self, ref, *, container, etag):
+        """Delete the run's own object only: it must be in the configured `container` and still
+        hold the run's bytes (`etag`, the MD5 of the run-unique synthetic photo). Names are
+        immutable (create-only uploads), so the HEAD then DELETE pair cannot hit another
+        object. Returns True once the object is gone."""
+        if ref.get('container') != container:
+            raise RuntimeError('refused to delete an object outside the configured container')
+        status, headers, _ = self.owner.request('HEAD', ref['container'], ref['object_id'])
+        if status == 404:
+            return True
+        found = {key.lower(): value for key, value in headers.items()}.get('etag', '').strip('"')
+        if status != 200 or found != etag:
+            raise RuntimeError('refused to delete an object that does not hold this run\'s photo')
         status, _, _ = self.owner.request('DELETE', ref['container'], ref['object_id'])
-        return status in (204, 404)
+        if status not in (204, 404):
+            return False
+        return self.owner.request('HEAD', ref['container'], ref['object_id'])[0] == 404
 
 
 def http_ready(url, deadline):
@@ -398,20 +420,37 @@ def guard_argv(argv, redact):
     return argv
 
 
+LOG_MARGIN = 4096   # longer than any secret in any encoding
+
+
 def log_tail(path, redact, size=2000):
-    return redact(path.read_bytes()[-size:].decode('utf-8', 'replace'))
+    """The last `size` characters of a service log, redacted before it is cut: the window read
+    is LOG_MARGIN larger, and unless it starts the file, everything up to the first line break
+    after that margin is dropped, so a secret cut by the window is never shown in part."""
+    with open(path, 'rb') as handle:
+        handle.seek(0, os.SEEK_END)
+        start = max(0, handle.tell() - size - LOG_MARGIN)
+        handle.seek(start)
+        window = handle.read()
+    if start:
+        cut = window.find(b'\n', LOG_MARGIN)
+        window = window[cut + 1:] if cut >= 0 else b''
+    return redact(window.decode('utf-8', 'replace'))[-size:]
 
 
 # ------------------------------------------------------------------ isolation
 
 def repository_owner():
-    """(uid, gid) of the checkout: the account that invoked the runner through sudo."""
-    info = ROOT.stat()
-    return info.st_uid, info.st_gid
+    """(uid, gid) of the account that invoked the runner through sudo (SUDO_UID/SUDO_GID),
+    or root's. The checkout must belong to this account or to root (require_isolation)."""
+    uid, gid = os.environ.get('SUDO_UID', ''), os.environ.get('SUDO_GID', '')
+    if uid.isdigit():
+        return int(uid), int(gid) if gid.isdigit() else int(uid)
+    return 0, 0
 
 
 def as_owner():
-    """subprocess arguments that run a command as the checkout's owner rather than root."""
+    """subprocess arguments that run a command as the invoking account rather than root."""
     uid, gid = repository_owner()
     if os.geteuid() != 0 or uid == 0:
         return {}
@@ -439,13 +478,15 @@ def harden_root():
     already loaded must belong to root or the checkout's owner (who already has sudo)."""
     os.environ['PATH'] = SAFE_PATH
     problems = []
+    owners = {0, repository_owner()[0]}
+    if ROOT.stat().st_uid not in owners:
+        problems.append(f'the checkout belongs to UID {ROOT.stat().st_uid}, not root or the account that ran sudo')
     for program in ROOT_PROGRAMS:
         found = shutil.which(program, path=SAFE_PATH)
         reason = untrusted(found, {0}) if found else 'not found'
         if reason:
             problems.append(f'{program}: {reason}')
-    owners = {0, repository_owner()[0]}
-    loaded = [sys.executable] + [m.__file__ for m in list(sys.modules.values())
+    loaded =[sys.executable] + [m.__file__ for m in list(sys.modules.values())
                                  if isinstance(getattr(m, '__file__', None), str) and os.path.exists(m.__file__)]
     for path in dict.fromkeys(loaded):
         reason = untrusted(path, owners)
@@ -465,15 +506,19 @@ def require_isolation():
 
 
 def service_uids(names):
-    """A run-unique UID (= GID) per service, none of them an existing account."""
+    """A run-unique UID (= GID) per service: no account or group has it, and no process runs
+    under it (a group with that GID would hand its files to the service)."""
     base = UID_BASE + secrets.randbelow(UID_SPAN - len(names))
     uids = {name: base + index for index, name in enumerate(names)}
     for uid in uids.values():
-        try:
-            pwd.getpwuid(uid)
-        except KeyError:
-            continue
-        raise ConfigError(f'UID {uid} belongs to an existing account')
+        for lookup, what in ((pwd.getpwuid, 'an existing account'), (grp.getgrgid, 'an existing group')):
+            try:
+                lookup(uid)
+            except KeyError:
+                continue
+            raise ConfigError(f'ID {uid} belongs to {what}')
+        if uid_processes(uid):
+            raise ConfigError(f'processes already run as UID {uid}')
     return uids
 
 
@@ -516,12 +561,16 @@ def prepare_services(run_dir, services, uids, identities, auth_url, ca_file):
 
 
 ISOLATION_PROBE = r'''
-import json, sys
+import json, socket, stat, sys
 seen = {}
 for path in json.loads(sys.argv[1]):
     try:
-        with open(path, 'rb') as handle:
-            handle.read(1)
+        if path.endswith('.sock'):
+            with socket.socket(socket.AF_UNIX) as client:
+                client.connect(path)
+        else:
+            with open(path, 'rb') as handle:
+                handle.read(1)
         seen[path] = 'readable'
     except PermissionError:
         seen[path] = 'denied'
@@ -529,6 +578,8 @@ for path in json.loads(sys.argv[1]):
         seen[path] = type(error).__name__
 print(json.dumps(seen))
 '''
+# Sockets no service UID may connect to: the Docker daemon would make it root on the host.
+PRIVILEGED_SOCKETS = ('/var/run/docker.sock', '/run/docker.sock', '/run/containerd/containerd.sock')
 
 
 def check_isolation(prepared, pids, run_dir, shared=None):
@@ -544,7 +595,8 @@ def check_isolation(prepared, pids, run_dir, shared=None):
                   for p in [info['home'], *info['home'].iterdir()]]
         others += [f'/proc/{pid}/environ' for other, pid in pids.items() if other != name]
         others += [str(path) for path, readers in (shared or {}).items() if name not in readers]
-        own = [value for key, value in mine['env'].items() if key.endswith(('_FILE', '_USERS'))]
+        others += [socket for socket in PRIVILEGED_SOCKETS if os.path.exists(socket)]
+        own =[value for key, value in mine['env'].items() if key.endswith(('_FILE', '_USERS'))]
         result = subprocess.run([sys.executable, '-I', '-c', ISOLATION_PROBE, json.dumps(others + runner_files + own)],
                                 user=mine['uid'], group=mine['uid'], extra_groups=[], capture_output=True,
                                 text=True, timeout=30)
@@ -553,7 +605,7 @@ def check_isolation(prepared, pids, run_dir, shared=None):
             continue
         seen = json.loads(result.stdout)
         for path in others + runner_files:
-            if seen.get(path) not in ('denied', 'FileNotFoundError', 'ProcessLookupError'):
+            if seen.get(path) not in ('denied', 'FileNotFoundError', 'ProcessLookupError', 'ConnectionRefusedError'):
                 problems.append(f'{name} can read {Path(path).relative_to(run_dir) if path.startswith(str(run_dir)) else path}')
         for path in own:
             if seen.get(path) != 'readable':
@@ -563,11 +615,49 @@ def check_isolation(prepared, pids, run_dir, shared=None):
 
 # ------------------------------------------------------------------ processes and cleanup
 
+def scratch_leftovers(uids, skip, folders=SCRATCH_DIRS):
+    """Entries in the shared scratch folders owned by a run UID (the run folder excepted).
+    A matching folder is reported once, not descended into. Links are never followed."""
+    found, skip = [], os.path.abspath(skip)
+    for folder in folders:
+        if not os.path.isdir(folder):
+            continue
+        for base, folders_here, files in os.walk(folder, followlinks=False):
+            keep = []
+            for name in folders_here + files:
+                path = os.path.join(base, name)
+                if path == skip:
+                    continue
+                try:
+                    owner = os.lstat(path).st_uid
+                except OSError:
+                    continue
+                if owner in uids:
+                    found.append(path)
+                elif name in folders_here:
+                    keep.append(name)
+            folders_here[:] = keep
+    return found
+
+
+def sweep_scratch(uids, skip, folders=SCRATCH_DIRS):
+    """Remove what the run UIDs left in the shared scratch folders. Runs after every process
+    of those UIDs is gone; rmtree does not follow links."""
+    for path in scratch_leftovers(uids, skip, folders):
+        if os.path.isdir(path) and not os.path.islink(path):
+            shutil.rmtree(path)
+        else:
+            os.unlink(path)
+    return True
+
 def start_service(service, env, run_dir, uid, redact):
     # Root-only: a service's output may hold its own credentials or tokens.
     log = os.fdopen(os.open(run_dir / f'{service["name"]}.log', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb')
+    # prlimit (root-owned, checked by harden_root) caps the processes and threads of the
+    # service's UID before the service starts, so a fork loop cannot exhaust the host.
+    limit = [shutil.which('prlimit', path=SAFE_PATH), f'--nproc={SERVICE_NPROC}:{SERVICE_NPROC}', '--']
     try:
-        process = subprocess.Popen(guard_argv(service['command'], redact), cwd=ROOT, env=env, stdout=log,
+        process = subprocess.Popen(limit + guard_argv(service['command'], redact), cwd=ROOT, env=env, stdout=log,
                                    stderr=subprocess.STDOUT, start_new_session=True, user=uid, group=uid,
                                    extra_groups=[], umask=0o077)
     except BaseException:
@@ -742,7 +832,8 @@ def collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, 
     record['records'] = {PHOTO: len(stored), RESULT: len(results), DLQ: len(dlq)}
     record['event_ids'] = [json.loads(value)['event_id'] for _, value in stored + results]
     object_ref, event_problems = check_events(stored, results, dlq, photo_id=photo_id,
-                                              correlation_id=correlation_id, binding=binding, content=content)
+                                              correlation_id=correlation_id, binding=binding, content=content,
+                                              container=config['storage']['container'])
     record['object_ref'] = uploaded['object_ref'] = object_ref
     offset_problems = check_offsets(committed, high)
     storage_problems = (check_storage(probe.observe(object_ref), content)
@@ -814,12 +905,21 @@ def run(config, *, kafka, record_path, log=print):
         values['swift_auth_url'] = auth_url
         services = expand(config['services'], values)
         uids = service_uids([s['name'] for s in services] + [REFERENCE_PROBE])
-        # Registered before any process starts; runs after the stop_* steps.
+        # Registered before any process starts, so they run after the stop_* steps: first every
+        # process of a run UID, then whatever those UIDs left in /tmp, /var/tmp and /dev/shm.
+        cleanup.add('scratch_files', lambda: sweep_scratch(set(uids.values()), run_dir),
+                    lambda: not scratch_leftovers(set(uids.values()), run_dir))
         cleanup.add('service_processes', lambda: [kill_uid(uid) for uid in uids.values()],
                     lambda: not any(uid_processes(uid) for uid in uids.values()))
         prepared = prepare_services(run_dir, services + [{'name': REFERENCE_PROBE}], uids,
                                     identities, auth_url, ca_file)
         store = reference_store(run_dir, uids['uploader'], uids[REFERENCE_PROBE])
+        # Checked before any service starts, and again once they run (their environments).
+        isolation = check_isolation(prepared, {}, run_dir, shared={store: {'uploader', REFERENCE_PROBE}})
+        if isolation:
+            record['checks']['isolation'] = isolation
+            problems += isolation
+            raise RuntimeError('service isolation failed before start')
         probe = StorageProbe(auth_url, identities, ca_file, redact)
         broker_check.wait_for_broker(kafka, bootstrap)
         broker_check.apply_topics(kafka, kafka.admin.AdminClient({'bootstrap.servers': bootstrap,
@@ -860,7 +960,8 @@ def run(config, *, kafka, record_path, log=print):
 
         def remove_object():
             if uploaded['object_ref']:
-                if not probe.delete(uploaded['object_ref']):
+                if not probe.delete(uploaded['object_ref'], container=storage['container'],
+                                    etag=md5(content, usedforsecurity=False).hexdigest()):
                     raise RuntimeError('the storage object could not be deleted')
                 return True
             # No reference: nothing was announced. Throwaway storage goes with its container.
@@ -943,7 +1044,26 @@ def finish(record, record_path, redact, owner=None):
     return record
 
 
-def main(argv=None):
+def record_folder_problem(record_path):
+    """Root writes the record: every existing folder above it must belong to root or the
+    invoking account and be writable by no one else (a sticky folder such as /tmp excepted)."""
+    folder = Path(os.path.abspath(record_path)).parent
+    while not os.path.lexists(folder):
+        folder = folder.parent
+    return untrusted(folder, {0, repository_owner()[0]})
+
+
+def guarded(guard):
+    """True if the root launcher's import guard is in front of every other finder and the
+    interpreter runs isolated and without site processing."""
+    return (guard is not None and sys.meta_path and sys.meta_path[0] is guard
+            and sys.flags.isolated and sys.flags.no_site)
+
+
+def main(argv=None, guard=None):
+    if os.geteuid() == 0 and not guarded(guard):
+        raise SystemExit('FAIL: as root, start the runner through checkpoint1_launch.py with -I -S '
+                         '(sudo make checkpoint1 PYTHON=...)')
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument('--config', type=Path, default=ROOT / 'tests/integration/checkpoint1.standins.json')
     parser.add_argument('--record', type=Path, help='where to write the JSON record '
@@ -952,7 +1072,9 @@ def main(argv=None):
     try:
         import confluent_kafka as kafka
         import confluent_kafka.admin  # noqa: F401
-    except ImportError:
+    except ImportError as error:
+        if type(error).__name__ == 'Untrusted':   # refused by the launcher's import guard
+            raise SystemExit(f'FAIL: {error}')
         raise SystemExit('FAIL: confluent-kafka is not installed; run: python3 -m pip install '
                          '--require-hashes -r tests/contracts/requirements.lock -r tests/kafka/requirements.lock')
     try:
@@ -960,6 +1082,8 @@ def main(argv=None):
     except (ConfigError, OSError, ValueError) as error:
         raise SystemExit(f'FAIL: configuration: {error}')
     record_path = args.record or ROOT / '.local/s02-19' / f'checkpoint1-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}.json'
+    if os.geteuid() == 0 and record_folder_problem(record_path):
+        raise SystemExit(f'FAIL: root will not write the record there: {record_folder_problem(record_path)}')
     try:
         record = run(config, kafka=kafka, record_path=record_path)
     except ConfigError as error:
