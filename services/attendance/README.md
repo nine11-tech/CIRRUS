@@ -102,6 +102,17 @@ selection are pending R1/R4 policy; V1 explicitly selects one recorded result.
 
 ## PostgreSQL, finalization and audit
 
+The outbox dispatcher exits on database errors and must run under a restarting
+supervisor. A broker flush timeout has an ambiguous outcome and may result in
+redelivery; consumers must deduplicate by event ID.
+
+The reviewed Sprint 2 PR #160 already introduces attendance migration 002.
+This branch and PR #149 also each introduce an attendance 002 migration. Keep
+the published migrations unchanged until the team agrees the integration order:
+after #160, assign unique successive numbers when integrating #147 and #149,
+preserve both migrations and reconcile their shared PostgreSQL CI job. Verify
+the combined migration history and upload/outbox behavior before merging.
+
 Published `attendance/001_initial.sql` is unchanged. Additive
 `attendance/002_service_runtime.sql` adds mutation/result receipts, append-only
 draft revisions with typed decisions/resolutions, audit and outbox after the five existing migrations in the

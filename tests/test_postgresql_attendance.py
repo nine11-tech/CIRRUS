@@ -136,11 +136,67 @@ class AttendancePostgresTests(unittest.TestCase):
             response = connection.getresponse()
             data = response.read()
             self.assertEqual(response.getheader('Cache-Control'), 'no-store')
+            if response.getheader('Content-Type').startswith('text/csv'):
+                self.assertEqual(response.getheader('Content-Disposition'), 'attachment; filename="attendance.csv"')
             return response.status, data.decode() if response.getheader('Content-Type').startswith('text/csv') else json.loads(data)
 
     def reconcile(self, revision=1, key='reconcile'):
         return self.request('POST', self.path + '/reconciliations',
                             {'recognition_result_id': self.dependencies.record['result_id'], 'expected_revision': revision}, key=key)
+
+    def test_slow_recognition_does_not_block_session_read(self):
+        entered, release = threading.Event(), threading.Event()
+        result = deepcopy(self.dependencies.record)
+
+        def slow_result(_result_id, _trace):
+            entered.set()
+            if not release.wait(10):
+                raise RuntimeError('Synthetic dependency timeout')
+            return result
+
+        with patch.object(self.dependencies, 'result', side_effect=slow_result):
+            with ThreadPoolExecutor(2) as pool:
+                pending = pool.submit(self.reconcile)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    read = pool.submit(self.request, 'GET', self.path)
+                    self.assertEqual(read.result(timeout=3)[0], 200)
+                finally:
+                    release.set()
+                self.assertEqual(pending.result(timeout=10)[0], 200)
+
+    def test_finalization_metadata_requires_scope_and_finalization(self):
+        path = self.path + '/finalization'
+        self.assertEqual(self.request('GET', path, actor='other-module')[0], 403)
+        self.assertEqual(self.request('GET', path, actor=None)[0], 401)
+        self.assertEqual(self.request('GET', path)[0], 409)
+        status, final = self.request('POST', self.path + '/finalizations', self.final_body())
+        self.assertEqual(status, 201)
+        self.assertEqual(self.request('GET', path), (200, final))
+
+    def test_slow_recognition_rechecks_revision_after_competing_result(self):
+        entered, release = threading.Event(), threading.Event()
+        original = deepcopy(self.dependencies.record)
+        other = dict(original, result_id='synthetic-other-result')
+
+        def result(result_id, _trace):
+            if result_id == original['result_id']:
+                entered.set()
+                if not release.wait(10):
+                    raise RuntimeError('Synthetic dependency timeout')
+                return original
+            return other
+
+        body = {'recognition_result_id': other['result_id'], 'expected_revision': 1}
+        with patch.object(self.dependencies, 'result', side_effect=result):
+            with ThreadPoolExecutor(2) as pool:
+                pending = pool.submit(self.reconcile)
+                try:
+                    self.assertTrue(entered.wait(5))
+                    self.assertEqual(self.request('POST', self.path + '/reconciliations', body, key='winner')[0], 200)
+                finally:
+                    release.set()
+                self.assertEqual(pending.result(timeout=10)[0], 412)
 
     def reviewed(self):
         status, response = self.reconcile()

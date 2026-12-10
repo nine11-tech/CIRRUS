@@ -31,7 +31,13 @@ def timestamp(db):
     return db.execute('SELECT clock_timestamp() AS now').fetchone()['now'].astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')
 
 
-def session(db, sid):
+def session(db, sid, *, lock=True):
+    if not lock:
+        return required(db.execute(
+            'SELECT s.*, r.module_id, r.roster_version, st.state FROM attendance.sessions s '
+            'JOIN attendance.roster_snapshots r USING(snapshot_id) '
+            'JOIN attendance.session_states st USING(session_id) WHERE s.session_id=%s', (sid,)
+        ).fetchone())
     # Always lock the parent before child operations. READ COMMITTED sees the last commit.
     row = required(db.execute('SELECT * FROM attendance.sessions WHERE session_id=%s FOR UPDATE', (sid,)).fetchone())
     snapshot = required(db.execute('SELECT * FROM attendance.roster_snapshots WHERE snapshot_id=%s',
@@ -141,9 +147,8 @@ def create(db, body, actor, trace, dependencies):
     return 201, response
 
 
-def reconciliation(db, s, body, actor, trace, dependencies):
+def reconciliation(db, s, body, actor, trace, result):
     mutable(s, body)
-    result = dependencies.result(body['recognition_result_id'], trace)
     if result.get('result_id') != body['recognition_result_id']:
         raise ServiceError(409)
     rows, flags = reconcile(result, s, roster(db, s['snapshot_id']))
@@ -288,6 +293,11 @@ def read(db, operation, s):
     sid = s['session_id']
     if operation == 'getAttendanceSession':
         return 200, public_session(s)
+    if operation == 'getAttendanceFinalization':
+        if s['state'] != 'finalized':
+            raise ServiceError(409)
+        payload, _trace = finalization_payload(db, sid)
+        return 200, payload
     if operation == 'getCurrentAttendanceReview':
         return 200, current_review(db, s)
     if operation == 'listSessionPhotos':
@@ -314,14 +324,24 @@ def read(db, operation, s):
         output = io.StringIO(newline='')
         writer = csv.writer(output, lineterminator='\n')
         writer.writerow(('student_id', 'student_name', 'status'))
-        writer.writerows((r['student_id'], r['student_name'], r['status']) for r in rows)
+        quoted = csv.writer(output, lineterminator='\n', quoting=csv.QUOTE_ALL)
+        for row in rows:
+            cells = tuple(spreadsheet_cell(row[k]) for k in ('student_id', 'student_name', 'status'))
+            (quoted if any('\r' in cell for cell in cells) else writer).writerow(cells)
         return 200, output.getvalue()
     raise ServiceError(404)
 
 
+def spreadsheet_cell(value):
+    if value.startswith(('\t', '\r', '\n')) or value.lstrip().startswith(('=', '+', '-', '@', '＝', '＋', '－', '＠')):
+        return "'" + value
+    return value
+
+
 def execute(db, operation, params, body, identity, project, key, trace, dependencies):
     op = operation['operationId']
-    s = session(db, params['session_id']) if 'session_id' in params else None
+    sid = params.get('session_id')
+    s = session(db, sid, lock=key is not None and op != 'reconcileAttendance') if sid is not None else None
     module = s['module_id'] if s else body['module_id']
     if not allows(identity, operation['x-authorization'], Scope(project, module)):
         raise ServiceError(403)
@@ -332,6 +352,19 @@ def execute(db, operation, params, body, identity, project, key, trace, dependen
                   {'export_version': 1}, 'Authorized CSV download')
         return response
     scope = (identity.subject_id, op, s['session_id'] if s else module, key)
+    result, upstream_error = None, None
+    if op == 'reconcileAttendance':
+        existing = db.execute('SELECT * FROM attendance.mutation_receipts WHERE '
+                              '(subject_id,operation,resource,idempotency_key)=(%s,%s,%s,%s)', scope).fetchone()
+        if existing is None:
+            mutable(s, body)
+            try:
+                result = dependencies.result(body['recognition_result_id'], trace)
+            except Exception as exc:
+                upstream_error = exc
+        s = session(db, sid)
+        if not allows(identity, operation['x-authorization'], Scope(project, s['module_id'])):
+            raise ServiceError(403)
     db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', (str(scope),))
     receipt = db.execute('SELECT * FROM attendance.mutation_receipts WHERE '
                          '(subject_id,operation,resource,idempotency_key)=(%s,%s,%s,%s)', scope).fetchone()
@@ -343,9 +376,10 @@ def execute(db, operation, params, body, identity, project, key, trace, dependen
     if op == 'createAttendanceSession':
         response = create(db, body, actor, trace, dependencies)
     elif op == 'reconcileAttendance':
-        if s['state'] == 'finalized':
-            raise ServiceError(409)
-        response = reconciliation(db, s, body, actor, trace, dependencies)
+        if upstream_error is not None:
+            mutable(s, body)
+            raise upstream_error
+        response = reconciliation(db, s, body, actor, trace, result)
     elif op in ('reviewAttendance', 'saveAttendanceReviewDraft'):
         response = save_review(db, s, body, actor, trace, complete=op == 'reviewAttendance')
     elif op == 'finalizeAttendance':

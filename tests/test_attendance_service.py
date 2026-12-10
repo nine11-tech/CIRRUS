@@ -6,6 +6,7 @@ import unittest
 
 from services.attendance.domain import ServiceError, reconcile, verify_roster
 from services.attendance.clients import RestClient
+from services.attendance.store import spreadsheet_cell
 
 FIXTURES = Path(__file__).parent / 'fixtures/attendance'
 
@@ -29,6 +30,12 @@ class AttendanceDomainTests(unittest.TestCase):
     def setUp(self):
         self.roster, self.result, self.review = fixtures()
         self.session = {k: self.result[k] for k in ('session_id', 'snapshot_id', 'roster_version')}
+
+    def test_csv_formula_cells_are_neutralized(self):
+        for value in ('=1+1', ' +SUM(A1)', '@x', '\ttext', '＝1', '\rtext'):
+            with self.subTest(value=value):
+                self.assertEqual(spreadsheet_cell(value), "'" + value)
+        self.assertEqual(spreadsheet_cell('Synthetic Student'), 'Synthetic Student')
 
     def test_golden_reconciliation_and_no_automatic_absences(self):
         rows, flags = reconcile(self.result, self.session, self.roster['students'])

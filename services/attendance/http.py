@@ -43,6 +43,8 @@ def attendance_server(address, connect, validator, dependencies, *, project_id):
             data = payload.encode('utf-8') if csv else json.dumps(payload, separators=(',', ':')).encode('utf-8')
             self.send_response(status)
             self.send_header('Content-Type', 'text/csv; charset=utf-8' if csv else 'application/json')
+            if csv:
+                self.send_header('Content-Disposition', 'attachment; filename="attendance.csv"')
             self.send_header('Content-Length', str(len(data)))
             self.send_header('Cache-Control', 'no-store')
             self.send_header('X-Content-Type-Options', 'nosniff')
