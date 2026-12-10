@@ -8,6 +8,12 @@ import type { Page } from "@playwright/test";
 import { fillScriptedReview, openRoster } from "./teacher-helpers.js";
 
 const evidence = process.env.CIRRUS_UI_EVIDENCE_DIR;
+const themes = ["light", "dark"] as const;
+const viewports = [
+  { name: "desktop", width: 1440, height: 1000 },
+  { name: "tablet", width: 768, height: 1024 },
+  { name: "mobile", width: 320, height: 740 },
+] as const;
 const classroomImage = {
   name: "synthetic-classroom.png",
   mimeType: "image/png",
@@ -29,17 +35,60 @@ async function expectNoOverflow(page: Page) {
   await expect.poll(() => page.evaluate(() => document.documentElement.scrollWidth)).toBe(page.viewportSize()?.width);
 }
 
-for (const theme of ["light", "dark"] as const) {
-  test(`the complete teacher workflow and golden download in ${theme} theme`, async ({ page }) => {
+async function expectPaletteContrast(page: Page) {
+  const pairs = await page.evaluate(() => {
+    const style = getComputedStyle(document.documentElement);
+    const textPairs = [
+      ["ink", "canvas"], ["ink", "surface"], ["muted", "surface"], ["muted", "surface-soft"],
+      ["accent-ink", "accent"], ["accent-ink", "accent-hover"], ["tint-ink", "tint"],
+      ["accent-secondary-ink", "accent-secondary"], ["danger-ink", "danger-surface"],
+      ["card-primary-ink", "card-primary-start"], ["card-primary-ink", "card-primary-end"],
+      ["accent-secondary-ink", "card-secondary-start"], ["accent-secondary-ink", "card-secondary-end"],
+      ["contrast-ink", "contrast"], ["contrast-ink", "feature-end"], ["accent", "feature-end"],
+    ];
+    const interfacePairs = [
+      ["control-border", "surface"], ["control-border", "surface-soft"],
+      ["focus", "canvas"], ["focus", "surface"], ["focus", "surface-soft"], ["focus", "tint"],
+      ["focus", "danger-surface"], ["danger-border", "surface"], ["danger-border", "surface-soft"],
+    ];
+    function luminance(token: string) {
+      const hex = style.getPropertyValue(`--${token}`).trim().slice(1);
+      if (!/^([a-f0-9]{3}|[a-f0-9]{6})$/i.test(hex)) throw new Error(`Unexpected color token ${token}`);
+      const weights = [0.2126, 0.7152, 0.0722];
+      return (hex.length === 3 ? [...hex].map((digit) => digit.repeat(2)) : hex.match(/../g)!)
+        .reduce((sum, channel, index) => {
+          const srgb = parseInt(channel, 16) / 255;
+          return sum + weights[index] * (srgb <= 0.04045 ? srgb / 12.92 : ((srgb + 0.055) / 1.055) ** 2.4);
+        }, 0);
+    }
+    return [textPairs, interfacePairs].flatMap((group, index) => group.map(([foreground, background]) => {
+      const colors = [luminance(foreground), luminance(background)];
+      return {
+        foreground, background, ratio: (Math.max(...colors) + 0.05) / (Math.min(...colors) + 0.05),
+        minimum: index === 0 ? 4.5 : 3,
+      };
+    }));
+  });
+  for (const { foreground, background, ratio, minimum } of pairs) {
+    expect(ratio, `${foreground} against ${background}`).toBeGreaterThanOrEqual(minimum);
+  }
+  await test.info().attach("palette-contrast", {
+    contentType: "application/json",
+    body: JSON.stringify(pairs, null, 2),
+  });
+}
+
+for (const { theme, viewport } of themes.flatMap((theme) => viewports.map((viewport) => ({ theme, viewport })))) {
+  test(`the complete teacher workflow and golden download in ${theme} theme on ${viewport.name}`, async ({ page }) => {
     test.setTimeout(60_000);
-    await page.setViewportSize({ width: 1440, height: 1000 });
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
     await page.emulateMedia({ colorScheme: theme });
     const capture = async (screen: string) => {
       await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
       await expectNoOverflow(page);
       if (evidence) {
         await page.screenshot({
-          path: join(evidence, "screenshots", theme, `${screen}.png`),
+          path: join(evidence, "screenshots", theme, viewport.name, `${screen}.png`),
           fullPage: true,
           animations: "disabled",
         });
@@ -62,6 +111,13 @@ for (const theme of ["light", "dark"] as const) {
     });
     await page.goto("/");
     await expect(page.getByLabel("Teacher identity")).toBeVisible();
+    if (viewport.name === "desktop") await expectPaletteContrast(page);
+    await page.keyboard.press("Tab");
+    const skip = page.getByRole("link", { name: "Skip to main content" });
+    await expect(skip).toBeFocused();
+    await expect(skip).toHaveCSS("outline-style", "solid");
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("main")).toBeFocused();
     await capture("01-sign-in");
     await page.getByLabel("Teacher identity").selectOption("synthetic-reviewer");
     await button(page, "Sign in").click();
@@ -106,11 +162,48 @@ for (const theme of ["light", "dark"] as const) {
     await button(page, "Open human review").click();
     await expect(heading(page, "Human attendance review")).toBeFocused();
     await capture("11-detection-review");
+    await page.getByRole("link", { name: "Attendance decisions" }).focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("group", { name: "Individual attendance decisions" })).toBeFocused();
     await button(page, "Review final decisions").click();
-    await expect(page.getByRole("alert", { name: "Complete the review" })).toBeFocused();
+    const issues = page.getByRole("alert", { name: "Complete the review" });
+    await expect(issues).toBeFocused();
     await capture("12-review-error");
+    const initialIssues = await issues.getByRole("link").count();
+    const missingReason = issues.getByRole("link", { name: /^Give a reason for detection/ }).first();
+    await missingReason.focus();
+    const href = await missingReason.getAttribute("href");
+    if (!href) throw new Error("Review error is missing its field target");
+    const field = page.locator(href);
+    await page.keyboard.press("Enter");
+    await expect(field).toBeFocused();
+    await expect(field).toHaveAccessibleDescription(/^Give a reason for detection/);
+    await field.fill("   ");
+    await expect(issues.getByRole("link")).toHaveCount(initialIssues);
+    await field.fill("Synthetic detection reason");
+    await expect(field).toBeFocused();
+    await expect(field).not.toHaveAttribute("aria-invalid", "true");
+    await expect(issues.getByRole("link")).toHaveCount(initialIssues - 1);
 
     await fillScriptedReview(page);
+    await expect(issues).toHaveCount(0);
+    const firstAbsence = page.getByRole("checkbox").first();
+    const confirmId = await firstAbsence.getAttribute("id");
+    if (!confirmId) throw new Error("An absence confirmation is missing its ID");
+    const confirmation = page.locator(`[id="${confirmId}"]`);
+    const decision = page.locator(`[id="${confirmId.replace(/-confirm$/, "-status")}"]`);
+    await confirmation.focus();
+    await page.keyboard.press("Space");
+    await expect(issues.getByRole("link")).toHaveCount(1);
+    await expect(confirmation).toHaveAccessibleDescription(/^Confirm the absence for/);
+    await decision.selectOption("P");
+    await expect(confirmation).toHaveCount(0);
+    await expect(issues).toHaveCount(0);
+    await decision.selectOption("A");
+    await expect(issues.getByRole("link")).toHaveCount(1);
+    await confirmation.focus();
+    await page.keyboard.press("Space");
+    await expect(issues).toHaveCount(0);
     await capture("13-attendance-correction");
     await button(page, "Review final decisions").click();
     await expect(heading(page, "Attendance finalization")).toBeFocused();
@@ -119,8 +212,18 @@ for (const theme of ["light", "dark"] as const) {
     const dialog = page.getByRole("dialog", { name: "Confirm attendance finalization" });
     await expect(dialog.getByRole("button", { name: "Cancel" })).toBeFocused();
     await capture("15-finalization-dialog");
-    await dialog.getByLabel("Finalization reason").fill("Synthetic teacher approves the reviewed attendance");
-    await dialog.getByRole("button", { name: "Confirm finalization" }).click();
+    const finalizationReason = dialog.getByLabel("Finalization reason");
+    const confirmFinalization = dialog.getByRole("button", { name: "Confirm finalization" });
+    await confirmFinalization.focus();
+    await page.keyboard.press("Enter");
+    await expect(finalizationReason).toBeFocused();
+    await expect(finalizationReason).toHaveAccessibleDescription("Enter a finalization reason.");
+    await finalizationReason.fill("   ");
+    await expect(dialog.getByRole("alert")).toBeVisible();
+    await finalizationReason.fill("Synthetic teacher approves the reviewed attendance");
+    await expect(dialog.getByRole("alert")).toHaveCount(0);
+    await confirmFinalization.focus();
+    await page.keyboard.press("Enter");
 
     await expect(heading(page, "Authorized CSV export")).toBeFocused();
     await capture("16-csv-export");
@@ -140,17 +243,14 @@ for (const theme of ["light", "dark"] as const) {
     expect(statuses.filter((status) => status === "A")).toHaveLength(2);
     if (evidence) {
       await mkdir(join(evidence, "csv"), { recursive: true });
-      await download.saveAs(join(evidence, "csv", `attendance-${theme}.csv`));
+      await download.saveAs(join(evidence, "csv", `attendance-${theme}-${viewport.name}.csv`));
     }
     await expect(page.getByRole("status")).toHaveText("CSV download started.");
     await capture("17-export-success");
-
-    for (const [name, width] of [["tablet", 768], ["phone", 320]] as const) {
-      await page.setViewportSize({ width, height: 900 });
-      await capture(`18-export-${name}`);
-    }
   });
+}
 
+for (const theme of themes) {
   test(`stored sample recognition fails safely in ${theme} theme`, async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.emulateMedia({ colorScheme: theme });

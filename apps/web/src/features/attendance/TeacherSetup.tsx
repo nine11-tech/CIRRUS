@@ -85,66 +85,76 @@ export function ModuleStep({ screen, busy, onSelectModule, onModule, onCurrentRo
     <>
       <div className="dashboard-cards">
         <div className="dashboard-card dashboard-card-primary">
-          <span className="icon-tile"><Icon name="grid" /></span>
+          <div className="dashboard-card-title">
+            <h3>Authorized {modules.length === 1 ? "module" : "modules"}</h3>
+            <span className="icon-tile"><Icon name="grid" /></span>
+          </div>
           <strong>{modules.length}</strong>
-          <span>Authorized {modules.length === 1 ? "module" : "modules"}</span>
         </div>
         <div className="dashboard-card dashboard-card-secondary">
-          <span className="icon-tile"><Icon name="calendar" /></span>
+          <div className="dashboard-card-title">
+            <h3>Attendance sessions</h3>
+            <span className="icon-tile"><Icon name="calendar" /></span>
+          </div>
           {sessions === undefined ? (
-            <div><h3>Attendance sessions</h3><p>Select a module to find its sessions.</p></div>
+            <p>Select a module to load its sessions.</p>
           ) : (
-            <div><strong>{sessions.length}</strong><span>{sessions.length === 1 ? "Session" : "Sessions"} in selected module</span></div>
+            <div className="dashboard-card-value"><strong>{sessions.length}</strong><span>in selected module</span></div>
           )}
         </div>
         <div className="dashboard-card dashboard-card-contrast">
-          <span className="icon-tile"><Icon name="review" /></span>
-          <div><h3>Human review</h3><p>Verify each attendance decision before finalizing.</p></div>
+          <div className="dashboard-card-title">
+            <h3>Human review</h3>
+            <span className="icon-tile"><Icon name="review" /></span>
+          </div>
+          <p>Verify attendance decisions before finalizing.</p>
         </div>
       </div>
-      <form className="demo-form form-card" onSubmit={(event) => {
-        event.preventDefault();
-        if (moduleId) {
-          setSessionId("");
-          onModule(moduleId);
-        }
-      }}>
-        <h3>Module access</h3>
-        <label htmlFor="demo-module">Module</label>
-        <select id="demo-module" value={moduleId} disabled={busy} required onChange={(event) => {
-          onSelectModule(event.target.value);
-          setSessionId("");
-        }}>
-          <option value="">Choose a permitted module</option>
-          {modules.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-        </select>
-        <div className="demo-actions">
-          <button disabled={busy || !moduleId}>Load sessions<Icon name="arrow" /></button>
-          <button type="button" className="demo-secondary" disabled={busy || !moduleId}
-            onClick={() => onCurrentRoster(moduleId)}>View current official roster</button>
-        </div>
-      </form>
-      {sessions?.length === 0 && <Feedback tone="empty">No attendance sessions are available for this module.</Feedback>}
-      {sessions && sessions.length > 0 && (
+      <div className="dashboard-forms">
         <form className="demo-form form-card" onSubmit={(event) => {
           event.preventDefault();
-          if (sessionId) {
+          if (moduleId) {
             setSessionId("");
-            onSession(sessionId, moduleId);
+            onModule(moduleId);
           }
         }}>
-          <h3>Session management</h3>
-          <label htmlFor="demo-session">Attendance session</label>
-          <select id="demo-session" value={sessionId} disabled={busy} required
-            onChange={(event) => setSessionId(event.target.value)}>
-            <option value="">Choose an attendance session</option>
-            {sessions.map((session) => (
-              <option value={session.sessionId} key={session.sessionId}>{session.sessionId}</option>
-            ))}
+          <h3>Module access</h3>
+          <label htmlFor="demo-module">Module</label>
+          <select id="demo-module" value={moduleId} disabled={busy} required onChange={(event) => {
+            onSelectModule(event.target.value);
+            setSessionId("");
+          }}>
+            <option value="">Choose a permitted module</option>
+            {modules.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
           </select>
-          <div className="demo-actions"><button disabled={busy || !sessionId}>Open official roster</button></div>
+          <div className="demo-actions">
+            <button disabled={busy || !moduleId}>Load sessions<Icon name="arrow" /></button>
+            <button type="button" className="demo-secondary" disabled={busy || !moduleId}
+              onClick={() => onCurrentRoster(moduleId)}>View current official roster</button>
+          </div>
         </form>
-      )}
+        {sessions?.length === 0 && <Feedback tone="empty">No attendance sessions are available for this module.</Feedback>}
+        {sessions && sessions.length > 0 && (
+          <form className="demo-form form-card" onSubmit={(event) => {
+            event.preventDefault();
+            if (sessionId) {
+              setSessionId("");
+              onSession(sessionId, moduleId);
+            }
+          }}>
+            <h3>Session management</h3>
+            <label htmlFor="demo-session">Attendance session</label>
+            <select id="demo-session" value={sessionId} disabled={busy} required
+              onChange={(event) => setSessionId(event.target.value)}>
+              <option value="">Choose an attendance session</option>
+              {sessions.map((session) => (
+                <option value={session.sessionId} key={session.sessionId}>{session.sessionId}</option>
+              ))}
+            </select>
+            <div className="demo-actions"><button disabled={busy || !sessionId}>Open official roster</button></div>
+          </form>
+        )}
+      </div>
     </>
   );
 }

@@ -24,7 +24,10 @@ export function Workspace({ stage, subject, project, children }: {
   return (
     <div className="workspace">
       <aside className="workspace-rail" aria-label="Attendance workflow">
-        <div className="rail-title">Teacher workspace</div>
+        <div className="rail-heading">
+          <span className="rail-title">Teacher workspace</span>
+          <span className="rail-current" aria-hidden="true">{stages.find(({ id }) => id === stage)?.label}</span>
+        </div>
         <ol className="workflow">
           {stages.map(({ id, label, icon }) => (
             <li key={id} aria-current={id === stage ? "step" : undefined}>
@@ -51,7 +54,7 @@ export function SignInLayout({ children }: { children: ReactNode }) {
         <span className="icon-tile"><Icon name="cloud" /></span>
         <div>
           <p className="feature-label">Teacher workspace</p>
-          <h2>Classroom<br />attendance</h2>
+          <h2>Classroom attendance</h2>
           <p>Use a synthetic roster to rehearse attendance from photo upload through human review and CSV export.</p>
         </div>
         <ol className="signin-journey">
