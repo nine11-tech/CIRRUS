@@ -304,9 +304,10 @@ export function TeacherReplay() {
     : screen.step;
   const title = screen.step === "photo" && screen.photo ? headings.recognition : headings[screen.step];
   const signedIn = screen.step !== "sign-in";
+  const panelStyle = screen.step === "modules" ? "dashboard-panel" : signedIn ? "workspace-panel" : "signin-panel";
 
   const panel = (
-    <section className={`demo-panel ${signedIn ? "workspace-panel" : "signin-panel"}`} aria-labelledby="teacher-step-title">
+    <section className={`demo-panel ${panelStyle}`} aria-labelledby="teacher-step-title">
       <div className="step-heading">
         <p className="section-label">{screen.step === "modules" ? "Attendance dashboard" :
           screen.step === "sign-in" ? "Account access" : "Attendance workflow"}</p>
