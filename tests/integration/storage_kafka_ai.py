@@ -29,6 +29,7 @@ from dataclasses import dataclass, replace
 from hashlib import md5, sha256
 import importlib.util
 from pathlib import Path
+import struct
 import sys
 import time
 import uuid
@@ -506,7 +507,17 @@ class ConfluentBroker:
 
 BINDING = {'session_id': 'synthetic-session', 'module_id': 'synthetic-module',
            'snapshot_id': 'synthetic-roster', 'roster_version': 1}
-CONTENT = b'synthetic photo bytes for S02-14; not an image'
+def _png_chunk(kind, data):
+    return (struct.pack('>I', len(data)) + kind + data
+            + struct.pack('>I', zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+
+# The worker now rejects non-image payloads before calling its recognizer. This
+# deterministic 1x1 PNG remains a synthetic stand-in, not a person photograph.
+CONTENT = (b'\x89PNG\r\n\x1a\n'
+           + _png_chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+           + _png_chunk(b'IDAT', zlib.compress(b'\0\x22\x66\xaa'))
+           + _png_chunk(b'IEND', b''))
 STORED = 'synthetic-photo-ok'
 
 
@@ -628,7 +639,8 @@ def check_broker(kafka, bootstrap):
 
 def recognition_worker_factory(storage, recognize, now, make_id):
     from services.recognition.worker import RecognitionWorker
-    return RecognitionWorker(storage, recognize, now=now, make_id=make_id, actor=RECOGNIZER)
+    return RecognitionWorker(storage, recognize, now=now, make_id=make_id, actor=RECOGNIZER,
+                             decoder=lambda image: image)
 
 
 def run_worker(broker, worker, *, log=lambda line: None):

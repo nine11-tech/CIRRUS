@@ -5,6 +5,8 @@ from hashlib import md5, sha256
 from typing import Callable, Protocol
 
 from infrastructure.swift.local_adapter import SwiftAdapterError
+from infrastructure.swift.errors import ServiceAuthenticationRequired
+from services.recognition.image_policy import InvalidPhoto, decode_photo
 from scripts.kafka import events
 
 
@@ -53,13 +55,15 @@ class WorkerDecision:
 class RecognitionWorker:
     """Validate, fetch and recognize one stored-photo event."""
 
-    def __init__(self, storage: ImageAdapter, recognize: Callable[[bytes], str], *,
-                 now=events.utc_now, make_id=events.new_id, actor=WORKER_ACTOR):
+    def __init__(self, storage: ImageAdapter, recognize: Callable[[object], str], *,
+                 now=events.utc_now, make_id=events.new_id, actor=WORKER_ACTOR,
+                 decoder=decode_photo):
         self.storage = storage
         self.recognize = recognize
         self.now = now
         self.make_id = make_id
         self.actor = actor
+        self.decode = decoder
         self.jobs = {}  # Local receipt adapter; a durable shared store is required for multi-replica use.
 
     def handle(self, key, value, *, partition: int, offset: int, attempt: int = 1) -> WorkerDecision:
@@ -87,6 +91,10 @@ class RecognitionWorker:
         try:
             ref = self.storage.resolve(payload["object_ref"])
             image = self.storage.fetch(ref, actor=self.actor)
+        except ServiceAuthenticationRequired:
+            # Authentication loss is not a photo-specific failure. Stop the
+            # consumer for supervised credential recovery; do not DLQ or commit.
+            raise
         except (SwiftAdapterError, OSError):
             failed = events.dlq_event(
                 PHOTO_TOPIC, event, "dependency_unavailable", partition=partition,
@@ -94,12 +102,21 @@ class RecognitionWorker:
             )
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
                                   "dependency_unavailable", kind="rejected")
-        if (not isinstance(image, bytes) or not image or
-                md5(image, usedforsecurity=False).hexdigest() != payload["object_ref"]["etag"]):
+        if not isinstance(image, bytes) or not image:
             failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
                                       offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),), "schema_invalid", "rejected")
-        outcome = self.recognize(image)
+        if md5(image, usedforsecurity=False).hexdigest() != payload["object_ref"]["etag"]:
+            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+                                      offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
+            return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),), "schema_invalid", "rejected")
+        try:
+            frame = self.decode(image)
+        except InvalidPhoto:
+            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+                                      offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
+            return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),), "schema_invalid", "rejected")
+        outcome = self.recognize(frame)
         if outcome not in OUTCOMES:
             raise ValueError("recognizer returned an unsupported outcome")
         result = self._result(event, outcome)
