@@ -44,10 +44,12 @@ notifications-check:
 	python3 services/notifications/broker_check.py
 storage-kafka-ai-check:
 	python3 tests/integration/storage_kafka_ai.py
+# Run as root (sudo); PYTHON names the interpreter with the Kafka client, e.g. .venv/bin/python.
+PYTHON ?= python3
 checkpoint1:
-	python3 -B tests/integration/checkpoint1.py
+	$(PYTHON) -B tests/integration/checkpoint1.py
 checkpoint1-swift:
-	python3 -B tests/integration/checkpoint1.py --config tests/integration/checkpoint1.saio.json
+	$(PYTHON) -B tests/integration/checkpoint1.py --config tests/integration/checkpoint1.saio.json
 tls-check:
 	python3 -B scripts/tls/tls_check.py
 sample-repro:

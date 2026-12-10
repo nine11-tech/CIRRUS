@@ -14,7 +14,9 @@ They let checkpoint1.py run end to end as separate processes before the real pie
 - uploader: POST /sessions/{session_id}/photos per the S01-08 contract (bearer token,
   X-Correlation-ID, Idempotency-Key, multipart "file"). It reuses the S02-14 upload stand-in:
   write, confirm by read-back, then announce photo.stored. The reference row goes to a JSON
-  lines file in its own service folder (CIRRUS_STANDIN_REFERENCES) instead of PostgreSQL. It stands in for S02-08/#23 (Hamza).
+  lines file (CIRRUS_STANDIN_REFERENCES) instead of PostgreSQL, in a folder whose group is the
+  reference probe's UID alone, so only that probe can read it back. It stands in for
+  S02-08/#23 (Hamza).
 - worker: a consumer loop around the S02-12 RecognitionWorker and process_message with a
   stub recognizer (no model). It stands in for the runnable worker (S02-12/#30, Anass).
 - references: prints the reference rows of a session, as the PostgreSQL probe will.
@@ -240,7 +242,10 @@ def uploader(port):
                                                                        correlation_id=correlation_id)
                 if result.state != 'stored':
                     return self.send_json(503, {'error': result.failure}, correlation_id)
-                with references.open('a', encoding='utf-8') as rows:
+                # Group-readable: the folder's group is the reference probe's alone (setgid).
+                fd = os.open(references, os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW, 0o640)
+                os.fchmod(fd, 0o640)
+                with os.fdopen(fd, 'a', encoding='utf-8') as rows:
                     rows.write(json.dumps({'photo_id': photo_id, 'session_id': binding['session_id'],
                                            'container': s14.CONTAINER, 'object_id': photo_id,
                                            'etag': md5(content, usedforsecurity=False).hexdigest(),

@@ -5,15 +5,32 @@ needs the attendance upload endpoint (R3), the Swift adapter and endpoint (R2) a
 recognition worker (R4). See the [workplan on #37](https://github.com/nine11-tech/CIRRUS/issues/37).
 
 ```sh
-python3 -m pip install --require-hashes -r tests/contracts/requirements.lock -r tests/kafka/requirements.lock
-sudo env "PATH=$PATH" make checkpoint1                  # rehearsal, stand-in object store
-sudo env "PATH=$PATH" make checkpoint1-swift            # rehearsal, pinned Swift container
-sudo env "PATH=$PATH" python3 tests/integration/checkpoint1.py --config FILE  # another configuration
+python3 -m venv .venv
+.venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock -r tests/kafka/requirements.lock
+sudo make checkpoint1 PYTHON="$PWD/.venv/bin/python"          # rehearsal, stand-in object store
+sudo make checkpoint1-swift PYTHON="$PWD/.venv/bin/python"    # rehearsal, pinned Swift container
+sudo "$PWD/.venv/bin/python" tests/integration/checkpoint1.py --config FILE  # another configuration
 ```
 
 Docker is required for the broker (and the Swift container). The runner needs root on Linux
 (sudo, or a container): it runs each service under its own UID. The service UIDs must be able
 to reach the checkout and the Python environment (traverse permission on the parent folders).
+Do not pass your own `PATH` through sudo; name the interpreter (`PYTHON=`) instead.
+
+**What runs as root.** Only the runner itself: it creates the service UIDs and folders, starts
+the broker and Swift containers and the services, and cleans up. As root it runs only trusted
+code, and refuses to start otherwise:
+- `PATH` is reset to `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, and
+  `docker`, `openssl` and `git` found there must be owned by root, as must every folder above
+  them, with no group or other write permission;
+- the interpreter and every module the runner has loaded (its own files, the Kafka client)
+  must belong to root or to the checkout's owner (the account that already has sudo), and
+  neither they nor a folder above them may be writable by anyone else (a sticky folder such
+  as `/tmp` is allowed);
+- `git`, which reads the checkout's own configuration (hooks, filters), runs as the
+  checkout's owner;
+- the `reference_probe` and `reference_cleanup` commands run under a run-unique UID of their
+  own, with no supplementary groups and no storage credential, never as root.
 The record is written to `.local/s02-19/checkpoint1-<UTC time>.json` (ignored by Git), or to
 `--record FILE`.
 
@@ -60,7 +77,10 @@ The record is written to `.local/s02-19/checkpoint1-<UTC time>.json` (ignored by
      `module_id`, `snapshot_id`, `roster_version`);
    - for stand-ins, `CIRRUS_CHECKPOINT_BEARER_SHA256`: the hash the uploader stand-in checks
      the upload's bearer against (no service receives the bearer itself), and
-     `CIRRUS_STANDIN_REFERENCES`: the uploader's reference-row file, in its own folder.
+     `CIRRUS_STANDIN_REFERENCES`: the uploader's reference-row file. It lies in
+     `services/reference-store` (owned by the uploader's UID, group the reference probe's GID,
+     mode 2750), so the probe can read it back and no other service can; the isolation check
+     covers it.
 
    The runner's Swift client never follows a redirect. Before it sends a token, it checks that
    the storage URL Swift returned has the same scheme, host and port as the authenticated
@@ -83,7 +103,11 @@ The record is written to `.local/s02-19/checkpoint1-<UTC time>.json` (ignored by
    the broker and Swift containers under a name chosen before they start, each service right
    after it is launched. The steps run in reverse order, each on its own, and each is checked
    afterwards: a container must be gone (a Docker error counts as a failure, not as removed),
-   and a service's whole process group must have exited. A step that raises or leaves its
+   and no process may remain under a run UID. A service gets SIGTERM through its process
+   group; then everything still running under its UID is killed with `kill(-1, SIGKILL)` sent
+   from that UID, which reaches every process of the UID in one pass (a child that started
+   its own session or keeps forking included), and `/proc` is checked until none is left. A
+   final step does the same for every run UID, the reference probe's included. A step that raises or leaves its
    resource behind is recorded as `FAILED` and fails the run, and the other steps still run.
    The steps remove the synthetic object and the session's reference rows
    (`reference_cleanup`), stop the services, remove the Swift container and the broker, and
@@ -95,10 +119,14 @@ The record is written to `.local/s02-19/checkpoint1-<UTC time>.json` (ignored by
 
    Diagnostics pass through a redactor that holds every key and token of the run (raw,
    JSON-escaped, base64 and hex) and also removes Swift-token-shaped values and auth headers.
-   This covers problems, exception messages, the service log tails printed on failure, and the
-   record, which is checked once more before it is written. A failed command is reported by
-   its program name and exit status only, never its arguments or output. No secret may appear
-   on a command line. Service logs are root-only.
+   This covers problems, exception messages and the service log tails printed on failure. In
+   the record, every string (keys included, every check and cleanup result) is redacted, not
+   only the problems. If the record held a secret, the run fails and says so; if any secret or
+   token shape would survive redaction, only a bare failure with no diagnostics is written. A
+   failed command is reported by its program name and exit status only, never its arguments
+   or output. No secret may appear on a command line. Service logs are root-only. The record
+   file is created new (mode 0600, never written through a link at its path), then renamed
+   into place, and given to the checkout's owner along with any folder created for it.
 
 ## Configuration
 

@@ -18,8 +18,13 @@ One run, in this order:
    credential (the uploader its writer, the worker its reader), in a file readable only by
    that UID inside a folder only it can enter. The cleanup identity is never written to disk.
    The runner checks the isolation: no service UID can read another's credential, folder or
-   process environment. One synthetic photo is sent to POST /sessions/{session_id}/photos (S01-08 contract)
+   process environment. The reference probe and cleanup commands run under a UID of their own
+   too, never as root. One synthetic photo is sent to POST /sessions/{session_id}/photos (S01-08 contract)
    with a run-unique session.
+   As root, the runner itself runs only trusted code: PATH is reset to the system folders
+   (docker, openssl and git must be root-owned there), the interpreter and every loaded module
+   must belong to root or the checkout's owner and be writable by no one else, and git runs as
+   the checkout's owner.
 4. The run's evidence is checked: the object is in private storage with the uploaded bytes
    and refuses anonymous reads; the reference store holds the object reference and not the
    bytes; exactly one contract-valid photo.stored and one recognition.completed carry the
@@ -28,11 +33,15 @@ One run, in this order:
 5. Cleanup always runs. Every resource is registered for removal as soon as it is acquired
    (containers under a name chosen before they start), and each step runs and is verified
    on its own: a step that raises or leaves its resource behind is FAILED and fails the run,
-   and the remaining steps still run.
+   and the remaining steps still run. A service is stopped through its process group and then
+   every process still running under its UID is killed, so a child that left the group cannot
+   outlive the run; the run fails if any process of a run UID remains.
 6. A sanitized JSON record (no identities, no image bytes) is written for the #37 acceptance
-   record. Diagnostics (problems, exception messages, service log tails) pass through a
+   record. Every string in it (and the log tails and messages printed) passes through a
    redactor holding every key and token of the run; exception messages never include
-   command arguments, and no secret may appear in a command line.
+   command arguments, and no secret may appear in a command line. A record that held a secret
+   fails; if one would survive redaction, only a bare failure is written. The file is
+   owner-only (0600), belongs to the checkout's owner and is never written through a link.
 
 The stand-in configuration (checkpoint1.standins.json, checkpoint1_standins.py) exercises
 this runner before the real upload endpoint, Swift adapter and worker entry point exist. Its
@@ -49,6 +58,7 @@ import pwd
 import secrets
 import signal
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -62,6 +72,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import storage_kafka_ai as s14  # noqa: E402  (also puts ROOT and scripts/kafka on sys.path)
 import events  # noqa: E402
 import checkpoint1_swift as swift  # noqa: E402
+import broker_check  # noqa: E402  (loaded before harden_root checks every loaded module)
 
 PHOTO, RESULT = s14.PHOTO, s14.RESULT
 DLQ = events.topic_entry(PHOTO)['dlq']
@@ -82,6 +93,12 @@ SERVICE_IDENTITIES = {'uploader': 'uploader', 'worker': 'reader'}
 IDENTITY_KINDS = {'uploader', 'reader', 'users'}
 # Each service runs under UID = GID = UID_BASE + random offset + index; no account has these.
 UID_BASE, UID_SPAN = 2_000_000_000, 100_000_000
+# The reference probe and cleanup commands run under their own UID too, never as root; the
+# stand-in uploader shares its reference rows with that UID only, through REFERENCE_STORE.
+REFERENCE_PROBE, REFERENCE_STORE = 'reference_probe', 'reference-store'
+# Root runs programs only from these folders, whatever PATH the caller had.
+SAFE_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
+ROOT_PROGRAMS = ('docker', 'openssl', 'git')
 
 
 class ConfigError(ValueError):
@@ -105,6 +122,11 @@ def load_config(path):
         for required in ('uploader', 'worker'):
             if required not in names:
                 problems.append(f'no "{required}" service configured')
+        for reserved in (REFERENCE_PROBE, REFERENCE_STORE):
+            if reserved in names:
+                problems.append(f'"{reserved}" is reserved for the runner')
+        if len(set(names)) != len(names) or not all(isinstance(n, str) and swift.NAME.fullmatch(n) for n in names):
+            problems.append('service names must be distinct plain names')
         for service in services:
             if not isinstance(service, dict) or not isinstance(service.get('command'), list):
                 problems.append(f'service {service!r} needs a command list')
@@ -382,11 +404,64 @@ def log_tail(path, redact, size=2000):
 
 # ------------------------------------------------------------------ isolation
 
+def repository_owner():
+    """(uid, gid) of the checkout: the account that invoked the runner through sudo."""
+    info = ROOT.stat()
+    return info.st_uid, info.st_gid
+
+
+def as_owner():
+    """subprocess arguments that run a command as the checkout's owner rather than root."""
+    uid, gid = repository_owner()
+    if os.geteuid() != 0 or uid == 0:
+        return {}
+    return {'user': uid, 'group': gid, 'extra_groups': []}
+
+
+def untrusted(path, owners):
+    """Why root must not run or load `path`, or None. The path (as given and resolved) and every
+    folder above it must belong to one of `owners` and be writable by no one else; a sticky
+    folder such as /tmp may be world-writable, since others cannot replace what is in it."""
+    for candidate in dict.fromkeys((Path(os.path.abspath(path)), Path(os.path.realpath(path)))):
+        for part in (candidate, *candidate.parents):
+            info = part.lstat()
+            if info.st_uid not in owners:
+                return f'{part} belongs to UID {info.st_uid}'
+            sticky = stat.S_ISDIR(info.st_mode) and info.st_mode & stat.S_ISVTX
+            if info.st_mode & 0o022 and not stat.S_ISLNK(info.st_mode) and not sticky:
+                return f'{part} is writable by group or others'
+    return None
+
+
+def harden_root():
+    """As root, run only trusted code. PATH becomes SAFE_PATH, so docker, openssl and git are
+    root-owned programs and never ones the caller's PATH chose; the interpreter and every module
+    already loaded must belong to root or the checkout's owner (who already has sudo)."""
+    os.environ['PATH'] = SAFE_PATH
+    problems = []
+    for program in ROOT_PROGRAMS:
+        found = shutil.which(program, path=SAFE_PATH)
+        reason = untrusted(found, {0}) if found else 'not found'
+        if reason:
+            problems.append(f'{program}: {reason}')
+    owners = {0, repository_owner()[0]}
+    loaded = [sys.executable] + [m.__file__ for m in list(sys.modules.values())
+                                 if isinstance(getattr(m, '__file__', None), str) and os.path.exists(m.__file__)]
+    for path in dict.fromkeys(loaded):
+        reason = untrusted(path, owners)
+        if reason:
+            problems.append(f'{Path(path).name}: {reason}')
+    if problems:
+        raise ConfigError('root would run untrusted code: ' + '; '.join(problems[:5]))
+
+
 def require_isolation():
-    """Running each service under its own UID needs root on Linux."""
+    """Running each service under its own UID needs root on Linux; root then runs only
+    trusted code (harden_root)."""
     if platform.system() != 'Linux' or os.geteuid() != 0:
         raise ConfigError('service isolation runs each service under its own UID, which needs root on Linux; '
                           'run the checkpoint with sudo or in a container')
+    harden_root()
 
 
 def service_uids(names):
@@ -456,9 +531,11 @@ print(json.dumps(seen))
 '''
 
 
-def check_isolation(prepared, pids, run_dir):
+def check_isolation(prepared, pids, run_dir, shared=None):
     """As each service UID, try to read every other service's files and process environment
-    and the runner's own files. Everything must be denied; its own credential readable."""
+    and the runner's own files. Everything must be denied; its own credential readable.
+    `shared` maps a path to the names that may read it (the reference store); everyone else
+    must be denied."""
     problems = []
     runner_files = [str(p) for p in run_dir.rglob('*')
                     if p.is_file() and 'services' not in p.relative_to(run_dir).parts]
@@ -466,6 +543,7 @@ def check_isolation(prepared, pids, run_dir):
         others = [str(p) for other, info in prepared.items() if other != name
                   for p in [info['home'], *info['home'].iterdir()]]
         others += [f'/proc/{pid}/environ' for other, pid in pids.items() if other != name]
+        others += [str(path) for path, readers in (shared or {}).items() if name not in readers]
         own = [value for key, value in mine['env'].items() if key.endswith(('_FILE', '_USERS'))]
         result = subprocess.run([sys.executable, '-I', '-c', ISOLATION_PROBE, json.dumps(others + runner_files + own)],
                                 user=mine['uid'], group=mine['uid'], extra_groups=[], capture_output=True,
@@ -507,24 +585,77 @@ def _group_alive(pgid):
     return True
 
 
-def stop_service(process):
-    """Stop the service's whole process group. True once the group is gone."""
+def uid_processes(uid):
+    """PIDs of live (not zombie) processes with `uid` as any of their real, effective, saved or
+    file-system UIDs."""
+    found = []
+    for entry in os.scandir('/proc'):
+        if not entry.name.isdigit():
+            continue
+        try:
+            status = Path(entry.path, 'status').read_text()
+        except OSError:   # the process ended meanwhile
+            continue
+        fields = dict(line.split(':', 1) for line in status.splitlines() if ':' in line)
+        if fields.get('State', '').strip().startswith(('Z', 'X')):
+            continue
+        if str(uid) in fields.get('Uid', '').split():
+            found.append(int(entry.name))
+    return found
+
+
+# kill(-1) from a process running as the UID reaches every process of that UID (and no other)
+# in one kernel pass, including ones that left the session or keep forking; it skips the caller.
+KILL_UID = 'import os, signal\nos.kill(-1, signal.SIGKILL)\n'
+
+
+def kill_uid(uid):
+    """SIGKILL every process of `uid`, wherever it moved. True once none is left."""
+    deadline = time.monotonic() + STOP_SECONDS
+    while uid_processes(uid):
+        if time.monotonic() > deadline:
+            return False
+        subprocess.run([sys.executable, '-I', '-c', KILL_UID], user=uid, group=uid, extra_groups=[],
+                       env={}, capture_output=True, timeout=30)
+        time.sleep(0.1)
+    return True
+
+
+def stop_service(process, uid):
+    """Ask the service's process group to stop, then kill whatever still runs under its UID
+    (a child that started its own session or group included). True once nothing is left."""
     try:
-        for sig in (signal.SIGTERM, signal.SIGKILL):
-            if _group_alive(process.pid):
-                os.killpg(process.pid, sig)
-            try:
-                process.wait(STOP_SECONDS)
-            except subprocess.TimeoutExpired:
-                continue
-            deadline = time.monotonic() + STOP_SECONDS
-            while _group_alive(process.pid) and time.monotonic() < deadline:
-                time.sleep(0.1)
-            if not _group_alive(process.pid):
-                break
-        return process.poll() is not None and not _group_alive(process.pid)
+        if _group_alive(process.pid):
+            os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            pass
+        gone = kill_uid(uid)
+        try:
+            process.wait(STOP_SECONDS)
+        except subprocess.TimeoutExpired:
+            return False
+        return gone
     finally:
         process.log_file.close()
+
+
+def reference_store(run_dir, writer_uid, reader_uid):
+    """services/reference-store: owned by the writer (the stand-in uploader), group the reference
+    probe's GID with setgid, mode 2750, so rows the writer makes group-readable reach the probe
+    and no other service."""
+    store = run_dir / 'services' / REFERENCE_STORE
+    store.mkdir(mode=0o700)
+    os.chown(store, writer_uid, reader_uid)
+    os.chmod(store, 0o2750)
+    return store
+
+
+def run_reference(command, env, uid, redact):
+    """A reference probe or cleanup command, under the probe's own UID with no other groups."""
+    return subprocess.run(guard_argv(command, redact), cwd=ROOT, env=env, capture_output=True, timeout=60,
+                          user=uid, group=uid, extra_groups=[], umask=0o077)
 
 
 def docker_absent(name):
@@ -569,21 +700,28 @@ class Cleanup:
 
 
 def commit_state():
+    """Git reads the checkout's own configuration (hooks, fsmonitor, filters), so it runs as the
+    checkout's owner, never as root."""
+    owner = as_owner()
     try:
-        sha = subprocess.run(['git', 'rev-parse', 'HEAD'], cwd=ROOT, capture_output=True, text=True,
-                             check=True).stdout.strip()
-        dirty = bool(subprocess.run(['git', 'status', '--porcelain'], cwd=ROOT, capture_output=True,
-                                    text=True, check=True).stdout.strip())
+        home = pwd.getpwuid(owner['user']).pw_dir if owner else os.environ.get('HOME', '/nonexistent')
+    except KeyError:
+        home = '/nonexistent'
+    git = {'cwd': ROOT, 'capture_output': True, 'text': True, 'check': True, 'timeout': 60,
+           'env': {'PATH': os.environ.get('PATH', SAFE_PATH), 'HOME': home}, **owner}
+    try:
+        sha = subprocess.run(['git', 'rev-parse', 'HEAD'], **git).stdout.strip()
+        dirty = bool(subprocess.run(['git', 'status', '--porcelain'], **git).stdout.strip())
         return sha, dirty
-    except (OSError, subprocess.CalledProcessError):
+    except (OSError, subprocess.SubprocessError):
         return 'unavailable', True
 
 
 def collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, config, values, env,
-                     binding, correlation_id, content, run_id, uploaded):
+                     binding, correlation_id, content, run_id, uploaded, reference_uid, redact):
     """Upload once, wait for the worker, then check every source. `uploaded` receives the
     photo ID and the object reference named by photo.stored as soon as each is known, so the
-    registered cleanup can remove the object."""
+    registered cleanup can remove the object. The reference probe runs as `reference_uid`."""
     problems = record['problems']
     status, body = post_photo(uploader['base_url'], binding, content, bearer=bearer,
                               correlation_id=correlation_id, idempotency_key=f's0219-idem-{run_id}')
@@ -609,8 +747,11 @@ def collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, 
     offset_problems = check_offsets(committed, high)
     storage_problems = (check_storage(probe.observe(object_ref), content)
                         if object_ref else ['no object reference to look up'])
-    rows = json.loads(subprocess.run(expand(config['reference_probe'], values) + [binding['session_id']],
-                                     cwd=ROOT, env=env, capture_output=True, check=True, timeout=60).stdout)
+    command = expand(config['reference_probe'], values) + [binding['session_id']]
+    answer = run_reference(command, env, reference_uid, redact)
+    if answer.returncode != 0:
+        raise subprocess.CalledProcessError(answer.returncode, command)
+    rows = json.loads(answer.stdout)
     reference_problems = check_references(rows, photo_id=photo_id, session_id=binding['session_id'],
                                           object_ref=object_ref or {}, content=content)
     for name, found in (('kafka', event_problems), ('offsets', offset_problems),
@@ -622,13 +763,13 @@ def collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, 
 # ------------------------------------------------------------------ the run
 
 def run(config, *, kafka, record_path, log=print):
-    sha, dirty = commit_state()
-    if config['evidence'] and (dirty or sha == 'unavailable'):
-        raise ConfigError('an evidence run needs a clean, identifiable commit')
     if config['identities'] != 'generate':
         raise ConfigError('external identities (Keystone application-credential files, one per role, '
                           'delivered outside GitHub) are added in phase C')
     require_isolation()
+    sha, dirty = commit_state()
+    if config['evidence'] and (dirty or sha == 'unavailable'):
+        raise ConfigError('an evidence run needs a clean, identifiable commit')
     run_id = uuid.uuid4().hex[:12]
     binding = make_binding(run_id)
     correlation_id = f's0219-corr-{run_id}'
@@ -654,7 +795,6 @@ def run(config, *, kafka, record_path, log=print):
         new_key = lambda: redact.add(secrets.token_urlsafe(24))  # noqa: E731
         bearer, account = new_key(), swift.new_account()
         identities = swift.make_identities(new_key, account)
-        import broker_check
         record['storage']['image'] = swift.image() if storage['kind'] == 'saio' else None
         record['kafka_image'] = broker_check.kafka_image()
         broker_name = broker_check.broker_name()
@@ -673,8 +813,13 @@ def run(config, *, kafka, record_path, log=print):
         record['storage']['tls'] = auth_url.startswith('https:')
         values['swift_auth_url'] = auth_url
         services = expand(config['services'], values)
-        prepared = prepare_services(run_dir, services, service_uids([s['name'] for s in services]),
+        uids = service_uids([s['name'] for s in services] + [REFERENCE_PROBE])
+        # Registered before any process starts; runs after the stop_* steps.
+        cleanup.add('service_processes', lambda: [kill_uid(uid) for uid in uids.values()],
+                    lambda: not any(uid_processes(uid) for uid in uids.values()))
+        prepared = prepare_services(run_dir, services + [{'name': REFERENCE_PROBE}], uids,
                                     identities, auth_url, ca_file)
+        store = reference_store(run_dir, uids['uploader'], uids[REFERENCE_PROBE])
         probe = StorageProbe(auth_url, identities, ca_file, redact)
         broker_check.wait_for_broker(kafka, bootstrap)
         broker_check.apply_topics(kafka, kafka.admin.AdminClient({'bootstrap.servers': bootstrap,
@@ -683,8 +828,8 @@ def run(config, *, kafka, record_path, log=print):
         used = s14.used_topics(reader)
         if used:
             raise ConfigError('; '.join(used))
-        references = prepared['uploader']['home'] / 'references.jsonl'
-        env = {'PATH': os.environ.get('PATH', ''), 'PYTHONDONTWRITEBYTECODE': '1',
+        references = store / 'references.jsonl'
+        env = {'PATH': SAFE_PATH, 'PYTHONDONTWRITEBYTECODE': '1',
                'KAFKA_BOOTSTRAP_SERVERS': bootstrap, 'CIRRUS_CHECKPOINT_BINDING': json.dumps(binding),
                # What the #135 reader interface also takes: the account and its HTTPS storage URL.
                'CIRRUS_SWIFT_PROJECT_ID': account, 'CIRRUS_SWIFT_STORAGE_URL': f'{auth_url}/v1/AUTH_{account}',
@@ -698,11 +843,12 @@ def run(config, *, kafka, record_path, log=print):
             process = start_service(service, {**env, **mine['env'], **service.get('env', {})}, run_dir,
                                     mine['uid'], redact)
             processes[service['name']] = process
-            cleanup.add(f'stop_{service["name"]}', lambda process=process: stop_service(process))
+            cleanup.add(f'stop_{service["name"]}', lambda process=process, uid=mine['uid']: stop_service(process, uid))
             if service.get('ready_url') and not http_ready(service['ready_url'], time.monotonic() + READY_SECONDS):
                 raise RuntimeError(f'{service["name"]} was not ready within {READY_SECONDS} s')
             say(f'started {service["name"]} as UID {mine["uid"]}')
-        isolation = check_isolation(prepared, {name: p.pid for name, p in processes.items()}, run_dir)
+        isolation = check_isolation(prepared, {name: p.pid for name, p in processes.items()}, run_dir,
+                                    shared={store: {'uploader', REFERENCE_PROBE}})
         record['checks']['isolation'] = isolation or 'ok'
         problems += isolation
         if isolation:
@@ -720,13 +866,14 @@ def run(config, *, kafka, record_path, log=print):
             # No reference: nothing was announced. Throwaway storage goes with its container.
             return 'not needed' if uploaded['photo_id'] is None or storage['kind'] in ('standin', 'saio') else False
         cleanup.add('storage_object', remove_object)
+        probe_env = {**env, **prepared[REFERENCE_PROBE]['env']}
         if config.get('reference_cleanup'):
             command = expand(config['reference_cleanup'], values) + [binding['session_id']]
-            cleanup.add('reference_rows', lambda: subprocess.run(command, cwd=ROOT, env=env, capture_output=True,
-                                                                 timeout=60).returncode == 0)
+            cleanup.add('reference_rows', lambda: run_reference(command, probe_env, uids[REFERENCE_PROBE],
+                                                                redact).returncode == 0)
         uploader = next(s for s in services if s['name'] == 'uploader')
-        collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, config, values, env,
-                         binding, correlation_id, content, run_id, uploaded)
+        collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, config, values, probe_env,
+                         binding, correlation_id, content, run_id, uploaded, uids[REFERENCE_PROBE], redact)
     except Exception as error:   # any failure is recorded; cleanup still runs below
         problems.append(f'run stopped: {describe(error, redact)}')
     finally:
@@ -737,21 +884,62 @@ def run(config, *, kafka, record_path, log=print):
                 except OSError:
                     pass
         problems += cleanup.run()
-        finish(record, record_path, redact)
+        finish(record, record_path, redact, owner=repository_owner() if os.geteuid() == 0 else None)
     return record
 
 
-def finish(record, record_path, redact):
+def scrub(value, redact):
+    """Every string in a JSON value (keys included) through the redactor."""
+    if isinstance(value, dict):
+        return {scrub(key, redact): scrub(item, redact) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [scrub(item, redact) for item in value]
+    return redact(value) if isinstance(value, str) else value
+
+
+def _dirty(text, redact):
+    """True if `text` still holds a known secret or a token-shaped value."""
+    return redact.leaks(text) or redact(text) != text
+
+
+def write_private(path, text, owner=None):
+    """Written to a new file (mode 0600, never through a link at `path`), then renamed into
+    place; `owner` (uid, gid) gets the file and any folder created for it."""
+    path = Path(os.path.abspath(path))
+    missing = [folder for folder in (path.parent, *path.parent.parents) if not os.path.lexists(folder)]
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(dir=path.parent, prefix='.checkpoint1-')   # O_EXCL | O_NOFOLLOW, 0600
+    try:
+        with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+            if owner:
+                os.fchown(handle.fileno(), *owner)
+            handle.write(text)
+        os.replace(temporary, path)
+    except BaseException:
+        os.unlink(temporary)
+        raise
+    for folder in missing if owner else ():
+        os.chown(folder, *owner, follow_symlinks=False)
+
+
+def finish(record, record_path, redact, owner=None):
+    """Every field of the record is redacted, not only the problems. A record that held a secret
+    fails; one that still would after redaction is replaced by a bare failure."""
     record['finished_at'] = events.utc_now()
-    record['problems'] = [redact(problem) for problem in record['problems']]
-    record['status'] = 'FAIL' if record['problems'] else 'PASS'
-    text = json.dumps(record, indent=1, sort_keys=True) + '\n'
-    if redact.leaks(text):   # a last guard: the record never carries a run secret
-        record['problems'].append('the record held a run secret; it was redacted')
-        record['status'] = 'FAIL'
-        text = redact(json.dumps(record, indent=1, sort_keys=True)) + '\n'
-    record_path.parent.mkdir(parents=True, exist_ok=True)
-    record_path.write_text(text, encoding='utf-8')
+    held = _dirty(json.dumps(record, sort_keys=True), redact)
+    cleaned = scrub(record, redact)
+    if held:
+        cleaned['problems'].append('the record held a run secret; it was redacted')
+    cleaned['status'] = 'FAIL' if cleaned['problems'] else 'PASS'
+    text = json.dumps(cleaned, indent=1, sort_keys=True) + '\n'
+    if _dirty(text, redact):
+        cleaned = {'issue': record.get('issue'), 'run_id': record.get('run_id'), 'status': 'FAIL',
+                   'finished_at': record['finished_at'],
+                   'problems': ['the record could not be cleaned of run secrets; its diagnostics were withheld']}
+        text = json.dumps(cleaned, indent=1, sort_keys=True) + '\n'
+    write_private(record_path, text, owner)
+    record.clear()
+    record.update(cleaned)
     return record
 
 

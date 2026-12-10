@@ -425,7 +425,7 @@ class IsolationTests(unittest.TestCase):
                                                     'import os; print(os.getuid(), os.getgid(), os.getgroups())']}
             process = checkpoint.start_service(service, {}, run_dir, uid, checkpoint.swift.Redactor())
             process.wait(30)
-            checkpoint.stop_service(process)
+            checkpoint.stop_service(process, uid)
             self.assertEqual((run_dir / 'probe.log').read_text().split(), [str(uid), str(uid), '[]'])
             self.assertEqual(stat.S_IMODE((run_dir / 'probe.log').stat().st_mode), 0o600)
 
@@ -573,18 +573,41 @@ class CleanupTests(unittest.TestCase):
         with mock.patch.object(checkpoint.subprocess, 'run', return_value=listed):
             self.assertFalse(checkpoint.docker_absent('cirrus-kafka-check-x'))
 
-    def test_stopping_a_service_stops_its_whole_process_group(self):
+    @unittest.skipUnless(AS_ROOT, 'needs root on Linux')
+    def test_stopping_a_service_kills_everything_under_its_uid(self):
+        """Children that ignore SIGTERM, including one that left the session and process group
+        (setsid), do not outlive the service."""
+        escape = ('import os, signal, time\nsignal.signal(signal.SIGTERM, signal.SIG_IGN)\n'
+                  'if os.fork() == 0:\n    os.setsid()\n    os.fork() or time.sleep(120)\n    time.sleep(120)\n'
+                  'time.sleep(120)\n')
         with tempfile.TemporaryDirectory() as folder:
-            log = open(Path(folder) / 'x.log', 'wb')
-            process = subprocess.Popen(['sh', '-c', 'trap "" TERM; sleep 60 & sleep 60 & wait'], stdout=log,
-                                       start_new_session=True)
-            process.log_file = log
-            time.sleep(0.3)
-            with mock.patch.object(checkpoint, 'STOP_SECONDS', 2):
-                self.assertTrue(checkpoint.stop_service(process))
-            with self.assertRaises(ProcessLookupError):
-                os.killpg(process.pid, 0)
-            self.assertTrue(log.closed)
+            os.chmod(folder, 0o711)
+            uid = checkpoint.service_uids(['escape'])['escape']
+            service = {'name': 'escape', 'command': [sys.executable, '-I', '-c', escape]}
+            process = checkpoint.start_service(service, {}, Path(folder), uid, checkpoint.swift.Redactor())
+            deadline = time.monotonic() + 10
+            while len(checkpoint.uid_processes(uid)) < 3 and time.monotonic() < deadline:
+                time.sleep(0.1)
+            sessions = {os.getsid(pid) for pid in checkpoint.uid_processes(uid)}
+            self.assertGreater(len(sessions), 1, 'a child should have left the service session')
+            with mock.patch.object(checkpoint, 'STOP_SECONDS', 3):
+                self.assertTrue(checkpoint.stop_service(process, uid))
+            self.assertEqual(checkpoint.uid_processes(uid), [])
+            self.assertTrue(process.log_file.closed)
+
+    def test_processes_are_found_by_uid(self):
+        self.assertIn(os.getpid(), checkpoint.uid_processes(os.getuid()))
+        self.assertEqual(checkpoint.uid_processes(checkpoint.UID_BASE - 1), [])
+
+    def test_a_uid_whose_processes_survive_is_not_reported_gone(self):
+        with mock.patch.object(checkpoint, 'uid_processes', return_value=[4242]), \
+                mock.patch.object(checkpoint.subprocess, 'run') as killer, \
+                mock.patch.object(checkpoint, 'STOP_SECONDS', 0.3):
+            self.assertFalse(checkpoint.kill_uid(2_000_000_123))
+        self.assertTrue(killer.called)
+        self.assertEqual((killer.call_args.kwargs['user'], killer.call_args.kwargs['extra_groups']),
+                         (2_000_000_123, []))
+        self.assertIn('os.kill(-1, signal.SIGKILL)', killer.call_args.args[0][-1])
 
     def run_with_failing_start(self, *, absent):
         """run() where the broker fails after its container may exist."""
@@ -691,6 +714,210 @@ class LeakageTests(unittest.TestCase):
         with self.assertRaises(checkpoint.swift.SwiftError) as caught:
             wrong.authenticate()
         self.assertNotIn('wrong-key-12345', str(caught.exception))
+
+    def test_every_field_of_the_record_is_redacted(self):
+        shape = 'AUTH_tk' + '9' * 32
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'record.json'
+            record = {'problems': [], 'run_id': 'r1',
+                      'checks': {'upload': [f'upload said {self.RUN_KEY}'], 'storage': [f'X-Auth-Token: {shape}']},
+                      'cleanup': {'stop_worker': f'FAILED: {base64.b64encode(self.RUN_KEY.encode()).decode()}'},
+                      'storage': {self.RUN_KEY: 'a key used as a key'}, 'commands': {'x': ['--key', self.RUN_KEY]}}
+            returned = checkpoint.finish(record, path, self.redactor())
+            text = path.read_text()
+            self.assertClean(text)
+            self.assertNotIn(shape, text)
+            self.assertClean(json.dumps(returned))
+            self.assertEqual(json.loads(text)['status'], 'FAIL')
+            self.assertEqual(json.loads(text)['checks']['upload'], ['upload said [REDACTED]'])
+            self.assertEqual(json.loads(text)['problems'], ['the record held a run secret; it was redacted'])
+
+    def test_a_record_that_cannot_be_cleaned_keeps_no_diagnostics(self):
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(checkpoint, 'scrub', lambda value, redact: value):
+            path = Path(folder) / 'record.json'
+            checkpoint.finish({'problems': [], 'run_id': 'r2', 'checks': {'x': self.RUN_KEY}}, path, self.redactor())
+            written = json.loads(path.read_text())
+        self.assertClean(json.dumps(written))
+        self.assertEqual(set(written), {'issue', 'run_id', 'status', 'finished_at', 'problems'})
+        self.assertEqual(written['status'], 'FAIL')
+
+    def test_a_clean_record_passes(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'record.json'
+            checkpoint.finish({'problems': [], 'checks': {'kafka': 'ok'}}, path, self.redactor())
+            self.assertEqual(json.loads(path.read_text())['status'], 'PASS')
+
+    def test_a_token_the_runner_never_saw_still_fails_the_record(self):
+        """A service's own session token (not a run key) in a check result."""
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'record.json'
+            checkpoint.finish({'problems': [], 'checks': {'storage': ['AUTH_tk' + '7' * 32]}}, path, self.redactor())
+            written = json.loads(path.read_text())
+        self.assertEqual(written['status'], 'FAIL')
+        self.assertEqual(written['checks']['storage'], ['[REDACTED]'])
+        self.assertIn('the record held a run secret; it was redacted', written['problems'])
+
+    def test_the_record_is_owner_only_and_never_written_through_a_link(self):
+        with tempfile.TemporaryDirectory() as folder:
+            target = Path(folder) / 'elsewhere.txt'
+            target.write_text('untouched')
+            path = Path(folder) / 'records' / 'record.json'
+            path.parent.mkdir()
+            path.symlink_to(target)
+            checkpoint.finish({'problems': []}, path, self.redactor())
+            self.assertEqual(target.read_text(), 'untouched')
+            self.assertFalse(path.is_symlink())
+            self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
+            self.assertEqual([p.name for p in path.parent.iterdir()], ['record.json'])
+
+    @unittest.skipUnless(AS_ROOT, 'needs root on Linux')
+    def test_the_record_and_its_new_folders_go_to_the_checkouts_owner(self):
+        owner = (4_000_001, 4_000_002)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'a' / 'b' / 'record.json'
+            checkpoint.finish({'problems': []}, path, self.redactor(), owner=owner)
+            for created in (path, path.parent, path.parent.parent):
+                self.assertEqual((created.stat().st_uid, created.stat().st_gid), owner, created)
+            self.assertNotEqual(Path(folder).stat().st_uid, owner[0])
+
+
+class RootBoundaryTests(unittest.TestCase):
+    """As root, the runner runs only trusted code, and nothing it does not need runs as root."""
+
+    def folder(self):
+        # /tmp: a local, sticky folder (a desktop VM's host share may not keep modes).
+        return tempfile.TemporaryDirectory(dir='/tmp' if os.path.isdir('/tmp') else None)
+
+    def test_untrusted_paths_are_named(self):
+        with self.folder() as folder:
+            program = Path(folder) / 'docker'
+            program.write_text('#!/bin/sh\n')
+            os.chmod(program, 0o755)
+            owners = {p.stat().st_uid for p in (program, *program.parents)}
+            self.assertIsNone(checkpoint.untrusted(program, owners))
+            os.chmod(program, 0o775)
+            self.assertRegex(checkpoint.untrusted(program, owners), 'docker is writable by group or others')
+            os.chmod(program, 0o755)
+            os.chmod(folder, 0o777)
+            self.assertRegex(checkpoint.untrusted(program, owners), 'writable by group or others')
+            os.chmod(folder, 0o1777)   # sticky, like /tmp: others cannot replace the program
+            self.assertIsNone(checkpoint.untrusted(program, owners))
+            os.chmod(folder, 0o700)
+            self.assertRegex(checkpoint.untrusted(program, owners - {program.stat().st_uid}), 'belongs to UID')
+            link = Path(folder) / 'link'
+            link.symlink_to(program)
+            self.assertIsNone(checkpoint.untrusted(link, owners))
+            os.chmod(program, 0o757)
+            self.assertRegex(checkpoint.untrusted(link, owners), 'writable')   # the target is checked too
+
+    def test_root_resets_path_and_refuses_an_untrusted_program(self):
+        with self.folder() as folder, mock.patch.dict(os.environ, {'PATH': f'{folder}:/usr/bin'}):
+            fake = Path(folder) / 'docker'
+            fake.write_text('#!/bin/sh\n')
+            os.chmod(fake, 0o777)
+            real_which = checkpoint.shutil.which
+            with mock.patch.object(checkpoint.shutil, 'which',
+                                   side_effect=lambda name, path=None: str(fake) if name == 'docker'
+                                   else real_which(name, path=path)) as which:
+                with self.assertRaisesRegex(checkpoint.ConfigError, 'root would run untrusted code: docker'):
+                    checkpoint.harden_root()
+            self.assertEqual(os.environ['PATH'], checkpoint.SAFE_PATH)
+            self.assertTrue(all(call.kwargs['path'] == checkpoint.SAFE_PATH for call in which.call_args_list))
+
+    def test_root_refuses_a_module_someone_else_can_change(self):
+        with self.folder() as folder, mock.patch.dict(os.environ):
+            module = Path(folder) / 'planted.py'
+            module.write_text('')
+            os.chmod(module, 0o666)
+            planted = type(sys)('planted')
+            planted.__file__ = str(module)
+            with mock.patch.dict(sys.modules, {'planted': planted}), \
+                    mock.patch.object(checkpoint, 'untrusted',
+                                      side_effect=lambda path, owners: 'writable' if str(path) == str(module) else None):
+                with self.assertRaisesRegex(checkpoint.ConfigError, 'planted.py: writable'):
+                    checkpoint.harden_root()
+                checked = {str(call.args[0]) for call in checkpoint.untrusted.call_args_list}
+            self.assertIn(sys.executable, checked)
+            self.assertIn(checkpoint.swift.__file__, checked)
+
+    def test_isolation_hardens_root_before_anything_runs(self):
+        with mock.patch.object(checkpoint.os, 'geteuid', return_value=0), \
+                mock.patch.object(checkpoint.platform, 'system', return_value='Linux'), \
+                mock.patch.object(checkpoint, 'harden_root', side_effect=checkpoint.ConfigError('untrusted')):
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'untrusted'):
+                checkpoint.require_isolation()
+        config = checkpoint.load_config(ROOT / 'tests/integration/checkpoint1.standins.json')
+        with mock.patch.object(checkpoint, 'require_isolation', side_effect=checkpoint.ConfigError('no root')), \
+                mock.patch.object(checkpoint, 'commit_state') as git:
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'no root'):
+                checkpoint.run(config, kafka=None, record_path=Path('/nonexistent/record.json'))
+        git.assert_not_called()
+
+    def test_git_runs_as_the_checkouts_owner(self):
+        done = subprocess.CompletedProcess([], 0, 'abc\n', '')
+        with mock.patch.object(checkpoint.os, 'geteuid', return_value=0), \
+                mock.patch.object(checkpoint, 'repository_owner', return_value=(1234, 1235)), \
+                mock.patch.object(checkpoint.pwd, 'getpwuid', side_effect=KeyError), \
+                mock.patch.object(checkpoint.subprocess, 'run', return_value=done) as git:
+            checkpoint.commit_state()
+        for call in git.call_args_list:
+            self.assertEqual((call.kwargs['user'], call.kwargs['group'], call.kwargs['extra_groups']),
+                             (1234, 1235, []))
+            self.assertEqual(call.kwargs['env']['HOME'], '/nonexistent')
+        with mock.patch.object(checkpoint.os, 'geteuid', return_value=0), \
+                mock.patch.object(checkpoint, 'repository_owner', return_value=(0, 0)):
+            self.assertEqual(checkpoint.as_owner(), {})
+
+    def test_reference_commands_run_under_their_own_uid(self):
+        done = subprocess.CompletedProcess([], 0, '[]', '')
+        with mock.patch.object(checkpoint.subprocess, 'run', return_value=done) as call:
+            checkpoint.run_reference(['probe', 's1'], {'PATH': '/usr/bin'}, 2_000_000_009, LeakageTests().redactor())
+        kwargs = call.call_args.kwargs
+        self.assertEqual((kwargs['user'], kwargs['group'], kwargs['extra_groups'], kwargs['umask']),
+                         (2_000_000_009, 2_000_000_009, [], 0o077))
+        with self.assertRaisesRegex(checkpoint.ConfigError, 'run secret'):
+            checkpoint.run_reference(['probe', LeakageTests.RUN_KEY], {}, 2_000_000_009, LeakageTests().redactor())
+
+    def test_reserved_or_unsafe_service_names_are_refused(self):
+        base = json.loads((ROOT / 'tests/integration/checkpoint1.standins.json').read_text())
+        for name in ('reference_probe', 'reference-store', '../uploader', 'a/b', 'worker'):
+            config = deepcopy(base)
+            config['services'].append({'name': name, 'command': ['true']})
+            with self.subTest(name=name), tempfile.NamedTemporaryFile('w', suffix='.json') as handle:
+                json.dump(config, handle)
+                handle.flush()
+                with self.assertRaisesRegex(checkpoint.ConfigError, 'reserved|distinct plain names'):
+                    checkpoint.load_config(handle.name)
+
+    @unittest.skipUnless(ISOLATED, ISOLATION_SKIP)
+    def test_only_the_reference_probe_reads_the_reference_store(self):
+        services = SERVICES + [{'name': checkpoint.REFERENCE_PROBE}]
+        with tempfile.TemporaryDirectory() as folder:
+            run_dir = Path(folder)
+            os.chmod(run_dir, 0o711)
+            uids = checkpoint.service_uids([s['name'] for s in services])
+            prepared = checkpoint.prepare_services(run_dir, services, uids, identities(), 'https://127.0.0.1:1', None)
+            store = checkpoint.reference_store(run_dir, uids['uploader'], uids[checkpoint.REFERENCE_PROBE])
+            rows = store / 'references.jsonl'
+            write = ('import os, sys\nfd = os.open(sys.argv[1], os.O_WRONLY | os.O_APPEND | os.O_CREAT | os.O_NOFOLLOW,'
+                     ' 0o640)\nos.fchmod(fd, 0o640)\nos.write(fd, b"[]\\n")\n')   # as the stand-in uploader does
+            subprocess.run([sys.executable, '-I', '-c', write, str(rows)], user=uids['uploader'], group=uids['uploader'],
+                           extra_groups=[], umask=0o077, check=True)
+            read = checkpoint.run_reference([sys.executable, '-I', '-c', 'import sys; print(open(sys.argv[1]).read())',
+                                             str(rows)], {}, uids[checkpoint.REFERENCE_PROBE], checkpoint.swift.Redactor())
+            self.assertEqual((read.returncode, read.stdout.strip()), (0, b'[]'))
+            shared = {store: {'uploader', checkpoint.REFERENCE_PROBE}, rows: {'uploader', checkpoint.REFERENCE_PROBE}}
+            self.assertEqual(checkpoint.check_isolation(prepared, {}, run_dir, shared=shared), [])
+            probe_reads = [str(p) for p in prepared['uploader']['home'].iterdir()]
+            seen = json.loads(subprocess.run([sys.executable, '-I', '-c', checkpoint.ISOLATION_PROBE, json.dumps(probe_reads)],
+                                             user=uids[checkpoint.REFERENCE_PROBE], group=uids[checkpoint.REFERENCE_PROBE],
+                                             extra_groups=[], capture_output=True, text=True, check=True).stdout)
+            self.assertEqual(set(seen.values()), {'denied'})   # the probe never reads a credential
+            os.chmod(store, 0o2755)
+            os.chmod(rows, 0o644)
+            problems = checkpoint.check_isolation(prepared, {}, run_dir, shared=shared)
+            self.assertIn('worker can read services/reference-store/references.jsonl', problems)
 
 
 if __name__ == '__main__':
