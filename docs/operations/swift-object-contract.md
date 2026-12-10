@@ -23,10 +23,36 @@ a positive retention value. It contains no endpoint or credential and creates no
 resources yet. The 86400-second default is synthetic test data, not an approved
 production retention policy.
 
+## S02-19 HTTPS adapter
+
+`infrastructure/swift/http_adapter.py` is the separate network adapter for the
+integration checkpoint. It accepts only verified HTTPS endpoints, TLS 1.2 or
+newer, an explicit CA/system trust store, no redirects and no environment proxy.
+Its credential file is a single-link regular file owned by the process and mode
+0400 or 0600. `v1tempauth` is limited to the SAIO rehearsal; a
+`v3applicationcredential` is scoped to its configured Keystone project and exact
+service role. The service adapter exposes separate upload and read capabilities;
+the checkpoint runner keeps its independent probe and cleanup client outside it.
+
+The immutable Kafka reference contains exactly `container`, `object_id` and
+`etag`; URLs and credentials never enter the event. The uploader reserves an
+unpredictable object ID in PostgreSQL, then uses `If-None-Match: *` for a
+create-only PUT. It confirms ETag and `X-Delete-At` with metadata-only HEAD.
+After a lost PUT response, `inspect(container, object_id)` reconciles the same
+reservation without reading photo bytes or overwriting/deleting the object.
+Recognition reads use `If-Match`, stop after the configured encoded limit plus
+one byte, and verify both the Swift ETag and local MD5. This adapter exposes no
+delete operation. Retention has no production default and must be supplied by
+protected configuration.
+
+These interfaces have local recorded-response tests. They do not claim a live
+DevStack/Swift checkpoint; sanitized real-component evidence belongs on #37.
+
 ## Integration boundary
 
 - S02-02 will add provider-backed private Swift containers and mock-plan ACL proof.
 - S02-17/S02-18 will provide live DevStack/Terraform evidence on the designated host.
-- S02-07 will replace the local adapter with recorded real-client behavior.
+- S02-19 adds the recorded-response HTTPS adapter without replacing the offline
+  S01-10 fake used by contract tests.
 - Production retention, encryption and erasure require the later privacy/security
   work and institutional approval.

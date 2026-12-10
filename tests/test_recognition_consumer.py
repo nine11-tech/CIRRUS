@@ -74,6 +74,9 @@ class FakeConsumer:
     def poll(self, _timeout):
         return self.messages.pop(0) if self.messages else None
 
+    def assignment(self):
+        return [SimpleNamespace(topic=PHOTO_TOPIC, partition=0)]
+
     def commit(self, *, message, asynchronous):
         self.commits.append((message, asynchronous))
         return [SimpleNamespace(topic=PHOTO_TOPIC, partition=0, offset=2, error=None)]
@@ -144,10 +147,13 @@ class ConsumerTests(unittest.TestCase):
         )]
         worker.storage.fetch = lambda ref, *, actor: image
 
-        run_consumer(consumer, delivery, worker,
-                     should_stop=lambda: bool(consumer.commits), poll_seconds=0.01)
+        with self.assertLogs("services.recognition.consumer", level="INFO") as captured:
+            run_consumer(consumer, delivery, worker,
+                         should_stop=lambda: bool(consumer.commits), poll_seconds=0.01)
 
         self.assertEqual(consumer.subscriptions, [[PHOTO_TOPIC]])
+        self.assertEqual(len(captured.output), 1)
+        self.assertIn("joined its group", captured.output[0])
         self.assertEqual(len(consumer.commits), 1)
         self.assertFalse(consumer.commits[0][1])
         self.assertEqual(producer.order[-1], ("flush",))

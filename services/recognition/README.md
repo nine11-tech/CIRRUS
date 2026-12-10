@@ -26,27 +26,33 @@ Install the hash-pinned recognition and Kafka dependencies:
 
 ```sh
 python3 -m pip install --require-hashes -r services/recognition/experiments/requirements.lock
+python3 -m pip install --require-hashes -r tests/contracts/requirements.lock
 python3 -m pip install --require-hashes -r tests/kafka/requirements.lock
 ```
 
-After the shared Sprint 2 Swift reader factory is available, configure the
-process with `CIRRUS_KAFKA_BOOTSTRAP_SERVERS`,
-`CIRRUS_MAX_PHOTO_BYTES=10485760`, and
-`CIRRUS_RECOGNITION_FACTORY=package.module:factory`, then run:
+Configure the process with `KAFKA_BOOTSTRAP_SERVERS`,
+`CIRRUS_MAX_PHOTO_BYTES=10485760`, `CIRRUS_RECOGNITION_MODEL_CACHE` and
+`CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD`, then run:
 
 ```sh
 python3 -m services.recognition.consumer
 ```
 
-The trusted deployment factory is called as `factory(max_photo_bytes=10485760)`
-and must return `(reader, recognize)`;
-the reader must use its protected reader credential, verified HTTPS/CA settings,
-and enforce the encoded-byte cap while streaming (at most limit + 1 bytes) before
-returning. The application limit is an R4 handoff proposal awaiting R1/R2/R3
-confirmation on #148. Do not put credentials in the environment, repository,
-command line, or logs; use the protected credential-file mechanism agreed by R2/R5.
-No factory or live Swift endpoint is included here yet, so this command becomes
-operational only after that adapter handoff lands.
+The default runtime factory builds the real HTTPS Swift reader and pinned CPU
+baseline. It reads its protected reader credential from
+`CIRRUS_SWIFT_CREDENTIAL_FILE` and uses `CIRRUS_SWIFT_STORAGE_URL`,
+`CIRRUS_SWIFT_PROJECT_ID`, `CIRRUS_SWIFT_CONTAINER` and `CIRRUS_SWIFT_CA_FILE`.
+The reader stops at limit + 1 before decoding and verifies TLS/CA and object
+integrity. Do not put credentials in the environment, repository, command line
+or logs. Model files must already be present in the verified cache; startup
+never downloads weights.
+
+The checkpoint runner supplies the broker under `KAFKA_BOOTSTRAP_SERVERS`.
+The 10 MiB encoded limit is also applied by the uploader; the decoder rejects
+images above 4096 × 4096 and the consumer processes one image at a time.
+The process logs `Recognition consumer joined its group and received a partition assignment`
+only after Kafka reports an assignment; the runner can use this line as its
+consumer readiness signal.
 
 S01-08 [OpenAPI v1](../../contracts/http/v1/recognition.openapi.json) describes jobs
 and protected identity proposals. See [event ownership and pending team decisions](../../contracts/README.md).

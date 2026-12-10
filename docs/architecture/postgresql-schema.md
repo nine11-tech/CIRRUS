@@ -105,6 +105,7 @@ erDiagram
     roster_snapshots ||--|{ roster_rows : copie_ordonnee
     roster_snapshots ||--o{ sessions : fige
     sessions ||--o{ photo_objects : objets_Swift
+    sessions ||--o{ photo_upload_requests : idempotence_upload
     sessions ||--o{ recognition_results : references
     recognition_results ||--o{ proposals : propositions
     recognition_results ||--o{ review_flags : signalements
@@ -188,6 +189,8 @@ dans la table suivante et dans le SQL.
 | `attendance.roster_snapshots`, `attendance.roster_rows` | Même identité/version/source et ordre ; date et acteur de copie ; FK uniquement locale entre lignes et snapshot. Identifiant étudiant externe sans FK distante. |
 | `attendance.sessions` | PK `session_id`, FK snapshot, révision positive croissante, acteur/date/corrélation ; FK composite `(session_id, current_result_id)` pour le résultat courant nullable. Liaison au snapshot fixe. |
 | `attendance.photo_objects` | PK `photo_id`, FK séance, référence Swift privée `(container, object_id, etag)`, unicité container/objet ; acteur/date/corrélation du stockage. Aucun contenu photo. |
+| `attendance.photo_upload_requests` | Clé d'idempotence unique par sujet/séance, SHA-256 de la requête, ETag, IDs Swift/photo réservés, binding snapshot/module/roster et échéance ; états `reserved`, `stored`, `expired`. Aucun contenu photo. Une réservation active bloque la finalisation ; après expiration Swift, elle n'est plus bloquante. |
+| `attendance.outbox` | Enveloppe binaire validée `photo.stored`, clé Kafka et date de confirmation ; publiée après le commit atomique de la référence, puis marquée après l'accusé producteur. Aucun octet photo. |
 | `attendance.recognition_results` | PK `result_id`, FK séance, job externe, `event_id` unique si disponible, version d'enveloppe compatible `1.x.y` explicitement fournie, corrélation, réception ; résultat `completed`, `incomplete` ou `failed`, 0–1000 détections, zéro si échec. |
 | `attendance.proposals` | PK `(result_id, student_id)` ; FK composites résultat/séance, séance/snapshot et snapshot/étudiant. Statut uniquement P ou NULL (« à vérifier »), jamais A implicite. |
 | `attendance.review_flags` | PK `(result_id, detection_id)` ; FK résultat/séance. Les doublons de visages ont plusieurs IDs mais une seule proposition par étudiant. |
@@ -392,7 +395,7 @@ aucune infrastructure ni aucun rôle.
 | Isolation | Une instance PostgreSQL avec une base par service ; aucun accès SQL entre services. Keystone conserve l'identité et l'autorisation, sans magasin d'identités concurrent pour auth. |
 | Rôles | Par service, `<svc>_migrator` possède le schéma et applique les migrations ; `<svc>_app` reçoit USAGE et les seuls droits applicatifs nécessaires, sans DDL ni contournement des contraintes. |
 | Credentials | Kubernetes Secrets au déploiement ou configuration d'environnement locale ; jamais de valeurs secrètes commitées. |
-| Fiabilité | Tables `outbox` et `consumed_events` différées à une migration ultérieure (S02-06 / S03-05). Rétention à convenir avec les contrats Kafka et la confidentialité. |
+| Fiabilité | L'outbox `photo.stored` et ses réservations idempotentes ont été ajoutées par S02-19. Les outboxes génériques et `consumed_events` restent différés à une migration ultérieure (S03-05). La rétention des données de suivi reste à convenir avec les contrats Kafka et la confidentialité. |
 | Travaux ultérieurs | Provisionnement local S01-14, provisionnement Kubernetes S03-19/S03-23 et jobs de migration avec rôle migrateur/runner S02-06 restent des tâches séparées. |
 
 Instructions de migration et tests : [runbook PostgreSQL](../operations/postgresql.md).

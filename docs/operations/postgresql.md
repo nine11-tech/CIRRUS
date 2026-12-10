@@ -5,7 +5,9 @@
 `database/migrate.py` applique dans cet ordre fixe : `students/001_initial.sql`,
 `attendance/001_initial.sql`, `students/002_sensitive_audit.sql`,
 `students/003_enrollment_identity_truncate.sql`, puis
-`students/004_mutation_receipts.sql`. Le runner
+`students/004_mutation_receipts.sql`, puis
+`attendance/002_photo_upload_outbox.sql` pour les réservations d'upload et
+l'outbox `photo.stored` de S02-19. Le runner
 exige `--database` explicite et utilise `psql -X -1 -v ON_ERROR_STOP=1` : chaque
 migration et son entrée d'historique sont atomiques. La table d'historique
 `cirrus_migrations.history` contient le chemin, le SHA-256 du fichier original,

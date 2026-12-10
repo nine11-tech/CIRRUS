@@ -23,7 +23,7 @@ from services.recognition.worker import (
 
 LOGGER = logging.getLogger(__name__)
 FACTORY_NAME = "CIRRUS_RECOGNITION_FACTORY"
-BOOTSTRAP_NAME = "CIRRUS_KAFKA_BOOTSTRAP_SERVERS"
+BOOTSTRAP_NAME = "KAFKA_BOOTSTRAP_SERVERS"
 PHOTO_LIMIT_NAME = "CIRRUS_MAX_PHOTO_BYTES"
 _FACTORY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$")
 
@@ -122,8 +122,13 @@ def run_consumer(consumer, delivery, worker, *, should_stop=lambda: False, poll_
             or poll_seconds <= 0):
         raise ValueError("A stop predicate and positive poll interval are required")
     consumer.subscribe([PHOTO_TOPIC])
+    ready = False
     while not should_stop():
         message = consumer.poll(float(poll_seconds))
+        assignment = getattr(consumer, "assignment", None)
+        if not ready and callable(assignment) and assignment():
+            LOGGER.info("Recognition consumer joined its group and received a partition assignment")
+            ready = True
         if message is None:
             continue
         process_message(worker, delivery, message)
@@ -135,7 +140,7 @@ def main():
     bootstrap = os.environ.get(BOOTSTRAP_NAME, "")
     config = consumer_config(bootstrap)
     photo_limit = configured_photo_limit(os.environ.get(PHOTO_LIMIT_NAME))
-    factory_spec = os.environ.get(FACTORY_NAME, "")
+    factory_spec = os.environ.get(FACTORY_NAME, "services.recognition.runtime:build")
     factory = load_factory(factory_spec)
     storage, recognize = factory(max_photo_bytes=photo_limit)
     worker = RecognitionWorker(storage, recognize)
