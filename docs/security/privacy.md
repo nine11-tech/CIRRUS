@@ -14,3 +14,13 @@ These controls are requirements, not implemented guarantees. Synthetic-only foun
 S01-03 adds a [privacy register](privacy-register.json), [threat model](threat-model.md)
 and synthetic authorization/deletion adapter under services/recognition/experiments.
 The adapter rejects real data and does not integrate with Keystone or Swift.
+
+S03-07 adds [owner-local synthetic retention](../operations/privacy-retention.md):
+explicit configurable Swift expiry, verified header readback, API-absence
+reconciliation, transactional PostgreSQL metadata cleanup and append-only audit.
+Students and Attendance each own their ledger and database writes; Auth supplies
+the trusted Identity boundary. Test evidence uses synthetic Swift responses and
+temporary real PostgreSQL, not live Swift/Keystone. A 404 is API absence, not
+physical or backup erasure. Real ingestion, production retention, audit/tombstone
+durations and backup erasure remain blocked pending institutional approval and
+verified deployment procedures. The original experiment is preserved separately.

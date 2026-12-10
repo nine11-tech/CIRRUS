@@ -157,3 +157,11 @@ The acceptance suite starts PostgreSQL on a private Unix socket and sends HTTP
 requests to a loopback test listener. It creates and cleans up its own database
 cluster. It does not use a supplied deployment DSN. See the
 [PostgreSQL runbook](../../docs/operations/postgresql.md).
+
+## S03-07 retention maintenance
+
+`retention.worker` schedules private synthetic reference expiry and reconciles only
+Students-owned metadata, with durable intent and audit. It uses the existing Auth
+Identity boundary, not a new identity store. See the
+[runbook](../../docs/operations/privacy-retention.md) and
+[evidence](../../docs/evidence/sprint-3/S03-07.md).
