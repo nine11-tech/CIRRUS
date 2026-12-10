@@ -1,0 +1,107 @@
+# Recognition autoscaling on Kafka lag (S03-13)
+
+[recognition-scaledobject.yaml](recognition-scaledobject.yaml) is a KEDA `ScaledObject`
+that scales the `cirrus-recognition` Deployment on the lag of the `recognition`
+consumer group on `photo.stored`. KEDA creates and drives a normal HPA
+(`keda-hpa-cirrus-recognition`) from it; it does not replace the HPA.
+
+It is self-contained so the S03-11 Helm chart can include it as a template. The file is
+YAML written in JSON flow style, like `infrastructure/heat/`, so the standard-library
+checks can read it and `kubectl`/Helm accept it unchanged.
+
+```sh
+make autoscaling-check                                   # manifest guard + lag replay + kubeconform
+python3 -m unittest tests.test_recognition_autoscaling -v
+scripts/kubernetes/keda_live_check.sh                    # optional, ~8 min, needs Docker + network
+```
+
+## Values and why
+
+| Setting | Value | Why |
+| --- | ---: | --- |
+| `minReplicaCount` | 1 | No scale to zero. A cold pod must fetch, verify and load the model before its first photo, so one warm replica stays up. `cooldownPeriod` (300 s) only applies to the 1↔0 step, so it has no effect here. It is set explicitly anyway so nobody assumes it controls scale-down. |
+| `maxReplicaCount` | 3 | The smallest of three limits, all checked from repository files (see below): **3** pods fit the recognition guest's CPU, **3** fit its RAM, and `photo.stored` has **6** partitions. |
+| `lagThreshold` | 10 | Target unprocessed photos per replica. The planning estimate was about one second per class photo (S01-04: about 6 ms of detection and 25 ms per face on one CPU thread). S04-09 (#143) measured more: a synthetic 32-face image (3548×1774) takes 1.08 s mean and 1.17 s p95 on one thread on aarch64, and 1.3–1.8 s mean on a 4-CPU x86_64 container, without the Swift fetch. So 10 queued photos is about 11–18 s of backlog per replica, not 10 s. The value stays 10 until the team decides the CPU or model sizing for S04-09: a lower threshold scales out sooner but cannot go past the cap of 3. |
+| `pollingInterval` | 15 s | Matches the HPA sync period (15 s, k3s default), so KEDA does not poll the broker more often than the HPA can act. |
+| scale-up behavior | no window, +2 pods / 15 s | A burst reaches the cap (1 → 3) in one HPA sync. Teachers wait for results, so scale-up is never delayed. |
+| scale-down behavior | 120 s window, −1 pod / 60 s | The HPA keeps the highest recommendation of the last 120 s. Short gaps between uploads in the same lesson therefore do not remove a warm pod and force a model reload on the next photo. Pods are then removed one per minute. |
+| `allowIdleConsumers` | `"false"` | KEDA caps the reported lag at partitions × threshold. A seventh consumer in a group with six partitions would get no partition and would only cost RAM. |
+| `offsetResetPolicy` | `"earliest"` | Same as the consumers (`auto.offset.reset=earliest` in `services/*/runner.py`). Records produced before the group's first commit therefore count as lag. |
+| `bootstrapServersFromEnv` | `KAFKA_BOOTSTRAP_SERVERS` | The address comes from the Deployment's container env, so it is set in one place. |
+| `version` | `"3.9.0"` | The `kafka` scaler (Sarama) otherwise speaks Kafka 1.0 protocol versions. Kafka 4.x removed those versions (KIP-896), so the scaler needs a newer one. |
+
+The trigger type is `kafka`, KEDA's stable Kafka scaler. `apache-kafka` is still marked
+experimental by KEDA.
+
+### Replica cap from the guest budget
+
+The cap comes from `infrastructure/architecture/single-host-plan.json` (the
+`cirrus-recognition` guest has 8 GiB and 4 vCPUs) and from the ScaledObject's
+`autoscaling.cirrus/*` annotations:
+
+| | CPU | RAM |
+| --- | ---: | ---: |
+| recognition guest | 4,000 m | 8,192 MiB |
+| reserved: OS and k3s | 1,000 m | 1,024 MiB |
+| reserved: spikes ([operations plan](../../../docs/operations/single-host-architecture.md)) | — | 2,048 MiB |
+| left for recognition pods | 3,000 m | 5,120 MiB |
+| per pod | 1,000 m (one OpenCV thread, one inference at a time) | 1,536 MiB |
+| **pods that fit** | **3** | **3** |
+
+The per-pod memory of 1,536 MiB is about nine times the 160 MiB peak RSS that S01-04
+measured for the model process. It leaves room for the real photo sizes. The operations
+plan's unmeasured worst-case allowance (2 GiB model and runtime plus 3 GiB inference per
+process) would fit only one pod. S01-18 and S04-09 must measure the real peak. If it is
+higher, lower `maxReplicaCount` or raise `pod-memory-mib`: the check recomputes the cap
+from these numbers and fails if the manifest asks for more. **The S03-11 chart must set the
+recognition container's requests and limits to the same values** (`cpu: 1000m`,
+`memory: 1536Mi`) and set `KAFKA_BOOTSTRAP_SERVERS` to a fully qualified Service name (for
+example `kafka.cirrus.svc.cluster.local:19092`). The KEDA operator resolves that value in
+its own `keda` namespace, so a short name would not resolve there.
+
+## What is checked
+
+`scripts/checks/recognition_autoscaling.py` and `tests/test_recognition_autoscaling.py`:
+
+- **Consistency.** The trigger's topic and consumer group come from
+  `infrastructure/kafka/topics.json`. `minReplicaCount`, `maxReplicaCount`,
+  `pollingInterval` and `cooldownPeriod` are set explicitly. `maxReplicaCount` is at most
+  the partition count and at most what the guest budget fits. Every trigger key is a real
+  `kafka` scaler key, taken from KEDA's own scaler schema. KEDA silently ignores a misspelt
+  key, and the CRD types metadata as a free string map, so this check is needed.
+- **Lag replay.** [recognition-lag-burst.json](../../../tests/fixtures/autoscaling/recognition-lag-burst.json)
+  is a synthetic series with one sample per HPA sync: idle, a lag of 9, a burst to 120
+  photos, draining, then idle. It is replayed through a model of the KEDA kafka scaler
+  (lag capped at partitions × threshold) and of the HPA controller (AverageValue target,
+  0.1 tolerance, stabilization windows, Pods/Percent policies). The model is built from the
+  manifest's own values, so it cannot drift from the manifest. The checks: no scale-up
+  while the lag is at or under the threshold, scale-up on the first sample above it, never
+  more than `maxReplicaCount` or the partition count, no return to the minimum within the
+  scale-down window after the last high sample, and the minimum reached by
+  window + one policy period per replica.
+- **Schema.** `kubeconform -strict` (digest-pinned image, no network) validates the
+  manifest against the vendored `ScaledObject` schema. An unknown or misspelt field fails.
+
+The model reproduces the upstream HPA replica arithmetic. It is a check of the configured
+policy, not proof that a cluster behaves the same way. The live check covers that.
+
+## Live check (optional)
+
+`scripts/kubernetes/keda_live_check.sh` starts one throwaway k3s container (pinned by
+digest), installs the pinned KEDA release manifest with its images rewritten to digests,
+and runs one Kafka broker and a sleeping stand-in for the recognition Deployment. It then
+applies this ScaledObject unchanged and drives the lag by hand: 9, then 120, then all
+offsets committed to the end. Every 5 s it records the replica count and the HPA metric
+to `.local/s03-13/live.json`. It fails if the stand-in scales up under the threshold, if
+the burst does not reach the cap, or if the return to the minimum falls outside the
+expected window. It is not part of `make ci`: it needs network access, about 2 GiB of
+RAM and about 8 minutes.
+
+## Pins and vendored files
+
+`infrastructure/versions.toml` pins KEDA (`kubernetes.keda`, its three images) and the
+`kubeconform`, `k3s` and `yq` images. [schemas/scaledobject_v1alpha1.json](../../../tests/fixtures/autoscaling/schemas/scaledobject_v1alpha1.json)
+and [kafka-scaler-parameters.json](../../../tests/fixtures/autoscaling/kafka-scaler-parameters.json)
+come from the KEDA release files, which are checked by SHA-256. After a KEDA upgrade,
+regenerate them with `scripts/kubernetes/vendor_keda.sh`, after updating the version and
+hashes in `scripts/kubernetes/vendor_keda.py`.

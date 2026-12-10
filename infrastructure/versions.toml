@@ -112,7 +112,8 @@ status = "candidate"
 
 [kubernetes.keda]
 current = "not installed"
-target = "v2.21.0"
+target = "v2.21.1"
+note = "Patch release of the 2.21 line (2026-11-15). Release manifest keda-2.21.1.yaml sha256 a84d4e6a53df3ad88f6a69e3288b6cbbd699746f9deaea8c7237cbc345061d58; its images are digest-pinned under images.keda*. The vendored ScaledObject schema comes from keda-2.21.1-crds.yaml."
 evidence = "S03-13"
 owner = "R5"
 status = "candidate"
@@ -190,6 +191,51 @@ note = "Builder used for reproducible image builds."
 evidence = "S01-06"
 owner = "R5"
 status = "approved"
+
+[images.kubeconform]
+current = "ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e"
+target = "ghcr.io/yannh/kubeconform:v0.8.0@sha256:faffaf43f95aa6425306e1ab8d6fcad72acb9049158f38e574c085ea1ec0f64e"
+note = "Kubernetes manifest schema validation; multi-arch (amd64, arm64)."
+evidence = "S03-13"
+owner = "R5"
+status = "candidate"
+
+[images.k3s]
+current = "rancher/k3s:v1.35.10-k3s1@sha256:8262ca99a558dca0c0437443421986480b2359f9118f2371359f88a41514522f"
+target = "rancher/k3s:v1.35.10-k3s1@sha256:8262ca99a558dca0c0437443421986480b2359f9118f2371359f88a41514522f"
+note = "Same release as kubernetes.k3s; used only by the optional S03-13 live autoscaling check."
+evidence = "S03-13, #89"
+owner = "R5"
+status = "candidate"
+
+[images.keda]
+current = "ghcr.io/kedacore/keda:2.21.1@sha256:d09d92c0a310e3057a3c54df387b99abf2bf31352218dbe1adcb00e807886488"
+target = "ghcr.io/kedacore/keda:2.21.1@sha256:d09d92c0a310e3057a3c54df387b99abf2bf31352218dbe1adcb00e807886488"
+evidence = "S03-13"
+owner = "R5"
+status = "candidate"
+
+[images.keda-metrics-apiserver]
+current = "ghcr.io/kedacore/keda-metrics-apiserver:2.21.1@sha256:747e376b3e80dc4f72bf4f7043f47cc4cdb56f34b1aed9531789f474996e1c84"
+target = "ghcr.io/kedacore/keda-metrics-apiserver:2.21.1@sha256:747e376b3e80dc4f72bf4f7043f47cc4cdb56f34b1aed9531789f474996e1c84"
+evidence = "S03-13"
+owner = "R5"
+status = "candidate"
+
+[images.keda-admission-webhooks]
+current = "ghcr.io/kedacore/keda-admission-webhooks:2.21.1@sha256:5f4b0b0f7831b9f53738be85e99449a1747a5effa970305fe602455ab0f4fcd3"
+target = "ghcr.io/kedacore/keda-admission-webhooks:2.21.1@sha256:5f4b0b0f7831b9f53738be85e99449a1747a5effa970305fe602455ab0f4fcd3"
+evidence = "S03-13"
+owner = "R5"
+status = "candidate"
+
+[images.yq]
+current = "mikefarah/yq:4.48.1@sha256:75b3a60dce1fa4641b0f02bdb4465eddc5da95e62028118a292239ca8e3921e5"
+target = "mikefarah/yq:4.48.1@sha256:75b3a60dce1fa4641b0f02bdb4465eddc5da95e62028118a292239ca8e3921e5"
+note = "YAML to JSON when regenerating the vendored KEDA schema (scripts/kubernetes/vendor_keda.sh)."
+evidence = "S03-13"
+owner = "R5"
+status = "candidate"
 
 # --- CI (GitHub Actions pinned by commit SHA) --------------------------------
 
