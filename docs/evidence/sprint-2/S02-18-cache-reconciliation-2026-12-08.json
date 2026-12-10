@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "issue": "S02-18",
+  "observed_at_utc": "2026-12-08T14:42:45.985910+00:00",
+  "source_commit": "b3c202e125b819fda54dd64d75277d93ec3c0f09",
+  "scope": "Reviewed post-134 network-image cache-path reconciliation only",
+  "toolchain": {
+    "terraform": "1.17.1",
+    "openstack_provider": "3.4.0",
+    "protected_cloud_profile": "devstack-alt-member"
+  },
+  "source_sha256": {
+    "main.tf": "bab6985f2c48d912f006667d6eefae0df318f2908b46bc6e742a93ba60f9461f",
+    "variables.tf": "ed8a722ac2758f9738ffcff61251f8c81a062147432981e9edfb54b722c85a1c",
+    "outputs.tf": "4d3aa9982372e880537a64a72cf97edd822d3e5cae010a89fb9e8e2c82d82c0d",
+    "versions.tf": "c4174309e6bbd193886693c9f0f382353d5c97d4196c97dd21a4842d7ff40717",
+    ".terraform.lock.hcl": "a40cc940c40d78ad3a1f17f2fdae26fb1f1255fc26b17e3dc5a915545c6ea861"
+  },
+  "preliminary_plan": {
+    "used_state_copy": true,
+    "original_state_unchanged": true,
+    "exit_code": 2
+  },
+  "authorization": {
+    "explicit_user_approval_received": true,
+    "scope": "Apply only the verified image_cache_path in-place update"
+  },
+  "backup": {
+    "module_and_state_archived_before_sync": true,
+    "archive_mode": "0600",
+    "archive_kept_outside_git": true
+  },
+  "fresh_live_plan": {
+    "exit_code": 2,
+    "non_noop_resource_count": 1,
+    "address": "openstack_images_image_v2.ubuntu",
+    "actions": ["update"],
+    "changed_attributes": ["image_cache_path"],
+    "after": "./.terraform/image_cache",
+    "unrelated_source_and_variable_changes_refused": true,
+    "concurrent_state_change_checked_before_apply": true
+  },
+  "apply": {
+    "used_verified_saved_plan": true,
+    "exit_code": 0,
+    "resource_ids_preserved": true,
+    "image_checksum_preserved": true
+  },
+  "post_apply_plan": {
+    "exit_code": 0,
+    "no_changes": true
+  },
+  "host_observations": {
+    "windows_free_bytes_user_reported": 115103051776,
+    "windows_free_gib_rounded": 107.20,
+    "devstack_vcpus": 12,
+    "devstack_linux_visible_memory_mib": 34013,
+    "devstack_available_memory_mib_at_initial_check": 25134,
+    "local_docker_environment": "Kali VM, not Windows Docker",
+    "kali_vcpus": 4,
+    "kali_linux_visible_memory_mib": 9895,
+    "kali_available_memory_mib_at_check": 5292,
+    "kali_filesystem_available_bytes_at_check": 9786982400,
+    "kali_to_swift_anonymous_container_get_http_status": 401
+  },
+  "remaining_gaps": {
+    "S02-17": "Pinned clean-host rebuild and timing remain unproved; live DevStack revision differs from the target pin",
+    "S02-18": "Peer acceptance of this follow-up and existing evidence; no new Swift re-apply was performed in this follow-up",
+    "S02-19": "Real uploader, runnable consumer, agreed Swift adapter settings, protected credentials and HTTPS readiness still required",
+    "original_prompt_archive": "Current approval does not reconstruct missing original 6 December prompts"
+  },
+  "no_guest_boot_or_rebuild_performed": true,
+  "no_credentials_state_or_plan_bytes_published": true
+}

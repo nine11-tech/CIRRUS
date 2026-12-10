@@ -26,11 +26,14 @@ jobs:
       - name: Install locked contract validation tools
         run: |
           python3 -m venv .venv
-          .venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock
+          .venv/bin/python -m pip install --require-hashes -r services/attendance/requirements.lock
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - run: make setup validate
       # S01-11 gate: locks, lint, secrets (working tree and history) and tests.
       - run: make ci
+      - name: Install PostgreSQL server tools
+        run: sudo apt-get update && sudo apt-get install -y postgresql
+      - run: make test-postgresql
   ci-fixtures:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
