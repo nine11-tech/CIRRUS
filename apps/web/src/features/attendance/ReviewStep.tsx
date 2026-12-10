@@ -49,7 +49,7 @@ export function ReviewStep({ view, draft, busy, onDraft, onSave }: {
       setIssues([]);
       onSave(prepared.input);
     }}>
-      <p>Result {view.result.id} · Snapshot {view.result.snapshotId} v{view.result.rosterVersion}</p>
+      <p className="metadata">Result {view.result.id} · Snapshot {view.result.snapshotId} v{view.result.rosterVersion}</p>
       {issues.length > 0 && (
         <div className="demo-error" role="alert" tabIndex={-1} ref={summary} aria-labelledby="review-errors">
           <h3 id="review-errors">Complete the review</h3>
@@ -146,10 +146,12 @@ export function ReviewStep({ view, draft, busy, onDraft, onSave }: {
           })}
         </div>
       </fieldset>
-      <label htmlFor="review-reason">Session review reason</label>
-      <textarea id="review-reason" rows={2} required disabled={busy} aria-invalid={invalid("review-reason")}
-        value={draft.reason} onChange={(event) => onDraft({ ...draft, reason: event.target.value })} />
-      <div className="demo-actions"><button disabled={busy}>Review final decisions</button></div>
+      <div className="form-card demo-form">
+        <label htmlFor="review-reason">Session review reason</label>
+        <textarea id="review-reason" rows={2} required disabled={busy} aria-invalid={invalid("review-reason")}
+          value={draft.reason} onChange={(event) => onDraft({ ...draft, reason: event.target.value })} />
+        <div className="demo-actions"><button disabled={busy}>Review final decisions</button></div>
+      </div>
     </form>
   );
 }
