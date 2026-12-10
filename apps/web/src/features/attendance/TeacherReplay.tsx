@@ -4,6 +4,10 @@ import type { ReviewSubmission } from "../../api/demo-contract.js";
 import type { PhotoJob } from "../../api/photo-contract.js";
 import type { ScopedIdentity } from "../../api/teacher-setup-contract.js";
 import type { DemoApiError, FinalizedAttendance } from "../../api/types.js";
+import { Feedback } from "../../components/Feedback.js";
+import { Icon } from "../../components/Icon.js";
+import { SignInLayout, Workspace } from "../../components/Workspace.js";
+import type { WorkspaceStage } from "../../components/Workspace.js";
 import { ExportStep } from "./ExportStep.js";
 import { FinalizationStep } from "./FinalizationStep.js";
 import { PhotoStep } from "./PhotoStep.js";
@@ -292,14 +296,27 @@ export function TeacherReplay() {
     ? screen.view.result.sessionId
     : null;
 
-  return (
-    <section className="demo-panel" aria-labelledby="teacher-step-title">
-      <h2 tabIndex={-1} ref={heading} id="teacher-step-title">{headings[screen.step]}</h2>
-      {identity && <p>Teacher {identity.subjectId} · Project {identity.projectId}</p>}
-      {busy && <p role="status">{busy}</p>}
+  const stage: WorkspaceStage = screen.step === "sign-in" ? "modules"
+    : screen.step === "current-roster" ? "roster"
+    : screen.step === "sample" ? "photo"
+    : screen.step === "photo" && screen.photo ? "recognition"
+    : screen.step === "modules" && screen.selection ? "sessions"
+    : screen.step;
+  const title = screen.step === "photo" && screen.photo ? headings.recognition : headings[screen.step];
+  const signedIn = screen.step !== "sign-in";
+  const panelStyle = screen.step === "modules" ? "dashboard-panel" : signedIn ? "workspace-panel" : "signin-panel";
+
+  const panel = (
+    <section className={`demo-panel ${panelStyle}`} aria-labelledby="teacher-step-title">
+      <div className="step-heading">
+        <p className="section-label">{screen.step === "modules" ? "Attendance dashboard" :
+          screen.step === "sign-in" ? "Account access" : "Attendance workflow"}</p>
+        <h2 tabIndex={-1} ref={heading} id="teacher-step-title">{title}</h2>
+      </div>
+      {busy && <Feedback tone="loading">{busy}</Feedback>}
       {error && (
         <div className="demo-error" role="alert" tabIndex={-1} ref={errorSummary}>
-          <p>{error.message}</p>
+          <p className="error-message"><Icon name="alert" />{error.message}</p>
           {retry && <button type="button" onClick={() => {
             heading.current?.focus();
             retry();
@@ -394,7 +411,7 @@ export function TeacherReplay() {
             onClick={() => void run("Resetting the synthetic demo…", async () => {
               responseData(await api.reset());
               showSignIn();
-            })}>Reset demo</button>
+            })}><Icon name="reset" />Reset demo</button>
           <button type="button" className="demo-secondary" disabled={screen.step === "current-roster" ? !canLeaveCurrentRoster : isBusy}
             onClick={() => {
               if (screen.step === "current-roster" && !cancelRosterRead()) return;
@@ -403,9 +420,15 @@ export function TeacherReplay() {
                 const result = await api.signOut();
                 if (!result.ok && result.error.code !== "unauthenticated") responseData(result);
               }, true);
-            }}>Sign out</button>
+            }}><Icon name="exit" />Sign out</button>
         </div>
       )}
     </section>
+  );
+
+  return signedIn ? (
+    <Workspace stage={stage} subject={identity?.subjectId} project={identity?.projectId}>{panel}</Workspace>
+  ) : (
+    <SignInLayout>{panel}</SignInLayout>
   );
 }

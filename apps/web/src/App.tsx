@@ -1,4 +1,6 @@
-import { AppShell } from "./components/AppShell";
+import { AppShell } from "./components/AppShell.js";
+import { Feedback } from "./components/Feedback.js";
+import { SignInLayout } from "./components/Workspace.js";
 import { TeacherReplay } from "./features/attendance/TeacherReplay.js";
 
 export function App({ startup, onRetry }: {
@@ -7,18 +9,19 @@ export function App({ startup, onRetry }: {
 }) {
   return (
     <AppShell>
-      <section className="demo-notice" aria-labelledby="demo-title">
-        <h2 id="demo-title">Synthetic attendance demo</h2>
-        <p>Replay teacher attendance using the approved synthetic roster and recognition scenarios.</p>
-      </section>
-      {startup === "loading" && <p role="status">Starting the synthetic demo API…</p>}
-      {startup === "failed" && (
-        <div className="demo-panel">
-          <p role="alert">The synthetic demo API could not start.</p>
-          <button type="button" onClick={onRetry}>Retry starting the demo</button>
-        </div>
+      {startup === "ready" ? <TeacherReplay /> : (
+        <SignInLayout>
+          <section className="demo-panel signin-panel" aria-labelledby="startup-title">
+            <h2 id="startup-title">Teacher sign-in</h2>
+            {startup === "loading" ? <Feedback tone="loading">Starting the synthetic demo API…</Feedback> : (
+              <>
+                <Feedback tone="error">The synthetic demo API could not start.</Feedback>
+                <button type="button" onClick={onRetry}>Retry starting the demo</button>
+              </>
+            )}
+          </section>
+        </SignInLayout>
       )}
-      {startup === "ready" && <TeacherReplay />}
     </AppShell>
   );
 }
