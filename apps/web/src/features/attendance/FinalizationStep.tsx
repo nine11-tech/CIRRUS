@@ -1,3 +1,4 @@
+import { Icon } from "../../components/Icon.js";
 import { useRef, useState } from "react";
 import type { SavedReview } from "../../api/demo-contract.js";
 
@@ -19,14 +20,14 @@ export function FinalizationStep({ saved, busy, onBack, onConfirm }: {
 
   return (
     <>
-      <p>{review.sessionId} · {review.snapshotId} v{review.rosterVersion} · {review.recognitionResultId}</p>
-      <p><strong>{present} Present (P) · {absent} Absent (A)</strong></p>
+      <p className="metadata">{review.sessionId} · {review.snapshotId} v{review.rosterVersion} · {review.recognitionResultId}</p>
+      <p className="decision-totals"><Icon name="review" /><strong>{present} Present (P) · {absent} Absent (A)</strong></p>
       <div className="demo-actions">
         <button type="button" ref={opener} disabled={busy} onClick={() => {
           setMissingReason(false);
           dialog.current?.showModal();
           cancel.current?.focus();
-        }}>Finalize attendance</button>
+        }}><Icon name="lock" />Finalize attendance</button>
         <button type="button" className="demo-secondary" disabled={busy} onClick={onBack}>Back to review</button>
       </div>
       <dialog ref={dialog} aria-labelledby="finalization-dialog-title"

@@ -1,3 +1,4 @@
+import { Feedback } from "../../components/Feedback.js";
 import type { RecognitionJob } from "../../api/demo-contract.js";
 
 export function RecognitionStep({ job, busy, onAdvance, onReview, onRetry }: {
@@ -10,7 +11,7 @@ export function RecognitionStep({ job, busy, onAdvance, onReview, onRetry }: {
   if (job.phase !== "complete") {
     return (
       <>
-        <p role="status">{job.phase === "queued" ? "Queued" : "Processing"}</p>
+        <Feedback tone="loading">{job.phase === "queued" ? "Queued" : "Processing"}</Feedback>
         <button type="button" disabled={busy} onClick={onAdvance}>Advance demo processing</button>
       </>
     );
@@ -21,10 +22,10 @@ export function RecognitionStep({ job, busy, onAdvance, onReview, onRetry }: {
     const failed = result.outcome === "failed";
     return (
       <>
-        <p role="alert">
+        <Feedback tone="error">
           {failed ? "Recognition failed." : "Recognition is incomplete."}
           {" "}Finalization and CSV export are blocked for this result.
-        </p>
+        </Feedback>
         <p>Result {result.id}</p>
         <button type="button" disabled={busy} onClick={onRetry}>Return to sample selection</button>
       </>
@@ -33,11 +34,11 @@ export function RecognitionStep({ job, busy, onAdvance, onReview, onRetry }: {
 
   return (
     <>
-      <p role="status">
+      <Feedback tone="success">
         {result.detections.length === 0
           ? "Completed with zero faces. Manual verification is required."
           : "Completed. The result is ready for human review."}
-      </p>
+      </Feedback>
       <p>Result {result.id}</p>
       <button type="button" disabled={busy} onClick={onReview}>Open human review</button>
     </>
