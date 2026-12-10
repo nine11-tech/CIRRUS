@@ -1,0 +1,846 @@
+{
+  "version": 1,
+  "kind": "synthetic",
+  "components": [
+    {
+      "id": "external",
+      "parent": null,
+      "label": "Outside the cloud trust boundary",
+      "status": "synthetic",
+      "detail": "Sample actors and operator-side tooling.",
+      "sources": ["docs/source/requirements.txt", "apps/web/architecture/deployment.drawio", "apps/web/architecture/functional.drawio"]
+    },
+    {
+      "id": "teacher",
+      "parent": "external",
+      "label": "Teacher browser",
+      "status": "synthetic",
+      "detail": "Authorized sample user who uploads a photo, reviews proposals and downloads P/A.",
+      "sources": ["docs/source/requirements.txt", "apps/web/README.md", "docs/domain/attendance-rules.md"]
+    },
+    {
+      "id": "administration",
+      "parent": "external",
+      "label": "Administration",
+      "status": "synthetic",
+      "detail": "Provides the official roster through an authorized import.",
+      "sources": ["docs/source/requirements.txt", "contracts/http/v1/students.openapi.json"]
+    },
+    {
+      "id": "provisioning",
+      "parent": "external",
+      "label": "Operator and CI/CD boundary",
+      "status": "planned",
+      "detail": "Scoped operator access is separate from the teacher and application data planes.",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "apps/web/architecture/deployment.drawio"]
+    },
+    {
+      "id": "terraform",
+      "parent": "provisioning",
+      "label": "Terraform",
+      "status": "configured",
+      "detail": "IaaS tooling for tenant network, admin security group, Glance image and private Swift containers.",
+      "sources": ["infrastructure/terraform/network-image/main.tf", "infrastructure/terraform/swift-containers/main.tf", "docs/decisions/0005-single-host-service-model.md"]
+    },
+    {
+      "id": "ci",
+      "parent": "provisioning",
+      "label": "Repository CI",
+      "status": "configured",
+      "detail": "Pinned foundation checks cover validation, tests and policy gates.",
+      "sources": [".github/workflows/foundation.yml"]
+    },
+    {
+      "id": "release",
+      "parent": "provisioning",
+      "label": "Automated DevStack release",
+      "status": "unavailable",
+      "detail": "End-to-end delivery from CI to the final target needs integration evidence.",
+      "sources": ["docs/source/traceability.md", "docs/evidence/sprint-4/S04-15.md"]
+    },
+    {
+      "id": "host",
+      "parent": null,
+      "label": "Designated physical PC · one failure domain",
+      "status": "planned",
+      "detail": "64 GiB and 16 hardware threads are the sizing target. Host or host disk loss affects the entire stack.",
+      "sources": ["infrastructure/architecture/single-host-plan.json", "docs/decisions/0005-single-host-service-model.md"]
+    },
+    {
+      "id": "devstack",
+      "parent": "host",
+      "label": "Ubuntu DevStack VM",
+      "status": "planned",
+      "detail": "34 GiB / 12 vCPUs nominal, at least 32,768 MiB visible. 9 GiB / 4 vCPUs for Ubuntu + DevStack, 5 GiB protected reserve and 2 GiB margin.",
+      "sources": ["infrastructure/architecture/single-host-plan.json", "docs/operations/single-host-architecture.md"]
+    },
+    {
+      "id": "openstack",
+      "parent": "devstack",
+      "label": "OpenStack IaaS · outside k3s",
+      "status": "configured",
+      "detail": "Required services are enabled in the checked DevStack example.",
+      "sources": ["infrastructure/devstack/local.conf.example", "apps/web/architecture/deployment.drawio"]
+    },
+    {
+      "id": "keystone",
+      "parent": "openstack",
+      "label": "Keystone",
+      "status": "configured",
+      "detail": "Authoritative identity, project-scoped tokens and role-based authorization.",
+      "sources": ["infrastructure/devstack/local.conf.example", "contracts/http/v1/auth.openapi.json"]
+    },
+    {
+      "id": "nova",
+      "parent": "openstack",
+      "label": "Nova",
+      "status": "configured",
+      "detail": "Compute for three Heat-defined guests.",
+      "sources": ["infrastructure/devstack/local.conf.example", "infrastructure/heat/cirrus-cluster.yaml"]
+    },
+    {
+      "id": "neutron",
+      "parent": "openstack",
+      "label": "Neutron",
+      "status": "configured",
+      "detail": "Networking and tenant security groups. SSH is restricted to the administrator CIDR in Terraform.",
+      "sources": ["infrastructure/devstack/local.conf.example", "infrastructure/terraform/network-image/main.tf"]
+    },
+    {
+      "id": "glance",
+      "parent": "openstack",
+      "label": "Glance",
+      "status": "configured",
+      "detail": "Private, checksum-pinned Ubuntu guest image.",
+      "sources": ["infrastructure/devstack/local.conf.example", "infrastructure/terraform/network-image/main.tf"]
+    },
+    {
+      "id": "heat",
+      "parent": "openstack",
+      "label": "Heat",
+      "status": "configured",
+      "detail": "Owns Nova guest topology and lifecycle via a versioned template.",
+      "sources": ["infrastructure/devstack/local.conf.example", "infrastructure/heat/cirrus-cluster.yaml"]
+    },
+    {
+      "id": "swift",
+      "parent": "openstack",
+      "label": "Swift · private object boundary",
+      "status": "configured",
+      "detail": "Project-scoped ACLs. Apply per-object expiry and verify encryption at rest and TLS in final integration.",
+      "sources": ["infrastructure/devstack/local.conf.example", "infrastructure/terraform/swift-containers/main.tf", "docs/operations/swift-security-verification.md", "docs/operations/swift-object-contract.md"]
+    },
+    {
+      "id": "photos",
+      "parent": "swift",
+      "label": "Session photo objects",
+      "status": "configured",
+      "detail": "Session photo bytes stay in private Swift. Services share scoped references and set expiry on upload.",
+      "sources": ["infrastructure/terraform/swift-containers/main.tf", "docs/operations/swift-object-contract.md"]
+    },
+    {
+      "id": "references",
+      "parent": "swift",
+      "label": "Reference photo objects",
+      "status": "configured",
+      "detail": "Private reference objects have scoped access and lifecycle requirements.",
+      "sources": ["infrastructure/terraform/swift-containers/main.tf", "docs/operations/reference-enrollment.md", "docs/operations/swift-object-contract.md"]
+    },
+    {
+      "id": "models",
+      "parent": "swift",
+      "label": "Immutable model objects",
+      "status": "planned",
+      "detail": "Private Swift origin for pinned Hugging Face YuNet and SFace artifacts.",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "services/recognition/experiments/models.lock.json"]
+    },
+    {
+      "id": "tenant",
+      "parent": "devstack",
+      "label": "Neutron tenant network · private workload boundary",
+      "status": "configured",
+      "detail": "Network, subnet and scoped administrator SSH rules have Terraform definitions. Runtime paths need verification.",
+      "sources": ["infrastructure/terraform/network-image/main.tf", "infrastructure/heat/cirrus-cluster.yaml"]
+    },
+    {
+      "id": "k3s",
+      "parent": "tenant",
+      "label": "Self-managed k3s · PaaS-like",
+      "status": "planned",
+      "detail": "Three Nova VMs share one physical host. Kubernetes owns workload scheduling and PVCs.",
+      "sources": ["apps/web/architecture/deployment.drawio", "docs/decisions/0005-single-host-service-model.md", "infrastructure/kubernetes/README.md"]
+    },
+    {
+      "id": "control",
+      "parent": "k3s",
+      "label": "cirrus-control · Nova VM",
+      "status": "configured",
+      "detail": "k3s server, 4 GiB / 2 vCPUs planned. Keep application scheduling disabled.",
+      "sources": ["infrastructure/heat/cirrus-cluster.yaml", "infrastructure/architecture/single-host-plan.json"]
+    },
+    {
+      "id": "general",
+      "parent": "k3s",
+      "label": "cirrus-general · Nova VM",
+      "status": "configured",
+      "detail": "General worker, 6 GiB / 2 vCPUs planned. Hosts SaaS workloads and shared stateful services.",
+      "sources": ["infrastructure/heat/cirrus-cluster.yaml", "infrastructure/architecture/single-host-plan.json"]
+    },
+    {
+      "id": "inference",
+      "parent": "k3s",
+      "label": "cirrus-recognition · Nova VM",
+      "status": "configured",
+      "detail": "Recognition worker, 8 GiB / 4 vCPUs planned. Start with one job and measure peak load.",
+      "sources": ["infrastructure/heat/cirrus-cluster.yaml", "infrastructure/architecture/single-host-plan.json", "docs/operations/single-host-architecture.md"]
+    },
+    {
+      "id": "web",
+      "parent": "general",
+      "label": "Teacher web UI",
+      "status": "synthetic",
+      "detail": "SaaS UI with a local synthetic journey. Target placement is the general worker.",
+      "sources": ["apps/web/README.md", "infrastructure/architecture/single-host-plan.json"]
+    },
+    {
+      "id": "gateway",
+      "parent": "tenant",
+      "label": "API gateway / ingress",
+      "status": "planned",
+      "detail": "Planned HTTPS REST entry. Its physical placement is unspecified.",
+      "sources": ["apps/web/architecture/functional.drawio", "scripts/tls/README.md"]
+    },
+    {
+      "id": "auth",
+      "parent": "general",
+      "label": "auth",
+      "status": "configured",
+      "detail": "REST contract and authentication adapter. Keystone owns identity and authorization.",
+      "sources": ["contracts/http/v1/auth.openapi.json", "contracts/README.md", "infrastructure/architecture/single-host-plan.json"]
+    },
+    {
+      "id": "students",
+      "parent": "general",
+      "label": "students",
+      "status": "configured",
+      "detail": "REST contract and students-owned roster, enrollment and reference metadata.",
+      "sources": ["contracts/http/v1/students.openapi.json", "docs/architecture/postgresql-schema.md", "infrastructure/architecture/single-host-plan.json"]
+    },
+    {
+      "id": "recognition",
+      "parent": "inference",
+      "label": "recognition",
+      "status": "configured",
+      "detail": "Worker code and result contract. CPU inference uses scoped Swift access and pinned model verification.",
+      "sources": ["contracts/http/v1/recognition.openapi.json", "services/recognition/worker.py", "infrastructure/architecture/single-host-plan.json"]
+    },
+    {
+      "id": "attendance",
+      "parent": "general",
+      "label": "attendance",
+      "status": "planned",
+      "detail": "REST contract and owned SQL schema support the planned session, reconciliation, review and finalization service.",
+      "sources": ["contracts/http/v1/attendance.openapi.json", "services/attendance/README.md", "infrastructure/architecture/single-host-plan.json"]
+    },
+    {
+      "id": "notifications",
+      "parent": "general",
+      "label": "notifications",
+      "status": "configured",
+      "detail": "Local Kafka worker and in-app delivery adapter. PostgreSQL and scoped status REST are target paths.",
+      "sources": ["services/notifications/README.md", "contracts/http/v1/notifications.openapi.json", "infrastructure/architecture/single-host-plan.json"]
+    },
+    {
+      "id": "review",
+      "parent": "general",
+      "label": "Mandatory human review gate",
+      "status": "synthetic",
+      "detail": "Local synthetic workflow binds the current snapshot, result and revision. Every A needs an explicit reason.",
+      "sources": ["apps/web/README.md", "docs/domain/attendance-rules.md", "contracts/README.md"]
+    },
+    {
+      "id": "postgres",
+      "parent": "general",
+      "label": "PostgreSQL · PaaS-like",
+      "status": "configured",
+      "detail": "Structured records, audit and Swift IDs only. Separate schemas/roles block cross-service writes. Verify storage encryption at integration.",
+      "sources": ["infrastructure/compose/compose.yaml", "docs/architecture/postgresql-schema.md", "infrastructure/architecture/single-host-plan.json"]
+    },
+    {
+      "id": "kafka",
+      "parent": "general",
+      "label": "Kafka · PaaS-like",
+      "status": "configured",
+      "detail": "One broker in the catalogue and local profile. Four v1 topics and four consumer DLQs.",
+      "sources": ["infrastructure/compose/compose.yaml", "infrastructure/kafka/topics.json", "contracts/README.md"]
+    },
+    {
+      "id": "postgres-volume",
+      "parent": "postgres",
+      "label": "PostgreSQL local PV",
+      "status": "planned",
+      "detail": "General guest root disk. Guest replacement or disk loss can destroy data.",
+      "sources": ["docs/operations/single-host-architecture.md", "infrastructure/heat/README.md"]
+    },
+    {
+      "id": "kafka-volume",
+      "parent": "kafka",
+      "label": "Kafka local PV",
+      "status": "planned",
+      "detail": "General guest root disk. Guest replacement or disk loss can destroy data.",
+      "sources": ["docs/operations/single-host-architecture.md", "infrastructure/heat/README.md"]
+    },
+    {
+      "id": "model-cache",
+      "parent": "inference",
+      "label": "Ephemeral model cache",
+      "status": "planned",
+      "detail": "Verify pinned revision and SHA-256 before cache use.",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "services/recognition/experiments/models.lock.json"]
+    },
+    {
+      "id": "docker",
+      "parent": "provisioning",
+      "label": "Docker / OCI build",
+      "status": "configured",
+      "detail": "Pinned base images and build tooling. The sample build covers reproducibility.",
+      "sources": ["infrastructure/docker/README.md", ".github/workflows/foundation.yml"]
+    },
+    {
+      "id": "observability",
+      "parent": "general",
+      "label": "Shared observability",
+      "status": "planned",
+      "detail": "Sanitized centralized logs, metrics, traces and alerts. Keep biometric data and credentials out.",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "docs/security/privacy.md"]
+    },
+    {
+      "id": "autoscaling",
+      "parent": "k3s",
+      "label": "Recognition autoscaling",
+      "status": "planned",
+      "detail": "Scale from measured Kafka backlog and bounded resources after sizing validation.",
+      "sources": ["docs/operations/single-host-architecture.md", "roadmap.html"]
+    },
+    {
+      "id": "ha",
+      "parent": "host",
+      "label": "Multi-host HA and failover",
+      "status": "unavailable",
+      "detail": "One host, control plane, broker and database. No host-level failover or proven restore.",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "docs/operations/single-host-architecture.md"]
+    },
+    {
+      "id": "tls",
+      "parent": "tenant",
+      "label": "Transport protection",
+      "status": "planned",
+      "detail": "HTTPS at ingress, verified service and storage TLS and Kafka TLS on target paths. Local probes exist.",
+      "sources": ["scripts/tls/README.md", "docs/operations/swift-security-verification.md", "docs/security/threat-model.md"]
+    },
+    {
+      "id": "secrets",
+      "parent": "tenant",
+      "label": "Scoped workload credentials",
+      "status": "planned",
+      "detail": "Separate service identities and scoped secret delivery. Keep credentials out of source, events and logs.",
+      "sources": ["docs/source/requirements.txt", "contracts/README.md", "docs/security/threat-model.md"]
+    },
+    {
+      "id": "privacy",
+      "parent": "tenant",
+      "label": "Real biometric ingestion",
+      "status": "unavailable",
+      "detail": "Institutional approval, retention, erasure and a non-biometric route are required.",
+      "sources": ["docs/security/privacy.md", "docs/security/threat-model.md"]
+    }
+  ],
+  "flows": [
+    {
+      "id": "01-browser",
+      "section": "application",
+      "source": "teacher",
+      "target": "web",
+      "label": "Open teacher UI for upload, review and export (HTTPS target).",
+      "status": "synthetic",
+      "sources": ["apps/web/README.md", "apps/web/architecture/functional.drawio", "scripts/tls/README.md"]
+    },
+    {
+      "id": "02-iam",
+      "section": "application",
+      "source": "gateway",
+      "target": "auth",
+      "label": "Route scoped session and identity requests (REST v1).",
+      "status": "planned",
+      "sources": ["contracts/http/v1/auth.openapi.json", "apps/web/architecture/functional.drawio"]
+    },
+    {
+      "id": "03-keystone",
+      "section": "application",
+      "source": "auth",
+      "target": "keystone",
+      "label": "Validate identity and project role scope (Keystone API).",
+      "status": "planned",
+      "sources": ["contracts/http/v1/auth.openapi.json", "contracts/README.md", "docs/security/threat-model.md"]
+    },
+    {
+      "id": "04-roster-import",
+      "section": "application",
+      "source": "administration",
+      "target": "gateway",
+      "label": "Send authorized official module roster import through REST ingress.",
+      "status": "planned",
+      "sources": ["contracts/http/v1/students.openapi.json", "contracts/README.md"]
+    },
+    {
+      "id": "04-students-import",
+      "section": "application",
+      "source": "gateway",
+      "target": "students",
+      "label": "Route roster import to the Students REST API with module-scoped students.manage.",
+      "status": "planned",
+      "sources": ["contracts/http/v1/students.openapi.json", "contracts/README.md"]
+    },
+    {
+      "id": "05-roster-lookup",
+      "section": "application",
+      "source": "gateway",
+      "target": "students",
+      "label": "GET /modules/{module_id}/rosters/current",
+      "status": "planned",
+      "sources": ["contracts/http/v1/students.openapi.json", "apps/web/architecture/functional.drawio"]
+    },
+    {
+      "id": "06-session",
+      "section": "application",
+      "source": "web",
+      "target": "gateway",
+      "label": "Send module-scoped requests through the REST ingress.",
+      "status": "planned",
+      "sources": ["apps/web/README.md", "contracts/README.md", "apps/web/architecture/functional.drawio"]
+    },
+    {
+      "id": "07-bind-roster",
+      "section": "application",
+      "source": "attendance",
+      "target": "students",
+      "label": "Read and bind a protected official roster snapshot over REST.",
+      "status": "planned",
+      "sources": ["contracts/http/v1/students.openapi.json", "contracts/http/v1/attendance.openapi.json", "contracts/README.md"]
+    },
+    {
+      "id": "08-upload",
+      "section": "application",
+      "source": "gateway",
+      "target": "attendance",
+      "label": "Create session, upload photo and read session state via Attendance REST.",
+      "status": "planned",
+      "sources": ["contracts/http/v1/attendance.openapi.json", "contracts/README.md"]
+    },
+    {
+      "id": "09-job",
+      "section": "application",
+      "source": "gateway",
+      "target": "recognition",
+      "label": "Read scoped recognition jobs and protected results over REST.",
+      "status": "planned",
+      "sources": ["contracts/http/v1/recognition.openapi.json", "apps/web/architecture/functional.drawio"]
+    },
+    {
+      "id": "10-result",
+      "section": "application",
+      "source": "attendance",
+      "target": "recognition",
+      "label": "GET /results/{result_id} and reconcile with the bound official roster.",
+      "status": "planned",
+      "sources": ["contracts/http/v1/recognition.openapi.json", "contracts/http/v1/attendance.openapi.json", "contracts/README.md"]
+    },
+    {
+      "id": "11-review",
+      "section": "application",
+      "source": "attendance",
+      "target": "review",
+      "label": "Present proposed P, uncertain results and candidates for reasoned A.",
+      "status": "synthetic",
+      "sources": ["contracts/http/v1/attendance.openapi.json", "docs/domain/attendance-rules.md", "apps/web/README.md"]
+    },
+    {
+      "id": "12-confirm",
+      "section": "application",
+      "source": "review",
+      "target": "attendance",
+      "label": "Authorize current complete review before finalization. Audit decision and reasons.",
+      "status": "synthetic",
+      "sources": ["contracts/README.md", "docs/domain/attendance-rules.md", "apps/web/README.md"]
+    },
+    {
+      "id": "13-export",
+      "section": "application",
+      "source": "attendance",
+      "target": "web",
+      "label": "Return finalized P/A CSV through the gateway after a scoped export request.",
+      "status": "planned",
+      "sources": ["contracts/http/v1/attendance.openapi.json", "docs/domain/attendance-rules.md", "apps/web/architecture/functional.drawio"]
+    },
+    {
+      "id": "14-status",
+      "section": "application",
+      "source": "gateway",
+      "target": "notifications",
+      "label": "GET /requests/{notification_id} with recipient or delegated scope.",
+      "status": "planned",
+      "sources": ["contracts/http/v1/notifications.openapi.json", "contracts/README.md"]
+    },
+    {
+      "id": "01-session-object",
+      "section": "data",
+      "source": "attendance",
+      "target": "photos",
+      "label": "Write private session photo, then publish photo.stored after confirmation.",
+      "status": "planned",
+      "sources": ["docs/operations/swift-object-contract.md", "contracts/http/v1/attendance.openapi.json", "contracts/README.md"]
+    },
+    {
+      "id": "02-worker-photo",
+      "section": "data",
+      "source": "recognition",
+      "target": "photos",
+      "label": "Read private session object using worker scope and the verified reference.",
+      "status": "planned",
+      "sources": ["docs/operations/swift-object-contract.md", "services/recognition/worker.py", "contracts/README.md"]
+    },
+    {
+      "id": "03-reference-enrollment",
+      "section": "data",
+      "source": "recognition",
+      "target": "references",
+      "label": "Exercise scoped reference enrollment and withdrawal with local adapters.",
+      "status": "synthetic",
+      "sources": ["docs/operations/reference-enrollment.md", "docs/security/privacy.md"]
+    },
+    {
+      "id": "04-worker-reference",
+      "section": "data",
+      "source": "recognition",
+      "target": "references",
+      "label": "Read private reference objects by scoped ID for matching.",
+      "status": "planned",
+      "sources": ["docs/operations/reference-enrollment.md", "services/recognition/worker.py"]
+    },
+    {
+      "id": "05-reference-index",
+      "section": "data",
+      "source": "recognition",
+      "target": "students",
+      "label": "Read authorized module reference roster and object metadata over scoped REST.",
+      "status": "planned",
+      "sources": ["docs/operations/reference-enrollment.md", "contracts/http/v1/students.openapi.json"]
+    },
+    {
+      "id": "06-model-fetch",
+      "section": "data",
+      "source": "models",
+      "target": "model-cache",
+      "label": "Fetch pinned artifacts from private Swift and verify digest before use.",
+      "status": "planned",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "services/recognition/experiments/models.lock.json"]
+    },
+    {
+      "id": "07-inference",
+      "section": "data",
+      "source": "model-cache",
+      "target": "recognition",
+      "label": "Supply the verified YuNet and SFace CPU model artifacts.",
+      "status": "planned",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "services/recognition/experiments/models.lock.json"]
+    },
+    {
+      "id": "08-students-sql",
+      "section": "data",
+      "source": "students",
+      "target": "postgres",
+      "label": "Students-owned schema for enrollment, rosters and Swift references.",
+      "status": "configured",
+      "sources": ["docs/architecture/postgresql-schema.md", "contracts/http/v1/students.openapi.json"]
+    },
+    {
+      "id": "09-recognition-sql",
+      "section": "data",
+      "source": "recognition",
+      "target": "postgres",
+      "label": "Recognition-owned job state and protected result records.",
+      "status": "planned",
+      "sources": ["contracts/http/v1/recognition.openapi.json", "apps/web/architecture/functional.drawio"]
+    },
+    {
+      "id": "10-attendance-sql",
+      "section": "data",
+      "source": "attendance",
+      "target": "postgres",
+      "label": "Attendance-owned snapshots, sessions, review, final rows and audit.",
+      "status": "planned",
+      "sources": ["docs/architecture/postgresql-schema.md", "services/attendance/README.md"]
+    },
+    {
+      "id": "11-notifications-sql",
+      "section": "data",
+      "source": "notifications",
+      "target": "postgres",
+      "label": "Notifications-owned delivery state. The local adapter uses SQLite.",
+      "status": "planned",
+      "sources": ["services/notifications/README.md", "apps/web/architecture/functional.drawio"]
+    },
+    {
+      "id": "12-postgres-volume",
+      "section": "data",
+      "source": "postgres",
+      "target": "postgres-volume",
+      "label": "Persist structured data on the planned general guest local volume.",
+      "status": "planned",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "docs/operations/single-host-architecture.md"]
+    },
+    {
+      "id": "13-kafka-volume",
+      "section": "data",
+      "source": "kafka",
+      "target": "kafka-volume",
+      "label": "Persist the broker log on the planned general guest local volume.",
+      "status": "planned",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "docs/operations/single-host-architecture.md"]
+    },
+    {
+      "id": "14-devstack-iam",
+      "section": "data",
+      "source": "swift",
+      "target": "keystone",
+      "label": "Validate scoped project access for private object operations.",
+      "status": "planned",
+      "sources": ["docs/operations/swift-security-verification.md", "infrastructure/devstack/local.conf.example"]
+    },
+    {
+      "id": "01-operator",
+      "section": "provisioning",
+      "source": "provisioning",
+      "target": "terraform",
+      "label": "Run the pinned tooling with scoped operator credentials.",
+      "status": "configured",
+      "sources": ["infrastructure/terraform/network-image/main.tf", "infrastructure/terraform/swift-containers/main.tf", "docs/decisions/0005-single-host-service-model.md"]
+    },
+    {
+      "id": "02-network",
+      "section": "provisioning",
+      "source": "terraform",
+      "target": "neutron",
+      "label": "Define tenant network, subnet and administrator security group.",
+      "status": "configured",
+      "sources": ["infrastructure/terraform/network-image/main.tf"]
+    },
+    {
+      "id": "03-image",
+      "section": "provisioning",
+      "source": "terraform",
+      "target": "glance",
+      "label": "Register the checksum-verified private Ubuntu guest image.",
+      "status": "configured",
+      "sources": ["infrastructure/terraform/network-image/main.tf"]
+    },
+    {
+      "id": "04-swift",
+      "section": "provisioning",
+      "source": "terraform",
+      "target": "swift",
+      "label": "Define private containers and Keystone-scoped ACLs.",
+      "status": "configured",
+      "sources": ["infrastructure/terraform/swift-containers/main.tf", "docs/operations/swift-security-verification.md"]
+    },
+    {
+      "id": "05-heat",
+      "section": "provisioning",
+      "source": "terraform",
+      "target": "heat",
+      "label": "Target ownership includes invoking Heat. Current Terraform modules expose prerequisites.",
+      "status": "planned",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "infrastructure/terraform/network-image/main.tf", "infrastructure/heat/README.md"]
+    },
+    {
+      "id": "06-nova",
+      "section": "provisioning",
+      "source": "heat",
+      "target": "nova",
+      "label": "Define three Nova servers with supplied image, network and security group.",
+      "status": "configured",
+      "sources": ["infrastructure/heat/cirrus-cluster.yaml", "infrastructure/heat/README.md"]
+    },
+    {
+      "id": "07-attach",
+      "section": "provisioning",
+      "source": "nova",
+      "target": "neutron",
+      "label": "Attach guests to the tenant network using the supplied security group.",
+      "status": "configured",
+      "sources": ["infrastructure/heat/cirrus-cluster.yaml", "infrastructure/terraform/network-image/main.tf"]
+    },
+    {
+      "id": "08-boot",
+      "section": "provisioning",
+      "source": "nova",
+      "target": "glance",
+      "label": "Retrieve the pinned image to boot Nova guests.",
+      "status": "configured",
+      "sources": ["infrastructure/heat/cirrus-cluster.yaml", "infrastructure/terraform/network-image/main.tf"]
+    },
+    {
+      "id": "09-control",
+      "section": "provisioning",
+      "source": "nova",
+      "target": "control",
+      "label": "Provide the control-plane guest.",
+      "status": "configured",
+      "sources": ["infrastructure/heat/cirrus-cluster.yaml", "infrastructure/architecture/single-host-plan.json"]
+    },
+    {
+      "id": "10-general",
+      "section": "provisioning",
+      "source": "nova",
+      "target": "general",
+      "label": "Provide the general worker guest.",
+      "status": "configured",
+      "sources": ["infrastructure/heat/cirrus-cluster.yaml", "infrastructure/architecture/single-host-plan.json"]
+    },
+    {
+      "id": "11-inference",
+      "section": "provisioning",
+      "source": "nova",
+      "target": "inference",
+      "label": "Provide the recognition worker guest.",
+      "status": "configured",
+      "sources": ["infrastructure/heat/cirrus-cluster.yaml", "infrastructure/architecture/single-host-plan.json"]
+    },
+    {
+      "id": "01-build",
+      "section": "operations",
+      "source": "ci",
+      "target": "docker",
+      "label": "Use pinned containerized CI tools. A separate sample checks reproducible builds.",
+      "status": "configured",
+      "sources": [".github/workflows/foundation.yml", "infrastructure/docker/README.md"]
+    },
+    {
+      "id": "02-schedule",
+      "section": "operations",
+      "source": "docker",
+      "target": "k3s",
+      "label": "Run digest-pinned application images and schedule workloads with k3s.",
+      "status": "planned",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "infrastructure/kubernetes/README.md"]
+    },
+    {
+      "id": "03-deploy",
+      "section": "operations",
+      "source": "release",
+      "target": "k3s",
+      "label": "Automated DevStack release and rollback await final integration evidence.",
+      "status": "unavailable",
+      "sources": ["docs/source/traceability.md", "docs/evidence/sprint-4/S04-15.md"]
+    },
+    {
+      "id": "04-telemetry-general",
+      "section": "operations",
+      "source": "general",
+      "target": "observability",
+      "label": "Collect sanitized app logs, metrics and trace IDs. Alert on health and delivery.",
+      "status": "planned",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "docs/security/privacy.md"]
+    },
+    {
+      "id": "05-telemetry-worker",
+      "section": "operations",
+      "source": "recognition",
+      "target": "observability",
+      "label": "Report worker health, latency and queue pressure without biometric payloads.",
+      "status": "planned",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "docs/security/privacy.md"]
+    },
+    {
+      "id": "06-scale-signal",
+      "section": "operations",
+      "source": "kafka",
+      "target": "autoscaling",
+      "label": "Measure queue lag under bounded synthetic load before scaling.",
+      "status": "planned",
+      "sources": ["docs/operations/single-host-architecture.md", "roadmap.html"]
+    },
+    {
+      "id": "07-scale",
+      "section": "operations",
+      "source": "autoscaling",
+      "target": "recognition",
+      "label": "Adjust worker replicas only within validated CPU, RAM and partition limits.",
+      "status": "planned",
+      "sources": ["docs/operations/single-host-architecture.md", "roadmap.html", "contracts/README.md"]
+    },
+    {
+      "id": "08-ha",
+      "section": "operations",
+      "source": "host",
+      "target": "ha",
+      "label": "One physical failure domain prevents host-level failover.",
+      "status": "unavailable",
+      "sources": ["docs/decisions/0005-single-host-service-model.md", "docs/operations/single-host-architecture.md"]
+    },
+    {
+      "id": "09-tls",
+      "section": "operations",
+      "source": "tls",
+      "target": "gateway",
+      "label": "Require trusted certificates. Verify ingress, service, storage and broker TLS on target.",
+      "status": "planned",
+      "sources": ["scripts/tls/README.md", "docs/operations/swift-security-verification.md", "docs/security/threat-model.md"]
+    },
+    {
+      "id": "10-secrets",
+      "section": "operations",
+      "source": "secrets",
+      "target": "k3s",
+      "label": "Deliver least-privilege service credentials to workloads through approved secret handling.",
+      "status": "planned",
+      "sources": ["docs/source/requirements.txt", "docs/security/threat-model.md", "docs/decisions/0005-single-host-service-model.md"]
+    },
+    {
+      "id": "11-privacy",
+      "section": "operations",
+      "source": "privacy",
+      "target": "review",
+      "label": "Permit processing only after policy approval. Preserve human review and the alternative route.",
+      "status": "unavailable",
+      "sources": ["docs/security/privacy.md", "docs/security/threat-model.md", "docs/domain/attendance-rules.md"]
+    },
+    {
+      "id": "12-provisioning-iam",
+      "section": "provisioning",
+      "source": "terraform",
+      "target": "keystone",
+      "label": "Authenticate Terraform against the scoped OpenStack project.",
+      "status": "configured",
+      "sources": ["infrastructure/terraform/network-image/README.md", "infrastructure/terraform/swift-containers/versions.tf"]
+    },
+    {
+      "id": "13-general-join",
+      "section": "provisioning",
+      "source": "general",
+      "target": "control",
+      "label": "Join the private k3s API as the general worker.",
+      "status": "planned",
+      "sources": ["infrastructure/architecture/single-host-plan.json", "infrastructure/kubernetes/README.md"]
+    },
+    {
+      "id": "14-recognition-join",
+      "section": "provisioning",
+      "source": "inference",
+      "target": "control",
+      "label": "Join the private k3s API as the dedicated CPU recognition worker.",
+      "status": "planned",
+      "sources": ["infrastructure/architecture/single-host-plan.json", "infrastructure/kubernetes/README.md"]
+    }
+  ]
+}
