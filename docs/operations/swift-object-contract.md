@@ -56,3 +56,9 @@ DevStack/Swift checkpoint; sanitized real-component evidence belongs on #37.
   S01-10 fake used by contract tests.
 - Production retention, encryption and erasure require the later privacy/security
   work and institutional approval.
+
+Set `CIRRUS_SAIO_REHEARSAL=1` on each service only for the isolated SAIO run.
+Without that setting the services reject TempAuth credential files. Keystone
+application credentials derive project scope from the credential itself. The
+adapter verifies the returned project and role and uses the configured HTTPS
+Swift endpoint independently of the catalog.

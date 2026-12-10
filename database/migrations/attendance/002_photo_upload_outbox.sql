@@ -37,9 +37,8 @@ CREATE INDEX attendance_photo_pending_idx ON attendance.photo_upload_requests (s
 
 CREATE TABLE attendance.outbox (
     event_id attendance.identifier PRIMARY KEY,
-    topic text NOT NULL CHECK (topic = 'photo.stored'),
-    record_key bytea NOT NULL,
-    value bytea NOT NULL,
+    photo_id attendance.identifier NOT NULL UNIQUE REFERENCES attendance.photo_upload_requests(photo_id),
+    occurred_at varchar(40) NOT NULL,
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     published_at timestamptz
 );

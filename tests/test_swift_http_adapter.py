@@ -173,16 +173,19 @@ class SwiftAdapterTests(unittest.TestCase):
                 "user": "synthetic-account:uploader", "key": "synthetic-secret",
             }))
             path.chmod(0o600)
+            with self.assertRaisesRegex(ValueError, "SAIO rehearsal"):
+                provider_from_file(path, storage_url=STORAGE, project_id=PROJECT,
+                                   actor="attendance-uploader")
             provider = provider_from_file(path, storage_url=STORAGE, project_id=PROJECT,
-                                          actor="attendance-uploader", opener=Opener())
+                                          actor="attendance-uploader", opener=Opener(), allow_tempauth=True)
             self.assertIsInstance(provider, TempAuthProvider)
             path.chmod(0o400)
             provider_from_file(path, storage_url=STORAGE, project_id=PROJECT,
-                                actor="attendance-uploader", opener=Opener())
+                                actor="attendance-uploader", opener=Opener(), allow_tempauth=True)
             path.chmod(0o640)
             with self.assertRaises(ValueError):
                 provider_from_file(path, storage_url=STORAGE, project_id=PROJECT,
-                                   actor="attendance-uploader", opener=Opener())
+                                   actor="attendance-uploader", opener=Opener(), allow_tempauth=True)
 
     def test_temp_auth_uses_only_its_identity_and_refuses_auth_failure(self):
         opener = Opener(Response(401))
@@ -210,14 +213,14 @@ class SwiftAdapterTests(unittest.TestCase):
         with self.assertRaises(SwiftTransportError):
             provider.authenticate()
 
-    def test_keystone_provider_checks_project_role_and_catalog_endpoint(self):
+    def test_keystone_provider_pins_https_independently_of_catalog(self):
         response_document = {
             "token": {
                 "project": {"id": PROJECT},
                 "methods": ["application_credential"],
                 "roles": [{"name": "cirrus-swift-reader"}],
                 "catalog": [{"type": "object-store",
-                             "endpoints": [{"url": STORAGE, "interface": "public"}]}],
+                             "endpoints": [{"url": STORAGE.replace("https:", "http:"), "interface": "public"}]}],
             },
         }
         opener = Opener(Response(201, {"X-Subject-Token": "synthetic-token"},
@@ -231,7 +234,14 @@ class SwiftAdapterTests(unittest.TestCase):
         )
         provider.authenticate()
         payload = json.loads(opener.requests[0][0].data)
-        self.assertEqual(payload["auth"]["scope"]["project"]["id"], PROJECT)
+        self.assertEqual(set(payload["auth"]), {"identity"})
+        self.assertEqual(provider.storage_url, STORAGE)
+        for claim, replacement in (("project", {"id": "b" * 32}), ("roles", [])):
+            invalid = {"token": {**response_document["token"], claim: replacement}}
+            provider.opener = Opener(Response(201, {"X-Subject-Token": "synthetic-token"},
+                                              json.dumps(invalid).encode()))
+            with self.assertRaises(SwiftTransportError):
+                provider.authenticate()
         self.assertEqual(provider.token, "synthetic-token")
 
     def test_endpoint_rejects_http_and_redirects_are_not_followed(self):
@@ -246,7 +256,7 @@ class SwiftAdapterTests(unittest.TestCase):
                 SwiftObjectAdapter.from_credential_file(
                     path, container="photos", actor="recognition-worker",
                     max_photo_bytes=100, storage_url="http://swift.example.test/v1/AUTH_x",
-                    project_id="a" * 32,
+                    project_id="a" * 32, allow_tempauth=True,
                 )
 
 

@@ -251,7 +251,6 @@ class KeystoneApplicationCredentialProvider(_Provider):
                         "secret": self.credential_secret,
                     },
                 },
-                "scope": {"project": {"id": self.project_id}},
             },
         }
         request = urllib.request.Request(
@@ -267,18 +266,10 @@ class KeystoneApplicationCredentialProvider(_Provider):
         try:
             response_document = json.loads(body)
             project = response_document["token"]["project"]["id"]
-            catalog = response_document["token"]["catalog"]
             methods = response_document["token"]["methods"]
             roles = [role["name"] for role in response_document["token"]["roles"]]
-            service_urls = [
-                endpoint["url"].rstrip("/")
-                for entry in catalog
-                if isinstance(entry, dict) and entry.get("type") == "object-store"
-                for endpoint in entry.get("endpoints", ())
-                if isinstance(endpoint, dict) and isinstance(endpoint.get("url"), str)
-            ] if isinstance(catalog, list) else []
             valid = (project == self.project_id and methods == ["application_credential"]
-                     and roles == [self.expected_role] and self.storage_url in service_urls)
+                     and roles == [self.expected_role])
         except (ValueError, KeyError, TypeError, AttributeError):
             valid = False
         if not valid:
@@ -287,7 +278,7 @@ class KeystoneApplicationCredentialProvider(_Provider):
 
 
 def provider_from_file(path, *, storage_url, project_id, cafile=None, actor,
-                       timeout=10, opener=None):
+                       timeout=10, opener=None, allow_tempauth=False):
     credential = _credential(path)
     providers = {
         "v1tempauth": TempAuthProvider,
@@ -307,6 +298,8 @@ def provider_from_file(path, *, storage_url, project_id, cafile=None, actor,
         if options["expected_role"] is None:
             raise ValueError("no Keystone Swift role is assigned to this actor")
     else:
+        if allow_tempauth is not True:
+            raise ValueError("TempAuth requires explicit SAIO rehearsal mode")
         options["project_id"] = project_id
     return provider(credential, **options)
 
@@ -413,10 +406,10 @@ class SwiftObjectAdapter:
     @classmethod
     def from_credential_file(cls, path, *, container, actor, max_photo_bytes,
                              storage_url, project_id=None, cafile=None,
-                             timeout=10, opener=None, clock=time.time):
+                             timeout=10, opener=None, clock=time.time, allow_tempauth=False):
         provider = provider_from_file(
             path, storage_url=storage_url, project_id=project_id, cafile=cafile,
-            actor=actor, timeout=timeout, opener=opener,
+            actor=actor, timeout=timeout, opener=opener, allow_tempauth=allow_tempauth,
         )
         return cls(provider, container=container, actor=actor, max_photo_bytes=max_photo_bytes,
                    clock=clock)

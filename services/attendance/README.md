@@ -14,8 +14,8 @@ it does not create local users or credentials. Runtime configuration loads
 protected database and Swift credentials from owner-only files.
 
 Run `python -m services.attendance` after applying the attendance migrations and
-installing `tests/contracts/requirements.lock`,
-`services/attendance/requirements.lock` and `tests/kafka/requirements.lock`.
+installing the complete runtime lock with
+`python -m pip install --require-hashes -r services/attendance/requirements.lock`.
 Required settings are `CIRRUS_DATABASE_DSN_FILE`, `CIRRUS_ATTENDANCE_PROJECT_ID`,
 `CIRRUS_SWIFT_CONTAINER`, `CIRRUS_SWIFT_PROJECT_ID`,
 `CIRRUS_SWIFT_CREDENTIAL_FILE`, `CIRRUS_SWIFT_STORAGE_URL`,

@@ -233,6 +233,22 @@ class RecognitionWorkerTests(unittest.TestCase):
             process_message(worker, broker, Message(changed_key, changed_value))
         self.assertEqual(broker.committed, [])
 
+    def test_runtime_retries_transient_read_and_isolates_inference_failure(self):
+        from unittest.mock import Mock, patch
+
+        adapter = Adapter()
+        adapter.fetch = Mock(side_effect=[OSError("temporary"), CONTENT])
+        worker = self.worker(adapter, Mock(side_effect=RuntimeError("inference failed")),
+                             retry_delays=(0.25, 0.5), isolate_inference_errors=True)
+        broker = Broker()
+        message = Message(*self.record())
+        with patch("services.recognition.worker.sleep") as pause:
+            decision = process_message(worker, broker, message)
+        pause.assert_called_once_with(0.25)
+        self.assertEqual(adapter.fetch.call_count, 2)
+        self.assertEqual(decision.failure_code, "dependency_unavailable")
+        self.assertEqual(broker.committed, [message])
+
     def test_recognizer_bug_does_not_commit(self):
         def broken(_image):
             raise TypeError("recognizer bug")

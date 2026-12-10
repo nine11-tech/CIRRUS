@@ -322,3 +322,14 @@ Les [propositions R5](../architecture/postgresql-schema.md#propositions-de-provi
 credentials hors Git) ne sont pas mises en œuvre par ce runbook. L'outbox,
 `consumed_events`, le provisionnement Kubernetes et les jobs de migration restent
 des travaux ultérieurs distincts.
+
+### Récupération de la migration Attendance 002
+
+Cette migration est appliquée uniquement vers l’avant. Avant de l’appliquer,
+arrêter l’uploader et son dispatcher, puis sauvegarder la base et vérifier la
+restauration dans une base isolée. En cas d’échec après commit, préserver une
+copie de la base courante, restaurer la sauvegarde dans une autre base et
+vérifier le schéma ainsi que l’historique avant de remettre la version précédente
+en service. Réconcilier explicitement les objets Swift et les événements Kafka
+publiés depuis la sauvegarde avant de reprendre les écritures. Ne pas supprimer
+les objets ni réinitialiser les offsets automatiquement.

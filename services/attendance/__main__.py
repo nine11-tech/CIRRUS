@@ -97,6 +97,7 @@ def main():
         actor="attendance-uploader", max_photo_bytes=max_photo_bytes,
         storage_url=_required("CIRRUS_SWIFT_STORAGE_URL"), project_id=swift_project_id,
         cafile=_required("CIRRUS_SWIFT_CA_FILE"),
+        allow_tempauth=os.environ.get("CIRRUS_SAIO_REHEARSAL") == "1",
     )
     identity_validator = _factory(_required("CIRRUS_ATTENDANCE_AUTH_FACTORY"))
     upload_service = PhotoUploadService(

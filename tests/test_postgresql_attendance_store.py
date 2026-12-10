@@ -1,4 +1,4 @@
-"""Destructive integration tests; opt in only with an empty cirrus_s02_19_test_* DB."""
+"""Attendance integration tests using an isolated PostgreSQL cluster."""
 
 from hashlib import md5, sha256
 import json
@@ -11,17 +11,28 @@ from uuid import uuid4
 DATABASE_URL = os.environ.get("CIRRUS_TEST_DATABASE_URL")
 
 
-@unittest.skipUnless(DATABASE_URL, "set CIRRUS_TEST_DATABASE_URL to an empty disposable test database")
+@unittest.skipUnless(DATABASE_URL or os.environ.get("CIRRUS_POSTGRES_TESTS") == "1",
+                     "PostgreSQL opt-in: make test-postgresql")
 class AttendanceStorePostgresTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        from services.attendance.store import postgres_connector
+
+        if not DATABASE_URL:
+            from psycopg.conninfo import make_conninfo
+            from tests.test_postgresql_schema import postgresql
+
+            cluster = cls.enterClassContext(postgresql.TemporaryPostgres())
+            dsn = make_conninfo(host=cluster.env["PGHOST"], port=cluster.env["PGPORT"],
+                                dbname=cluster.env["PGDATABASE"], user=cluster.env["PGUSER"])
+            cls.connector = staticmethod(postgres_connector(dsn))
+            return
         parsed = urlsplit(DATABASE_URL)
         database_name = parsed.path.lstrip("/")
         if not database_name.startswith("cirrus_s02_19_test_"):
             raise RuntimeError("S02-19 PostgreSQL tests require a cirrus_s02_19_test_* database")
 
         from database import migrate
-        from services.attendance.store import postgres_connector
 
         migrate.apply(DATABASE_URL)
         cls.connector = staticmethod(postgres_connector(DATABASE_URL))
@@ -66,7 +77,7 @@ class AttendanceStorePostgresTests(unittest.TestCase):
 
     def test_idempotency_conflict_and_complete_reference_outbox_atomically(self):
         from infrastructure.swift.http_adapter import WireObjectRef
-        from services.attendance.store import complete_upload, ServiceError
+        from services.attendance.store import complete_upload, ServiceError, unpublished
 
         binding = self.seed_session()
         content = b"synthetic-photo-bytes"
@@ -90,16 +101,14 @@ class AttendanceStorePostgresTests(unittest.TestCase):
                 "SELECT container, object_id, etag FROM attendance.photo_objects WHERE photo_id = %s",
                 (first.photo_id,),
             ).fetchone()
-            outbox = db.execute(
-                "SELECT topic, record_key, value FROM attendance.outbox WHERE event_id = %s",
-                (f"event{binding['suffix']}",),
-            ).fetchone()
             stored = db.execute(
                 "SELECT state FROM attendance.photo_upload_requests WHERE photo_id = %s",
                 (first.photo_id,),
             ).fetchone()
         self.assertEqual(photo, {"container": first.container, "object_id": first.object_id,
                                  "etag": first.expected_etag})
+        outbox = next(row for row in unpublished(self.connector)
+                      if row["event_id"] == f"event{binding['suffix']}")
         self.assertEqual(outbox["topic"], "photo.stored")
         event = json.loads(outbox["value"])
         self.assertEqual(event["payload"]["object_ref"], {

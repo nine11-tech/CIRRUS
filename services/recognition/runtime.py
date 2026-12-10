@@ -25,6 +25,7 @@ def build(*, max_photo_bytes):
         storage_url=storage_url,
         project_id=project_id,
         cafile=_required("CIRRUS_SWIFT_CA_FILE"),
+        allow_tempauth=os.environ.get("CIRRUS_SAIO_REHEARSAL") == "1",
     )
     model = CPUBaseline(
         Path(_required("CIRRUS_RECOGNITION_MODEL_CACHE")),

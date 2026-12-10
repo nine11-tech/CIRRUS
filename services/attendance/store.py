@@ -151,25 +151,11 @@ def complete_upload(connect, reservation, ref, *, now=events.utc_now, make_id=ev
             (photo_id, reservation.session_id, ref.container, ref.object_id, ref.etag,
              reservation.requester_id, current["correlation_id"]),
         )
-        event = {
-            "event_id": make_id(),
-            "event_type": PHOTO_TOPIC,
-            "schema_version": "1.0.0",
-            "correlation_id": current["correlation_id"],
-            "occurred_at": now(),
-            "payload": {
-                "session_id": reservation.session_id,
-                "module_id": reservation.module_id,
-                "snapshot_id": reservation.snapshot_id,
-                "roster_version": reservation.roster_version,
-                "photo_id": photo_id,
-                "object_ref": ref.as_dict(),
-            },
-        }
-        key, value = events.encode(PHOTO_TOPIC, event)
+        event_id, occurred_at = make_id(), now()
+        events.encode(PHOTO_TOPIC, photo_event(event_id, occurred_at, reservation))
         db.execute(
-            "INSERT INTO attendance.outbox (event_id, topic, record_key, value) VALUES (%s, %s, %s, %s)",
-            (event["event_id"], PHOTO_TOPIC, key, value),
+            "INSERT INTO attendance.outbox (event_id, photo_id, occurred_at) VALUES (%s, %s, %s)",
+            (event_id, photo_id, occurred_at),
         )
         db.execute(
             "UPDATE attendance.sessions SET revision = revision + 1, current_result_id = NULL "
@@ -184,15 +170,43 @@ def complete_upload(connect, reservation, ref, *, now=events.utc_now, make_id=ev
         return photo_id, current["correlation_id"]
 
 
+def photo_event(event_id, occurred_at, reservation):
+    return {
+        "event_id": event_id,
+        "event_type": PHOTO_TOPIC,
+        "schema_version": "1.0.0",
+        "correlation_id": reservation.correlation_id,
+        "occurred_at": occurred_at,
+        "payload": {
+            "session_id": reservation.session_id,
+            "module_id": reservation.module_id,
+            "snapshot_id": reservation.snapshot_id,
+            "roster_version": reservation.roster_version,
+            "photo_id": reservation.photo_id,
+            "object_ref": {"container": reservation.container, "object_id": reservation.object_id,
+                       "etag": reservation.expected_etag},
+        },
+    }
+
+
 def unpublished(connect, *, limit=100):
     if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 1000:
         raise ValueError("outbox limit must be between 1 and 1000")
     with connect() as db:
-        return db.execute(
-            "SELECT event_id, topic, record_key, value FROM attendance.outbox "
-            "WHERE published_at IS NULL ORDER BY created_at, event_id LIMIT %s",
+        rows = db.execute(
+            "SELECT o.event_id, o.occurred_at, r.* FROM attendance.outbox o "
+            "JOIN attendance.photo_upload_requests r USING (photo_id) "
+            "WHERE o.published_at IS NULL ORDER BY o.created_at, o.event_id LIMIT %s",
             (limit,),
         ).fetchall()
+    records = []
+    for row in rows:
+        event_id, occurred_at = row.pop("event_id"), row.pop("occurred_at")
+        row.pop("created_at")
+        row.pop("stored_at")
+        key, value = events.encode(PHOTO_TOPIC, photo_event(event_id, occurred_at, _reservation(row)))
+        records.append({"event_id": event_id, "topic": PHOTO_TOPIC, "record_key": key, "value": value})
+    return records
 
 
 def mark_published(connect, event_ids, *, published_at=None):

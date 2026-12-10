@@ -239,8 +239,7 @@ class PhotoUploadTests(unittest.TestCase):
             container="cirrus-photos", max_photo_bytes=1024, retention_seconds=3600,
             now_epoch=lambda: 1000,
         )
-        with patch.object(photos, "decode_photo"), \
-             patch.object(photos.store, "reserve_upload", return_value=reservation()) as reserve, \
+        with patch.object(photos.store, "reserve_upload", return_value=reservation()) as reserve, \
              patch.object(photos.store, "complete_upload",
                           return_value=("synthetic-photo", "synthetic-correlation")) as complete:
             result = service.upload(
@@ -277,8 +276,7 @@ class PhotoUploadTests(unittest.TestCase):
             project_id="synthetic-project", container="cirrus-photos",
             max_photo_bytes=1024, retention_seconds=3600, now_epoch=lambda: 1000,
         )
-        with patch.object(photos, "decode_photo"), \
-             patch.object(photos.store, "reserve_upload", return_value=reservation()) as reserve, \
+        with patch.object(photos.store, "reserve_upload", return_value=reservation()) as reserve, \
              patch.object(photos.store, "complete_upload") as complete:
             with self.assertRaises(store.ServiceError) as error:
                 service.upload(
