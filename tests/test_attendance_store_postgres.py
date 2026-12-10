@@ -138,7 +138,7 @@ class AttendanceStorePostgresTests(unittest.TestCase):
         from psycopg.errors import CheckViolation
 
         binding = self.seed_session()
-        reservation = self.reservation(binding, b"synthetic-photo-bytes")
+        self.reservation(binding, b"synthetic-photo-bytes")
         with self.assertRaises(CheckViolation):
             with self.connector() as db:
                 suffix = binding["suffix"]

@@ -207,13 +207,13 @@ class TempAuthProvider(_Provider):
             raise ServiceAuthenticationRequired("Swift tempauth credentials rejected")
         if status != 200:
             raise SwiftTransportError("Swift authentication failed")
-        token = headers.get("X-Auth-Token")
+        auth_value = headers.get("X-Auth-Token")
         storage_url = (headers.get("X-Storage-Url") or "").rstrip("/")
-        if (not token or not storage_url
+        if (not auth_value or not storage_url
                 or _endpoint(storage_url).netloc != _endpoint(self.expected_storage_url).netloc
                 or _endpoint(storage_url).path.rstrip("/") != _endpoint(self.expected_storage_url).path.rstrip("/")):
             raise SwiftTransportError("Swift authentication response is invalid")
-        self.storage_url, self.token = storage_url, token
+        self.storage_url, self.token = storage_url, auth_value
 
 
 class KeystoneApplicationCredentialProvider(_Provider):
@@ -265,11 +265,11 @@ class KeystoneApplicationCredentialProvider(_Provider):
         if status not in (200, 201) or not headers.get("X-Subject-Token"):
             raise SwiftTransportError("Keystone authentication failed")
         try:
-            token_document = json.loads(body)
-            project = token_document["token"]["project"]["id"]
-            catalog = token_document["token"]["catalog"]
-            methods = token_document["token"]["methods"]
-            roles = [role["name"] for role in token_document["token"]["roles"]]
+            response_document = json.loads(body)
+            project = response_document["token"]["project"]["id"]
+            catalog = response_document["token"]["catalog"]
+            methods = response_document["token"]["methods"]
+            roles = [role["name"] for role in response_document["token"]["roles"]]
             service_urls = [
                 endpoint["url"].rstrip("/")
                 for entry in catalog

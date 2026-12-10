@@ -98,7 +98,7 @@ def main():
         storage_url=_required("CIRRUS_SWIFT_STORAGE_URL"), project_id=swift_project_id,
         cafile=_required("CIRRUS_SWIFT_CA_FILE"),
     )
-    token_validator = _factory(_required("CIRRUS_ATTENDANCE_AUTH_FACTORY"))
+    identity_validator = _factory(_required("CIRRUS_ATTENDANCE_AUTH_FACTORY"))
     upload_service = PhotoUploadService(
         connect=connect, writer=writer, project_id=project_id, container=container,
         max_photo_bytes=max_photo_bytes, retention_seconds=retention_seconds,
@@ -112,7 +112,7 @@ def main():
     producer = Producer({"bootstrap.servers": bootstrap, "acks": "all",
                          "enable.idempotence": True})
     server = attendance_server(
-        (bind_host, port), connect=connect, token_validator=token_validator,
+        (bind_host, port), connect=connect, token_validator=identity_validator,
         upload_service=upload_service, project_id=project_id,
         max_photo_bytes=max_photo_bytes, max_concurrent_uploads=concurrency,
     )

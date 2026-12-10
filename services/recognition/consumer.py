@@ -11,7 +11,6 @@ import os
 import re
 
 from infrastructure.swift.errors import ServiceAuthenticationRequired
-from scripts.kafka import events
 from services.recognition.image_policy import MAX_PHOTO_BYTES
 from services.recognition.worker import (
     CONSUMER_GROUP,

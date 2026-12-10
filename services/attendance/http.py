@@ -14,7 +14,7 @@ from services.auth.http import verified_identity, RequestError
 from services.auth.policy import Scope, allows, authenticate
 
 from . import store
-from .photos import MAX_MULTIPART_OVERHEAD, PhotoUploadService
+from .photos import MAX_MULTIPART_OVERHEAD
 
 
 LOGGER = logging.getLogger(__name__)

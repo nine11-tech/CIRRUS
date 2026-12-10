@@ -1,7 +1,6 @@
 """Attendance-owned photo references, idempotency reservations and Kafka outbox."""
 
 from dataclasses import dataclass
-from hashlib import md5
 import json
 from uuid import uuid4
 

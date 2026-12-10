@@ -316,7 +316,6 @@ class PhotoUploadTests(unittest.TestCase):
     def test_ambiguous_writer_timeout_refuses_missing_or_conflicting_object(self):
         good_ref = type("Ref", (), {"container": "cirrus-photos", "object_id": "synthetic-object",
                                     "etag": hashlib.md5(IMAGE, usedforsecurity=False).hexdigest()})()
-        good = type("Receipt", (), {"ref": good_ref, "delete_at": 5000})()
         bad_ref = type("Ref", (), {"container": "cirrus-photos", "object_id": "synthetic-object",
                                    "etag": "f" * 32})()
         cases = (None, type("Receipt", (), {"ref": bad_ref, "delete_at": 5000})(),

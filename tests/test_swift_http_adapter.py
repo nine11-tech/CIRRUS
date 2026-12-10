@@ -211,7 +211,7 @@ class SwiftAdapterTests(unittest.TestCase):
             provider.authenticate()
 
     def test_keystone_provider_checks_project_role_and_catalog_endpoint(self):
-        token = {
+        response_document = {
             "token": {
                 "project": {"id": PROJECT},
                 "methods": ["application_credential"],
@@ -221,11 +221,11 @@ class SwiftAdapterTests(unittest.TestCase):
             },
         }
         opener = Opener(Response(201, {"X-Subject-Token": "synthetic-token"},
-                                 json.dumps(token).encode()))
+                                 json.dumps(response_document).encode()))
         provider = KeystoneApplicationCredentialProvider(
             {"auth_type": "v3applicationcredential", "auth_url": AUTH,
              "application_credential_id": "synthetic-id",
-             "application_credential_secret": "synthetic-secret"},
+             "application_credential_secret": "EXAMPLE-SECRET"},
             storage_url=STORAGE, project_id=PROJECT, cafile=None,
             expected_role="cirrus-swift-reader", opener=opener,
         )

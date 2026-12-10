@@ -3,7 +3,6 @@
 import logging
 import math
 from threading import Event
-import time
 
 from services.attendance import store
 
