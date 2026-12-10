@@ -54,6 +54,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import grp
 import pwd
 import secrets
@@ -73,17 +74,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import storage_kafka_ai as s14  # noqa: E402  (also puts ROOT and scripts/kafka on sys.path)
 import events  # noqa: E402
 import checkpoint1_swift as swift  # noqa: E402
+import checkpoint1_postgres as pg  # noqa: E402
 import broker_check  # noqa: E402  (loaded before harden_root checks every loaded module)
 
 PHOTO, RESULT = s14.PHOTO, s14.RESULT
 DLQ = events.topic_entry(PHOTO)['dlq']
 GROUP = s14.GROUP
 STANDIN_LABEL = 'stand-in rehearsal: NOT S02-19 evidence'
+REHEARSAL_LABEL = 'SAIO rehearsal with the real services: NOT S02-19 evidence'
 COMPLETION_SECONDS = 120
 READY_SECONDS = 60
 STOP_SECONDS = 10
 CONFIG_KEYS = {'evidence', 'description', 'ports', 'identities', 'services', 'storage',
-               'reference_probe', 'reference_cleanup', 'photo'}
+               'reference_probe', 'reference_cleanup', 'photo', 'database'}
 # standin: the TEST STAND-IN object store (a configured service); saio: the pinned Swift
 # all-in-one container, started and removed by the runner. Keystone-authenticated DevStack
 # Swift for the evidence run is added in phase C.
@@ -97,6 +100,9 @@ UID_BASE, UID_SPAN = 2_000_000_000, 100_000_000
 # The reference probe and cleanup commands run under their own UID too, never as root; the
 # stand-in uploader shares its reference rows with that UID only, through REFERENCE_STORE.
 REFERENCE_PROBE, REFERENCE_STORE = 'reference_probe', 'reference-store'
+# A service's read-only copy of a folder of non-secret files (the model cache), by variable name.
+PRIVATE_COPY_NAME = re.compile(r'^CIRRUS_[A-Z0-9_]{1,60}$')
+PRIVATE_COPY_LIMIT = 256 * 1024 * 1024
 # Root runs programs only from these folders, whatever PATH the caller had.
 SAFE_PATH = '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'
 ROOT_PROGRAMS = ('docker', 'openssl', 'git', 'prlimit')
@@ -156,6 +162,14 @@ def load_config(path):
         problems.append('standin storage needs an auth_url and an "objectstore" service')
     if not isinstance(config.get('reference_probe'), list):
         problems.append('"reference_probe" must be a command list')
+    if 'database' in config and config['database'] != {'kind': 'postgres'}:
+        problems.append('"database" must be {"kind": "postgres"} (the pinned throwaway PostgreSQL)')
+    for service in (s for s in services or [] if isinstance(s, dict)):
+        copies = service.get('private_copy', {})
+        if not isinstance(copies, dict) or not all(
+                isinstance(k, str) and PRIVATE_COPY_NAME.fullmatch(k) and isinstance(v, str) and v
+                for k, v in copies.items()):
+            problems.append(f'{service.get("name")}: private_copy maps CIRRUS_* variable names to folders')
     if config.get('identities') not in ('generate', 'external'):
         problems.append('"identities" must be "generate" (stand-ins) or "external"')
     if config.get('evidence') is True:
@@ -486,7 +500,7 @@ def harden_root():
         reason = untrusted(found, {0}) if found else 'not found'
         if reason:
             problems.append(f'{program}: {reason}')
-    loaded =[sys.executable] + [m.__file__ for m in list(sys.modules.values())
+    loaded = [sys.executable] + [m.__file__ for m in list(sys.modules.values())
                                  if isinstance(getattr(m, '__file__', None), str) and os.path.exists(m.__file__)]
     for path in dict.fromkeys(loaded):
         reason = untrusted(path, owners)
@@ -533,9 +547,32 @@ def _private_file(path, content, uid):
     return path
 
 
-def prepare_services(run_dir, services, uids, identities, auth_url, ca_file):
+def private_copy(source, destination, uid):
+    """A read-only copy of a folder of plain files for one service UID: regular files only,
+    never through a link, at most PRIVATE_COPY_LIMIT bytes. Folder 0500, files 0400."""
+    entries, total = [], 0
+    with os.scandir(source) as listing:
+        for entry in listing:
+            if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                raise ConfigError(f'{source} may hold only regular files, not {entry.name}')
+            total += entry.stat(follow_symlinks=False).st_size
+            entries.append(entry.name)
+    if not entries or total > PRIVATE_COPY_LIMIT:
+        raise ConfigError(f'{source} is empty or larger than {PRIVATE_COPY_LIMIT} bytes')
+    destination.mkdir(mode=0o700)
+    for name in sorted(entries):
+        fd = os.open(Path(source) / name, os.O_RDONLY | os.O_NOFOLLOW)
+        with os.fdopen(fd, 'rb') as handle:
+            _private_file(destination / name, handle.read(), uid)
+    os.chown(destination, uid, uid)
+    os.chmod(destination, 0o500)
+    return destination
+
+
+def prepare_services(run_dir, services, uids, identities, auth_url, ca_file, databases=None):
     """One folder per service (mode 0700, owned by its UID) holding only that service's
-    credential and a copy of the CA. Returns {name: {uid, home, env}}; the env names the files."""
+    credential and a copy of the CA, its database DSN (from `databases`, by service name) and
+    its private copies. Returns {name: {uid, home, env}}; the env names the files."""
     base = run_dir / 'services'
     base.mkdir(mode=0o711)
     os.chmod(base, 0o711)
@@ -556,6 +593,10 @@ def prepare_services(run_dir, services, uids, identities, auth_url, ca_file):
             credential = swift.credential(identities[kind], auth_url)
             env['CIRRUS_SWIFT_CREDENTIAL_FILE'] = str(_private_file(home / 'credential.json',
                                                                     json.dumps(credential), uid))
+        if (databases or {}).get(name):
+            env['CIRRUS_DATABASE_DSN_FILE'] = str(_private_file(home / 'database.dsn', databases[name], uid))
+        for variable, source in service.get('private_copy', {}).items():
+            env[variable] = str(private_copy(source, home / variable.lower(), uid))
         prepared[name] = {'uid': uid, 'home': home, 'env': env}
     return prepared
 
@@ -596,7 +637,7 @@ def check_isolation(prepared, pids, run_dir, shared=None):
         others += [f'/proc/{pid}/environ' for other, pid in pids.items() if other != name]
         others += [str(path) for path, readers in (shared or {}).items() if name not in readers]
         others += [socket for socket in PRIVILEGED_SOCKETS if os.path.exists(socket)]
-        own =[value for key, value in mine['env'].items() if key.endswith(('_FILE', '_USERS'))]
+        own = [value for key, value in mine['env'].items() if key.endswith(('_FILE', '_USERS'))]
         result = subprocess.run([sys.executable, '-I', '-c', ISOLATION_PROBE, json.dumps(others + runner_files + own)],
                                 user=mine['uid'], group=mine['uid'], extra_groups=[], capture_output=True,
                                 text=True, timeout=30)
@@ -831,6 +872,8 @@ def collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, 
     stored, results, dlq = reader.records(PHOTO), reader.records(RESULT), reader.records(DLQ)
     record['records'] = {PHOTO: len(stored), RESULT: len(results), DLQ: len(dlq)}
     record['event_ids'] = [json.loads(value)['event_id'] for _, value in stored + results]
+    # The job outcome only (completed/incomplete/failed); a result never carries identities.
+    record['recognition_outcomes'] = [json.loads(value).get('payload', {}).get('outcome') for _, value in results]
     object_ref, event_problems = check_events(stored, results, dlq, photo_id=photo_id,
                                               correlation_id=correlation_id, binding=binding, content=content,
                                               container=config['storage']['container'])
@@ -853,6 +896,25 @@ def collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, 
 
 # ------------------------------------------------------------------ the run
 
+def start_database(run_dir, binding, record, cleanup, new_key, say):
+    """The pinned throwaway PostgreSQL: migrations, least-privilege roles and the run's seeded
+    session. Returns the DSN for the uploader and for the reference probe, by service name."""
+    name = pg.container_name()
+    cleanup.add('database', lambda: remove_container(name), lambda: docker_absent(name))
+    keys = {'superuser': new_key(), 'uploader': new_key(), 'reference': new_key()}
+    address = pg.start(run_dir, name, broker_check.free_port(), keys['superuser'])
+    if not pg.wait_ready(name):
+        raise RuntimeError(f'PostgreSQL was not ready within {pg.READY_SECONDS} s')
+    migrations = pg.prepare(pg.psql_wrapper(run_dir, name), binding,
+                            uploader_key=keys['uploader'],
+                            reference_key=keys['reference'])
+    record['database'] = {'kind': 'postgres', 'image': pg.image(), 'migrations': migrations,
+                          'roles': [pg.UPLOADER_ROLE, pg.REFERENCE_ROLE]}
+    say(f'database={address} migrations={len(migrations)}')
+    return {'uploader': pg.dsn(address, pg.UPLOADER_ROLE, keys['uploader']),
+            REFERENCE_PROBE: pg.dsn(address, pg.REFERENCE_ROLE, keys['reference'])}
+
+
 def run(config, *, kafka, record_path, log=print):
     if config['identities'] != 'generate':
         raise ConfigError('external identities (Keystone application-credential files, one per role, '
@@ -866,13 +928,16 @@ def run(config, *, kafka, record_path, log=print):
     correlation_id = f's0219-corr-{run_id}'
     content = synthetic_png(run_id)
     storage = config['storage']
-    record = {'issue': 'S02-19', 'kind': 'evidence run' if config['evidence'] else STANDIN_LABEL,
+    standins = any(service.get('standin') for service in config['services'])
+    kind = 'evidence run' if config['evidence'] else STANDIN_LABEL if standins else REHEARSAL_LABEL
+    record = {'issue': 'S02-19', 'kind': kind,
               'run_id': run_id, 'started_at': events.utc_now(), 'commit': sha, 'dirty_tree': dirty,
               'host': {'architecture': platform.machine(), 'python': platform.python_version()},
               'kafka_image': None, 'binding': binding, 'correlation_id': correlation_id,
               'photo_sha256': sha256(content).hexdigest(), 'photo_bytes': len(content),
               'commands': {s['name']: s['command'] for s in config['services']},
               'storage': {'kind': storage['kind'], 'container': storage['container']},
+              'database': None,
               'checks': {}, 'cleanup': {}, 'problems': []}
     problems = record['problems']
     redact = swift.Redactor()
@@ -893,6 +958,7 @@ def run(config, *, kafka, record_path, log=print):
         _, bootstrap = broker_check.start_broker(broker_name)
         say(f'run={run_id} broker={bootstrap} storage={storage["kind"]} kind={record["kind"]}')
         values = {'python': sys.executable, 'root': str(ROOT), 'run_dir': str(run_dir), 'bootstrap': bootstrap,
+                  'swift_account': account, 'container': storage['container'],
                   **{f'port_{name}': str(broker_check.free_port()) for name in config.get('ports', [])}}
         if storage['kind'] == 'saio':
             swift_name = swift.container_name()
@@ -903,6 +969,9 @@ def run(config, *, kafka, record_path, log=print):
             auth_url, ca_file = expand(storage['auth_url'], values), None
         record['storage']['tls'] = auth_url.startswith('https:')
         values['swift_auth_url'] = auth_url
+        databases = {}
+        if config.get('database'):
+            databases = start_database(run_dir, binding, record, cleanup, new_key, say)
         services = expand(config['services'], values)
         uids = service_uids([s['name'] for s in services] + [REFERENCE_PROBE])
         # Registered before any process starts, so they run after the stop_* steps: first every
@@ -912,7 +981,7 @@ def run(config, *, kafka, record_path, log=print):
         cleanup.add('service_processes', lambda: [kill_uid(uid) for uid in uids.values()],
                     lambda: not any(uid_processes(uid) for uid in uids.values()))
         prepared = prepare_services(run_dir, services + [{'name': REFERENCE_PROBE}], uids,
-                                    identities, auth_url, ca_file)
+                                    identities, auth_url, ca_file, databases)
         store = reference_store(run_dir, uids['uploader'], uids[REFERENCE_PROBE])
         # Checked before any service starts, and again once they run (their environments).
         isolation = check_isolation(prepared, {}, run_dir, shared={store: {'uploader', REFERENCE_PROBE}})

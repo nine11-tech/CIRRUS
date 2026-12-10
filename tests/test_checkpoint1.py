@@ -1276,5 +1276,174 @@ class DiagnosticsTests(unittest.TestCase):
                     checkpoint.main(['--record', str(Path(folder) / 'r.json')])
 
 
+pg = checkpoint.pg
+_identity_spec = importlib.util.spec_from_file_location(
+    'checkpoint1_identity', ROOT / 'tests/integration/checkpoint1_identity.py')
+identity_module = importlib.util.module_from_spec(_identity_spec)
+_identity_spec.loader.exec_module(identity_module)
+KEYS = {'uploader_key': 'u' * 32, 'reference_key': 'r' * 32}
+
+
+class RealServicesTests(unittest.TestCase):
+    """The SAIO rehearsal with the real #160 uploader and worker: throwaway PostgreSQL with
+    least-privilege roles, a checkpoint-only bearer check and private copies of the models."""
+
+    def load(self, config):
+        return ConfigTests.load(self, config)
+
+    def real(self):
+        return json.loads((ROOT / 'tests/integration/checkpoint1.saio-real.json').read_text())
+
+    def test_the_real_configuration_has_no_standins_and_is_never_evidence(self):
+        config = self.load(self.real())
+        self.assertFalse(any(s.get('standin') for s in config['services']))
+        self.assertEqual(config['database'], {'kind': 'postgres'})
+        self.assertIn('NOT S02-19 evidence', checkpoint.REHEARSAL_LABEL)
+        with self.assertRaisesRegex(checkpoint.ConfigError, 'cannot use stand-ins'):
+            self.load({**self.real(), 'evidence': True})
+
+    def test_only_the_pinned_postgres_and_named_cirrus_copies_are_accepted(self):
+        with self.assertRaisesRegex(checkpoint.ConfigError, 'pinned throwaway PostgreSQL'):
+            self.load({**self.real(), 'database': {'kind': 'postgres', 'dsn': 'host=prod'}})
+        for name in ('LD_PRELOAD', 'PYTHONPATH', 'CIRRUS_SWIFT_CREDENTIAL_FILE x', 'cirrus_models'):
+            config = deepcopy(self.real())
+            config['services'][1]['private_copy'] = {name: '/tmp'}
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'private_copy maps CIRRUS_'):
+                self.load(config)
+
+    def test_the_seed_refuses_values_that_are_not_contract_ids_or_safe_passwords(self):
+        sql = pg.seed_sql(BINDING, **KEYS)
+        self.assertIn(f"'{BINDING['session_id']}'", sql)
+        for field in ('session_id', 'module_id', 'snapshot_id'):
+            with self.assertRaisesRegex(ValueError, 'not a contract Id'):
+                pg.seed_sql({**BINDING, field: "x'); DROP TABLE attendance.sessions; --"}, **KEYS)
+        for value in (True, 0, '1'):
+            with self.assertRaisesRegex(ValueError, 'roster_version'):
+                pg.seed_sql({**BINDING, 'roster_version': value}, **KEYS)
+        for password in ("short", "q" * 20 + "'", "p" * 20 + " x"):
+            with self.assertRaisesRegex(ValueError, 'URL-safe'):
+                pg.seed_sql(BINDING, uploader_key=password, reference_key='r' * 32)
+        self.assertEqual(pg.literal("a'b"), "'a''b'")
+
+    def test_the_roles_get_only_what_the_upload_and_the_reference_probe_need(self):
+        grants = pg.GRANTS.upper()
+        for forbidden in ('DELETE', 'TRUNCATE', 'ALL PRIVILEGES', 'STUDENTS.', 'ROSTER_ROWS', 'SUPERUSER',
+                          'CREATEROLE', 'CREATEDB', 'REFERENCES', 'TRIGGER'):
+            self.assertNotIn(forbidden, grants)
+        reference = [line for line in pg.GRANTS.splitlines() if line.strip().endswith(f'TO {pg.REFERENCE_ROLE};')]
+        self.assertEqual(reference, [f'GRANT SELECT ON attendance.photo_objects TO {pg.REFERENCE_ROLE};'])
+        self.assertIn('REVOKE ALL ON DATABASE', pg.GRANTS)
+
+    def test_the_superuser_password_never_appears_on_a_command_line(self):
+        value = 's' * 32
+        with tempfile.TemporaryDirectory() as folder, \
+                mock.patch.object(pg.subprocess, 'run') as run, \
+                mock.patch.object(pg.shutil, 'which', return_value='/usr/bin/docker'):
+            pg.start(folder, 'cirrus-s0219-pg-test', 5432, value)
+            argv = run.call_args.args[0]
+            self.assertFalse(any(value in arg for arg in argv))
+            self.assertIn('127.0.0.1:5432:5432', argv)
+            env_file = Path(folder) / 'postgres.env'
+            self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
+            self.assertIn(f'POSTGRES_PASSWORD={value}', env_file.read_text())
+            env_file.unlink()
+            with self.assertRaisesRegex(ValueError, 'URL-safe'):
+                pg.start(folder, 'cirrus-s0219-pg-test', 5432, "bad' password")
+            self.assertFalse(env_file.exists())
+
+    def test_the_dsn_names_the_role_and_loopback_address(self):
+        self.assertEqual(pg.dsn('127.0.0.1:5555', pg.REFERENCE_ROLE, 'r' * 32),
+                         f'host=127.0.0.1 port=5555 dbname=cirrus user={pg.REFERENCE_ROLE} '
+                         f'password={"r" * 32} sslmode=disable connect_timeout=5')
+
+    def bearer_env(self, **changes):
+        from hashlib import sha256
+        env = {'CIRRUS_SAIO_REHEARSAL': '1', 'CIRRUS_ATTENDANCE_PROJECT_ID': ACCOUNT,
+               'CIRRUS_CHECKPOINT_BINDING': json.dumps(BINDING),
+               'CIRRUS_CHECKPOINT_BEARER_SHA256': sha256(b'run-bearer').hexdigest()}
+        env.update(changes)
+        return {key: value for key, value in env.items() if value is not None}
+
+    def test_the_checkpoint_bearer_check_refuses_to_load_outside_the_rehearsal(self):
+        for changes in ({'CIRRUS_SAIO_REHEARSAL': None}, {'CIRRUS_SAIO_REHEARSAL': 'yes'},
+                        {'CIRRUS_CHECKPOINT_BEARER_SHA256': 'run-bearer'},
+                        {'CIRRUS_CHECKPOINT_BINDING': None}, {'CIRRUS_ATTENDANCE_PROJECT_ID': ''}):
+            with mock.patch.dict(os.environ, self.bearer_env(**changes), clear=True):
+                with self.assertRaises(ValueError):
+                    identity_module.build()
+
+    def test_only_the_run_bearer_is_accepted_and_it_may_upload_to_the_run_module_only(self):
+        from services.attendance.http import OPERATION
+        from services.auth.http import verified_identity
+        from services.auth.policy import Scope, allows, authenticate
+        with mock.patch.dict(os.environ, self.bearer_env(), clear=True):
+            validator = identity_module.build()
+        for wrong in ('', 'run-bearer ', 'RUN-BEARER', 'other', None, b'run-bearer'):
+            self.assertIsNone(validator.validate(wrong))
+        identity = verified_identity(authenticate(['Bearer run-bearer'], validator))
+        rule = OPERATION['x-authorization']
+        self.assertTrue(allows(identity, rule, Scope(project_id=ACCOUNT, module_id=BINDING['module_id'])))
+        self.assertFalse(allows(identity, rule, Scope(project_id=ACCOUNT, module_id='another-module')))
+        self.assertFalse(allows(identity, rule, Scope(project_id='b' * 32, module_id=BINDING['module_id'])))
+        self.assertEqual(identity.project_permissions, frozenset())
+        self.assertEqual(identity.self_permissions, frozenset())
+        from hashlib import sha256
+        with mock.patch.dict(os.environ, self.bearer_env(CIRRUS_CHECKPOINT_BEARER_SHA256=sha256(b'').hexdigest()),
+                             clear=True):
+            self.assertIsNone(identity_module.build().validate(''))   # an empty bearer never passes
+
+    def test_a_private_copy_takes_regular_files_only(self):
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as target:
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'empty'):
+                checkpoint.private_copy(source, Path(target) / 'a', 0)
+            (Path(source) / 'model.onnx').write_bytes(b'weights')
+            (Path(source) / 'link').symlink_to('/etc/shadow')
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'only regular files, not link'):
+                checkpoint.private_copy(source, Path(target) / 'b', 0)
+            (Path(source) / 'link').unlink()
+            (Path(source) / 'nested').mkdir()
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'only regular files, not nested'):
+                checkpoint.private_copy(source, Path(target) / 'c', 0)
+            (Path(source) / 'nested').rmdir()
+            with mock.patch.object(checkpoint, 'PRIVATE_COPY_LIMIT', 3):
+                with self.assertRaisesRegex(checkpoint.ConfigError, 'larger than'):
+                    checkpoint.private_copy(source, Path(target) / 'd', 0)
+
+    @unittest.skipUnless(ISOLATED, ISOLATION_SKIP)
+    def test_database_dsns_and_model_copies_are_private_to_their_service(self):
+        services = [{'name': 'uploader', 'swift_identity': 'uploader'},
+                    {'name': 'worker', 'swift_identity': 'reader',
+                     'private_copy': {'CIRRUS_RECOGNITION_MODEL_CACHE': None}},
+                    {'name': checkpoint.REFERENCE_PROBE}]
+        with tempfile.TemporaryDirectory() as folder, tempfile.TemporaryDirectory() as models:
+            (Path(models) / 'model.onnx').write_bytes(b'weights')
+            services[1]['private_copy']['CIRRUS_RECOGNITION_MODEL_CACHE'] = models
+            run_dir = Path(folder)
+            os.chmod(run_dir, 0o711)
+            uids = checkpoint.service_uids([s['name'] for s in services])
+            databases = {'uploader': 'host=127.0.0.1 user=up password=' + 'u' * 32,
+                         checkpoint.REFERENCE_PROBE: 'host=127.0.0.1 user=ref password=' + 'r' * 32}
+            prepared = checkpoint.prepare_services(run_dir, services, uids, identities(),
+                                                   'https://127.0.0.1:1', None, databases)
+            for name in ('uploader', checkpoint.REFERENCE_PROBE):
+                dsn = Path(prepared[name]['env']['CIRRUS_DATABASE_DSN_FILE'])
+                info = dsn.stat()
+                self.assertEqual((info.st_uid, stat.S_IMODE(info.st_mode)), (uids[name], 0o400))
+                self.assertEqual(dsn.read_text(), databases[name])
+            self.assertNotIn('CIRRUS_DATABASE_DSN_FILE', prepared['worker']['env'])
+            copy = Path(prepared['worker']['env']['CIRRUS_RECOGNITION_MODEL_CACHE'])
+            self.assertEqual((copy.stat().st_uid, stat.S_IMODE(copy.stat().st_mode)), (uids['worker'], 0o500))
+            model = copy / 'model.onnx'
+            self.assertEqual((model.stat().st_uid, stat.S_IMODE(model.stat().st_mode), model.read_bytes()),
+                             (uids['worker'], 0o400, b'weights'))
+            self.assertEqual(checkpoint.check_isolation(prepared, {}, run_dir), [])
+            leaked = Path(prepared['uploader']['env']['CIRRUS_DATABASE_DSN_FILE'])
+            os.chmod(leaked.parent, 0o711)   # both guards opened: the folder and the file
+            os.chmod(leaked, 0o444)
+            self.assertIn('worker can read services/uploader/database.dsn',
+                          checkpoint.check_isolation(prepared, {}, run_dir))
+
+
+
 if __name__ == '__main__':
     unittest.main()

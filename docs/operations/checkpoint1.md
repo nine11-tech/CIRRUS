@@ -9,6 +9,7 @@ python3 -m venv .venv
 .venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock -r tests/kafka/requirements.lock
 sudo make checkpoint1 PYTHON="$PWD/.venv/bin/python"          # rehearsal, stand-in object store
 sudo make checkpoint1-swift PYTHON="$PWD/.venv/bin/python"    # rehearsal, pinned Swift container
+sudo make checkpoint1-real PYTHON="$PWD/.venv/bin/python"     # rehearsal, real #160 uploader and worker (see below)
 sudo "$PWD/.venv/bin/python" -I -S -B tests/integration/checkpoint1_launch.py --config FILE  # another configuration
 ```
 
@@ -176,8 +177,10 @@ configuration has the same keys:
 | `storage` | `kind` (`standin`: the stand-in object store, which needs an `objectstore` service and `auth_url`; `saio`: the pinned Swift container), and the `container` the uploader writes to. The runner reads, checks and deletes the object through the Swift API with Swift v1 auth. Keystone auth for DevStack Swift is added in phase C |
 | `reference_probe` | a command; the runner appends the session ID. It prints a JSON list of rows normalized to `photo_id`, `session_id`, `container`, `object_id`, `etag` (plus any other columns) |
 | `reference_cleanup` | optional command; the runner appends the session ID |
+| `database` | optional `{"kind": "postgres"}`: the runner starts the pinned PostgreSQL image (`infrastructure/versions.toml`) on a loopback port, applies `database/migrate.py`, creates the uploader and reference roles and seeds the run's session. The uploader and the reference probe each get a DSN file (`CIRRUS_DATABASE_DSN_FILE`, mode 0400, their UID). The container is removed at cleanup |
+| per service `private_copy` | `{"CIRRUS_NAME": "folder"}`: a read-only copy of a folder of regular files (no links, at most 256 MiB) into the service's own folder, named by that variable; used for the worker's model cache |
 
-Placeholders: `{python}`, `{root}`, `{run_dir}`, `{bootstrap}`, `{port_<name>}`.
+Placeholders: `{python}`, `{root}`, `{run_dir}`, `{bootstrap}`, `{port_<name>}`, `{swift_account}`, `{container}`.
 
 ## Identities
 
@@ -198,8 +201,8 @@ container. Anonymous requests get 401.
 
 - **Uploader (R3):** a launch command and a readiness URL. It reads `KAFKA_BOOTSTRAP_SERVERS`
   and its storage credential, and serves `POST /sessions/{session_id}/photos` as in the
-  contract. It also needs a way to seed the run's synthetic session from
-  `CIRRUS_CHECKPOINT_BINDING`, and a read-only reference query for `reference_probe`.
+  contract. With `database`, the runner seeds the run's synthetic session from
+  `CIRRUS_CHECKPOINT_BINDING` and reads the references itself (`checkpoint1_postgres.py`).
 - **Worker (R4):** a launch command. It reads `KAFKA_BOOTSTRAP_SERVERS` and its reader
   credential, and commits a `photo.stored` offset only after its output is confirmed.
 - **Swift (R2):** the adapter's configuration (auth URL, the container, the object-name
@@ -211,8 +214,37 @@ container. Anonymous requests get 401.
 | Phase | Status | Work |
 | --- | --- | --- |
 | A | done | The runner, tested with stand-in processes |
-| B | in progress | Done: the pinned Swift container over HTTPS with a per-run CA, the Swift API probe, and one storage identity per service. Next, each stand-in is replaced by the real launch command when the upload endpoint (R3), worker entry point (R4) and Swift adapter (R2) land |
+| B | done | The pinned Swift container over HTTPS with a per-run CA, the Swift API probe, one storage identity per service, and (`checkpoint1-real`) the real #160 uploader and worker with a throwaway PostgreSQL |
 | C | open | Keystone application-credential files per role (`identities: external`), the agreed HTTPS endpoint and CA (#148), then the `"evidence": true` joint run on the powerful PC |
+
+## Rehearsal with the real services
+
+`sudo make checkpoint1-real` (`tests/integration/checkpoint1.saio-real.json`) runs the #160
+attendance uploader (`python -m services.attendance`) and recognition consumer
+(`python -m services.recognition.consumer`) against the pinned Swift container (TempAuth,
+`CIRRUS_SAIO_REHEARSAL=1`) and a throwaway pinned PostgreSQL. Its record says "SAIO
+rehearsal with the real services: NOT S02-19 evidence". It needs, in the named interpreter:
+
+```sh
+.venv/bin/python -m pip install --require-hashes -r services/attendance/requirements.lock
+.venv/bin/python -m pip install --require-hashes -r services/recognition/experiments/requirements.lock
+```
+
+plus `libpq5` on the host and the verified model cache in `.local/s01-04-models` (see the
+[CPU baseline](recognition-baseline.md)); the worker gets a private read-only copy of it.
+
+- **PostgreSQL:** the pinned image on `127.0.0.1` only. The superuser password reaches Docker
+  through a root-only `--env-file`; role passwords go to `psql` on stdin. The repository's
+  migrations run through `database/migrate.py`. `s0219_uploader` may read the session,
+  roster snapshot and finalization rows and write upload requests, object references, the
+  outbox and the session revision; it cannot delete, read roster names or touch `students`.
+  `s0219_reference` may only read `attendance.photo_objects`.
+- **Bearer check:** `tests/integration/checkpoint1_identity.py` is the uploader's
+  `CIRRUS_ATTENDANCE_AUTH_FACTORY`. It accepts only the run's bearer (by its SHA-256, compared
+  in constant time) as one synthetic teacher with `attendance.upload` on the run's module, and
+  refuses to load without `CIRRUS_SAIO_REHEARSAL=1`. It is not Keystone validation.
+- **Photo:** the faceless 16×16 PNG, so the expected job outcome is `incomplete`; the record
+  lists it under `recognition_outcomes`.
 
 ## Stand-ins
 
@@ -236,7 +268,8 @@ They exist so the runner is tested before the real pieces land. A stand-in recor
 ## Limits
 
 - The pinned Swift container is real Swift with tempauth, not DevStack Swift with Keystone.
-  No PostgreSQL, upload endpoint or recognition model is exercised yet.
+  `checkpoint1-real` exercises the real uploader, PostgreSQL and recognition consumer, but its
+  bearer check is a checkpoint-only stand-in for Keystone token validation.
   S02-19's acceptance criteria stay open until the joint run with `"evidence": true` passes
   and its record is attached to #37.
 - The runner checks one upload. Retries, duplicates and failure paths are covered by S02-14,
