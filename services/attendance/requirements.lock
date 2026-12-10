@@ -1,0 +1,4 @@
+# Pure Python libpq driver. Install with tests/contracts/requirements.lock.
+# Optional Kafka publisher additionally uses tests/kafka/requirements.lock.
+psycopg==3.2.13 \
+    --hash=sha256:a481374514f2da627157f767a9336705ebefe93ea7a0522a6cbacba165da179a
