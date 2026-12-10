@@ -1,0 +1,11 @@
+{
+  "observations": [
+    {"workload": "synthetic-classroom-10", "component": "swift", "service_model": "IaaS", "unit": "requests", "value": 10, "source": "illustrative fixture; not a live host measurement", "source_type": "sample"},
+    {"workload": "synthetic-classroom-10", "component": "recognition-worker", "service_model": "PaaS", "unit": "cpu_seconds", "value": 12, "source": "illustrative fixture; not a live host measurement", "source_type": "sample"},
+    {"workload": "synthetic-classroom-10", "component": "teacher-app", "service_model": "SaaS", "unit": "requests", "value": 10, "source": "illustrative fixture; not a live host measurement", "source_type": "sample"}
+  ],
+  "assumptions": [
+    {"component": "swift", "unit": "requests", "rate": 0.01, "currency": "MAD", "basis": "illustrative unit price; replace with approved costing basis"},
+    {"component": "recognition-worker", "unit": "cpu_seconds", "rate": 0.002, "currency": "MAD", "basis": "illustrative compute allocation; not a provider quote"}
+  ]
+}
