@@ -111,6 +111,40 @@ describe("typed same-origin demo API", () => {
     expect(audit.at(-1)).toMatchObject({ what: "session_finalized", why: confirmation.reason });
   });
 
+  it("rejects premature HTTP export before a review, after saving and after rejected finalization", async () => {
+    const api = client();
+    value(await api.signIn("synthetic-reviewer"));
+    const handle = state.signIn("synthetic-reviewer").handle;
+    const download = () => fetch(`${origin}/demo-api/sessions/${sessionId}/export.csv`, {
+      headers: { Authorization: `Bearer ${handle}` },
+    });
+    async function expectPrematureExport() {
+      const response = await download();
+      expect(response.status).toBe(409);
+      expect(response.headers.get("Content-Type")).toContain("application/json");
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(response.headers.has("Content-Disposition")).toBe(false);
+      expect(await response.json()).toMatchObject({ ok: false, error: { code: "not_finalized" } });
+    }
+
+    await expectPrematureExport();
+    const confirmation = await reviewedSession(api);
+    await expectPrematureExport();
+    const rejected = await writeRequest(handle, "finalize", { ...confirmation, revision: confirmation.revision + 1 });
+    expect(rejected.status).toBe(409);
+    expect(await rejected.json()).toMatchObject({ ok: false, error: { code: "stale_review" } });
+    await expectPrematureExport();
+
+    const roster = value(await api.roster(sessionId)).roster;
+    const finalized = value(await api.finalize(sessionId, confirmation));
+    expect(finalized.rows.map(({ student }) => student.id)).toEqual(roster.students.map(({ id }) => id));
+    const response = await download();
+    expect(response.status).toBe(200);
+    expect(response.headers.get("Content-Disposition")).toBe('attachment; filename="attendance.csv"');
+    const golden = readFileSync(new URL("../../../tests/fixtures/attendance/expected-reviewed.csv", import.meta.url));
+    expect(Buffer.from(await response.arrayBuffer())).toEqual(golden);
+  });
+
   it("rejects missing and blank finalization reasons before changing attendance or audit", async () => {
     const api = client();
     value(await api.signIn("synthetic-reviewer"));

@@ -2,6 +2,7 @@ import {
   DecodeError, readFinalizeRequest, readReviewSubmission, text,
 } from "../api/demo-contract.js";
 import type { FinalizeRequest, RecognitionJob, SavedReview } from "../api/demo-contract.js";
+import type { PhotoJob, PhotoReceipt } from "../api/photo-contract.js";
 import type { CurrentOfficialRoster } from "../api/teacher-setup-contract.js";
 import type {
   AttendanceSession, DemoOperation, Module, OperationGrant, Project, RecognitionResult,
@@ -12,8 +13,10 @@ import {
   reconcileRecognition, sameReviewBinding, serializeAttendance, validateRecognition,
 } from "./attendance-rules.js";
 import { exampleOfficialRoster, loadSyntheticFixtures } from "./fixtures.js";
+import type { StoredRecognitionCaseName } from "./fixtures.js";
 
 interface StateOptions {
+  readonly photoCase?: StoredRecognitionCaseName;
   readonly clock?: () => string;
   readonly issueHandle?: () => string;
   readonly currentRoster?: CurrentOfficialRoster | null;
@@ -29,10 +32,11 @@ const identities: readonly SimulatedIdentity[] = [
 const rosterRead: readonly DemoOperation[] = ["module.read", "session.read", "roster.read"];
 const reviewOnly: readonly DemoOperation[] = [...rosterRead, "recognition.read", "attendance.review"];
 const teacherGrants: readonly DemoOperation[] = [
-  ...reviewOnly, "recognition.submit", "attendance.finalize", "attendance.export",
+  ...reviewOnly, "recognition.submit", "attendance.upload", "attendance.finalize", "attendance.export",
 ];
 
 export function createAttendanceState({
+  photoCase = "reviewed-example",
   clock = () => "2026-01-01T10:00:00Z",
   issueHandle = () => globalThis.crypto.randomUUID(),
   currentRoster,
@@ -70,6 +74,15 @@ export function createAttendanceState({
     readonly confirmation: FinalizeRequest;
   }) | null = null;
   let job: { readonly status: RecognitionJob; readonly source: RecognitionResult } | null = null;
+  const photos = new Map<string, {
+    receipt: PhotoReceipt;
+    job: PhotoJob | null;
+    fingerprint: string;
+    discovered: boolean;
+  }>();
+  const uploads = new Map<string, string>();
+  let activePhotoId: string | null = null;
+  let nextPhoto = 0;
   let nextJob = 0;
   let revision = 1;
 
@@ -114,6 +127,11 @@ export function createAttendanceState({
       ...fixtures.session,
       state: finalized ? "finalized" : reconciliation?.result.outcome === "completed" ? "review_required" : "draft",
     };
+  }
+
+  function recognitionPending(): boolean {
+    const photo = activePhotoId === null ? undefined : photos.get(activePhotoId);
+    return (job !== null && job.status.phase !== "complete") || (photo !== undefined && !photo.job?.result_id);
   }
 
   function currentReconciliation() {
@@ -234,10 +252,82 @@ export function createAttendanceState({
       return { session: sessionSummary(), roster: structuredClone(fixtures.roster) };
     },
 
+    authorizePhotoUpload(handle: string | null, sessionId: string) {
+      requireSession(handle, sessionId, "attendance.upload");
+    },
+
+    storePhoto(handle: string | null, sessionId: string, key: string, correlation: string, fingerprint: string) {
+      const identity = requireSession(handle, sessionId, "attendance.upload");
+      const scopedKey = `${identity.id}:${sessionId}:${key}`;
+      const priorId = uploads.get(scopedKey);
+      const prior = priorId === undefined ? undefined : photos.get(priorId);
+      if (prior) {
+        if (prior.fingerprint !== fingerprint) {
+          throw new DemoFailure("invalid_input", "The upload key is already in use.", 409);
+        }
+        return prior.receipt;
+      }
+      requireOpenSession();
+      if (recognitionPending()) {
+        throw new DemoFailure("invalid_input", "A recognition job is already pending.", 409);
+      }
+      if (photos.size >= 1000) throw new DemoFailure("invalid_input", "The session photo limit has been reached.", 409);
+      const photoId = `demo-photo-${++nextPhoto}`;
+      const receipt: PhotoReceipt = { photo_id: photoId, session_id: sessionId, state: "stored", correlation_id: correlation };
+      photos.set(photoId, { receipt, fingerprint, discovered: false, job: null });
+      uploads.set(scopedKey, photoId);
+      activePhotoId = photoId;
+      return receipt;
+    },
+
+    listPhotos(handle: string | null, sessionId: string) {
+      requireSession(handle, sessionId, "session.read");
+      const { snapshotId, rosterVersion } = fixtures.session;
+      return { items: Array.from(photos.values(), ({ receipt }) => ({
+        ...receipt, snapshot_id: snapshotId, roster_version: rosterVersion,
+      })) };
+    },
+
+    discoverPhotoJob(handle: string | null, sessionId: string, photoId: string) {
+      const photo = photos.get(photoId);
+      requireSession(handle, photo?.receipt.session_id ?? fixtures.session.sessionId, "recognition.read");
+      if (!photo || photo.receipt.session_id !== sessionId) {
+        throw new DemoFailure("not_found", "Photo unavailable.", 404);
+      }
+      // Drive eventual visibility deterministically inside the local mock.
+      if (!photo.discovered) {
+        photo.discovered = true;
+        return { items: [] };
+      }
+      photo.job ??= {
+        job_id: `demo-job-${++nextJob}`, session_id: sessionId, photo_id: photoId,
+        snapshot_id: fixtures.session.snapshotId, roster_version: fixtures.session.rosterVersion,
+        correlation_id: photo.receipt.correlation_id, status: "queued", result_id: null,
+      };
+      return { items: [photo.job] };
+    },
+
+    readPhotoJob(handle: string | null, jobId: string) {
+      actor(handle);
+      const photo = Array.from(photos.values()).find(({ job }) => job?.job_id === jobId);
+      if (!photo?.job) throw new DemoFailure("not_found", "Job unavailable.", 404);
+      requireSession(handle, photo.receipt.session_id, "recognition.read");
+      if (photo.job.status === "queued") {
+        photo.job = { ...photo.job, status: "running" };
+      } else if (photo.job.status === "running") {
+        const scenario = fixtures.recognitionCases.find(({ name }) => name === photoCase);
+        if (!scenario) throw new Error("Missing photo recognition fixture.");
+        const result = { ...scenario.result, id: `${jobId}-result` };
+        receiveRecognition(result);
+        photo.job = { ...photo.job, status: result.outcome, result_id: result.id };
+      }
+      return photo.job;
+    },
+
     submitJob(handle: string | null, sessionId: string, caseName: string): RecognitionJob {
       requireSession(handle, sessionId, "recognition.submit");
       requireOpenSession();
-      if (job && job.status.phase !== "complete") {
+      if (recognitionPending()) {
         throw new DemoFailure("invalid_input", "A recognition job is already pending.", 409);
       }
       const scenario = fixtures.recognitionCases.find(({ name }) => name === caseName);
@@ -281,7 +371,7 @@ export function createAttendanceState({
     saveReview(handle: string | null, sessionId: string, input: unknown): SavedReview {
       const identity = requireSession(handle, sessionId, "attendance.review");
       requireOpenSession();
-      if (job && job.status.phase !== "complete") {
+      if (recognitionPending()) {
         throw new DemoFailure("review_required", "Wait until the pending recognition job completes.", 409);
       }
       const { expectedRevision, ...submission } = readReviewSubmission(input);
@@ -309,7 +399,7 @@ export function createAttendanceState({
         }
         return structuredClone(finalized.attendance);
       }
-      if (job && job.status.phase !== "complete") {
+      if (recognitionPending()) {
         throw new DemoFailure("review_required", "Wait until the pending recognition job completes.", 409);
       }
       if (!review) {
@@ -360,6 +450,10 @@ export function createAttendanceState({
       review = null;
       finalized = null;
       job = null;
+      photos.clear();
+      uploads.clear();
+      activePhotoId = null;
+      nextPhoto = 0;
       nextJob = 0;
       revision = 1;
       return null;
