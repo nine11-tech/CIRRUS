@@ -41,9 +41,15 @@ class RecordingRecoveryTests(release_tests.ReportTestCase):
     def test_rehearsal_requires_portable_text_and_final_architecture_requires_review(self):
         runbook = (ROOT / "tests/e2e/S04-19-recording-recovery.md").read_text(encoding="utf-8")
         inputs = runbook.split("## Inputs and responsibilities", 1)[1].split("## Timed sequence", 1)[0]
-        for text in ("local-only, untracked", "portability gate remains open", "approved immutable retrievable text",
-                     "verified SHA-256", "independent tester must demonstrate access"):
+        for text in ("tracked in PR #166", "`docs/demo/ten-minute-script.md`", "`docs/guides/enseignant.md`",
+                     "a61562266df3a09f8362c26d470633690ee62f0a8ba8d6ebe07feaf950a964e4",
+                     "9e6f433a1194b8f5f91f88f9cdf551ec09e42ee67e40c8d2ff28efb5a8c48aaf",
+                     "portability gate closes when PR #166 merges", "uses those exact revisions",
+                     "8948b828f0cb44a2cc11a92f42bb23c8acfc3a99ff5e7f429f140f6eacdbeb03",
+                     "synthetic rehearsal material only"):
             self.assertIn(text, inputs)
+        for text in ("local-only, untracked", "portability gate remains open"):
+            self.assertNotIn(text, inputs)
         self.assertIn("Final observed architecture remains blocked", inputs)
         self.assertIn("separately reviewed renderer or transformation", inputs)
         self.assertIn("R2 presents slide 4", inputs)
