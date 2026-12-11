@@ -187,6 +187,11 @@ def load_config(path):
         if not isinstance(roles, dict) or set(roles) != set(devstack.ROLES) or not all(
                 isinstance(v, str) and ROLE_NAME.fullmatch(v) for v in roles.values()):
             problems.append('devstack storage needs "roles": the Keystone role of uploader, reader and cleanup')
+        if storage.get('enforcement') not in devstack.ENFORCEMENT:
+            problems.append('devstack storage needs "enforcement": "access_rules" or "acl" (how Swift limits each credential)')
+        elif config.get('evidence') is True and storage['enforcement'] != 'access_rules':
+            problems.append('an evidence run needs "enforcement": "access_rules" (container ACLs alone cannot refuse '
+                            'the uploader DELETE or the cleanup PUT)')
         for service in (s for s in services or [] if isinstance(s, dict)):
             text = json.dumps(service.get('env', {}))
             found = [marker for marker in REHEARSAL_ONLY if marker in text]
@@ -1005,14 +1010,16 @@ def devstack_preflight(delivery, config, record, cleanup, run_id, redact, say):
         return all(owner.request('DELETE', container, name)[0] in (204, 404) for name in names)
     cleanup.add('preflight_objects', remove_probes,
                 lambda: all(owner.request('HEAD', container, name)[0] == 404 for name in names))
-    matrix, found, uploader_delete = devstack.run_matrix(clients, container, run_id)
-    results['access_matrix'], results['uploader_delete'] = matrix, uploader_delete
+    statuses, refused_by, gaps, found = devstack.run_matrix(clients, container, run_id,
+                                                            config['storage']['enforcement'])
+    results.update(enforcement=config['storage']['enforcement'], access_matrix=statuses,
+                   refused_by=refused_by, known_gaps=gaps)
     if found:
         record['problems'] += found
         raise RuntimeError('preflight: the access matrix failed')
     bearer = swift.keystone_token(delivery.credentials['teacher'], project_id=delivery.project_id,
                                   context=swift.tls_context(ca_file), redactor=redact)
-    say(f'preflight ok: endpoints, tokens and access matrix (uploader DELETE {uploader_delete})')
+    say(f'preflight ok: endpoints, tokens and access matrix ({len(gaps)} known gaps)')
     return clients, bearer, delivery.project_id
 
 

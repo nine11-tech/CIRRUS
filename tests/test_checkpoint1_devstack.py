@@ -93,16 +93,24 @@ class FakeCloud:
                 role = cloud.tokens.get(self.headers.get('X-Auth-Token'))
                 if role is None:
                     return self.reply(401)
+                # Default: Keystone access rules (a request outside them: 401 from the
+                # middleware). 'acl': container ACLs only (403), where a write ACL also
+                # allows DELETE and the cleanup account needs write access to delete.
+                acl = 'acl' in cloud.faults
+                refusal = 403 if acl else 401
                 if container != CONTAINER:
-                    return self.reply(404 if 'account_wide' in cloud.faults else 403)
-                allowed = {'uploader': {'PUT', 'GET', 'HEAD'}, 'reader': {'GET', 'HEAD'},
-                           'cleanup': {'GET', 'HEAD', 'DELETE'}}[role]
+                    return self.reply(404 if 'account_wide' in cloud.faults else refusal)
+                allowed = {role: set(methods) for role, methods in devstack.ACCESS_RULES.items()}[role]
+                if acl and role in ('uploader', 'cleanup'):
+                    allowed = allowed | {'PUT', 'GET', 'HEAD', 'DELETE'}
                 if 'uploader_delete' in cloud.faults and role == 'uploader':
                     allowed = allowed | {'DELETE'}
                 if 'reader_writes' in cloud.faults and role == 'reader':
                     allowed = allowed | {'PUT'}
+                if 'acl_403' in cloud.faults:
+                    refusal = 403
                 if method not in allowed:
-                    return self.reply(403)
+                    return self.reply(refusal)
                 if method == 'PUT':
                     data = self.rfile.read(int(self.headers.get('Content-Length', 0)))
                     if name in cloud.objects:
@@ -360,35 +368,60 @@ class PreflightTests(Base):
             self.assertTrue(any('not verified with the delivered CA' in p for p in problems))
             with mock.patch.object(devstack, 'tls_handshake', return_value='verified'):
                 _, problems = devstack.check_endpoints(self.delivery(tempfile.mkdtemp(dir=parent)))
-        self.assertTrue(any('refused without the delivered CA' in p for p in problems))
+        self.assertTrue(any('refused without the delivered CA' in p and 'out of the system trust store' in p for p in problems))
         self.assertTrue(any('outside the certificate' in p for p in problems))
 
-    def test_the_access_matrix_passes_and_cleans_up(self):
-        results, problems, uploader_delete = devstack.run_matrix(self.clients(), CONTAINER, 'r1')
-        self.assertEqual(problems, [])
-        self.assertEqual(uploader_delete, 'denied')
-        self.assertEqual(results['anonymous read refused'], 401)
+    def test_access_rules_pass_and_the_record_says_who_refused(self):
+        statuses, refused_by, gaps, problems = devstack.run_matrix(self.clients(), CONTAINER, 'r1')
+        self.assertEqual((problems, gaps), ([], []))
+        self.assertEqual(statuses['anonymous read refused'], 401)
+        self.assertEqual(statuses['uploader delete refused'], 401)
+        self.assertEqual(refused_by['cleanup write refused'], 'token rejected (401: access rule)')
+        self.assertNotIn('anonymous read refused', refused_by)
         self.assertEqual(self.cloud.objects, {})
 
-    def test_an_uploader_delete_is_recorded_not_hidden(self):
+    def test_a_403_refusal_is_accepted_and_named(self):
+        self.cloud.faults = {'acl_403'}
+        _, refused_by, gaps, problems = devstack.run_matrix(self.clients(), CONTAINER, 'r1b')
+        self.assertEqual((problems, gaps), ([], []))
+        self.assertEqual(refused_by['reader write refused'], 'forbidden (403: ACL or role)')
+
+    def test_with_access_rules_an_uploader_delete_fails(self):
         self.cloud.faults = {'uploader_delete'}
-        results, problems, uploader_delete = devstack.run_matrix(self.clients(), CONTAINER, 'r2')
+        _, _, gaps, problems = devstack.run_matrix(self.clients(), CONTAINER, 'r2')
+        self.assertEqual(gaps, [])
+        self.assertTrue(any('uploader delete refused: HTTP 204' in p for p in problems), problems)
+
+    def test_acl_only_records_the_two_known_gaps(self):
+        self.cloud.faults = {'acl'}
+        statuses, _, gaps, problems = devstack.run_matrix(self.clients(), CONTAINER, 'r2b', 'acl')
         self.assertEqual(problems, [])
-        self.assertTrue(uploader_delete.startswith('ALLOWED (known gap'))
-        self.assertEqual(results['cleanup deletes'], 404)
+        self.assertEqual(len(gaps), 2)
+        self.assertTrue(gaps[0].startswith('cleanup write refused: allowed (HTTP 201)'))
+        self.assertTrue(gaps[1].startswith('uploader delete refused: allowed (HTTP 204)'))
+        self.assertEqual(statuses['cleanup deletes'], 404)
+        self.assertEqual(self.cloud.objects, {})   # the cleanup PUT's object is removed too
+        with self.assertRaises(ValueError):
+            devstack.run_matrix(self.clients(), CONTAINER, 'r2c', 'none')
+
+    def test_acl_gaps_fail_when_access_rules_are_expected(self):
+        self.cloud.faults = {'acl'}
+        _, _, gaps, problems = devstack.run_matrix(self.clients(), CONTAINER, 'r2d')
+        self.assertEqual(gaps, [])
+        self.assertTrue(any('cleanup write refused: HTTP 201' in p for p in problems), problems)
 
     def test_too_much_access_fails_the_matrix(self):
         for fault, step in (('reader_writes', 'reader write refused'), ('altered_read', 'different bytes'),
                             ('account_wide', 'reader other container refused')):
             with self.subTest(fault):
                 self.cloud.faults, self.cloud.objects = {fault}, {}
-                _, problems, _ = devstack.run_matrix(self.clients(), CONTAINER, f'r-{fault}')
+                _, _, _, problems = devstack.run_matrix(self.clients(), CONTAINER, f'r-{fault}')
                 self.assertTrue(any(step in p for p in problems), problems)
 
     def test_the_runner_preflight_end_to_end(self):
         record, redact = {'problems': []}, swift.Redactor()
         cleanup = checkpoint.Cleanup({}, redact)
-        config = {'storage': {'container': CONTAINER, 'roles': ROLES}}
+        config = {'storage': {'container': CONTAINER, 'roles': ROLES, 'enforcement': 'access_rules'}}
         with tempfile.TemporaryDirectory() as parent:
             delivery = self.delivery(parent)
             for value in delivery.secrets():
@@ -398,17 +431,38 @@ class PreflightTests(Base):
         self.assertEqual(project, PROJECT)
         self.assertTrue(bearer.startswith('gAAAAAteacher'))
         self.assertEqual(record['preflight']['tokens'], 'ok')
-        self.assertEqual(record['preflight']['uploader_delete'], 'denied')
+        self.assertEqual(record['preflight']['known_gaps'], [])
+        self.assertEqual(record['preflight']['enforcement'], 'access_rules')
+        self.assertEqual(len(record['preflight']['refused_by']), 7)
         self.assertEqual(set(clients), set(ROLES))
         self.assertEqual(cleanup.run(), [])
         self.assertEqual(cleanup.results['preflight_objects'], 'ok')
         self.assertFalse(redact.leaks(json.dumps(record)))
 
+    def test_the_runner_passes_its_enforcement_and_records_the_gaps(self):
+        self.cloud.faults = {'acl'}
+        for enforcement in ('acl', 'access_rules'):
+            with self.subTest(enforcement), tempfile.TemporaryDirectory() as parent:
+                record, cleanup = {'problems': []}, checkpoint.Cleanup({}, swift.Redactor())
+                config = {'storage': {'container': CONTAINER, 'roles': ROLES, 'enforcement': enforcement}}
+                try:
+                    checkpoint.devstack_preflight(self.delivery(parent), config, record, cleanup, f'r6{enforcement}',
+                                                  swift.Redactor(), lambda line: None)
+                except RuntimeError:
+                    self.assertEqual(enforcement, 'access_rules')   # ACL-only gaps fail the evidence setting
+                    self.assertTrue(any('cleanup write refused' in p for p in record['problems']))
+                else:
+                    self.assertEqual(enforcement, 'acl')
+                    self.assertEqual(len(record['preflight']['known_gaps']), 2)
+                finally:
+                    cleanup.run()
+        self.assertEqual(self.cloud.objects, {})
+
     def test_a_preflight_object_left_behind_fails_the_cleanup(self):
         record, redact = {'problems': []}, swift.Redactor()
         cleanup = checkpoint.Cleanup({}, redact)
         with tempfile.TemporaryDirectory() as parent:
-            checkpoint.devstack_preflight(self.delivery(parent), {'storage': {'container': CONTAINER, 'roles': ROLES}},
+            checkpoint.devstack_preflight(self.delivery(parent), {'storage': {'container': CONTAINER, 'roles': ROLES, 'enforcement': 'access_rules'}},
                                           record, cleanup, 'r5', redact, lambda line: None)
         self.cloud.objects['s0219-preflight-r5-a'] = b'left'
         self.cloud.faults = {'delete_noop'}   # Swift says 204 but the object stays
@@ -420,7 +474,7 @@ class PreflightTests(Base):
         record = {'problems': []}
         cleanup = checkpoint.Cleanup({}, swift.Redactor())
         with tempfile.TemporaryDirectory() as parent, self.assertRaisesRegex(RuntimeError, 'access matrix failed'):
-            checkpoint.devstack_preflight(self.delivery(parent), {'storage': {'container': CONTAINER, 'roles': ROLES}},
+            checkpoint.devstack_preflight(self.delivery(parent), {'storage': {'container': CONTAINER, 'roles': ROLES, 'enforcement': 'access_rules'}},
                                           record, cleanup, 'r4', swift.Redactor(), lambda line: None)
         self.assertTrue(record['problems'])
         cleanup.run()
@@ -464,6 +518,18 @@ class DevstackConfigTests(unittest.TestCase):
         saio['identities'] = 'external'
         with self.assertRaisesRegex(checkpoint.ConfigError, 'takes external identities'):
             self.load(saio)
+
+    def test_enforcement_is_required_and_evidence_needs_access_rules(self):
+        config = self.config()
+        del config['storage']['enforcement']
+        with self.assertRaisesRegex(checkpoint.ConfigError, 'needs "enforcement"'):
+            self.load(config)
+        config = self.config()
+        config['storage']['enforcement'] = 'acl'
+        with self.assertRaisesRegex(checkpoint.ConfigError, 'evidence run needs "enforcement": "access_rules"'):
+            self.load(config)
+        config['evidence'] = False
+        self.assertEqual(self.load(config)['storage']['enforcement'], 'acl')
 
     def test_a_devstack_run_needs_the_delivered_folder(self):
         with self.assertRaisesRegex(checkpoint.ConfigError, '--credentials DIR'):

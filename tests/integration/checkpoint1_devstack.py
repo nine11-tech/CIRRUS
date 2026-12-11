@@ -238,7 +238,8 @@ def check_endpoints(delivery):
         if with_ca != 'verified':
             problems.append(f'{name}: TLS not verified with the delivered CA ({with_ca})')
         if without_ca != 'certificate refused':
-            problems.append(f'{name}: TLS must be refused without the delivered CA ({without_ca})')
+            problems.append(f'{name}: TLS must be refused without the delivered CA ({without_ca}); a private CA is '
+                            'expected, kept out of the system trust store (give it to the openstack CLI with OS_CACERT)')
         if wrong_name != 'certificate refused':
             problems.append(f'{name}: TLS must be refused under a name outside the certificate ({wrong_name})')
     return results, problems
@@ -246,46 +247,64 @@ def check_endpoints(delivery):
 
 # ------------------------------------------------------------------ preflight: access matrix
 
-def matrix_steps(container, other, a, b):
-    """(name, role, method, container, object, expected statuses). Order matters: the object is
-    written, read and refused to the others, then the uploader's DELETE is tried (a write ACL
-    alone allows it: recorded, never hidden), then cleanup deletes it."""
+# How DevStack Swift limits each credential. access_rules (the evidence setting): Keystone
+# application-credential access rules per role (ACCESS_RULES), which need `service_type =
+# object-store` in Swift's authtoken section; a request outside the rules is refused by
+# keystonemiddleware, usually with 401. acl: container ACLs only (403), where a write ACL also
+# allows DELETE, so the uploader's DELETE and the cleanup PUT cannot be refused; both are then
+# recorded as known gaps, and an evidence run refuses this setting.
+ENFORCEMENT = ('access_rules', 'acl')
+ACCESS_RULES = {'uploader': ('PUT', 'GET', 'HEAD'), 'reader': ('GET', 'HEAD'), 'cleanup': ('HEAD', 'DELETE')}
+REFUSED = frozenset({401, 403})
+REFUSED_BY = {401: 'token rejected (401: access rule)', 403: 'forbidden (403: ACL or role)'}
+
+
+def matrix_steps(container, other, a, b, enforcement):
+    """(name, role, method, container, object, expected statuses, gap statuses). Statuses in
+    `gap` pass but are recorded as known gaps (acl only). The object is written, read, refused
+    to the others, offered to the uploader's DELETE, then deleted by cleanup."""
+    acl = enforcement == 'acl'
     return [
-        ('uploader writes', 'uploader', 'PUT', container, a, {201}),
-        ('reader reads', 'reader', 'GET', container, a, {200}),
-        ('anonymous read refused', None, 'GET', container, a, {401}),
-        ('reader write refused', 'reader', 'PUT', container, b, {403}),
-        ('reader delete refused', 'reader', 'DELETE', container, a, {403}),
-        ('cleanup write refused', 'cleanup', 'PUT', container, b, {403}),
-        ('uploader other container refused', 'uploader', 'HEAD', other, None, {403}),
-        ('reader other container refused', 'reader', 'HEAD', other, None, {403}),
-        ('cleanup other container refused', 'cleanup', 'HEAD', other, None, {403}),
-        ('uploader delete', 'uploader', 'DELETE', container, a, {403, 204}),
-        ('cleanup deletes', 'cleanup', 'DELETE', container, a, {204, 404}),
-        ('object gone', 'cleanup', 'HEAD', container, a, {404}),
+        ('uploader writes', 'uploader', 'PUT', container, a, {201}, set()),
+        ('reader reads', 'reader', 'GET', container, a, {200}, set()),
+        ('anonymous read refused', None, 'GET', container, a, {401}, set()),
+        ('reader write refused', 'reader', 'PUT', container, b, REFUSED, set()),
+        ('reader delete refused', 'reader', 'DELETE', container, a, REFUSED, set()),
+        ('cleanup write refused', 'cleanup', 'PUT', container, b, REFUSED, {201} if acl else set()),
+        ('uploader other container refused', 'uploader', 'HEAD', other, None, REFUSED, set()),
+        ('reader other container refused', 'reader', 'HEAD', other, None, REFUSED, set()),
+        ('cleanup other container refused', 'cleanup', 'HEAD', other, None, REFUSED, set()),
+        ('uploader delete refused', 'uploader', 'DELETE', container, a, REFUSED, {204} if acl else set()),
+        ('cleanup deletes', 'cleanup', 'DELETE', container, a, {204, 404}, set()),
+        ('object gone', 'cleanup', 'HEAD', container, a, {404}, set()),
+        ('second object gone', 'cleanup', 'DELETE', container, b, {204, 404}, set()),
     ]
 
 
-def run_matrix(clients, container, run_id):
-    """Run the access matrix with `clients` (role -> client). Returns (results, problems,
-    uploader_delete). A 404 on the other container means the role can see the whole account."""
-    a, b = f's0219-preflight-{run_id}-a', f's0219-preflight-{run_id}-b'
+def run_matrix(clients, container, run_id, enforcement='access_rules'):
+    """Run the access matrix with `clients` (role -> client). Returns (statuses, refused_by,
+    gaps, problems). A 404 on the other container means the role can see the whole account."""
+    if enforcement not in ENFORCEMENT:
+        raise ValueError(f'enforcement must be one of {ENFORCEMENT}')
+    a, b = preflight_objects(run_id)
     other = f'cirrus-s0219-preflight-other-{run_id}'
-    results, problems, uploader_delete = {}, [], None
-    for name, role, method, where, object_id, expected in matrix_steps(container, other, a, b):
+    statuses, refused_by, gaps, problems = {}, {}, [], []
+    for name, role, method, where, object_id, expected, gap in matrix_steps(container, other, a, b, enforcement):
         client = clients[role or 'reader']
         data = PROBE_BYTES if method == 'PUT' else None
         headers = {'If-None-Match': '*', 'Content-Type': 'text/plain'} if method == 'PUT' else None
         status, _, body = client.request(method, where, object_id, data=data, headers=headers,
                                          anonymous=role is None)
-        results[name] = status
-        if name == 'uploader delete':
-            uploader_delete = 'denied' if status == 403 else 'ALLOWED (known gap: the write ACL allows DELETE)'
-        if status not in expected:
+        statuses[name] = status
+        if expected is REFUSED and status in REFUSED:
+            refused_by[name] = REFUSED_BY[status]
+        if status in gap:
+            gaps.append(f'{name}: allowed (HTTP {status}); container ACLs cannot refuse it, access rules can')
+        elif status not in expected:
             problems.append(f'access matrix: {name}: HTTP {status}, expected {sorted(expected)}')
         elif name == 'reader reads' and body != PROBE_BYTES:
             problems.append('access matrix: reader read different bytes than the uploader wrote')
-    return results, problems, uploader_delete
+    return statuses, refused_by, gaps, problems
 
 
 def preflight_objects(run_id):

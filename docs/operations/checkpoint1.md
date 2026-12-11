@@ -175,7 +175,7 @@ configuration has the same keys:
 | `identities` | `generate`: the runner creates them for the run (rehearsals only). `external` (DevStack only, and DevStack requires it): one Keystone application-credential file per role, delivered outside GitHub and given with `--credentials DIR` |
 | `ports` | names that get a free local port, used as `{port_<name>}` |
 | `services` | `name`, `command`, optional `env`, `ready_url`, and `swift_identity`: the one storage identity the service may read (`uploader` for the uploader, `reader` for the worker; `users` only for the stand-in object store, which is the auth server). The `uploader` also has `base_url` |
-| `storage` | `kind` (`standin`: the stand-in object store, which needs an `objectstore` service and `auth_url`; `saio`: the pinned Swift container; `devstack`: the real DevStack Swift behind Keystone, which also needs `roles`, the Keystone role of `uploader`, `reader` and `cleanup`), and the `container` the uploader writes to. The runner reads, checks and deletes the object through the Swift API: Swift v1 auth for the rehearsals, Keystone application credentials for DevStack |
+| `storage` | `kind` (`standin`: the stand-in object store, which needs an `objectstore` service and `auth_url`; `saio`: the pinned Swift container; `devstack`: the real DevStack Swift behind Keystone, which also needs `roles`, the Keystone role of `uploader`, `reader` and `cleanup`, and `enforcement`: `access_rules` (required for evidence) or `acl`), and the `container` the uploader writes to. The runner reads, checks and deletes the object through the Swift API: Swift v1 auth for the rehearsals, Keystone application credentials for DevStack |
 | `reference_probe` | a command; the runner appends the session ID. It prints a JSON list of rows normalized to `photo_id`, `session_id`, `container`, `object_id`, `etag` (plus any other columns) |
 | `reference_cleanup` | optional command; the runner appends the session ID |
 | `database` | optional `{"kind": "postgres"}`: the runner starts the pinned PostgreSQL image (`infrastructure/versions.toml`) on a loopback port, applies `database/migrate.py`, creates the uploader and reference roles and seeds the run's session. The uploader and the reference probe each get a DSN file (`CIRRUS_DATABASE_DSN_FILE`, mode 0400, their UID). The container is removed at cleanup |
@@ -239,6 +239,35 @@ account that runs sudo, holding exactly these files, each a regular file with on
 The services get their own credential file and a copy of the CA; the runner never prints or
 records a secret, a token, a host or an ID.
 
+**Prerequisites on DevStack (#148)**, for `"enforcement": "access_rules"`, which the evidence
+run requires:
+
+- **Access rules per credential.** Container ACLs alone cannot do it: a Swift write ACL
+  allows PUT and DELETE together, so the uploader could delete, and the cleanup credential
+  could not delete without also being able to write. Each application credential is created
+  with these access rules (`openstack application credential create --access-rules`), with
+  `<project_id>` and the container from `endpoint.json` and the configuration:
+
+  | Credential | `service` | `method` | `path` |
+  | --- | --- | --- | --- |
+  | `uploader` | `object-store` | `PUT`, `GET`, `HEAD` | `/v1/AUTH_<project_id>/cirrus-photos/**` |
+  | `reader` | `object-store` | `GET`, `HEAD` | `/v1/AUTH_<project_id>/cirrus-photos/**` |
+  | `cleanup` | `object-store` | `HEAD`, `DELETE` | `/v1/AUTH_<project_id>/cirrus-photos/**` |
+
+  One rule per method, for example
+  `[{"service": "object-store", "method": "PUT", "path": "/v1/AUTH_<project_id>/cirrus-photos/**"}, ...]`.
+  `teacher` gets no Swift access rule.
+- **`service_type = object-store`** in the `[keystone_authtoken]` section of Swift's proxy
+  configuration. Without it keystonemiddleware cannot match access rules, and every request
+  made with a credential that has rules is refused.
+- **A private CA.** The certificate of both endpoints is issued by a private CIRRUS CA,
+  delivered as `ca.pem`. Keep that CA out of the system trust store on the PC; give it to the
+  `openstack` CLI with `OS_CACERT` instead. If the system store trusts it, or the certificate
+  is publicly trusted, the "refused without the delivered CA" check fails.
+
+`"enforcement": "acl"` (container ACLs only) is accepted for a trial run, not for evidence:
+the uploader DELETE and the cleanup PUT are then allowed and recorded under `known_gaps`.
+
 **Preflight**, before any service starts (any failure stops the run, after cleanup):
 
 1. every `plain_http` URL refuses the connection;
@@ -249,12 +278,15 @@ records a secret, a token, a host or an ID.
    carries exactly its configured role; the storage URL always comes from `endpoint.json`,
    never from the token's catalog;
 4. the access matrix on two throwaway objects in the configured container: uploader PUT 201;
-   reader GET 200 with the same bytes; anonymous GET 401; reader PUT and DELETE 403; cleanup
-   PUT 403; every role 403 on another container (404 would mean account-wide access); then
-   uploader DELETE, recorded as `denied` or as a known gap (a Swift write ACL allows it);
-   cleanup DELETE and the object gone. The objects are removed and checked at cleanup.
+   reader GET 200 with the same bytes; anonymous GET 401; reader PUT and DELETE refused;
+   cleanup PUT refused; every role refused on another container (404 would mean account-wide
+   access and fails); uploader DELETE refused; cleanup DELETE, then both objects gone. A
+   refusal is 401 when an access rule rejects the token, 403 when an ACL or role does; the
+   record's `refused_by` says which for each step. The objects are removed and checked at
+   cleanup.
 
-The record's `preflight` holds these results, without hosts or IDs.
+The record's `preflight` holds these results (`access_matrix`, `refused_by`, `known_gaps`),
+without hosts or IDs.
 
 ## Rehearsal with the real services
 

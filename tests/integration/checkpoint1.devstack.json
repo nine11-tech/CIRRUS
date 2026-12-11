@@ -2,7 +2,7 @@
   "description": "S02-19 evidence run (phase C): the real attendance uploader and recognition consumer (#160) against DevStack Swift behind Keystone over verified HTTPS, with application credentials delivered outside GitHub (--credentials), a throwaway pinned PostgreSQL and the pinned Kafka broker. The uploader's Keystone token validator factory must be set before the run (owner to be confirmed on #37).",
   "evidence": true,
   "identities": "external",
-  "storage": {"kind": "devstack", "container": "cirrus-photos",
+  "storage": {"kind": "devstack", "container": "cirrus-photos", "enforcement": "access_rules",
               "roles": {"uploader": "cirrus-swift-uploader", "reader": "cirrus-swift-reader",
                         "cleanup": "cirrus-swift-cleanup"}},
   "database": {"kind": "postgres"},
