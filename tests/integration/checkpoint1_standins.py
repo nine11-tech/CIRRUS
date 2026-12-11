@@ -263,9 +263,17 @@ def uploader(port):
 
 def worker():
     import confluent_kafka as kafka
+    from services.recognition.image_policy import encoded_dimensions
     from services.recognition.worker import RecognitionWorker
     storage = SwiftObjectStore({s14.RECOGNIZER: swift_client()})
-    recognizer = RecognitionWorker(storage, lambda _image: 'completed', actor=s14.RECOGNIZER)
+
+    def headers_only(image):
+        # Stand-in: the header and size bounds of the real decoder (pure Python, raises
+        # InvalidPhoto), without OpenCV, which only the real-services rehearsal installs.
+        encoded_dimensions(image)
+        return image
+    recognizer = RecognitionWorker(storage, lambda _image: 'completed', actor=s14.RECOGNIZER,
+                                   decoder=headers_only)
     broker = s14.ConfluentBroker(kafka, os.environ['KAFKA_BOOTSTRAP_SERVERS'], idle_seconds=2)
     stopping = threading.Event()
     signal.signal(signal.SIGTERM, lambda *_: stopping.set())
