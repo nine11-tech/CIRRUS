@@ -159,6 +159,14 @@ evidence = "S01-06, S02-11"
 owner = "R5"
 status = "approved"
 
+[images.swift-saio]
+current = "openstackswift/saio:py3@sha256:459c106abfd0176bff90341c29de056dbb3960cf8157d9395eabd75a7fa8bdff"
+target = "openstackswift/saio:py3@sha256:459c106abfd0176bff90341c29de056dbb3960cf8157d9395eabd75a7fa8bdff"
+note = "Swift 2.39.0.dev154 all-in-one (tempauth), published by the OpenStack Swift project's CI on 2026-12-03; amd64 only. Rehearsal storage for the S02-19 runner; the acceptance run uses DevStack Swift."
+evidence = "S02-19 (#37), R1 recommendation on #37"
+owner = "R5"
+status = "candidate"
+
 [images.postgres]
 current = "postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a"
 target = "postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a"

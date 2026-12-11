@@ -26,11 +26,14 @@ jobs:
       - name: Install locked contract validation tools
         run: |
           python3 -m venv .venv
-          .venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock
+          .venv/bin/python -m pip install --require-hashes -r services/attendance/requirements.lock
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - run: make setup validate
       # S01-11 gate: locks, lint, secrets (working tree and history) and tests.
       - run: make ci
+      - name: Install PostgreSQL server tools
+        run: sudo apt-get update && sudo apt-get install -y postgresql
+      - run: make test-postgresql
   ci-fixtures:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -86,6 +89,18 @@ jobs:
       - run: make notifications-check
       # S02-14: a synthetic upload from stub storage through the broker to a stub recognizer.
       - run: make storage-kafka-ai-check
+      # S02-19: the checkpoint runner runs each service under its own UID, which needs root.
+      # The service UIDs must reach the checkout and .venv, so the home folders get o+x
+      # (traverse only; nothing becomes listable or readable).
+      - name: Let the per-service UIDs reach the checkout
+        run: chmod o+x "$HOME" "$HOME/work" "$(dirname "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE"
+      # S02-19: the checkpoint runner end to end with labelled stand-in processes (not evidence).
+      # sudo keeps its own secure PATH and the venv interpreter is named; the runner refuses
+      # programs or modules that anyone but root or the checkout's owner could change.
+      - run: sudo make checkpoint1 PYTHON="$GITHUB_WORKSPACE/.venv/bin/python"
+      # S02-19 phase B: the same run against the pinned Swift all-in-one container.
+      - run: sudo make checkpoint1-swift PYTHON="$GITHUB_WORKSPACE/.venv/bin/python"
+
   web:
     # apps/web: type check, unit tests, acceptance runner tests, then the browser tests
     # in the digest-pinned Playwright image with Chromium's sandbox on.
@@ -149,6 +164,7 @@ jobs:
             --volume "$GITHUB_WORKSPACE:/work" --workdir /work/apps/web \
             "$PLAYWRIGHT_IMAGE" \
             sh -c 'node --version && npm --version && npm run test:e2e'
+
   compose-smoke:
     # S01-14: start each Compose profile from the pinned images and compare the smoke
     # output with tests/fixtures/compose; then check Kafka's host listener.

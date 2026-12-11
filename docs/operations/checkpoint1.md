@@ -1,0 +1,276 @@
+# S02-19 integration checkpoint 1 runner
+
+Issue #37 (S02-19); R5 provides the broker run and the joint runner. The checkpoint itself
+needs the attendance upload endpoint (R3), the Swift adapter and endpoint (R2) and a runnable
+recognition worker (R4). See the [workplan on #37](https://github.com/nine11-tech/CIRRUS/issues/37).
+
+```sh
+python3 -m venv .venv
+.venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock -r tests/kafka/requirements.lock
+sudo make checkpoint1 PYTHON="$PWD/.venv/bin/python"          # rehearsal, stand-in object store
+sudo make checkpoint1-swift PYTHON="$PWD/.venv/bin/python"    # rehearsal, pinned Swift container
+sudo make checkpoint1-real PYTHON="$PWD/.venv/bin/python"     # rehearsal, real #160 uploader and worker (see below)
+sudo "$PWD/.venv/bin/python" -I -S -B tests/integration/checkpoint1_launch.py --config FILE  # another configuration
+```
+
+Docker is required for the broker (and the Swift container). The runner needs root on Linux
+(sudo, or a container): it runs each service under its own UID. Do not pass your own `PATH`
+through sudo; name the interpreter (`PYTHON=`) instead.
+
+**Host change on a shared machine.** The service UIDs must reach the checkout and the Python
+environment, so every folder above them needs traverse permission for others, for example
+`chmod o+x "$HOME"` when the checkout is in a home folder. This lets any local account enter
+(not list) that folder: on the shared powerful PC, agree it with the machine's owner, or keep
+the checkout outside the home folder. CI does this on its throwaway runner.
+
+**What runs as root.** Only the runner itself: it creates the service UIDs and folders, starts
+the broker and Swift containers and the services, and cleans up. As root it runs only code
+that no other account can change, and refuses to start otherwise:
+- The trusted accounts are root and the account that ran sudo (`SUDO_UID`). The checkout must
+  belong to one of them.
+- Root starts `tests/integration/checkpoint1_launch.py` with `-I -S`: no `PYTHONPATH`, no user
+  site, no site-packages processing, so no `.pth` file, `sitecustomize` or `usercustomize`
+  runs. The launcher checks the interpreter and itself, then installs an import guard that
+  checks every module before it executes: its source or extension, its cached bytecode, and
+  for an extension the whole package and the libraries shipped beside it (`*.libs`). Each file
+  and every folder above it must belong to a trusted account and be writable by no one else
+  (a sticky folder such as `/tmp` is allowed). The runner refuses to run as root without the
+  guard. Only then are the interpreter's own site-packages added (without `.pth` processing).
+- `PATH` is reset to `/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin`, and
+  `docker`, `openssl`, `git` and `prlimit` found there must be owned by root, as must every
+  folder above them, with no group or other write permission.
+- `git`, which reads the checkout's own configuration (hooks, filters), runs as the invoking
+  account.
+- The `reference_probe` and `reference_cleanup` commands run under a run-unique UID of their
+  own, with no supplementary groups and no storage credential, never as root.
+- The record's folder must belong to a trusted account and be writable by no one else.
+
+The launcher's own file is executed before it can check itself: keep the checkout writable by
+its owner only.
+
+The record is written to `.local/s02-19/checkpoint1-<UTC time>.json` (ignored by Git), or to
+`--record FILE`.
+
+## What one run does
+
+1. **Preflight.** The configuration is checked. An evidence run (`"evidence": true`) refuses
+   stand-in services, generated identities and rehearsal storage (the stand-in object store
+   and the throwaway Swift container). It also needs a
+   clean, identifiable commit.
+2. **Broker.** A throwaway single-node broker starts from the pinned image, using the S02-11
+   helper `scripts/kafka/broker_check.py`. The catalogue topics are created with
+   auto-create off, and a topic that already holds records stops the run. The broker is
+   removed afterwards. Topic names stay the catalogue names, so isolation comes from a fresh
+   broker for every run: a run can never write to a shared broker.
+3. **Storage.** With `"kind": "saio"`, a throwaway Swift all-in-one container starts from
+   the pinned image (`images.swift-saio`). For the run, the runner generates:
+   - a random 32-hex account, so storage URLs have the `/v1/AUTH_<project_id>` shape the
+     #135 reader checks;
+   - three tempauth users, replacing the image's default test users (see Identities below);
+   - a CA and a server certificate for `127.0.0.1`, so the Swift proxy serves HTTPS only.
+     The CA key is deleted as soon as it has signed, and clients verify the CA and hostname.
+
+   The proxy configuration (which holds every key of the run) and the TLS files stay in a
+   root-only folder. The runner then creates the container as the cleanup identity, with
+   reads for the reader and uploader and object writes for the uploader only. The Swift
+   container, the certificates and the users are removed afterwards.
+4. **Services.** The configured processes start in order, and the runner waits for each
+   `ready_url`. Each process runs under **its own run-unique UID and GID**, with no
+   supplementary groups, umask 077, its own process group, and a limit of 512 processes and
+   threads for its UID (`prlimit --nproc`), so a fork loop cannot exhaust the host. No account
+   or group may already have the UID/GID, and no process may already run under it. Its folder
+   (`services/<name>`, mode 0700, owned by that UID) holds only its own files, each mode 0400.
+   The runner checks the isolation as each UID, once before any service starts and again once
+   they run: every other service's folder, files and `/proc/<pid>/environ`, the runner's own
+   files (logs, Swift configuration), and the Docker and containerd sockets (which would make
+   a service root on the host) must be out of reach, and its own credential readable. Any
+   failure stops the run. Each process gets:
+   - `KAFKA_BOOTSTRAP_SERVERS`: the throwaway broker, and the only way it is given;
+   - `CIRRUS_SWIFT_CREDENTIAL_FILE`: the path of a file readable only by that service's UID,
+     holding **only that service's** storage identity (its `swift_identity`), as
+     `{"auth_type": "v1tempauth", "auth_url", "user", "key"}`. The cleanup identity is never
+     written to disk: only the runner holds it;
+   - `CIRRUS_SWIFT_PROJECT_ID`, `CIRRUS_SWIFT_STORAGE_URL` and `CIRRUS_SWIFT_CA_FILE`: the
+     account, its HTTPS storage URL and the service's own copy of the CA certificate (empty
+     for the system store), the same inputs the #135 reader takes;
+   - `HOME` and `CIRRUS_SERVICE_DIR`: its own folder;
+   - `CIRRUS_CHECKPOINT_BINDING`: the run-unique synthetic binding (`session_id`,
+     `module_id`, `snapshot_id`, `roster_version`);
+   - for stand-ins, `CIRRUS_CHECKPOINT_BEARER_SHA256`: the hash the uploader stand-in checks
+     the upload's bearer against (no service receives the bearer itself), and
+     `CIRRUS_STANDIN_REFERENCES`: the uploader's reference-row file. It lies in
+     `services/reference-store` (owned by the uploader's UID, group the reference probe's GID,
+     mode 2750), so the probe can read it back and no other service can; the isolation check
+     covers it.
+
+   The runner's Swift client never follows a redirect. Before it sends a token, it checks that
+   the storage URL Swift returned has the same scheme, host and port as the authenticated
+   endpoint and lies under `/v1/`. It requires HTTPS, except on a literal loopback address
+   (`127.0.0.1` or `::1`, never a name such as `localhost`; the stand-in object store). The
+   upload request does not follow redirects either.
+5. **Upload.** One generated 16×16 PNG, with no faces and no real person, is sent to
+   `POST /sessions/{session_id}/photos` as in the S01-08 contract: bearer token,
+   `X-Correlation-ID`, `Idempotency-Key`, and a multipart `file`.
+6. **Evidence**, from this run only:
+
+   | Check | Pass condition |
+   | --- | --- |
+   | upload | HTTP 201 with exactly the contract body; state `stored`; the same session and correlation ID |
+   | kafka | exactly one `photo.stored`, keyed by the photo ID, passing the S02-11 consumer check, with the upload's correlation ID, binding and the MD5 ETag of the bytes, and no bytes; exactly one `recognition.completed` with the same correlation ID and session/snapshot/roster binding; an empty DLQ |
+   | offsets | the `photo.stored` consumer group has committed every partition to its end |
+   | storage | the object named by `photo.stored` exists; its ETag is the MD5 of the upload; the reader identity reads back the same bytes; an anonymous read returns 401 or 403 |
+   | references | exactly one reference row for the photo, holding the same container, object ID and ETag, and no copy of the bytes (raw, hex or base64) anywhere in the session's rows |
+
+7. **Cleanup** always runs. Each resource is registered for removal as soon as it is acquired:
+   the broker and Swift containers under a name chosen before they start, each service right
+   after it is launched. The steps run in reverse order, each on its own, and each is checked
+   afterwards: a container must be gone (a Docker error counts as a failure, not as removed),
+   and no process may remain under a run UID. A service gets SIGTERM through its process
+   group; then everything still running under its UID is killed with `kill(-1, SIGKILL)` sent
+   from that UID, which reaches every process of the UID in one pass (a child that started
+   its own session or keeps forking included), and `/proc` is checked until none is left. A
+   final step does the same for every run UID, the reference probe's included. After that,
+   anything a run UID left in `/tmp`, `/var/tmp` or `/dev/shm` is removed (links are never
+   followed) and the folders are checked again. A step that raises or leaves its
+   resource behind is recorded as `FAILED` and fails the run, and the other steps still run.
+   The steps remove the synthetic object and the session's reference rows
+   (`reference_cleanup`), stop the services, remove the Swift container and the broker, and
+   delete the run folder.
+
+   The cleanup identity deletes only the run's own object: a `photo.stored` reference outside
+   the configured container is a failed check and is never read or deleted, and right before
+   the delete the object must still hold the run's synthetic photo (its ETag is the MD5 of
+   the run-unique bytes). Object names are immutable (create-only uploads, #148), so that
+   check cannot be raced into deleting another object. The object must be gone afterwards.
+8. **Record.** A sanitized JSON record holds the UTC times, commit SHA and dirty flag, host,
+   Kafka image, storage kind, image and whether it was HTTPS, binding, correlation ID, photo SHA-256 and size, event IDs, object
+   reference, each check and cleanup result, and PASS/FAIL. It holds no identities and no
+   image bytes.
+
+   Diagnostics pass through a redactor that holds every key and token of the run (raw,
+   JSON-escaped, base64 and hex) and also removes token-shaped values (Swift tempauth tokens,
+   Keystone Fernet tokens), auth headers (including Keystone's `X-Subject-Token`) and
+   `secret`, `password` or `key` values in JSON or key=value form. This covers problems,
+   exception messages and the service log tails printed on failure; a log tail is redacted
+   before it is cut, and the part of the read window where a secret could be cut in half is
+   dropped first. In
+   the record, every string (keys included, every check and cleanup result) is redacted, not
+   only the problems. If the record held a secret, the run fails and says so; if any secret or
+   token shape would survive redaction, only a bare failure with no diagnostics is written. A
+   failed command is reported by its program name and exit status only, never its arguments
+   or output. No secret may appear on a command line. Service logs are root-only. The record
+   file is created new (mode 0600, never written through a link at its path), then renamed
+   into place, and given to the account that ran sudo along with any folder created for it.
+
+## Configuration
+
+`tests/integration/checkpoint1.standins.json` (stand-in object store) and
+`tests/integration/checkpoint1.saio.json` (pinned Swift) are the rehearsals. A real
+configuration has the same keys:
+
+| Key | Meaning |
+| --- | --- |
+| `evidence` | `true` only for the joint run on the powerful PC |
+| `identities` | `generate`: the runner creates them for the run (rehearsals only). `external`, for the evidence run, comes in phase C: one Keystone application-credential file per role, delivered outside GitHub |
+| `ports` | names that get a free local port, used as `{port_<name>}` |
+| `services` | `name`, `command`, optional `env`, `ready_url`, and `swift_identity`: the one storage identity the service may read (`uploader` for the uploader, `reader` for the worker; `users` only for the stand-in object store, which is the auth server). The `uploader` also has `base_url` |
+| `storage` | `kind` (`standin`: the stand-in object store, which needs an `objectstore` service and `auth_url`; `saio`: the pinned Swift container), and the `container` the uploader writes to. The runner reads, checks and deletes the object through the Swift API with Swift v1 auth. Keystone auth for DevStack Swift is added in phase C |
+| `reference_probe` | a command; the runner appends the session ID. It prints a JSON list of rows normalized to `photo_id`, `session_id`, `container`, `object_id`, `etag` (plus any other columns) |
+| `reference_cleanup` | optional command; the runner appends the session ID |
+| `database` | optional `{"kind": "postgres"}`: the runner starts the pinned PostgreSQL image (`infrastructure/versions.toml`) on a loopback port, applies `database/migrate.py`, creates the uploader and reference roles and seeds the run's session. The uploader and the reference probe each get a DSN file (`CIRRUS_DATABASE_DSN_FILE`, mode 0400, their UID). The container is removed at cleanup |
+| per service `private_copy` | `{"CIRRUS_NAME": "folder"}`: a read-only copy of a folder of regular files (no links, at most 256 MiB) into the service's own folder, named by that variable; used for the worker's model cache |
+
+Placeholders: `{python}`, `{root}`, `{run_dir}`, `{bootstrap}`, `{port_<name>}`, `{swift_account}`, `{container}`.
+
+## Identities
+
+Rehearsal and acceptance use separate providers, which are never converted into each other.
+
+| Role | Rehearsal (`saio`, `standin`) | Acceptance (phase C) | Used by |
+| --- | --- | --- | --- |
+| `uploader` | tempauth user; object writes through the container write ACL, reads its own write back | Keystone application credential | the uploader |
+| `reader` | tempauth user; reads through the container read ACL | Keystone application credential with only `cirrus-swift-reader` | the worker and the runner's storage probe |
+| `cleanup` | tempauth account admin: creates the container, deletes the run's object | Keystone application credential (owner to be confirmed, #148) | the runner only |
+
+The runner's storage probe and cleanup use their own minimal client
+(`tests/integration/checkpoint1_swift.py`), not the storage adapter the checkpoint checks.
+Note that a Swift write ACL also allows `DELETE`, so the uploader can remove objects in its
+container. Anonymous requests get 401.
+
+## What the real pieces need to provide
+
+- **Uploader (R3):** a launch command and a readiness URL. It reads `KAFKA_BOOTSTRAP_SERVERS`
+  and its storage credential, and serves `POST /sessions/{session_id}/photos` as in the
+  contract. With `database`, the runner seeds the run's synthetic session from
+  `CIRRUS_CHECKPOINT_BINDING` and reads the references itself (`checkpoint1_postgres.py`).
+- **Worker (R4):** a launch command. It reads `KAFKA_BOOTSTRAP_SERVERS` and its reader
+  credential, and commits a `photo.stored` offset only after its output is confirmed.
+- **Swift (R2):** the adapter's configuration (auth URL, the container, the object-name
+  rule) and the reader/owner credentials for the probe and cleanup, delivered outside
+  GitHub.
+
+## Phases
+
+| Phase | Status | Work |
+| --- | --- | --- |
+| A | done | The runner, tested with stand-in processes |
+| B | done | The pinned Swift container over HTTPS with a per-run CA, the Swift API probe, one storage identity per service, and (`checkpoint1-real`) the real #160 uploader and worker with a throwaway PostgreSQL |
+| C | open | Keystone application-credential files per role (`identities: external`), the agreed HTTPS endpoint and CA (#148), then the `"evidence": true` joint run on the powerful PC |
+
+## Rehearsal with the real services
+
+`sudo make checkpoint1-real` (`tests/integration/checkpoint1.saio-real.json`) runs the #160
+attendance uploader (`python -m services.attendance`) and recognition consumer
+(`python -m services.recognition.consumer`) against the pinned Swift container (TempAuth,
+`CIRRUS_SAIO_REHEARSAL=1`) and a throwaway pinned PostgreSQL. Its record says "SAIO
+rehearsal with the real services: NOT S02-19 evidence". It needs, in the named interpreter:
+
+```sh
+.venv/bin/python -m pip install --require-hashes -r services/attendance/requirements.lock
+.venv/bin/python -m pip install --require-hashes -r services/recognition/experiments/requirements.lock
+```
+
+plus `libpq5` on the host and the verified model cache in `.local/s01-04-models` (see the
+[CPU baseline](recognition-baseline.md)); the worker gets a private read-only copy of it.
+
+- **PostgreSQL:** the pinned image on `127.0.0.1` only. The superuser password reaches Docker
+  through a root-only `--env-file`; role passwords go to `psql` on stdin. The repository's
+  migrations run through `database/migrate.py`. `s0219_uploader` may read the session,
+  roster snapshot and finalization rows and write upload requests, object references, the
+  outbox and the session revision; it cannot delete, read roster names or touch `students`.
+  `s0219_reference` may only read `attendance.photo_objects`.
+- **Bearer check:** `tests/integration/checkpoint1_identity.py` is the uploader's
+  `CIRRUS_ATTENDANCE_AUTH_FACTORY`. It accepts only the run's bearer (by its SHA-256, compared
+  in constant time) as one synthetic teacher with `attendance.upload` on the run's module, and
+  refuses to load without `CIRRUS_SAIO_REHEARSAL=1`. It is not Keystone validation.
+- **Photo:** the faceless 16×16 PNG, so the expected job outcome is `incomplete`; the record
+  lists it under `recognition_outcomes`.
+
+## Stand-ins
+
+`tests/integration/checkpoint1_standins.py` holds **test stand-ins**, run as separate
+processes:
+
+- **object store:** Swift-shaped HTTP with v1 auth, container read and write ACLs, an
+  account admin, MD5 ETags, and 401 without a token. It is used only with
+  `"kind": "standin"`, over plain HTTP on loopback;
+- **uploader:** the contract endpoint around the S02-14 upload stand-in, with references
+  kept in a JSON-lines file instead of PostgreSQL;
+- **worker:** the S02-12 `RecognitionWorker` and `process_message` in a consumer loop, with
+  a stub recognizer.
+
+The uploader and worker stand-ins reach storage only through the Swift API, so the same
+stand-ins run against the stand-in object store and the pinned Swift container.
+
+They exist so the runner is tested before the real pieces land. A stand-in record says
+"stand-in rehearsal: NOT S02-19 evidence", and an evidence configuration refuses them.
+
+## Limits
+
+- The pinned Swift container is real Swift with tempauth, not DevStack Swift with Keystone.
+  `checkpoint1-real` exercises the real uploader, PostgreSQL and recognition consumer, but its
+  bearer check is a checkpoint-only stand-in for Keystone token validation.
+  S02-19's acceptance criteria stay open until the joint run with `"evidence": true` passes
+  and its record is attached to #37.
+- The runner checks one upload. Retries, duplicates and failure paths are covered by S02-14,
+  S03-05 and S04-03.
