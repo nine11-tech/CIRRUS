@@ -1,0 +1,332 @@
+"""S02-19 checkpoint: a small Swift v1 client and the throwaway Swift container.
+
+The client authenticates with Swift's v1 auth (tempauth: X-Auth-User/X-Auth-Key on
+<auth_url>/auth/v1.0, answered with X-Auth-Token and X-Storage-Url). Both the pinned Swift
+all-in-one container and the TEST STAND-IN object store answer it. It is the runner's own
+probe and cleanup client, kept separate from the storage adapter the checkpoint checks.
+Keystone application credentials for the DevStack acceptance run are added in phase C.
+
+The throwaway container runs the pinned image (`images.swift-saio` in
+infrastructure/versions.toml). For each run the runner generates:
+- a random 32-hex account, so storage URLs look like `/v1/AUTH_<project_id>`;
+- three tempauth users replacing the image's default test users: `uploader` (writes, through
+  the container write ACL), `reader` (reads, through the read ACL) and `cleanup` (the account
+  admin that creates the container and deletes the run's object);
+- a CA and a server certificate for 127.0.0.1, so the proxy serves only HTTPS. The CA key is
+  deleted as soon as the certificate is signed; clients verify against the CA certificate.
+The container and everything generated are removed afterwards.
+
+The client never follows a redirect, and it checks the storage URL Swift returns before it
+sends a token there: same scheme, host and port as the authenticated endpoint, under /v1/.
+HTTPS is required except on a loopback address (the stand-in object store). Every key and
+token it handles is added to a Redactor, so diagnostics can be cleaned of them.
+"""
+import base64
+import json
+import os
+from pathlib import Path
+import re
+import ssl
+import subprocess
+import time
+import tomllib
+import urllib.error
+import urllib.parse
+import urllib.request
+import uuid
+
+ROOT = Path(__file__).resolve().parents[2]
+ROLES = ('uploader', 'reader', 'cleanup')
+ADMIN_ROLE = 'cleanup'
+AUTH_TYPE = 'v1tempauth'   # never converted to or from Keystone application credentials
+READY_SECONDS = 120
+TLS_DIR = '/etc/swift/tls'
+TEMPAUTH_USERS = re.compile(r'(\[filter:tempauth\]\nuse = egg:swift#tempauth\n)(?:user_[^\n]*\n)+')
+ACCOUNT = re.compile(r'[0-9a-f]{32}')
+NAME = re.compile(r'[A-Za-z0-9][A-Za-z0-9._-]{0,255}')
+# Literal addresses only: a name such as "localhost" is resolved through /etc/hosts and DNS.
+LOOPBACK = {'127.0.0.1', '::1'}
+# Token shapes redacted even when the runner never saw the value (a service's own session):
+# Swift tempauth tokens, the stand-in's tokens, Keystone Fernet tokens (gAAAAA...), auth
+# headers (X-Subject-Token is Keystone's) and application-credential secrets or passwords in
+# JSON or key=value form.
+REDACT_PATTERNS = (re.compile(r'AUTH_tk[0-9a-f]{16,}'), re.compile(r'standin-[0-9a-f]{32}'),
+                   re.compile(r'gAAAAA[A-Za-z0-9_=-]{40,}'),
+                   re.compile(r'(?i)((?:x-auth-(?:key|token)|x-storage-token|x-subject-token|authorization)["\']?\s*[:=]\s*)'
+                              r'(?:bearer\s+)?["\']?[^\s"\',}]+'),
+                   re.compile(r'(?i)(\b(?:application_credential_secret|secret|password|key)["\']?\s*[:=]\s*)'
+                              r'["\']?[^\s"\',}]+'))
+
+
+class SwiftError(OSError):
+    """A Swift request that failed at the HTTP level (other than the status asked about)."""
+
+
+class Redactor:
+    """Removes known secrets (raw, JSON-escaped, base64 and hex) and token-shaped values."""
+    MARK = '[REDACTED]'
+
+    def __init__(self):
+        self.secrets = set()
+
+    def add(self, value):
+        if isinstance(value, str) and len(value) >= 8:
+            raw = value.encode()
+            self.secrets |= {value, json.dumps(value)[1:-1], raw.hex(), base64.b64encode(raw).decode(),
+                             base64.urlsafe_b64encode(raw).decode()}
+        return value
+
+    def __call__(self, text):
+        text = str(text)
+        for secret in sorted(self.secrets, key=len, reverse=True):
+            text = text.replace(secret, self.MARK)
+        for pattern in REDACT_PATTERNS:
+            text = pattern.sub(lambda m: (m.group(1) if m.groups() else '') + self.MARK, text)
+        return text
+
+    def leaks(self, text):
+        """True if `text` still holds a known secret."""
+        return any(secret in str(text) for secret in self.secrets)
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Never follow: urllib then raises the 3xx as an HTTPError, and no header is re-sent."""
+
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+def endpoint(url):
+    """(scheme, host, port) of an http(s) URL; userinfo, query and fragment are refused."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ('http', 'https') or not parts.hostname or parts.username or parts.password \
+            or parts.query or parts.fragment:
+        raise SwiftError('not a plain http(s) endpoint URL')
+    return parts.scheme, parts.hostname, parts.port or (443 if parts.scheme == 'https' else 80)
+
+
+def check_auth_url(url):
+    """HTTPS, or plain HTTP on a loopback address only (the stand-in object store)."""
+    scheme, host, _ = endpoint(url)
+    if scheme != 'https' and host not in LOOPBACK:
+        raise SwiftError('the Swift endpoint must use HTTPS (plain HTTP is allowed on loopback only)')
+    return url
+
+
+def no_redirect_opener(context=None):
+    handlers = [_NoRedirect]
+    if context is not None:
+        handlers.append(urllib.request.HTTPSHandler(context=context))
+    return urllib.request.build_opener(*handlers)
+
+
+def tls_context(cafile):
+    """Verify against `cafile` (hostname included), or the system store for None. TLS 1.2 is
+    set explicitly: the default minimum depends on the platform's OpenSSL configuration (on
+    GitHub's Ubuntu runner it is MINIMUM_SUPPORTED)."""
+    context = ssl.create_default_context(cafile=cafile or None)
+    context.minimum_version = ssl.TLSVersion.TLSv1_2
+    return context
+
+
+class SwiftClient:
+    """One identity: {"user": "account:name", "key": ...} against a v1 auth endpoint."""
+
+    def __init__(self, auth_url, identity, *, cafile=None, timeout=10, redactor=None):
+        self.auth_url, self.identity, self.timeout = check_auth_url(auth_url.rstrip('/')), identity, timeout
+        self.redact = redactor or Redactor()
+        self.redact.add(identity.get('key'))
+        self.context = tls_context(cafile) if self.auth_url.startswith('https:') else None
+        self.opener = no_redirect_opener(self.context)
+        self.token = self.storage_url = None
+
+    @classmethod
+    def from_file(cls, path, *, cafile=None, redactor=None):
+        """A credential file the runner wrote: {"auth_type": "v1tempauth", "auth_url", "user", "key"}."""
+        credential = json.loads(Path(path).read_text(encoding='utf-8'))
+        if credential.get('auth_type') != AUTH_TYPE:
+            raise SwiftError(f'credential type {credential.get("auth_type")!r} is not supported here; '
+                             'Keystone application credentials come in phase C')
+        return cls(credential['auth_url'], credential, cafile=cafile, redactor=redactor)
+
+    def _open(self, request):
+        return self.opener.open(request, timeout=self.timeout)
+
+    def authenticate(self):
+        request = urllib.request.Request(f'{self.auth_url}/auth/v1.0', headers={
+            'X-Auth-User': self.identity['user'], 'X-Auth-Key': self.identity['key']})
+        self.token = self.storage_url = None
+        try:
+            with self._open(request) as response:
+                issued = self.redact.add(response.headers['X-Auth-Token'])
+                storage_url = (response.headers['X-Storage-Url'] or '').rstrip('/')
+        except urllib.error.HTTPError as error:
+            error.close()
+            if 300 <= error.code < 400:
+                raise SwiftError(f'authentication was redirected (HTTP {error.code}); redirects are refused') from None
+            raise SwiftError(f'authentication failed with HTTP {error.code}') from None
+        if not issued or not storage_url:
+            raise SwiftError('authentication returned no token or storage URL')
+        if endpoint(storage_url) != endpoint(self.auth_url) or \
+                not urllib.parse.urlsplit(storage_url).path.startswith('/v1/'):
+            raise SwiftError('the storage URL is not on the authenticated endpoint (scheme, host and port)')
+        self.token, self.storage_url = issued, storage_url
+        return self.storage_url
+
+    def request(self, method, container, object_id=None, *, data=None, headers=None, anonymous=False):
+        """(status, headers, body). HTTP errors are returned, not raised; a 401 with a token
+        authenticates again once. A redirect is refused: the token is never re-sent."""
+        for name in (container, object_id):
+            if name is not None and not NAME.fullmatch(name):
+                raise SwiftError('container or object name outside the allowed characters')
+        if self.storage_url is None:
+            self.authenticate()
+        for attempt in (1, 2):
+            path = f'{self.storage_url}/{container}' + (f'/{object_id}' if object_id else '')
+            sent = dict(headers or {})
+            if not anonymous:
+                sent['X-Auth-Token'] = self.token
+            request = urllib.request.Request(path, data=data, method=method, headers=sent)
+            try:
+                with self._open(request) as response:
+                    return response.status, dict(response.headers), response.read()
+            except urllib.error.HTTPError as error:
+                error.close()
+                if 300 <= error.code < 400:
+                    raise SwiftError(f'storage redirected the request (HTTP {error.code}); redirects are refused') \
+                        from None
+                if error.code == 401 and not anonymous and attempt == 1:
+                    self.authenticate()
+                    continue
+                return error.code, dict(error.headers), b''
+        raise AssertionError('unreachable')
+
+
+def ensure_container(admin, container, *, readers, writers):
+    """Create (or update) the private container: read access for `readers`, object writes for
+    `writers`, nothing for anyone else."""
+    status, _, _ = admin.request('PUT', container, headers={'X-Container-Read': ','.join(readers),
+                                                            'X-Container-Write': ','.join(writers)})
+    if status not in (201, 202, 204):
+        raise SwiftError(f'container {container} could not be created (HTTP {status})')
+
+
+def image():
+    pins = tomllib.loads((ROOT / 'infrastructure/versions.toml').read_text(encoding='utf-8'))
+    return pins['images']['swift-saio']['target']
+
+
+def new_account():
+    return uuid.uuid4().hex
+
+
+def make_identities(new_key, account):
+    if not ACCOUNT.fullmatch(account):
+        raise ValueError('the account must be 32 lowercase hex characters')
+    return {role: {'user': f'{account}:{role}', 'key': new_key()} for role in ROLES}
+
+
+def credential(identity, auth_url):
+    """The one-identity file a service receives."""
+    return {'auth_type': AUTH_TYPE, 'auth_url': auth_url, 'user': identity['user'], 'key': identity['key']}
+
+
+def replace_users(base, identities):
+    """`base` with its tempauth users replaced by this run's: the cleanup identity is the
+    account admin, the others plain users that get access only through container ACLs. The
+    image's default test users are all removed."""
+    users = ''
+    for role, identity in identities.items():
+        account, name = identity['user'].split(':', 1)
+        users += f'user_{account}_{name} = {identity["key"]}{" .admin" if role == ADMIN_ROLE else ""}\n'
+    config, count = TEMPAUTH_USERS.subn(lambda match: match.group(1) + users, base)
+    if count != 1:
+        raise RuntimeError('the pinned Swift image has no tempauth user block to replace')
+    return config
+
+
+def enable_tls(base):
+    """`base` with the proxy serving HTTPS from the run's certificate."""
+    config, count = re.subn(r'^\[DEFAULT\]\n', f'[DEFAULT]\ncert_file = {TLS_DIR}/server.crt\n'
+                                               f'key_file = {TLS_DIR}/server.key\n', base, flags=re.M)
+    if count != 1:
+        raise RuntimeError('the pinned Swift proxy configuration has no [DEFAULT] section')
+    return config
+
+
+def proxy_config(identities):
+    """The pinned image's proxy-server.conf with only this run's users, serving HTTPS."""
+    base = subprocess.run(['docker', 'run', '--rm', '--entrypoint', 'cat', image(),
+                           '/etc/swift/proxy-server.conf'], capture_output=True, text=True, check=True).stdout
+    return enable_tls(replace_users(base, identities))
+
+
+def make_tls(folder):
+    """A per-run CA and a server certificate for 127.0.0.1/localhost, signed by it. Returns
+    (ca certificate, server folder). The CA key is removed once it has signed."""
+    folder = Path(folder)
+    server = folder / 'server'
+    server.mkdir(mode=0o700)
+    ca_key, ca_crt = folder / 'ca.key', folder / 'ca.crt'
+    key, csr, crt = server / 'server.key', folder / 'server.csr', server / 'server.crt'
+    extensions = folder / 'server.ext'
+    extensions.write_text('basicConstraints = critical, CA:FALSE\nkeyUsage = critical, digitalSignature\n'
+                          'extendedKeyUsage = serverAuth\nsubjectAltName = IP:127.0.0.1, DNS:localhost\n')
+
+    def openssl(*args):
+        subprocess.run(['openssl', *args], check=True, capture_output=True)
+    try:
+        openssl('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+                '-keyout', str(ca_key), '-out', str(ca_crt), '-days', '1', '-subj', '/CN=cirrus-s0219-run-ca',
+                '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0', '-addext', 'keyUsage=critical,keyCertSign')
+        openssl('req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+                '-keyout', str(key), '-out', str(csr), '-subj', '/CN=127.0.0.1')
+        openssl('x509', '-req', '-in', str(csr), '-CA', str(ca_crt), '-CAkey', str(ca_key), '-CAcreateserial',
+                '-out', str(crt), '-days', '1', '-extfile', str(extensions))
+    finally:
+        for leftover in (ca_key, csr, extensions, folder / 'ca.srl'):
+            leftover.unlink(missing_ok=True)
+    os.chmod(key, 0o600)
+    return ca_crt, server
+
+
+def container_name():
+    return f'cirrus-swift-check-{uuid.uuid4().hex[:12]}'
+
+
+def start(run_dir, identities, port, name):
+    """Start the throwaway Swift container `name` (the caller registers its removal first).
+    Returns (auth_url, ca_file)."""
+    # A root-only folder: the configuration holds every tempauth key of the run, and the
+    # services, under their own UIDs, must not reach it.
+    folder = Path(run_dir) / 'swift'
+    folder.mkdir(mode=0o700)
+    conf = folder / 'proxy-server.conf'
+    conf.write_text(proxy_config(identities))
+    conf.chmod(0o644)   # read by the container's swift user once copied in
+    tls = folder / 'tls'
+    tls.mkdir(mode=0o700)
+    ca_file, server = make_tls(tls)
+    # create, copy, start: the configuration reaches the container through the Docker API, so
+    # this also works when the runner itself runs in a container next to the daemon.
+    subprocess.run(['docker', 'create', '--rm', '--name', name, '--memory', '1g',
+                    '--security-opt', 'no-new-privileges:true', '-p', f'127.0.0.1:{port}:8080', image()],
+                   check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['docker', 'cp', str(conf), f'{name}:/etc/swift/proxy-server.conf'], check=True,
+                   stdout=subprocess.DEVNULL)
+    subprocess.run(['docker', 'cp', str(server), f'{name}:{TLS_DIR}'], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['docker', 'start', name], check=True, stdout=subprocess.DEVNULL)
+    auth_url = f'https://127.0.0.1:{port}'
+    opener = no_redirect_opener(tls_context(ca_file))
+    deadline = time.monotonic() + READY_SECONDS
+    while time.monotonic() < deadline:
+        try:
+            with opener.open(f'{auth_url}/healthcheck', timeout=2) as response:
+                if response.status == 200:
+                    return auth_url, ca_file
+        except OSError:
+            pass
+        time.sleep(1)
+    raise RuntimeError(f'the Swift container was not ready over HTTPS within {READY_SECONDS} s')
+
+

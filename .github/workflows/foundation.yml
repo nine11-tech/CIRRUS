@@ -89,6 +89,17 @@ jobs:
       - run: make notifications-check
       # S02-14: a synthetic upload from stub storage through the broker to a stub recognizer.
       - run: make storage-kafka-ai-check
+      # S02-19: the checkpoint runner runs each service under its own UID, which needs root.
+      # The service UIDs must reach the checkout and .venv, so the home folders get o+x
+      # (traverse only; nothing becomes listable or readable).
+      - name: Let the per-service UIDs reach the checkout
+        run: chmod o+x "$HOME" "$HOME/work" "$(dirname "$GITHUB_WORKSPACE")" "$GITHUB_WORKSPACE"
+      # S02-19: the checkpoint runner end to end with labelled stand-in processes (not evidence).
+      # sudo keeps its own secure PATH and the venv interpreter is named; the runner refuses
+      # programs or modules that anyone but root or the checkout's owner could change.
+      - run: sudo make checkpoint1 PYTHON="$GITHUB_WORKSPACE/.venv/bin/python"
+      # S02-19 phase B: the same run against the pinned Swift all-in-one container.
+      - run: sudo make checkpoint1-swift PYTHON="$GITHUB_WORKSPACE/.venv/bin/python"
   compose-smoke:
     # S01-14: start each Compose profile from the pinned images and compare the smoke
     # output with tests/fixtures/compose; then check Kafka's host listener.
