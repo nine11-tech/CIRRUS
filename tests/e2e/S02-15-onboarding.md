@@ -10,10 +10,12 @@
 **AC1 PASSED in the recorded environment.** The clean install, frontend
 checks, dev-server journey, and both byte-for-byte CSV comparisons succeeded.
 
-**AC2 PENDING.** Record an unaided teammate rehearsal under the original
-criterion, or record formal acceptance of the alternative and evidence of
-independent supervision. The original criterion and teammate checklist remain
-in effect. The separate S01-01-Q07 scope review is pending.
+**AC2 ACCEPTED AS A DOCUMENTED DEVIATION, PENDING R4 CONFIRMATION.** On
+2026-12-11, the owner accepted AC2 as a documented deviation based on
+[Hamza's (R3) AI-assisted rehearsal](#hamzas-ai-assisted-rehearsal). The
+acceptance awaits Anass's (R4) confirmation on #33. The original wording
+"without help" is not met literally. The run also lacked the independent
+supervision that the 2026-12-05 team alternative required.
 
 ## AC2 scope decision for independent review
 
@@ -23,9 +25,9 @@ in effect. The separate S01-01-Q07 scope review is pending.
 | Approval source | R1 (Abderrahman Chaoui), S02-15 owner and decision-log maintainer, directly confirmed the collective decision for this preparation. Individual approvals and course-lead approval are unrecorded. |
 | Original criterion | A teammate other than the owner follows the onboarding steps without help. |
 | Rationale for review | A fresh checkout at the fixed baseline, a pinned install, recorded command outcomes and an exact fixture comparison let a reviewer judge whether the written guide is reproducible. Independent supervision is part of the team-approved alternative. |
-| Supporting evidence | The [initial rehearsal](#initial-linked-worktree-rehearsal-environment), [Ismail's reported second rehearsal](#ismails-reported-second-ai-assisted-rehearsal), [focused setup validation](#focused-validation-of-the-readme-follow-up), and [Khalid's R2-session rehearsal](#khalids-r2-session-technical-rehearsal) document the technical outcomes. |
-| Independent supervision | The second run's transcript identifies the simulation as R1-operated and AI-assisted. Ismail (R5) reported its results. A named independent supervisor, an observation record, and manual participation are unrecorded. Khalid's R2 report likewise leaves live human supervision and manual participation unverified. |
-| Separate scope review | Pending. Record the independent reviewer's decision, date, reviewed revision and evidence. |
+| Supporting evidence | The [initial rehearsal](#initial-linked-worktree-rehearsal-environment), [Ismail's reported second rehearsal](#ismails-reported-second-ai-assisted-rehearsal), [focused setup validation](#focused-validation-of-the-readme-follow-up), [Khalid's R2-session rehearsal](#khalids-r2-session-technical-rehearsal), and [Hamza's AI-assisted rehearsal](#hamzas-ai-assisted-rehearsal) document the technical outcomes. |
+| Independent supervision | The second run's transcript identifies the simulation as R1-operated and AI-assisted. Ismail (R5) reported its results. A named independent supervisor, an observation record, and manual participation are unrecorded. Khalid's R2 report likewise leaves live human supervision and manual participation unverified. Hamza's R3 run also recorded no independent human supervision. |
+| Separate scope review | Owner acceptance as a deviation on 2026-12-11. Reviewed revision `54a583db9e3d73be636a53d6f27d2c5224eb6bb1`. [Owner acceptance on #33](https://github.com/nine11-tech/CIRRUS/issues/33#issuecomment-7632905630). R4 confirmation is pending. |
 
 The [decision and risk log](../../docs/sprints/S01-01-scope-and-work-packages.md#4-decision-and-risk-log)
 tracks this under S01-01-Q07. The [S01-15 precedent](../../docs/sprints/S01-15-registration-and-calendar.md#sprint-planning)
@@ -286,6 +288,32 @@ Application source was unchanged, and the script made no direct API calls in
 place of UI actions. Khalid's personal unaided execution and live independent
 human supervision or manual participation remain unverified.
 
+## Hamza's AI-assisted rehearsal
+
+On 2026-12-11 at 19:56 UTC, Hamza (R3) reported a rehearsal at commit
+`54a583db9e3d73be636a53d6f27d2c5224eb6bb1`. The environment was Ubuntu
+26.04.1 under WSL on x86-64, Node.js 24.21.0, npm 12.2.0, and headless
+Chromium 159.0.8154.6 with the sandbox enabled.
+[Hamza's report on #33](https://github.com/nine11-tech/CIRRUS/issues/33)
+
+| Check | Reported result |
+| --- | --- |
+| `npm ci` | PASS. npm installed 95 packages. |
+| `npm run typecheck` | PASS. |
+| `npm run test:unit` | 60/60 tests passed. |
+| `npm run build` | PASS, with a non-blocking bundle-size warning. |
+| `npm run test:e2e` | 24/24 Playwright tests passed. |
+| Browser walkthrough | PASS. The summary was 4 P and 2 A. |
+| `cmp` of the download and `expected-reviewed.csv` | Exit 0. The CSV was 235 bytes. |
+
+The downloaded CSV had SHA-256
+`ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4`.
+
+The Snap Chromium installation was interrupted, so the run used the cached
+Chromium. Two selector errors in Hamza's own automation were corrected. They
+require no guide change. Hamza declared the run AI-assisted with Codex, with
+no independent human supervision.
+
 ## Independent teammate checklist
 
 Ismail (R5) offered to do the manual walkthrough. He assessed Khalid's report
@@ -301,15 +329,15 @@ SHA-256. Use the [onboarding guide](../../apps/web/README.md) on your own.
 Perform section 4 with the browser controls yourself. Record steps actually
 performed, outcomes, and any assistance received.
 
-- Teammate, role and date ____________________
-- Tested commit and documentation patch SHA-256, if applicable ____________________
-- OS, CPU, Node and npm versions, Chromium version/path, and sandbox status ____________________
+- Teammate, role and date: Hamza (R3), 2026-12-11. AI-assisted (Codex) and unsupervised.
+- Tested commit and documentation patch SHA-256, if applicable: `54a583db9e3d73be636a53d6f27d2c5224eb6bb1`. No documentation patch reported.
+- OS, CPU, Node and npm versions, Chromium version/path, and sandbox status: Ubuntu 26.04.1 WSL, x86-64, Node.js 24.21.0, npm 12.2.0, headless Chromium 159.0.8154.6 (cached; path not reported), sandbox enabled.
 - Starting checkout, cache and browser profile conditions ____________________
-- [ ] Verify the runtime versions and run `npm ci`. Record exits and observations ____________________
-- [ ] Run typecheck, unit tests, build and browser tests. Record exits and test counts ____________________
+- [x] Verify the runtime versions and run `npm ci`. Record exits and observations: Node.js 24.21.0 and npm 12.2.0. `npm ci` PASS, 95 packages installed.
+- [x] Run typecheck, unit tests, build and browser tests. Record exits and test counts: typecheck PASS, 60/60 unit tests, build PASS with a non-blocking bundle-size warning, 24/24 Playwright tests.
 - [ ] Start Vite, sign in, inspect both official rosters, and advance Mixed detections to human review. Record roster provenance and status changes ____________________
-- [ ] Review all four detections and six student decisions, confirm both absences, and finalize with a separate reason. Record the observed P/A total ____________________
-- [ ] Verify six read-only export rows and download `attendance.csv`. Record the `cmp` exit against `expected-reviewed.csv`, download byte count and SHA-256 ____________________
+- [x] Review all four detections and six student decisions, confirm both absences, and finalize with a separate reason. Record the observed P/A total: browser walkthrough PASS, 4 P and 2 A.
+- [x] Verify six read-only export rows and download `attendance.csv`. Record the `cmp` exit against `expected-reviewed.csv`, download byte count and SHA-256: `cmp` exit 0, 235 bytes, SHA-256 `ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4`.
 - [ ] Reset the demo and stop Vite. Record observations ____________________
-- Assistance received, including any AI or human help (write “none” if applicable) ____________________
-- Failures, recovery steps and skipped steps ____________________
+- Assistance received, including any AI or human help (write “none” if applicable): AI-assisted with Codex. No independent human supervision.
+- Failures, recovery steps and skipped steps: The Snap Chromium installation was interrupted, so the cached Chromium was used. Two selector errors in Hamza's own automation were corrected, requiring no guide change.
