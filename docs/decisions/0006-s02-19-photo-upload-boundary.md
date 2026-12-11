@@ -1,0 +1,62 @@
+# ADR 0006: S02-19 photo upload and event boundary
+
+- **Status:** accepted for Sprint 2 integration implementation
+- **Date:** 2026-12-10
+- **Owners:** R2 Swift adapter, R3 attendance upload/reference/outbox, R4 recognition consumer
+- **Scope:** S02-19 only; this records the working interface and does not claim a live checkpoint
+
+## Decision
+
+The attendance API validates and authorizes a JPEG or PNG upload before storage.
+The encoded file limit is 10 MiB; decoded width and height are each limited to
+4096 pixels. Multipart overhead is bounded separately, and at most four upload
+requests may validate concurrently in one process.
+
+Attendance reserves an unpredictable object ID, idempotency key, SHA-256 request
+digest, Swift ETag, expiration and trusted session/snapshot/module/roster binding
+in its own PostgreSQL database before writing. PostgreSQL never stores image
+bytes. Swift receives a create-only PUT with `If-None-Match: *`. The adapter
+confirms the ETag and `X-Delete-At` using metadata-only HEAD. If the PUT response
+is ambiguous, the same reservation can be reconciled through
+`inspect(container, object_id)`; the caller never overwrites or deletes an
+ambiguous object. Reusing the key with a different body returns 409.
+
+After Swift confirms the object, one PostgreSQL transaction stores the object
+reference, marks the reservation stored, advances the attendance revision and
+creates the contract-valid `photo.stored` outbox row. A dispatcher marks an
+outbox row published only after the Kafka producer confirms delivery. This is
+at-least-once publication; downstream processing must tolerate redelivery.
+The event contains only the object reference and trusted binding, never image
+bytes or embeddings.
+
+The recognition consumer uses a separate scoped Swift reader and the same
+immutable reference shape (`container`, `object_id`, `etag`). Reads are bounded,
+conditional on ETag, checked against the object checksum and decoded under the
+approved image limits. It emits `recognition.completed` only after the result
+record is acknowledged and commits the source offset only after that output
+confirmation. Swift authentication expiry is fatal for the consumer and leaves
+the source offset uncommitted.
+
+SAIO `v1tempauth` rehearsal credentials and DevStack Keystone application
+credentials are separate schemas and providers. All Swift/Keystone endpoints
+require verified HTTPS, TLS 1.2 or newer, a configured CA trust path, no
+redirects and no proxy inferred from environment variables. Credentials are
+protected external files. Production retention remains required configuration;
+no duration is selected here.
+
+## Consequences
+
+- S02-19 can be tested with a disposable broker and real Swift without changing
+  the offline in-memory adapter or depending on frozen Sprint 3 PR #135.
+- A pending reservation blocks finalization while its retention is active. An
+  expired reservation cannot be retried or announced and no longer blocks
+  finalization. Swift lifecycle expiry eventually removes an unreferenced object.
+- A database failure after confirmed storage leaves the stable reservation for
+  same-key recovery. The service does not delete after an ambiguous database
+  acknowledgement.
+- The outbox provides durable at-least-once delivery, not exactly-once Kafka
+  publication. Durable recognition-job deduplication remains a separate
+  requirement for multi-replica/restart scenarios.
+- The implementation does not establish real DevStack HTTPS/CA configuration,
+  credential issuance, a joint run or acceptance evidence. Those remain with
+  their designated owners and approval gates on #37/#148.

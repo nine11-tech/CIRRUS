@@ -1,0 +1,26 @@
+{
+  "description": "S02-19 rehearsal with the REAL attendance uploader and recognition consumer (#160) against the pinned Swift all-in-one container (TempAuth) and a throwaway pinned PostgreSQL; the bearer check is a checkpoint-only stand-in for Keystone; not S02-19 evidence",
+  "evidence": false,
+  "identities": "generate",
+  "storage": {"kind": "saio", "container": "synthetic-private"},
+  "database": {"kind": "postgres"},
+  "ports": ["uploader"],
+  "services": [
+    {"name": "uploader", "swift_identity": "uploader",
+     "command": ["{python}", "-B", "-m", "services.attendance"],
+     "ready_url": "http://127.0.0.1:{port_uploader}/healthz",
+     "base_url": "http://127.0.0.1:{port_uploader}/api/v1/attendance",
+     "env": {"CIRRUS_SAIO_REHEARSAL": "1", "CIRRUS_MAX_PHOTO_BYTES": "10485760",
+             "CIRRUS_SWIFT_RETENTION_SECONDS": "3600", "CIRRUS_UPLOAD_CONCURRENCY": "1",
+             "CIRRUS_ATTENDANCE_PROJECT_ID": "{swift_account}", "CIRRUS_SWIFT_CONTAINER": "{container}",
+             "CIRRUS_ATTENDANCE_AUTH_FACTORY": "tests.integration.checkpoint1_identity:build",
+             "CIRRUS_ATTENDANCE_BIND_HOST": "127.0.0.1", "CIRRUS_ATTENDANCE_PORT": "{port_uploader}"}},
+    {"name": "worker", "swift_identity": "reader",
+     "command": ["{python}", "-B", "-m", "services.recognition.consumer"],
+     "env": {"CIRRUS_SAIO_REHEARSAL": "1", "CIRRUS_MAX_PHOTO_BYTES": "10485760",
+             "CIRRUS_SWIFT_CONTAINER": "{container}",
+             "CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD": "0.363"},
+     "private_copy": {"CIRRUS_RECOGNITION_MODEL_CACHE": "{root}/.local/s01-04-models"}}
+  ],
+  "reference_probe": ["{python}", "-B", "tests/integration/checkpoint1_postgres.py", "references"]
+}
