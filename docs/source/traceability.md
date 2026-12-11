@@ -18,8 +18,8 @@ Source authority: requirements.docx and extracted requirements.txt. The official
 | CI/CD build/test/deploy | Foundation CI now; S04-01 release/deploy later |
 | Terraform object containers and actual AI prompt appendix | S02-02, S04-14 |
 | Cost/resources, IaaS/PaaS/SaaS rationale | S04-06 |
-| Technical report, architecture diagram, usage guide | S04-10, S04-11, S04-16, S04-17 |
-| PowerPoint, 10-minute video, live functional tests | S04-12, S04-19, S04-15, S04-18 |
+| Technical report, architecture diagram, usage guide | S04-10, S04-11, [S04-16 teacher guide](../guides/enseignant.md), S04-17 |
+| PowerPoint, 10-minute video, live functional tests | S04-12, [S04-13 demo script](../demo/ten-minute-script.md), S04-19, S04-15, S04-18 |
 | Five-person group names supplied to course coordinator | R1-reported submission and professor acknowledgment in [S01-15](../sprints/S01-15-registration-and-calendar.md#registration-evidence) |
 
 All application/cloud evidence is NOT RUN at initialization. The specification requires retaining actual AI prompts
