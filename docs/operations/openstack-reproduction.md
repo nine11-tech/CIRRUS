@@ -6,7 +6,9 @@ baseline and the existing in-place cloud. The exact pinned bootstrap has **not
 yet been validated or timed on a clean host**. An independent clean installation
 is required before this can be called a tested reproduction. Issue #35 may
 only be accepted with this gap recorded as a deviation if its owner agrees;
-the clean-rebuild acceptance criterion itself remains unpassed.
+the clean-rebuild acceptance criterion itself remains unpassed. The timed clean
+installation and Nova reboot-regression follow-up is [#164](https://github.com/nine11-tech/CIRRUS/issues/164)
+(R2 owner; Sprint 3 proposed, pending scheduling, before #79).
 
 ## 1. What this installs
 
@@ -144,14 +146,18 @@ credentials. Avoid printing token values and do not publish credentials. From
 the approved environment, use read-only API queries such as:
 
 ```bash
-openstack server list
-openstack network list
+openstack token issue -f value -c expires
+openstack compute service list
+openstack network agent list
 openstack image list
 openstack container list
+openstack stack list
 ```
 
-Also verify Keystone authentication, Nova/Neutron service health and an
-authenticated Heat API request. `openstack stack list` requires the Heat client
+Record only a sanitized summary: Nova status/state, Neutron agent alive/enabled,
+image and container counts, and whether Keystone and Heat queries succeeded.
+An API query alone does not prove the full functionality or health of a service.
+`openstack stack list` requires the Heat client
 plugin; if it is absent, use an existing compatible SDK or install the approved
 client in the approved environment. Record an unavailable command as such,
 not as a passing Heat check. For Swift, verify a disposable synthetic object
