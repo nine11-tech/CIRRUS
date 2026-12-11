@@ -131,7 +131,7 @@ jobs:
           test "$(npm --version)" = 12.2.0
       - run: npm ci
       - run: npm run typecheck
-      - run: npx vitest run
+      - run: npm run test:unit
       # S04-07: the runner tests need Git and Python 3, both on the hosted runner.
       # Skipped only before the runner lands; once it exists its tests must exist too.
       - name: Acceptance runner tests
@@ -155,7 +155,7 @@ jobs:
         run: |
           set -euo pipefail
           node_home="$(dirname "$(dirname "$(command -v node)")")"
-          docker run --rm --ipc=host --user "$(id -u):$(id -g)" \
+          docker run --rm --shm-size=1g --user "$(id -u):$(id -g)" \
             --cap-drop ALL --cap-add SYS_CHROOT --security-opt no-new-privileges \
             --security-opt "seccomp=$GITHUB_WORKSPACE/.github/seccomp/playwright-chromium.json" \
             --env CI=true --env HOME=/tmp/home \
