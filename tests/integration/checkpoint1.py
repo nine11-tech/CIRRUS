@@ -75,6 +75,7 @@ import storage_kafka_ai as s14  # noqa: E402  (also puts ROOT and scripts/kafka 
 import events  # noqa: E402
 import checkpoint1_swift as swift  # noqa: E402
 import checkpoint1_postgres as pg  # noqa: E402
+import checkpoint1_devstack as devstack  # noqa: E402
 import broker_check  # noqa: E402  (loaded before harden_root checks every loaded module)
 
 PHOTO, RESULT = s14.PHOTO, s14.RESULT
@@ -84,15 +85,20 @@ DLQ_FAILURE_CODES = {'malformed', 'schema_invalid', 'unsupported_version', 'depe
 GROUP = s14.GROUP
 STANDIN_LABEL = 'stand-in rehearsal: NOT S02-19 evidence'
 REHEARSAL_LABEL = 'SAIO rehearsal with the real services: NOT S02-19 evidence'
+DEVSTACK_TRIAL_LABEL = 'DevStack trial run: NOT S02-19 evidence'
 COMPLETION_SECONDS = 120
 READY_SECONDS = 60
 STOP_SECONDS = 10
 CONFIG_KEYS = {'evidence', 'description', 'ports', 'identities', 'services', 'storage',
                'reference_probe', 'reference_cleanup', 'photo', 'database'}
 # standin: the TEST STAND-IN object store (a configured service); saio: the pinned Swift
-# all-in-one container, started and removed by the runner. Keystone-authenticated DevStack
-# Swift for the evidence run is added in phase C.
-STORAGE_KINDS = {'standin', 'saio'}
+# all-in-one container, started and removed by the runner; devstack: the real DevStack Swift
+# behind Keystone, with application credentials delivered outside GitHub (phase C, the only kind
+# an evidence run accepts).
+STORAGE_KINDS = {'standin', 'saio', 'devstack'}
+ROLE_NAME = re.compile(r'^[A-Za-z0-9_-]{1,64}$')
+# Rehearsal-only settings an evidence (DevStack) run refuses in any service environment.
+REHEARSAL_ONLY = ('CIRRUS_SAIO_REHEARSAL', 'checkpoint1_identity', 'REPLACE_WITH')
 # The storage identity each service gets. "users" is the stand-in object store's user table:
 # it is the auth server, as the pinned Swift container's own configuration is.
 SERVICE_IDENTITIES = {'uploader': 'uploader', 'worker': 'reader'}
@@ -174,6 +180,18 @@ def load_config(path):
             problems.append(f'{service.get("name")}: private_copy maps CIRRUS_* variable names to folders')
     if config.get('identities') not in ('generate', 'external'):
         problems.append('"identities" must be "generate" (stand-ins) or "external"')
+    if (storage.get('kind') == 'devstack') != (config.get('identities') == 'external'):
+        problems.append('devstack storage takes external identities (delivered credentials), and only it does')
+    if storage.get('kind') == 'devstack':
+        roles = storage.get('roles')
+        if not isinstance(roles, dict) or set(roles) != set(devstack.ROLES) or not all(
+                isinstance(v, str) and ROLE_NAME.fullmatch(v) for v in roles.values()):
+            problems.append('devstack storage needs "roles": the Keystone role of uploader, reader and cleanup')
+        for service in (s for s in services or [] if isinstance(s, dict)):
+            text = json.dumps(service.get('env', {}))
+            found = [marker for marker in REHEARSAL_ONLY if marker in text]
+            if found:
+                problems.append(f'{service.get("name")}: rehearsal-only setting in a DevStack run ({", ".join(found)})')
     if config.get('evidence') is True:
         standins = [s['name'] for s in services or [] if isinstance(s, dict) and s.get('standin')]
         if standins or config.get('identities') == 'generate' or storage.get('kind') in ('standin', 'saio'):
@@ -348,9 +366,10 @@ class StorageProbe:
     """Reads the object over the Swift API as the reader identity and anonymously, and
     deletes it as the cleanup identity. The runner's own client, not the adapter under check."""
 
-    def __init__(self, auth_url, identities, cafile=None, redactor=None):
-        self.reader = swift.SwiftClient(auth_url, identities['reader'], cafile=cafile, redactor=redactor)
-        self.owner = swift.SwiftClient(auth_url, identities['cleanup'], cafile=cafile, redactor=redactor)
+    def __init__(self, auth_url=None, identities=None, cafile=None, redactor=None, *, reader=None, owner=None):
+        # Rehearsals: TempAuth identities against auth_url. DevStack: ready Keystone clients.
+        self.reader = reader or swift.SwiftClient(auth_url, identities['reader'], cafile=cafile, redactor=redactor)
+        self.owner = owner or swift.SwiftClient(auth_url, identities['cleanup'], cafile=cafile, redactor=redactor)
 
     def observe(self, ref):
         status, headers, _ = self.reader.request('HEAD', ref['container'], ref['object_id'])
@@ -611,10 +630,12 @@ def _read_exactly(fd, size):
     return b''.join(chunks)
 
 
-def prepare_services(run_dir, services, uids, identities, auth_url, ca_file, databases=None):
+def prepare_services(run_dir, services, uids, identities, auth_url, ca_file, databases=None, credentials=None):
     """One folder per service (mode 0700, owned by its UID) holding only that service's
     credential and a copy of the CA, its database DSN (from `databases`, by service name) and
-    its private copies. Returns {name: {uid, home, env}}; the env names the files."""
+    its private copies. `credentials` (DevStack) maps a role to its delivered application
+    credential, passed on unchanged; otherwise the run's TempAuth identity is written. Returns
+    {name: {uid, home, env}}; the env names the files."""
     base = run_dir / 'services'
     base.mkdir(mode=0o711)
     os.chmod(base, 0o711)
@@ -632,7 +653,7 @@ def prepare_services(run_dir, services, uids, identities, auth_url, ca_file, dat
             table = {i['user']: {'key': i['key'], 'admin': role == swift.ADMIN_ROLE} for role, i in identities.items()}
             env['CIRRUS_STANDIN_SWIFT_USERS'] = str(_private_file(home / 'users.json', json.dumps(table), uid))
         elif kind:
-            credential = swift.credential(identities[kind], auth_url)
+            credential = credentials[kind] if credentials else swift.credential(identities[kind], auth_url)
             env['CIRRUS_SWIFT_CREDENTIAL_FILE'] = str(_private_file(home / 'credential.json',
                                                                     json.dumps(credential), uid))
         if (databases or {}).get(name):
@@ -959,10 +980,45 @@ def start_database(run_dir, binding, record, cleanup, new_key, say):
             REFERENCE_PROBE: pg.dsn(address, pg.REFERENCE_ROLE, keys['reference'])}
 
 
-def run(config, *, kafka, record_path, log=print):
-    if config['identities'] != 'generate':
-        raise ConfigError('external identities (Keystone application-credential files, one per role, '
-                          'delivered outside GitHub) are added in phase C')
+def devstack_preflight(delivery, config, record, cleanup, run_id, redact, say):
+    """Points 1-4 of the #148 checklist, before anything starts: plain HTTP refused, both HTTPS
+    endpoints verified with the delivered CA only, each role's token checked (project,
+    application-credential method, its one role) and the access matrix on throwaway objects.
+    Returns (clients by role, the synthetic teacher's token for the upload, the project ID)."""
+    results, problems = devstack.check_endpoints(delivery)
+    record['preflight'] = results
+    if problems:
+        record['problems'] += problems
+        raise RuntimeError('preflight: the endpoints are not ready')
+    roles, container, ca_file = config['storage']['roles'], config['storage']['container'], str(delivery.ca_file)
+    clients = {role: swift.KeystoneSwiftClient(delivery.credentials[role], storage_url=delivery.storage_url,
+                                               project_id=delivery.project_id, role=roles[role], cafile=ca_file,
+                                               redactor=redact)
+               for role in devstack.ROLES}
+    for client in clients.values():
+        client.authenticate()
+    results['tokens'] = 'ok'
+    names = devstack.preflight_objects(run_id)
+    owner = clients['cleanup']
+
+    def remove_probes():
+        return all(owner.request('DELETE', container, name)[0] in (204, 404) for name in names)
+    cleanup.add('preflight_objects', remove_probes,
+                lambda: all(owner.request('HEAD', container, name)[0] == 404 for name in names))
+    matrix, found, uploader_delete = devstack.run_matrix(clients, container, run_id)
+    results['access_matrix'], results['uploader_delete'] = matrix, uploader_delete
+    if found:
+        record['problems'] += found
+        raise RuntimeError('preflight: the access matrix failed')
+    bearer = swift.keystone_token(delivery.credentials['teacher'], project_id=delivery.project_id,
+                                  context=swift.tls_context(ca_file), redactor=redact)
+    say(f'preflight ok: endpoints, tokens and access matrix (uploader DELETE {uploader_delete})')
+    return clients, bearer, delivery.project_id
+
+
+def run(config, *, kafka, record_path, log=print, credentials_dir=None):
+    if config['identities'] == 'external' and credentials_dir is None:
+        raise ConfigError('a DevStack run needs the delivered credentials folder: --credentials DIR')
     require_isolation()
     sha, dirty = commit_state()
     if config['evidence'] and (dirty or sha == 'unavailable'):
@@ -973,7 +1029,8 @@ def run(config, *, kafka, record_path, log=print):
     content = synthetic_png(run_id)
     storage = config['storage']
     standins = any(service.get('standin') for service in config['services'])
-    kind = 'evidence run' if config['evidence'] else STANDIN_LABEL if standins else REHEARSAL_LABEL
+    kind = ('evidence run' if config['evidence'] else STANDIN_LABEL if standins
+            else DEVSTACK_TRIAL_LABEL if storage['kind'] == 'devstack' else REHEARSAL_LABEL)
     record = {'issue': 'S02-19', 'kind': kind,
               'run_id': run_id, 'started_at': events.utc_now(), 'commit': sha, 'dirty_tree': dirty,
               'host': {'architecture': platform.machine(), 'python': platform.python_version()},
@@ -982,6 +1039,7 @@ def run(config, *, kafka, record_path, log=print):
               'commands': {s['name']: s['command'] for s in config['services']},
               'storage': {'kind': storage['kind'], 'container': storage['container']},
               'database': None,
+              'identities': config['identities'], 'preflight': None,
               'checks': {}, 'cleanup': {}, 'problems': []}
     problems = record['problems']
     redact = swift.Redactor()
@@ -993,8 +1051,18 @@ def run(config, *, kafka, record_path, log=print):
     try:
         os.chmod(run_dir, 0o711)   # services traverse to their own folder; nothing here is listable
         new_key = lambda: redact.add(secrets.token_urlsafe(24))  # noqa: E731
-        bearer, account = new_key(), swift.new_account()
-        identities = swift.make_identities(new_key, account)
+        delivery = clients = identities = None
+        if storage['kind'] == 'devstack':
+            # Read and checked before anything starts; every secret is redacted from then on.
+            owner = repository_owner()[0] if os.geteuid() == 0 else os.geteuid()
+            delivery = devstack.read_delivery(credentials_dir, owner)
+            # Secrets, the project ID and the hosts never reach the log or the record.
+            for value in (*delivery.secrets(), delivery.project_id, *delivery.hosts()):
+                redact.add(value)
+            clients, bearer, account = devstack_preflight(delivery, config, record, cleanup, run_id, redact, say)
+        else:
+            bearer, account = new_key(), swift.new_account()
+            identities = swift.make_identities(new_key, account)
         record['storage']['image'] = swift.image() if storage['kind'] == 'saio' else None
         record['kafka_image'] = broker_check.kafka_image()
         broker_name = broker_check.broker_name()
@@ -1009,6 +1077,8 @@ def run(config, *, kafka, record_path, log=print):
             cleanup.add('swift', lambda: remove_container(swift_name), lambda: docker_absent(swift_name))
             auth_url, ca_file = swift.start(run_dir, identities, broker_check.free_port(), swift_name)
             say(f'swift={auth_url}')
+        elif delivery:
+            auth_url, ca_file = delivery.auth_url, str(delivery.ca_file)
         else:
             auth_url, ca_file = expand(storage['auth_url'], values), None
         record['storage']['tls'] = auth_url.startswith('https:')
@@ -1025,7 +1095,7 @@ def run(config, *, kafka, record_path, log=print):
         cleanup.add('service_processes', lambda: [kill_uid(uid) for uid in uids.values()],
                     lambda: not any(uid_processes(uid) for uid in uids.values()))
         prepared = prepare_services(run_dir, services + [{'name': REFERENCE_PROBE}], uids,
-                                    identities, auth_url, ca_file, databases)
+                                    identities, auth_url, ca_file, databases, delivery.credentials if delivery else None)
         store = reference_store(run_dir, uids['uploader'], uids[REFERENCE_PROBE])
         # Checked before any service starts, and again once they run (their environments).
         isolation = check_isolation(prepared, {}, run_dir, shared={store: {'uploader', REFERENCE_PROBE}})
@@ -1033,7 +1103,8 @@ def run(config, *, kafka, record_path, log=print):
             record['checks']['isolation'] = isolation
             problems += isolation
             raise RuntimeError('service isolation failed before start')
-        probe = StorageProbe(auth_url, identities, ca_file, redact)
+        probe = (StorageProbe(reader=clients['reader'], owner=clients['cleanup']) if clients
+                 else StorageProbe(auth_url, identities, ca_file, redact))
         broker_check.wait_for_broker(kafka, bootstrap)
         broker_check.apply_topics(kafka, kafka.admin.AdminClient({'bootstrap.servers': bootstrap,
                                                                   **broker_check.QUIET}))
@@ -1045,7 +1116,8 @@ def run(config, *, kafka, record_path, log=print):
         env = {'PATH': SAFE_PATH, 'PYTHONDONTWRITEBYTECODE': '1',
                'KAFKA_BOOTSTRAP_SERVERS': bootstrap, 'CIRRUS_CHECKPOINT_BINDING': json.dumps(binding),
                # What the #135 reader interface also takes: the account and its HTTPS storage URL.
-               'CIRRUS_SWIFT_PROJECT_ID': account, 'CIRRUS_SWIFT_STORAGE_URL': f'{auth_url}/v1/AUTH_{account}',
+               'CIRRUS_SWIFT_PROJECT_ID': account,
+               'CIRRUS_SWIFT_STORAGE_URL': delivery.storage_url if delivery else f'{auth_url}/v1/AUTH_{account}',
                'CIRRUS_SWIFT_CA_FILE': '',
                # Stand-ins only: the uploader's reference rows (read back by the runner's probe),
                # and the bearer's hash, which the uploader checks; never the value.
@@ -1066,10 +1138,12 @@ def run(config, *, kafka, record_path, log=print):
         problems += isolation
         if isolation:
             raise RuntimeError('service isolation failed')
-        # The uploader reads its write back to confirm it (S02-14), so it is a reader too.
-        swift.ensure_container(probe.owner, storage['container'],
-                               readers=[identities['reader']['user'], identities['uploader']['user']],
-                               writers=[identities['uploader']['user']])
+        # The uploader reads its write back to confirm it (S02-14), so it is a reader too. On
+        # DevStack the container comes from Terraform (#36); the preflight already wrote to it.
+        if not delivery:
+            swift.ensure_container(probe.owner, storage['container'],
+                                   readers=[identities['reader']['user'], identities['uploader']['user']],
+                                   writers=[identities['uploader']['user']])
 
         def remove_object():
             if uploaded['object_ref']:
@@ -1181,6 +1255,8 @@ def main(argv=None, guard=None):
     parser.add_argument('--config', type=Path, default=ROOT / 'tests/integration/checkpoint1.standins.json')
     parser.add_argument('--record', type=Path, help='where to write the JSON record '
                         '(default .local/s02-19/checkpoint1-<run>.json)')
+    parser.add_argument('--credentials', type=Path, help='DevStack runs: the folder delivered outside '
+                        'GitHub (endpoint.json, ca.pem, one application credential per role)')
     args = parser.parse_args(argv)
     record_path = args.record or ROOT / '.local/s02-19' / f'checkpoint1-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}.json'
     if os.geteuid() == 0 and record_folder_problem(record_path):   # before anything else is loaded
@@ -1198,7 +1274,7 @@ def main(argv=None, guard=None):
     except (ConfigError, OSError, ValueError) as error:
         raise SystemExit(f'FAIL: configuration: {error}')
     try:
-        record = run(config, kafka=kafka, record_path=record_path)
+        record = run(config, kafka=kafka, record_path=record_path, credentials_dir=args.credentials)
     except ConfigError as error:
         raise SystemExit(f'FAIL: {error}')
     for problem in record['problems']:

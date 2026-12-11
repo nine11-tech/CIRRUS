@@ -1,0 +1,28 @@
+{
+  "description": "S02-19 evidence run (phase C): the real attendance uploader and recognition consumer (#160) against DevStack Swift behind Keystone over verified HTTPS, with application credentials delivered outside GitHub (--credentials), a throwaway pinned PostgreSQL and the pinned Kafka broker. The uploader's Keystone token validator factory must be set before the run (owner to be confirmed on #37).",
+  "evidence": true,
+  "identities": "external",
+  "storage": {"kind": "devstack", "container": "cirrus-photos",
+              "roles": {"uploader": "cirrus-swift-uploader", "reader": "cirrus-swift-reader",
+                        "cleanup": "cirrus-swift-cleanup"}},
+  "database": {"kind": "postgres"},
+  "ports": ["uploader"],
+  "services": [
+    {"name": "uploader", "swift_identity": "uploader",
+     "command": ["{python}", "-B", "-m", "services.attendance"],
+     "ready_url": "http://127.0.0.1:{port_uploader}/healthz",
+     "base_url": "http://127.0.0.1:{port_uploader}/api/v1/attendance",
+     "env": {"CIRRUS_MAX_PHOTO_BYTES": "10485760",
+             "CIRRUS_SWIFT_RETENTION_SECONDS": "3600", "CIRRUS_UPLOAD_CONCURRENCY": "1",
+             "CIRRUS_ATTENDANCE_PROJECT_ID": "{swift_account}", "CIRRUS_SWIFT_CONTAINER": "{container}",
+             "CIRRUS_ATTENDANCE_AUTH_FACTORY": "REPLACE_WITH_KEYSTONE_VALIDATOR_FACTORY",
+             "CIRRUS_ATTENDANCE_BIND_HOST": "127.0.0.1", "CIRRUS_ATTENDANCE_PORT": "{port_uploader}"}},
+    {"name": "worker", "swift_identity": "reader",
+     "command": ["{python}", "-B", "-m", "services.recognition.consumer"],
+     "env": {"CIRRUS_MAX_PHOTO_BYTES": "10485760",
+             "CIRRUS_SWIFT_CONTAINER": "{container}",
+             "CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD": "0.363"},
+     "private_copy": {"CIRRUS_RECOGNITION_MODEL_CACHE": "{root}/.local/s01-04-models"}}
+  ],
+  "reference_probe": ["{python}", "-B", "tests/integration/checkpoint1_postgres.py", "references"]
+}

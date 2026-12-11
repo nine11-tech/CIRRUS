@@ -1,6 +1,6 @@
 .PHONY: setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
-	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check checkpoint1 checkpoint1-swift checkpoint1-real clean up-data up-events up-full down smoke-data \
+	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
 	smoke-events smoke-full check-kafka-host tls-check
 setup:
 	bash scripts/bootstrap/setup.sh
@@ -53,6 +53,9 @@ checkpoint1-swift:
 	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.saio.json
 checkpoint1-real:
 	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.saio-real.json
+checkpoint1-devstack:
+	$(if $(CREDENTIALS),,$(error CREDENTIALS=<delivered credentials folder> is required))
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.devstack.json --credentials "$(CREDENTIALS)"
 tls-check:
 	python3 -B scripts/tls/tls_check.py
 sample-repro:
