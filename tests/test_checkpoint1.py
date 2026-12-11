@@ -1346,14 +1346,27 @@ class RealServicesTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder, \
                 mock.patch.object(pg.subprocess, 'run') as run, \
                 mock.patch.object(pg.shutil, 'which', return_value='/usr/bin/docker'):
+            env_file = Path(folder) / 'postgres.env'
+            seen = {}
+
+            def docker_run(argv, **_kwargs):
+                # While Docker runs, the file exists, root-only, holding the password.
+                seen['mode'] = stat.S_IMODE(env_file.stat().st_mode)
+                seen['text'] = env_file.read_text()
+                if seen.get('fail'):
+                    raise pg.subprocess.CalledProcessError(125, argv)
+            run.side_effect = docker_run
             pg.start(folder, 'cirrus-s0219-pg-test', 5432, value)
             argv = run.call_args.args[0]
             self.assertFalse(any(value in arg for arg in argv))
             self.assertIn('127.0.0.1:5432:5432', argv)
-            env_file = Path(folder) / 'postgres.env'
-            self.assertEqual(stat.S_IMODE(env_file.stat().st_mode), 0o600)
-            self.assertIn(f'POSTGRES_PASSWORD={value}', env_file.read_text())
-            env_file.unlink()
+            self.assertEqual(seen['mode'], 0o600)
+            self.assertIn(f'POSTGRES_PASSWORD={value}', seen['text'])
+            self.assertFalse(env_file.exists())   # deleted once `docker run` returns
+            seen['fail'] = True
+            with self.assertRaises(pg.subprocess.CalledProcessError):
+                pg.start(folder, 'cirrus-s0219-pg-test', 5432, value)
+            self.assertFalse(env_file.exists())   # also when it fails
             with self.assertRaisesRegex(ValueError, 'URL-safe'):
                 pg.start(folder, 'cirrus-s0219-pg-test', 5432, "bad' password")
             self.assertFalse(env_file.exists())
@@ -1366,6 +1379,7 @@ class RealServicesTests(unittest.TestCase):
     def bearer_env(self, **changes):
         from hashlib import sha256
         env = {'CIRRUS_SAIO_REHEARSAL': '1', 'CIRRUS_ATTENDANCE_PROJECT_ID': ACCOUNT,
+               'CIRRUS_ATTENDANCE_BIND_HOST': '127.0.0.1',
                'CIRRUS_CHECKPOINT_BINDING': json.dumps(BINDING),
                'CIRRUS_CHECKPOINT_BEARER_SHA256': sha256(b'run-bearer').hexdigest()}
         env.update(changes)
@@ -1374,7 +1388,10 @@ class RealServicesTests(unittest.TestCase):
     def test_the_checkpoint_bearer_check_refuses_to_load_outside_the_rehearsal(self):
         for changes in ({'CIRRUS_SAIO_REHEARSAL': None}, {'CIRRUS_SAIO_REHEARSAL': 'yes'},
                         {'CIRRUS_CHECKPOINT_BEARER_SHA256': 'run-bearer'},
-                        {'CIRRUS_CHECKPOINT_BINDING': None}, {'CIRRUS_ATTENDANCE_PROJECT_ID': ''}):
+                        {'CIRRUS_CHECKPOINT_BINDING': None}, {'CIRRUS_ATTENDANCE_PROJECT_ID': ''},
+                        {'CIRRUS_ATTENDANCE_BIND_HOST': None}, {'CIRRUS_ATTENDANCE_BIND_HOST': '0.0.0.0'},
+                        {'CIRRUS_ATTENDANCE_BIND_HOST': 'localhost'},
+                        {'CIRRUS_ATTENDANCE_BIND_HOST': '10.0.0.5'}):
             with mock.patch.dict(os.environ, self.bearer_env(**changes), clear=True):
                 with self.assertRaises(ValueError):
                     identity_module.build()
@@ -1415,6 +1432,38 @@ class RealServicesTests(unittest.TestCase):
             with mock.patch.object(checkpoint, 'PRIVATE_COPY_LIMIT', 3):
                 with self.assertRaisesRegex(checkpoint.ConfigError, 'larger than'):
                     checkpoint.private_copy(source, Path(target) / 'd', 0)
+
+    def test_a_private_copy_checks_what_it_opened(self):
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as target:
+            models = Path(source) / 'models'
+            models.mkdir()
+            (models / 'model.onnx').write_bytes(b'weights')
+            (Path(source) / 'linked').symlink_to(models)
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'must be a folder, not a link'):
+                checkpoint.private_copy(Path(source) / 'linked', Path(target) / 'a', 0)
+            os.link(models / 'model.onnx', Path(source) / 'second-name')
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'only regular files, not model.onnx'):
+                checkpoint.private_copy(models, Path(target) / 'b', 0)   # two hard links
+            os.unlink(Path(source) / 'second-name')
+            os.mkfifo(models / 'pipe')   # refused without blocking on open
+            with self.assertRaisesRegex(checkpoint.ConfigError, 'only regular files, not pipe'):
+                checkpoint.private_copy(models, Path(target) / 'c', 0)
+            os.unlink(models / 'pipe')
+            real_fstat, calls = os.fstat, []
+
+            def grown(fd):   # the file grows between the check and the read
+                info = real_fstat(fd)
+                calls.append(fd)
+                if len(calls) > 1:
+                    return os.stat_result((info.st_mode, 0, 0, 1, 0, 0, 3) + tuple(info)[7:])
+                return info
+            with mock.patch.object(checkpoint.os, 'fstat', grown), \
+                    self.assertRaisesRegex(checkpoint.ConfigError, 'changed while it was copied'):
+                checkpoint.private_copy(models, Path(target) / 'd', os.getuid())
+            copy = checkpoint.private_copy(models, Path(target) / 'e', os.getuid())
+            self.assertEqual((copy / 'model.onnx').read_bytes(), b'weights')
+            self.assertEqual(stat.S_IMODE((copy / 'model.onnx').stat().st_mode), 0o400)
+            self.assertEqual(stat.S_IMODE(copy.stat().st_mode), 0o500)
 
     @unittest.skipUnless(ISOLATED, ISOLATION_SKIP)
     def test_database_dsns_and_model_copies_are_private_to_their_service(self):

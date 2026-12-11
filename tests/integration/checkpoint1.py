@@ -548,25 +548,57 @@ def _private_file(path, content, uid):
 
 
 def private_copy(source, destination, uid):
-    """A read-only copy of a folder of plain files for one service UID: regular files only,
-    never through a link, at most PRIVATE_COPY_LIMIT bytes. Folder 0500, files 0400."""
-    entries, total = [], 0
-    with os.scandir(source) as listing:
-        for entry in listing:
-            if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
-                raise ConfigError(f'{source} may hold only regular files, not {entry.name}')
-            total += entry.stat(follow_symlinks=False).st_size
-            entries.append(entry.name)
-    if not entries or total > PRIVATE_COPY_LIMIT:
-        raise ConfigError(f'{source} is empty or larger than {PRIVATE_COPY_LIMIT} bytes')
-    destination.mkdir(mode=0o700)
-    for name in sorted(entries):
-        fd = os.open(Path(source) / name, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, 'rb') as handle:
-            _private_file(destination / name, handle.read(), uid)
+    """A read-only copy of a folder of plain files for one service UID. Runs as root, so every
+    check is made on what is actually opened: the folder and each file are opened without
+    following links, then fstat'd (regular file, one hard link, size), and only the checked
+    size is read. At most PRIVATE_COPY_LIMIT bytes. Folder 0500, files 0400."""
+    try:
+        folder = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise ConfigError(f'{source} must be a folder, not a link: {error.strerror}') from None
+    opened = []
+    try:
+        total = 0
+        for name in sorted(os.listdir(folder)):
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+            except OSError:
+                raise ConfigError(f'{source} may hold only regular files, not {name}') from None
+            opened.append((name, fd))
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ConfigError(f'{source} may hold only regular files, not {name}')
+            total += info.st_size
+            if total > PRIVATE_COPY_LIMIT:
+                break
+        if not opened or total > PRIVATE_COPY_LIMIT:
+            raise ConfigError(f'{source} is empty or larger than {PRIVATE_COPY_LIMIT} bytes')
+        destination.mkdir(mode=0o700)
+        for name, fd in opened:
+            size = os.fstat(fd).st_size
+            content = _read_exactly(fd, size)
+            if len(content) != size:
+                raise ConfigError(f'{source}/{name} changed while it was copied')
+            _private_file(destination / name, content, uid)
+    finally:
+        for _name, fd in opened:
+            os.close(fd)
+        os.close(folder)
     os.chown(destination, uid, uid)
     os.chmod(destination, 0o500)
     return destination
+
+
+def _read_exactly(fd, size):
+    """At most `size` bytes, plus one more if the file grew, so a change is detected."""
+    chunks, left = [], size + 1
+    while left:
+        chunk = os.read(fd, min(left, 1 << 20))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        left -= len(chunk)
+    return b''.join(chunks)
 
 
 def prepare_services(run_dir, services, uids, identities, auth_url, ca_file, databases=None):

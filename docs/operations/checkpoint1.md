@@ -242,7 +242,9 @@ plus `libpq5` on the host and the verified model cache in `.local/s01-04-models`
 - **Bearer check:** `tests/integration/checkpoint1_identity.py` is the uploader's
   `CIRRUS_ATTENDANCE_AUTH_FACTORY`. It accepts only the run's bearer (by its SHA-256, compared
   in constant time) as one synthetic teacher with `attendance.upload` on the run's module, and
-  refuses to load without `CIRRUS_SAIO_REHEARSAL=1`. It is not Keystone validation.
+  refuses to load without `CIRRUS_SAIO_REHEARSAL=1` or with the uploader bound anywhere but
+  `127.0.0.1`/`::1`. It is not Keystone validation: **never set it as the auth factory of a
+  real deployment**; the live run (phase C) uses real Keystone token validation instead.
 - **Photo:** the faceless 16×16 PNG, so the expected job outcome is `incomplete`; the record
   lists it under `recognition_outcomes`.
 
