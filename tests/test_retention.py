@@ -7,12 +7,13 @@ import math
 import unittest
 from unittest.mock import Mock
 from urllib.error import HTTPError
+from urllib.request import AbstractHTTPHandler
 
 from infrastructure.swift.retention import (
     CLOCK_GUARD, HTTPSwiftTransport, MAX_EPOCH, NoRedirect, Policy, Ref, RetentionError, SwiftExpiry,
 )
 from services.students.retention import worker
-from retention_fixtures import Clock, SwiftHTTPFake, Validator
+from tests.retention_fixtures import Clock, SwiftHTTPFake, Validator
 
 
 class ExpiryTests(unittest.TestCase):
@@ -159,6 +160,52 @@ class ExpiryTests(unittest.TestCase):
 
 
 class PrivateHTTPTests(unittest.TestCase):
+    def test_expiry_post_preserves_image_content_type(self):
+        for mode in ('at', 'after'):
+            with self.subTest(mode=mode):
+                clock = Clock()
+                ref = Ref('synthetic-private', 'synthetic-object', 'a' * 32)
+                transport = HTTPSwiftTransport('https://swift.invalid/v1/AUTH_test',
+                                               lambda: 'synthetic-credential')
+                state = {'content_type': 'image/png', 'delete_at': None}
+                sent = []
+
+                def open_request(request, timeout):
+                    # Run urllib's actual header preparation before the fake Swift
+                    # receives the request; it adds form Content-Type for data=b''.
+                    handler = AbstractHTTPHandler()
+                    handler.parent = Mock(addheaders=[])
+                    handler.do_request_(request)
+                    headers = {key.lower(): value for key, value in request.header_items()}
+                    sent.append((request.method, request.data, headers))
+                    if request.method == 'POST':
+                        state['content_type'] = headers.get('content-type', state['content_type'])
+                        state['delete_at'] = int(headers['x-delete-at']) if mode == 'at' else (
+                            int(clock()) + int(headers['x-delete-after']))
+                        response = Mock(status=202, headers={})
+                    else:
+                        values = {'ETag': ref.etag, 'Date': formatdate(clock(), usegmt=True),
+                                  'Content-Type': state['content_type']}
+                        if state['delete_at'] is not None:
+                            values['X-Delete-At'] = str(state['delete_at'])
+                        response = Mock(status=200, headers=values)
+                    response.__enter__ = Mock(return_value=response)
+                    response.__exit__ = Mock(return_value=False)
+                    return response
+
+                transport._opener = Mock()
+                transport._opener.open.side_effect = open_request
+                target = int(clock()) + 60
+                actual = SwiftExpiry(transport, container=ref.container, clock=clock).schedule(
+                    ref, target=target, mode=mode)
+                post, = [entry for entry in sent if entry[0] == 'POST']
+                self.assertIsNone(post[1])
+                self.assertNotIn('content-type', post[2])
+                expiry = 'x-delete-at' if mode == 'at' else 'x-delete-after'
+                self.assertEqual(post[2][expiry], str(target if mode == 'at' else 60 + CLOCK_GUARD))
+                self.assertEqual(state['content_type'], 'image/png')
+                self.assertEqual(actual, state['delete_at'])
+
     def test_only_tls_scoped_account_endpoints(self):
         for endpoint in ('http://swift.invalid/v1/AUTH_test', 'https://swift.invalid',
                          'https://synthetic-user@swift.invalid/v1/AUTH_test',

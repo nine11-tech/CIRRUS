@@ -32,6 +32,12 @@ production retention policy.
 
 ## Integration boundary
 
+Swift object metadata POST replaces user metadata (`X-Object-Meta-*`) with the
+metadata included in that request; expiry scheduling sends no user metadata and
+therefore must not be used where those metadata must be retained without first
+designing a safe preservation strategy. The expiry POST has no request body or
+Content-Type header, so it does not replace the object's stored content type.
+
 - S02-02 will add provider-backed private Swift containers and mock-plan ACL proof.
 - S02-17/S02-18 will provide live DevStack/Terraform evidence on the designated host.
 - S02-07 will replace the local adapter with recorded real-client behavior.

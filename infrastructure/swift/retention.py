@@ -109,8 +109,7 @@ class HTTPSwiftTransport:
                     or any(ord(c) < 33 or ord(c) > 126 for c in credential_value)):
                 raise RetentionError('swift_unavailable')
             request = Request(f'{self._endpoint}/{container}/{object_id}', method=method,
-                              headers=dict(headers, **{'X-Auth-Token': credential_value}),
-                              data=b'' if method == 'POST' else None)
+                              headers=dict(headers, **{'X-Auth-Token': credential_value}))
             with self._opener.open(request, timeout=5) as response:
                 return response.status, dict(response.headers)
         except HTTPError as error:
