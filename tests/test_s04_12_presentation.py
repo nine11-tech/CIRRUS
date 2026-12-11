@@ -15,12 +15,12 @@ class DefensePresentationTests(unittest.TestCase):
         speaker_order = list(dict.fromkeys(slide["speaker"] for slide in slides))
         self.assertEqual(speaker_order, ["R1", "R2", "R3", "R4", "R5"])
         self.assertEqual([speaker["id"] for speaker in MODEL["speakers"]], speaker_order)
-        self.assertEqual(len(slides), 12)
+        self.assertEqual(len(slides), 14)
         self.assertEqual(sum(slide["seconds"] for slide in slides), 720)
         self.assertEqual(slides[3]["speaker"], "R2")
 
     def test_final_slide_matches_recording_chapters_and_visible_workflow(self):
-        slide = MODEL["slides"][11]
+        slide = MODEL["slides"][13]
         self.assertEqual(re.findall(r"^\- (\d\d:\d\d–\d\d:\d\d)", slide["note"], re.M), [
             "00:00–00:45", "00:45–01:45", "01:45–02:35", "02:35–03:25", "03:25–04:25",
             "04:25–05:25", "05:25–07:05", "07:05–08:10", "08:10–09:15", "09:15–10:00",

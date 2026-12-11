@@ -44,7 +44,7 @@
       "note": "Parcourir le flux de gauche à droite. Le dépôt crée un objet privé dans Swift. photo.stored déclenche le traitement par recognition. recognition.completed transmet le résultat référencé à attendance, qui prépare les décisions selon l’instantané de liste officielle. L’enseignant relit et confirme avant l’export. La PR #133 regroupe le parcours photo et export en cours de revue, dans le périmètre gelé. Laisser Khalid situer les services et le stockage derrière ce parcours."
     },
     {
-      "speaker": "R2", "seconds": 65, "layout": "architecture",
+      "speaker": "R2", "seconds": 35, "layout": "architecture",
       "title": "Architecture cible sur un seul PC",
       "status": "SCHÉMA SYNTHÉTIQUE · PR #156 GELÉE",
       "web": ["Enseignant · Web → passerelle REST"],
@@ -55,7 +55,44 @@
       "note": "Lire les bandes du haut vers le bas. Le navigateur vise une passerelle REST devant les cinq services, placés sur k3s dans la cible. Les événements Kafka portent des références et PostgreSQL conserve les données structurées. Keystone sert l’IAM et Swift conserve les photos privées. La vue agrège l’inventaire synthétique de la PR #156 à la révision exacte indiquée dans la trace, dont les liens REST, Kafka, SQL et objet sont plus fins. Les bandes décrivent des couches et des relations fonctionnelles. Seul le futur inventaire de #79 établira quelles ressources ont effectivement tourné. Le moteur de la PR #156 produit des schémas synthétiques. R1 pilote le schéma final avec R2 et R5. R2 présente cette diapo. La version observée exige un moteur de rendu ou une transformation revus séparément, capables de représenter les écarts."
     },
     {
-      "speaker": "R2", "seconds": 55, "layout": "rows",
+      "speaker": "R2", "seconds": 30, "layout": "layers",
+      "title": "Architecture cible",
+      "status": "VUE EN COUCHES · CIBLE · INVENTAIRE RÉEL ATTENDU",
+      "tiers": [["SaaS", 3], ["PaaS", 3], ["IaaS", 2]],
+      "layers": [
+        ["Enseignant · interface web"],
+        ["API Gateway · ingress"],
+        ["auth · Keystone", "students", "notifications", "attendance", "recognition worker"],
+        ["Kafka · photo.stored · recognition.completed · attendance.generated"],
+        ["PostgreSQL"],
+        ["k3s · 3 VM Nova"],
+        ["OpenStack DevStack · Keystone · Nova · Neutron · Glance · Heat", "Swift · conteneur privé"],
+        ["1 PC physique"]
+      ],
+      "links": [["attendance", "Swift · conteneur privé"], ["recognition worker", "Swift · conteneur privé"]],
+      "evidence": "#79 · Ressources observées sur le PC désigné",
+      "note": "Lire les couches du haut vers le bas. L’enseignant passe par l’API Gateway devant les cinq services. Kafka transporte trois événements v1 qui portent des références, jamais d’image. PostgreSQL conserve les données structurées et Swift les photos dans un conteneur privé. k3s tourne sur trois VM Nova créées dans DevStack, sur un seul PC physique. C’est une vue cible : les ressources réellement observées viendront de #79."
+    },
+    {
+      "speaker": "R2", "seconds": 25, "layout": "pipeline",
+      "title": "Flux de données",
+      "status": "CONTRATS KAFKA V1 FUSIONNÉS · FLUX CIBLE",
+      "nodes": [
+        ["component", "Photo"],
+        ["component", "Swift", "conteneur privé"],
+        ["event", "Kafka", "photo.stored"],
+        ["component", "Reconnaissance", "modèles Hugging Face"],
+        ["event", "recognition", ".completed"],
+        ["component", "Attendance", "+ PostgreSQL"],
+        ["component", "Comparaison", "liste officielle"],
+        ["human", "Revue humaine"],
+        ["component", "Export CSV P/A"]
+      ],
+      "evidence": "#79 · Trace corrélée de la photo à l’export",
+      "note": "Suivre une photo de gauche à droite. Attendance la stocke dans un conteneur Swift privé puis publie photo.stored. Le worker de reconnaissance applique les modèles Hugging Face épinglés et publie recognition.completed. Attendance rapproche le résultat de la liste officielle dans PostgreSQL. Aucun export avant la revue humaine : le CSV P/A sort après finalisation. La trace corrélée de bout en bout est attendue dans #79."
+    },
+    {
+      "speaker": "R2", "seconds": 30, "layout": "rows",
       "title": "Provisionnement et résilience",
       "status": "CONFIGURATIONS FUSIONNÉES · INTÉGRATION CIBLE",
       "items": [
