@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 import copy
 import hashlib
 import io
+from itertools import combinations
 import json
 import os
 from pathlib import Path
@@ -102,6 +103,26 @@ class AcceptanceTests(ReportTestCase):
                 with self.assertRaisesRegex(gate.InputError, "differ from the canonical backlog"):
                     gate.load_policy(json.dumps(policy).encode())
 
+    def test_unknown_issue_is_rejected(self):
+        issues = self.report["issues"]
+        issues["S04-99"] = copy.deepcopy(issues["S02-17"])
+        self.write_report()
+        self.assert_verdict(self.run_cli(), 1, "Checklist coverage | BLOCKED | report contains an unknown issue")
+
+    def test_unknown_check_is_rejected(self):
+        checks = self.report["issues"]["S02-17"]
+        checks["unexpected-check"] = copy.deepcopy(checks["keystone-healthy"])
+        self.write_report()
+        self.assert_verdict(self.run_cli(), 1, "S02-17 | BLOCKED | report contains an unknown check")
+
+    def test_unreferenced_artifact_is_rejected(self):
+        artifacts = self.report["artifacts"]
+        artifacts["extra-evidence"] = copy.deepcopy(artifacts["S02-17"])
+        self.write_report()
+        self.assert_verdict(
+            self.run_cli(), 1, "Artifact coverage | BLOCKED | bundle contains unreferenced evidence artifacts",
+        )
+
     def test_failed_skipped_missing_or_wrong_evidence(self):
         check = ("issues", "S02-17", "keystone-healthy")
         with self.subTest(reason="malformed check"):
@@ -197,6 +218,23 @@ class AcceptanceTests(ReportTestCase):
         new.update(sha256=old["sha256"], sample=old["sample"])
         self.write_report()
         self.assert_verdict(self.run_cli(), 1, "evidence bytes were reused between runs")
+
+    def test_artifacts_within_a_run_cannot_reuse_bytes(self):
+        fields = ("clean_start_artifact", "runner_artifact", "collector_artifact")
+        for source, target in combinations(fields, 2):
+            with self.subTest(source=source, target=target):
+                self.report = fixture()
+                run = self.report["deployments"][0]
+                artifacts = self.report["artifacts"]
+                original = artifacts[run[source]]
+                artifacts[run[target]].update(sha256=original["sha256"], sample=original["sample"])
+                self.write_report()
+                self.assert_verdict(self.run_cli(), 1, "clean-start, runner and collector artifacts must be distinct")
+
+    def test_rollback_deploy_must_use_candidate_digests(self):
+        self.report["rollback"]["deployed_image_digests"]["gateway"] = "sha256:" + "a" * 64
+        self.write_report()
+        self.assert_verdict(self.run_cli(), 1, "observed deployment differs from the approved candidate digests")
 
     def test_relabelled_fixture_cannot_supply_its_own_checksums(self):
         self.report["origin"] = gate.LIVE_ORIGIN
@@ -325,6 +363,14 @@ class SignedEvidenceTests(ReportTestCase):
         self.assertEqual(approval["evidence_inputs_sha256"], approval["candidate_inputs_sha256"])
         self.approve()
         self.assert_verdict(self.run_live(), 0, "LIVE EVIDENCE QUALIFIED")
+
+    def test_unused_checkpoint_approval_is_rejected(self):
+        self.use_test_history()
+        issue = "S02-18"
+        approval = self.checkpoint_approval(issue, self.parent)
+        self.assertEqual(approval["evidence_inputs_sha256"], approval["candidate_inputs_sha256"])
+        self.approve(checkpoint_compatibility={issue: approval})
+        self.assert_verdict(self.run_live(), 1, "signed manifest contains unused compatibility approvals")
 
     def test_ancestry_does_not_qualify_changed_configuration(self):
         self.use_test_history()
@@ -463,6 +509,10 @@ class SignedEvidenceTests(ReportTestCase):
             stream.write("\n")
         self.assert_verdict(self.run_live(), 1, "signature did not verify")
 
+    def test_signed_manifest_for_another_purpose_is_rejected(self):
+        self.approve(purpose="cirrus-checklist-rehearsal")
+        self.assert_verdict(self.run_live(), 1, "signed manifest has the wrong purpose")
+
     def test_reviewer_key_inside_bundle_is_rejected(self):
         supplied_key = self.bundle / self.public_key.name
         supplied_key.write_bytes(self.public_key.read_bytes())
@@ -501,6 +551,13 @@ class SignedEvidenceTests(ReportTestCase):
         self.report["artifacts"]["S02-17"]["origin"] = "fixture"
         self.approve()
         self.assert_verdict(self.run_live(), 1, "artifact origin conflicts with validation mode")
+
+    def test_signed_bundle_rejects_empty_artifact_with_matching_digest(self):
+        artifact = self.report["artifacts"]["S02-17"]
+        (self.bundle / artifact["path"]).write_bytes(b"")
+        artifact["sha256"] = hashlib.sha256(b"").hexdigest()
+        self.approve()
+        self.assert_verdict(self.run_live(), 1, "Artifact / S02-17 | BLOCKED | artifact file is empty")
 
     def test_git_lineage_checks_existing_commit_direction(self):
         self.use_test_history()
