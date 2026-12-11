@@ -79,6 +79,8 @@ import broker_check  # noqa: E402  (loaded before harden_root checks every loade
 
 PHOTO, RESULT = s14.PHOTO, s14.RESULT
 DLQ = events.topic_entry(PHOTO)['dlq']
+DLQ_FAILURE_CODES = {'malformed', 'schema_invalid', 'unsupported_version', 'dependency_unavailable',
+                     'retry_exhausted'}   # contracts/kafka/v1/delivery.failed.schema.json
 GROUP = s14.GROUP
 STANDIN_LABEL = 'stand-in rehearsal: NOT S02-19 evidence'
 REHEARSAL_LABEL = 'SAIO rehearsal with the real services: NOT S02-19 evidence'
@@ -277,6 +279,15 @@ def check_references(rows, *, photo_id, session_id, object_ref, content):
     if any(_holds_bytes(row, content) for row in rows):
         problems.append('the reference store holds the photo bytes')
     return problems
+
+
+def dlq_failure_code(value):
+    """The delivery.failed failure_code if it is one of the contract's codes, else 'unreadable'."""
+    try:
+        code = json.loads(value)['payload']['failure_code']
+    except (ValueError, TypeError, KeyError):
+        return 'unreadable'
+    return code if code in DLQ_FAILURE_CODES else 'unreadable'
 
 
 def check_events(stored, results, dlq, *, photo_id, correlation_id, binding, content, container=None):
@@ -548,25 +559,56 @@ def _private_file(path, content, uid):
 
 
 def private_copy(source, destination, uid):
-    """A read-only copy of a folder of plain files for one service UID: regular files only,
-    never through a link, at most PRIVATE_COPY_LIMIT bytes. Folder 0500, files 0400."""
-    entries, total = [], 0
-    with os.scandir(source) as listing:
-        for entry in listing:
-            if entry.is_symlink() or not entry.is_file(follow_symlinks=False):
-                raise ConfigError(f'{source} may hold only regular files, not {entry.name}')
-            total += entry.stat(follow_symlinks=False).st_size
-            entries.append(entry.name)
-    if not entries or total > PRIVATE_COPY_LIMIT:
-        raise ConfigError(f'{source} is empty or larger than {PRIVATE_COPY_LIMIT} bytes')
-    destination.mkdir(mode=0o700)
-    for name in sorted(entries):
-        fd = os.open(Path(source) / name, os.O_RDONLY | os.O_NOFOLLOW)
-        with os.fdopen(fd, 'rb') as handle:
-            _private_file(destination / name, handle.read(), uid)
+    """A read-only copy of a folder of plain files for one service UID. Runs as root, so every
+    check is made on what is actually opened: the folder and each file are opened without
+    following links, then fstat'd (regular file, one hard link, size), and only the checked
+    size is read. At most PRIVATE_COPY_LIMIT bytes. Folder 0500, files 0400."""
+    try:
+        folder = os.open(source, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    except OSError as error:
+        raise ConfigError(f'{source} must be a folder, not a link: {error.strerror}') from None
+    opened = []
+    try:
+        total = 0
+        for name in sorted(os.listdir(folder)):
+            try:
+                fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+            except OSError:
+                raise ConfigError(f'{source} may hold only regular files, not {name}') from None
+            info = os.fstat(fd)
+            opened.append((name, fd, info.st_size))   # the checked size is the one copied
+            if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+                raise ConfigError(f'{source} may hold only regular files, not {name}')
+            total += info.st_size
+            if total > PRIVATE_COPY_LIMIT:
+                break
+        if not opened or total > PRIVATE_COPY_LIMIT:
+            raise ConfigError(f'{source} is empty or larger than {PRIVATE_COPY_LIMIT} bytes')
+        destination.mkdir(mode=0o700)
+        for name, fd, size in opened:
+            content = _read_exactly(fd, size)
+            if len(content) != size:
+                raise ConfigError(f'{source}/{name} changed while it was copied')
+            _private_file(destination / name, content, uid)
+    finally:
+        for _name, fd, _size in opened:
+            os.close(fd)
+        os.close(folder)
     os.chown(destination, uid, uid)
     os.chmod(destination, 0o500)
     return destination
+
+
+def _read_exactly(fd, size):
+    """At most `size` bytes, plus one more if the file grew, so a change is detected."""
+    chunks, left = [], size + 1
+    while left:
+        chunk = os.read(fd, min(left, 1 << 20))
+        if not chunk:
+            break
+        chunks.append(chunk)
+        left -= len(chunk)
+    return b''.join(chunks)
 
 
 def prepare_services(run_dir, services, uids, identities, auth_url, ca_file, databases=None):
@@ -874,6 +916,8 @@ def collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, 
     record['event_ids'] = [json.loads(value)['event_id'] for _, value in stored + results]
     # The job outcome only (completed/incomplete/failed); a result never carries identities.
     record['recognition_outcomes'] = [json.loads(value).get('payload', {}).get('outcome') for _, value in results]
+    # Why the worker rejected a photo: the contract failure code only, never a message or data.
+    record['dlq_failure_codes'] = [dlq_failure_code(value) for _, value in dlq]
     object_ref, event_problems = check_events(stored, results, dlq, photo_id=photo_id,
                                               correlation_id=correlation_id, binding=binding, content=content,
                                               container=config['storage']['container'])
