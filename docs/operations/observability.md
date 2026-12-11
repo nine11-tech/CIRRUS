@@ -67,8 +67,6 @@ The existing Auth and Notifications CLIs accept opt-in environment configuration
 export CIRRUS_DATA_MODE=synthetic
 export CIRRUS_ENV=development
 export CIRRUS_OBSERVABILITY_ENABLED=true
-export CIRRUS_TELEMETRY_CAPACITY=10000
-export CIRRUS_ALERT_WINDOW_SECONDS=60
 ```
 
 Auth's existing fake-mode startup guards still apply. Students and Recognition
@@ -76,7 +74,10 @@ receive Telemetry through their constructor/server keyword; their owner supplies
 connections, storage and current Keystone validation. This neither creates an
 identity store nor grants permissions. Default library callers preserve baseline
 behavior when telemetry is not injected. The old sanitized Students SQLSTATE
-logger remains for those callers; instrumented HTTP uses closed JSON instead.
+logger remains enabled for instrumented callers; valid SQLSTATE is logged without
+query text, while the closed JSON signal uses the finite `database` category.
+`CIRRUS_TELEMETRY_CAPACITY` and `CIRRUS_ALERT_WINDOW_SECONDS` configure the
+offline collector/alert CLI only, not adapter sinks or queues.
 
 Example local wiring, using only an owner-provided connection/validator:
 
@@ -148,7 +149,10 @@ regressing evaluation time fail. External delivery/durable grouping is not teste
 Use the upload's correlation for photo events, recognition, reconciliation and
 explicit review/finalization. Keep event_id independent. Existing requests with
 bad correlation still return 400 and a newly generated safe response correlation.
-Never log the rejected value. HTTP response traceparent is optional and safe;
+Never log the rejected value. Each public HTTP ingress starts a fresh random
+trace without adopting the supplied traceparent or correlation-derived trace ID.
+No authenticated internal-peer trace adoption is currently implemented.
+HTTP response traceparent is optional and safe;
 ContextVars isolate request-local context and restore it on exit/errors.
 
 Kafka carriers may add traceparent headers without changing event bytes or the

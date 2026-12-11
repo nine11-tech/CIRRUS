@@ -23,6 +23,7 @@ import events  # noqa: E402
 
 from . import store  # noqa: E402
 from services.observability.context import kafka_context  # noqa: E402
+from services.observability.telemetry import safe_drop, safe_record  # noqa: E402
 
 DISPATCH = 'notifications-dispatch'
 DELIVERY = 'notifications-delivery'
@@ -67,14 +68,14 @@ def handle(conn, consumer, key, value, *, partition, offset, now=events.utc_now,
         if isinstance(checked, events.Accepted):
             attributes = {'event_id': checked.event['event_id']}
     except Exception:
-        telemetry.metrics.dropped('notifications', 'invalid_signal')
+        safe_drop(telemetry, 'notifications')
     try:
         result = _handle(conn, consumer, key, value, partition=partition, offset=offset, now=now)
     except Exception:
-        telemetry.safe_record('service.error', operation, 'failure', context=context, error_category='database')
+        safe_record(telemetry, 'service.error', operation, 'failure', context=context, error_category='database')
         raise
     outcome = {'created': 'success', 'duplicate': 'duplicate', 'conflict': 'rejected', 'rejected': 'rejected'}[result.kind]
-    telemetry.safe_record(event_name, operation, outcome, context=context,
+    safe_record(telemetry, event_name, operation, outcome, context=context,
                           error_category='none' if outcome in ('success', 'duplicate') else 'validation',
                           attributes=attributes)
     return result

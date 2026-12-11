@@ -261,6 +261,44 @@ class ProofAndAlertTests(unittest.TestCase):
         scenario.finish()
         return scenario
 
+    def test_collision_between_distinct_event_types_cannot_prove_lifecycle(self):
+        scenario = self.healthy()
+        records = scenario.collector.records()
+        source = next(r['event_id'] for r in records if r['event'] == 'photo.published')
+        for record in records:
+            if record['event'] in ('recognition.published', 'attendance.reconciled'):
+                record['event_id'] = source
+        collector = Collector()
+        for record in records:
+            collector(json.dumps(record))
+        with self.assertRaisesRegex(InvalidTelemetry, 'inconsistent_event_binding'):
+            collector.prove(CORRELATION)
+
+    def test_alert_requires_new_matching_error_category(self):
+        scenario = SyntheticProof()
+        with self.assertRaises(RuntimeError):
+            scenario.process(fail=True)
+        snapshot = scenario.metrics.snapshot(scenario.clock())
+        for row in snapshot['errors']:
+            if row[2] == 'processing':
+                row[2] = 'database'
+        self.assertEqual(AlertEvaluator().evaluate(snapshot, scenario.collector.records(), now=scenario.clock()), [])
+
+    def test_null_outcomes_rejected_at_signal_and_metric_boundaries(self):
+        scenario = self.healthy()
+        record = scenario.collector.records()[0]
+        record['outcome'] = None
+        with self.assertRaises(InvalidTelemetry):
+            Collector()(json.dumps(record))
+        metrics = Metrics()
+        with self.assertRaises(InvalidTelemetry):
+            metrics.observe('auth', 'http', None, 'none', 0)
+        snapshot = metrics.snapshot(1)
+        snapshot['operations'] = [['auth', 'http', None, 1]]
+        with self.assertRaises(InvalidTelemetry):
+            read_snapshot(json.dumps(snapshot))
+        self.assertNotIn('None', metrics.render())
+
     def test_full_executable_success_error_deduplication_and_recovery(self):
         healthy, failure, report = run()
         self.assertTrue(report['correlation_proof']['verified'])

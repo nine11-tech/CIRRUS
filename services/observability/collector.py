@@ -72,6 +72,7 @@ class Collector:
             raise InvalidTelemetry('missing_human_review_evidence')
         # Event identity is independently preserved across publication observations.
         if (not stages[1].get('event_id') or not stages[3].get('event_id')
+                or stages[1]['event_id'] == stages[3]['event_id']
                 or stages[2].get('event_id') != stages[1]['event_id']
                 or stages[4].get('event_id') != stages[3]['event_id']):
             raise InvalidTelemetry('inconsistent_event_binding')

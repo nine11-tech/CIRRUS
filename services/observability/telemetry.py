@@ -41,16 +41,22 @@ class QueueSink:
 
     def __call__(self, line):
         if type(line) is not str or len(line) > MAX_LINE:
-            self.on_drop('invalid_signal')
+            self._drop('invalid_signal')
             return
         with self.lock:
             if self.closed:
-                self.on_drop('sink_unavailable')
+                self._drop('sink_unavailable')
                 return
             try:
                 self.queue.put_nowait(line)
             except queue.Full:
-                self.on_drop('queue_full')
+                self._drop('queue_full')
+
+    def _drop(self, reason):
+        try:
+            self.on_drop(reason)
+        except Exception:
+            pass
 
     def _run(self):
         while not self.stopped.is_set() or not self.queue.empty():
@@ -61,7 +67,7 @@ class QueueSink:
             try:
                 self.sink(line)
             except Exception:
-                self.on_drop('sink_unavailable')
+                self._drop('sink_unavailable')
             finally:
                 self.queue.task_done()
 
@@ -117,8 +123,23 @@ class Telemetry:
         try:
             return self.record(*args, **kwargs)
         except Exception:
-            self.metrics.dropped(self.service, 'invalid_signal')
+            safe_drop(self, self.service)
             return False
+
+
+def safe_drop(telemetry, service):
+    try:
+        telemetry.metrics.dropped(service, 'invalid_signal')
+    except Exception:
+        pass
+
+
+def safe_record(telemetry, *args, **kwargs):
+    try:
+        return telemetry.safe_record(*args, **kwargs)
+    except Exception:
+        safe_drop(telemetry, telemetry.service)
+        return False
 
 
 def http_outcome(status):
@@ -133,9 +154,11 @@ def http_context(telemetry, headers, correlation):
     if telemetry is None:
         return None
     try:
-        return telemetry.context(correlation, headers.get_all('traceparent', ()))
+        # Public HTTP headers and correlation IDs are client controlled. No
+        # internal peer authentication is available at this pre-auth boundary.
+        return Context(correlation, uuid4().hex, uuid4().hex[:16])
     except Exception:
-        telemetry.metrics.dropped(telemetry.service, 'invalid_signal')
+        safe_drop(telemetry, telemetry.service)
         return None
 
 
@@ -144,18 +167,20 @@ def begin_http(telemetry, headers, correlation):
     try:
         return context, telemetry.monotonic() if telemetry is not None else 0
     except Exception:
-        telemetry.metrics.dropped(telemetry.service, 'invalid_signal')
+        safe_drop(telemetry, telemetry.service)
         return None, 0
 
 
-def observe_http(telemetry, context, status, started):
+def observe_http(telemetry, context, status, started, *, database_error=False):
     if telemetry is None or context is None:
         return
     outcome, category = http_outcome(status)
+    if database_error and status >= 500:
+        category = 'database'
     try:
         duration = max(0, telemetry.monotonic() - started)
         telemetry.safe_record('http.request', 'http', outcome, context=context,
                               error_category=category, duration_ns=duration,
                               attributes={'http_status': status})
     except Exception:
-        telemetry.metrics.dropped(telemetry.service, 'invalid_signal')
+        safe_drop(telemetry, telemetry.service)
