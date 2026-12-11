@@ -1,0 +1,16 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-ha-settings
+data:
+  postgresql.conf: |
+    wal_level = {{ .Values.postgresql.walLevel }}
+    max_wal_senders = {{ .Values.postgresql.maxWalSenders }}
+    wal_keep_size = '{{ .Values.postgresql.walKeepSize }}'
+    hot_standby = on
+  kafka.properties: |
+    default.replication.factor={{ .Values.kafka.replicationFactor }}
+    min.insync.replicas={{ .Values.kafka.minInsyncReplicas }}
+    offsets.topic.replication.factor={{ .Values.kafka.replicationFactor }}
+    transaction.state.log.replication.factor={{ .Values.kafka.replicationFactor }}
+    transaction.state.log.min.isr={{ .Values.kafka.minInsyncReplicas }}

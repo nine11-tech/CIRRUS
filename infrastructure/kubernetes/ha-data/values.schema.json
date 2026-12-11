@@ -1,0 +1,27 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "type": "object",
+  "required": ["postgresql", "kafka", "pdb"],
+  "properties": {
+    "postgresql": {
+      "type": "object",
+      "required": ["primaryReplicas", "standbyReplicas", "authRef"],
+      "properties": {
+        "primaryReplicas": {"const": 1},
+        "standbyReplicas": {"type": "integer", "minimum": 1},
+        "authRef": {"type": "string", "minLength": 1},
+        "walLevel": {"const": "replica"}
+      }
+    },
+    "kafka": {
+      "type": "object",
+      "required": ["replicas", "replicationFactor", "minInsyncReplicas"],
+      "properties": {
+        "replicas": {"type": "integer", "minimum": 3},
+        "replicationFactor": {"type": "integer", "minimum": 2},
+        "minInsyncReplicas": {"type": "integer", "minimum": 2}
+      }
+    },
+    "pdb": {"type": "object"}
+  }
+}

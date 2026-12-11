@@ -1,0 +1,43 @@
+{
+  "postgresql": {
+    "image": "postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a",
+    "primaryReplicas": 1,
+    "standbyReplicas": 1,
+    "authRef": "cirrus-postgres-ha",
+    "storage": "1Gi",
+    "walLevel": "replica",
+    "maxWalSenders": 4,
+    "walKeepSize": "64MB",
+    "resources": {
+      "requests": {
+        "cpu": "100m",
+        "memory": "256Mi"
+      },
+      "limits": {
+        "cpu": "500m",
+        "memory": "512Mi"
+      }
+    }
+  },
+  "kafka": {
+    "image": "apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7",
+    "replicas": 3,
+    "replicationFactor": 3,
+    "minInsyncReplicas": 2,
+    "storage": "1Gi",
+    "resources": {
+      "requests": {
+        "cpu": "250m",
+        "memory": "768Mi"
+      },
+      "limits": {
+        "cpu": "1",
+        "memory": "1536Mi"
+      }
+    }
+  },
+  "pdb": {
+    "postgresqlMinAvailable": 1,
+    "kafkaMinAvailable": 2
+  }
+}
