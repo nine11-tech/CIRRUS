@@ -1416,6 +1416,15 @@ class RealServicesTests(unittest.TestCase):
                              clear=True):
             self.assertIsNone(identity_module.build().validate(''))   # an empty bearer never passes
 
+    def test_the_record_keeps_only_the_contract_failure_code_of_a_dlq_record(self):
+        schema = json.loads((ROOT / 'contracts/kafka/v1/delivery.failed.schema.json').read_text())
+        codes = schema['properties']['payload']['properties']['failure_code']['enum']
+        self.assertEqual(checkpoint.DLQ_FAILURE_CODES, set(codes))
+        failed = {'payload': {'failure_code': 'dependency_unavailable', 'source_offset': 0}}
+        self.assertEqual(checkpoint.dlq_failure_code(json.dumps(failed).encode()), 'dependency_unavailable')
+        for value in (b'not json', b'{}', json.dumps({'payload': {'failure_code': 'token abc'}}).encode()):
+            self.assertEqual(checkpoint.dlq_failure_code(value), 'unreadable')
+
     def test_a_private_copy_takes_regular_files_only(self):
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as target:
             with self.assertRaisesRegex(checkpoint.ConfigError, 'empty'):
@@ -1449,17 +1458,19 @@ class RealServicesTests(unittest.TestCase):
             with self.assertRaisesRegex(checkpoint.ConfigError, 'only regular files, not pipe'):
                 checkpoint.private_copy(models, Path(target) / 'c', 0)
             os.unlink(models / 'pipe')
-            real_fstat, calls = os.fstat, []
+            real_mkdir = Path.mkdir
 
-            def grown(fd):   # the file grows between the check and the read
-                info = real_fstat(fd)
-                calls.append(fd)
-                if len(calls) > 1:
-                    return os.stat_result((info.st_mode, 0, 0, 1, 0, 0, 3) + tuple(info)[7:])
-                return info
-            with mock.patch.object(checkpoint.os, 'fstat', grown), \
+            def grow_then_mkdir(folder, *args, **kwargs):
+                # Runs after every file was checked and before any is read: the file grows past
+                # the limit, so copying its new size would break it.
+                with open(models / 'model.onnx', 'ab') as handle:
+                    handle.write(b'x' * 64)
+                return real_mkdir(folder, *args, **kwargs)
+            with mock.patch.object(checkpoint, 'PRIVATE_COPY_LIMIT', 16), \
+                    mock.patch.object(Path, 'mkdir', grow_then_mkdir), \
                     self.assertRaisesRegex(checkpoint.ConfigError, 'changed while it was copied'):
                 checkpoint.private_copy(models, Path(target) / 'd', os.getuid())
+            (models / 'model.onnx').write_bytes(b'weights')
             copy = checkpoint.private_copy(models, Path(target) / 'e', os.getuid())
             self.assertEqual((copy / 'model.onnx').read_bytes(), b'weights')
             self.assertEqual(stat.S_IMODE((copy / 'model.onnx').stat().st_mode), 0o400)
