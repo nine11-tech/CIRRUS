@@ -1,26 +1,199 @@
-# apps/web
+# CIRRUS synthetic web onboarding
 
-S01-12 contains a synthetic teacher attendance replay. The browser starts
-the local MSW worker before showing sign-in.
+The S01-12 teacher replay uses synthetic identities, an official-roster fixture
+and stored recognition outcomes. Mock Service Worker (MSW) serves the demo API
+in the browser. This profile runs without OpenStack, Keystone, Swift, Kafka,
+PostgreSQL, or backend credentials. Use the supplied fixtures throughout.
 
-## Run the teacher replay
+## 1. Prepare a clean checkout and Chromium
 
-With the reviewed dependencies installed under Node.js 24.21.0 and npm 12.2.0,
-run `npm run dev` from this directory and open `http://127.0.0.1:5173`.
-Choose **Synthetic teacher**, then the permitted module and official session.
-Select **Mixed detections** and advance processing twice. Resolve each flagged
-detection, enter a reasoned decision for every student, and confirm each absence
-individually. Review the summary, enter a finalization reason in the confirmation
-dialog, then confirm and download the CSV.
-**Reset demo** clears the synthetic session and returns to sign-in.
+Use a fresh checkout of the revision being rehearsed and start in its repository
+root. A clean run starts without `apps/web/node_modules`, `apps/web/dist`,
+`apps/web/test-results`, or `apps/web/playwright-report`.
 
-Use `npm run typecheck`, `npm run test:unit`, and `npm run build` for local
-checks. To use the existing system Chromium with the configured sandbox, run
-`CIRRUS_CHROMIUM_PATH=/usr/bin/chromium npm run test:e2e`.
-The browser test compares the actual download to the golden CSV. The
-scripted review and golden output are test inputs only.
+The verified environments include Kali rolling 2026.3 and, as reported by R5,
+Debian trixie on Linux x86-64 with a regular user account and system Chromium.
+The commands use Git, Bash, curl, tar with xz support, sha256sum, cmp, and
+HTTPS access to nodejs.org and registry.npmjs.org. Use a desktop Chromium session for the walkthrough. The
+browser suite runs headless. Other operating systems and CPU architectures
+need their own verification.
+
+Install Chromium and its runtime libraries using your distribution's package
+manager if needed. On Kali, the package is available through
+`sudo apt update && sudo apt install chromium`. Keep the package-managed
+sandbox enabled and run Chromium as your regular user. Verify its path and
+version in the shell you will use for the rehearsal.
+
+```bash
+export CIRRUS_CHROMIUM_PATH="$(command -v chromium)"
+test -n "$CIRRUS_CHROMIUM_PATH" && test -x "$CIRRUS_CHROMIUM_PATH"
+"$CIRRUS_CHROMIUM_PATH" --version
+```
+
+Playwright uses this executable with `chromiumSandbox: true`. If Chromium
+reports a sandbox or namespace error, use a Linux session that permits the
+distribution's Chromium sandbox. Keep Playwright's sandbox setting enabled.
+
+## 2. Install the pinned runtime and dependencies
+
+Use **Node.js 24.21.0** and **npm 12.2.0** as specified in
+[`package.json`](package.json). The following Linux x86-64 setup installs both in
+a new temporary directory. From the repository root, open a dedicated Bash
+shell with error checking enabled. A failure during runtime setup closes this
+shell before dependency installation.
+
+```bash
+bash --noprofile --norc -e -o pipefail
+```
+
+Run the setup block in that shell.
+
+```bash
+CIRRUS_ONBOARDING_DIR="$(mktemp -d)"
+(
+  cd "$CIRRUS_ONBOARDING_DIR"
+  node_release=node-v24.21.0-linux-x64
+  curl -fsSLO "https://nodejs.org/dist/v24.21.0/$node_release.tar.xz"
+  curl -fsSLO https://nodejs.org/dist/v24.21.0/SHASUMS256.txt
+  grep -F "  $node_release.tar.xz" SHASUMS256.txt | sha256sum --check -
+  tar -xJf "$node_release.tar.xz"
+
+  curl -fsSLO https://registry.npmjs.org/npm/-/npm-12.2.0.tgz
+  printf '%s  %s\n' \
+    6666b48816b39b86c3febac7b51a4ee4de6c5ca589c382ad8004b6b113f86677 \
+    npm-12.2.0.tgz | sha256sum --check -
+  mkdir -p npm bin
+  tar -xzf npm-12.2.0.tgz -C npm --strip-components=1
+  ln -s ../npm/bin/npm-cli.js bin/npm
+)
+export PATH="$CIRRUS_ONBOARDING_DIR/bin:$CIRRUS_ONBOARDING_DIR/node-v24.21.0-linux-x64/bin:$PATH"
+export npm_config_cache="$CIRRUS_ONBOARDING_DIR/npm-cache"
+hash -r
+command -v node
+command -v npm
+node_version="$(node --version)"
+npm_version="$(npm --version)"
+printf 'Node.js %s\nnpm %s\n' "$node_version" "$npm_version"
+test "$node_version" = v24.21.0
+test "$npm_version" = 12.2.0
+
+cd apps/web
+set +e
+set +o pipefail
+npm ci
+```
+
+Expect `v24.21.0`, `12.2.0` and a successful install from
+[`package-lock.json`](package-lock.json). Keep the same shell for the test and
+startup commands.
+
+## 3. Verify the frontend
+
+Run from `apps/web` after installation.
+
+| Command | Expected result |
+| --- | --- |
+| `npm run typecheck` | Both TypeScript configurations pass. |
+| `npm run test:unit` | 60 tests pass across 4 files. |
+| `npm run build` | Vite writes `dist/`. The existing JavaScript chunk-size warning is non-fatal. |
+| `npm run test:e2e` | 24 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
+
+## 4. Launch and walk through the synthetic session
+
+From `apps/web`, run `npm run dev`. Keep it running in the foreground and
+open <http://127.0.0.1:5173> in Chromium. Vite prints the local URL and MSW
+starts before **Teacher sign-in** appears. For an independent teammate
+rehearsal, operate the controls yourself in the browser and record your
+observations in the [teammate checklist](../../tests/e2e/S02-15-onboarding.md#independent-teammate-checklist).
+
+1. Choose **Synthetic teacher** in **Teacher identity** and click **Sign in**.
+   Select **Synthetic module** and click **View current official roster**.
+   Verify snapshot `synthetic-roster` v1, six students, source
+   `synthetic-administration`, capture time `2026-01-01T09:00:00Z`,
+   and official student order. Click **Back to modules**.
+   Click **Load sessions**, select **synthetic-session**, and click
+   **Open official roster**. Expect the session-bound snapshot
+   `synthetic-roster` v1 with six students.
+   Current-roster discovery is read-only and does not replace the
+   session's bound roster snapshot.
+2. Click **Continue to sample**, select **Mixed detections**, and click
+   **Submit synthetic sample**. Expect **Queued**. Click **Advance demo
+   processing** twice, observing **Processing** and then a completed result.
+   Click **Open human review**.
+3. Open [`review-decisions.json`](../../tests/fixtures/attendance/review-decisions.json).
+   For each of its four `resolutions`, use the matching detection card, assign
+   its `student_id`, and enter its `reason`. For each of the six `decisions`,
+   match the student ID, choose **Present (P)** or **Absent (A)**, and enter
+   the matching reason. Check each **Confirm absence** box after entering its
+   reason. Copy the fixture's top-level `reason` into **Session review reason**.
+4. Click **Review final decisions** and verify **4 Present (P) · 2 Absent (A)**.
+   Click **Finalize attendance**, enter `Synthetic teacher authorizes the
+   reviewed roster for export` as the **Finalization reason**, and click
+   **Confirm finalization**.
+5. On **Authorized CSV export**, verify that the six official rows are read-only.
+   Click **Download finalized attendance CSV** and save the download as
+   `attendance.csv`. In a second terminal from `apps/web`, compare it with
+   [the golden CSV](../../tests/fixtures/attendance/expected-reviewed.csv).
+   Substitute the actual download path if your browser uses a different one.
+
+   ```bash
+   cmp "$HOME/Downloads/attendance.csv" ../../tests/fixtures/attendance/expected-reviewed.csv
+   ```
+
+   An exact match prints nothing and exits 0. The golden file has one header
+   and six student rows in official-roster order, totaling 235 bytes. For the
+   teammate checklist, record the `cmp` exit before running other commands,
+   then run `wc -c` and `sha256sum` on the same download.
+
+Click **Reset demo** to clear the synthetic session and return to sign-in.
+Once you have the CSV and any observations, close the demo tab and press
+**Ctrl+C** in the terminal running Vite. Closing the setup shell restores your
+usual runtime selection.
+
+## Troubleshooting
+
+- **Runtime download or version check fails**. If a download reports a DNS or
+  HTTPS error, restore access to `nodejs.org` and `registry.npmjs.org`. For a
+  version mismatch, check the printed executable paths and compare the
+  versions with the pins. Once resolved, return to the repository root, open
+  a new setup shell, and repeat all of section 2.
+- **`npm ci` fails after the version checks pass**. Resolve the error and
+  rerun `npm ci` from `apps/web` in the same setup shell. Restore HTTPS access
+  to `registry.npmjs.org` if the install reports a DNS or registry error.
+- **Port in use** — Use `ss -ltnp` to identify the listener on port 5173 for
+  development or 4173 for browser tests. Stop your earlier server with
+  **Ctrl+C** or use an environment where both ports are free. Both scripts use
+  strict ports and Playwright expects to start its own preview.
+- **Chromium launch failure** — Verify the executable path and version in the
+  test shell. Run as a regular user on a host with working Chromium sandbox
+  support.
+- **Synthetic API startup fails** — Click **Retry starting the demo**.
+  If the problem persists, verify browser service-worker support.
+- **Sign-in fails to load** — Verify Vite is running at the exact loopback URL
+  and that Chromium allows the service worker. Retry in a fresh Chromium profile
+  or clear site data for that origin and reload. Clearing site data or
+  refreshing restarts the mock session.
+- **Review or export is blocked** — Follow the review error summary. Each
+  flagged detection and student row needs a reason, each absence needs
+  confirmation, and finalization requires a separate reason. If the export
+  differs, check that you compared the new download and used the mixed sample
+  and all fixture decisions in official-roster order.
 
 ## Recovery and HTTP contract
+
+Teacher setup reads the synthetic Auth identity, authorized Students
+modules and current official roster through the `/api/v1` fixture
+endpoints. These requests use synthetic authorization and correlation
+headers, not live Keystone credentials.
+
+A 401 clears protected UI state and returns to sign-in. Setup 403
+responses discard denied data and return to a permitted selection.
+If the current official roster is unavailable, use **Back to modules**.
+Transient setup failures offer **Retry**.
+
+Leaving the current-roster screen or signing out cancels a pending
+current-roster read. Returning from the current roster requires loading
+attendance sessions again.
 
 The replay keeps its React draft and MSW state in page memory. Refresh returns
 to sign-in and starts a fresh mock session, so drafts, saved reviews, job
@@ -63,8 +236,8 @@ and [S01-09 attendance schema](https://github.com/nine11-tech/CIRRUS/blob/b706f0
 
 ## Future optimization
 
-The Step 5E build reported a 645.01 kB minified JavaScript chunk (230.92 kB
-gzipped), above Vite’s 500 kB warning threshold. Measure the replay bundle and
+The integrated S02-15 validation build measured a 684.24 kB minified
+JavaScript chunk (241.29 kB gzipped), above Vite's 500 kB warning threshold. Measure the replay bundle and
 evaluate splitting the mock bootstrap or attendance feature in a later change.
 
 ## S01-12 UX design
