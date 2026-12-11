@@ -93,7 +93,10 @@ def read_snapshot(raw):
             if type(row) is not list or len(row) != 4:
                 raise InvalidTelemetry('invalid_metric_labels')
             service, operation, value, count = row
-            labels(service, operation, value if name == 'operations' else None)
+            if name == 'operations':
+                labels(service, operation, value)
+            else:
+                labels(service, operation)
             if name == 'errors' and (type(value) is not str or value not in ERRORS - {'none'}):
                 raise InvalidTelemetry('invalid_error_category')
             if type(count) is not int or not 0 <= count <= 2**63 - 1:

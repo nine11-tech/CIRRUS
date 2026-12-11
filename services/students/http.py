@@ -286,7 +286,8 @@ def students_server(address, connect, token_validator: TokenValidator, *, projec
             self.end_headers()
             if self.command != 'HEAD':
                 self.wfile.write(wire)
-            observe_http(telemetry, context, status, getattr(self, '_telemetry_started', 0))
+            observe_http(telemetry, context, status, getattr(self, '_telemetry_started', 0),
+                         database_error=getattr(self, '_telemetry_database_error', False))
 
         def send_error(self, code, message=None, explain=None):
             self.close_connection = True
@@ -310,7 +311,8 @@ def students_server(address, connect, token_validator: TokenValidator, *, projec
                     payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
                 except Exception as error:
                     sqlstate = getattr(error, 'sqlstate', None)
-                    if telemetry is None and isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate):
+                    if isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate):
+                        self._telemetry_database_error = True
                         # Preserve the existing sanitized logger for uninstrumented callers.
                         LOGGER.error('Students database failure (SQLSTATE %s)', sqlstate)
                     status = 503

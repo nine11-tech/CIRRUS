@@ -8,6 +8,7 @@ from typing import Callable, Protocol
 from infrastructure.swift.local_adapter import SwiftAdapterError
 from scripts.kafka import events
 from services.observability.context import bind, carrier_headers, kafka_context, reference
+from services.observability.telemetry import safe_drop, safe_record
 
 
 PHOTO_TOPIC = "photo.stored"
@@ -83,12 +84,12 @@ class RecognitionWorker:
                 context = self.telemetry.context(self.telemetry.make_id())
             started = self.telemetry.monotonic()
         except Exception:
-            self.telemetry.metrics.dropped('recognition', 'invalid_signal')
+            safe_drop(self.telemetry, 'recognition')
         with bind(context):
             try:
                 decision = self._handle(key, value, partition=partition, offset=offset, attempt=attempt)
             except Exception:
-                self.telemetry.safe_record('service.error', 'recognition.process', 'failure',
+                safe_record(self.telemetry, 'service.error', 'recognition.process', 'failure',
                                            context=context, error_category='processing', attributes=attributes,
                                            duration_ns=elapsed(self.telemetry, started))
                 raise
@@ -104,7 +105,7 @@ class RecognitionWorker:
             if result_outcome in ('failed', 'incomplete'):
                 outcome, category = ('failure' if result_outcome == 'failed' else 'incomplete'), 'processing'
         duration = elapsed(self.telemetry, started)
-        self.telemetry.safe_record('recognition.processed', 'recognition.process', outcome,
+        safe_record(self.telemetry, 'recognition.processed', 'recognition.process', outcome,
                                   context=context, error_category=category, duration_ns=duration, attributes=attributes)
         return replace(decision, telemetry_context=context)
 
@@ -180,16 +181,21 @@ def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: 
     """Publish the decision before committing the source offset."""
     if hasattr(message, "error") and message.error():
         raise RuntimeError("broker delivered an error record")
+    try:
+        trace_headers = carrier_headers(message) if worker.telemetry is not None else ()
+    except Exception:
+        safe_drop(worker.telemetry, 'recognition')
+        trace_headers = ()
     decision = worker.handle(
         message.key(), message.value(), partition=message.partition(), offset=message.offset(), attempt=attempt,
-        trace_headers=carrier_headers(message) if worker.telemetry is not None else (),
+        trace_headers=trace_headers,
     )
     publication_context = None
     if worker.telemetry is not None and decision.telemetry_context is not None:
         try:
             publication_context = decision.telemetry_context.child(make_id=worker.telemetry.make_id)
         except Exception:
-            worker.telemetry.metrics.dropped('recognition', 'invalid_signal')
+            safe_drop(worker.telemetry, 'recognition')
     if decision.records:
         try:
             publish_headers = getattr(broker, 'publish_with_headers', None) if publication_context is not None else None
@@ -208,13 +214,13 @@ def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: 
             source = json.loads(message.value())
             result = json.loads(decision.records[0][2])
             context = publication_context
-            worker.telemetry.safe_record('recognition.published', 'kafka.publish', 'success', context=context,
+            safe_record(worker.telemetry, 'recognition.published', 'kafka.publish', 'success', context=context,
                                          attributes={'photo_ref': reference('photo', source['payload']['photo_id']),
                                                      'session_ref': reference('session', source['payload']['session_id']),
                                                      'result_ref': reference('result', result['payload']['result_id']),
                                                      'event_id': result['event_id']})
         except Exception:
-            worker.telemetry.metrics.dropped('recognition', 'invalid_signal')
+            safe_drop(worker.telemetry, 'recognition')
     worker.remember(decision)
     broker.commit(message)
     return decision
@@ -224,10 +230,10 @@ def observe_publish_failure(worker, decision):
     if worker.telemetry is not None:
         try:
             context = decision.telemetry_context.child(make_id=worker.telemetry.make_id)
-            worker.telemetry.safe_record('service.error', 'kafka.publish', 'failure', context=context,
+            safe_record(worker.telemetry, 'service.error', 'kafka.publish', 'failure', context=context,
                                          error_category='delivery')
         except Exception:
-            worker.telemetry.metrics.dropped('recognition', 'invalid_signal')
+            safe_drop(worker.telemetry, 'recognition')
 
 
 def elapsed(telemetry, started):

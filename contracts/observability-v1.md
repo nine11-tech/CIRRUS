@@ -46,7 +46,11 @@ New pipeline work uses a new opaque correlation; retries, related events and
 review/finalization keep the original upload correlation. An independent GET can
 use its own request correlation while its resource body retains the upload's ID.
 
-Optional W3C version-00 traceparent is validated; malformed/duplicate/all-zero
+Public HTTP boundaries create a fresh random trace and ignore inbound traceparent,
+including for authenticated clients: no trusted internal-peer transport is defined
+at that boundary. Correlation IDs remain independent. Kafka transport context is
+accepted only from the configured trusted broker/producer boundary; optional W3C
+version-00 traceparent is validated; malformed/duplicate/all-zero
 values are ignored and start a safe segment. ContextVars isolate request-local
 context. Outbound HTTP headers carry correlation and traceparent, never arbitrary
 baggage/tracestate. Kafka correlation stays in the unchanged envelope; traceparent

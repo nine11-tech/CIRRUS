@@ -62,12 +62,15 @@ def seconds(value):
         raise InvalidTelemetry('invalid_timestamp') from None
 
 
-def labels(service, operation, outcome=None):
+_UNSET = object()
+
+
+def labels(service, operation, outcome=_UNSET):
     if type(service) is not str or service not in SERVICES:
         raise InvalidTelemetry('invalid_service')
     if type(operation) is not str or operation not in OPERATIONS[service]:
         raise InvalidTelemetry('invalid_operation')
-    if outcome is not None and (type(outcome) is not str or outcome not in OUTCOMES):
+    if outcome is not _UNSET and (type(outcome) is not str or outcome not in OUTCOMES):
         raise InvalidTelemetry('invalid_outcome')
 
 

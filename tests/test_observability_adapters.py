@@ -85,7 +85,7 @@ class HTTPInstrumentationTests(unittest.TestCase):
         self.assertTrue(self.observed.wait(timeout=2), 'HTTP telemetry did not reach the sink')
         return result
 
-    def test_real_http_correlation_and_w3c_parent_propagation(self):
+    def test_public_http_starts_new_trace_at_each_untrusted_boundary(self):
         parent = '00-' + '1' * 32 + '-' + '2' * 16 + '-01'
         status, headers, payload = self.request('/api/v1/students/modules', extra={'traceparent': parent})
         self.assertEqual(status, 200)
@@ -94,9 +94,10 @@ class HTTPInstrumentationTests(unittest.TestCase):
         records = {record['service']: record for record in self.collector.records()}
         self.assertEqual(set(records), {'auth', 'students'})
         self.assertEqual(records['auth']['correlation_id'], records['students']['correlation_id'])
-        self.assertEqual(records['students']['trace_id'], '1' * 32)
-        self.assertEqual(records['students']['parent_span_id'], records['auth']['span_id'])
-        self.assertEqual(records['auth']['parent_span_id'], '2' * 16)
+        for record in records.values():
+            self.assertNotEqual(record['trace_id'], '1' * 32)
+            self.assertIsNone(record['parent_span_id'])
+        self.assertNotEqual(records['auth']['trace_id'], records['students']['trace_id'])
         self.assertIsNone(current())
 
     def test_invalid_correlation_is_rejected_and_never_echoed_in_telemetry(self):
@@ -120,6 +121,38 @@ class HTTPInstrumentationTests(unittest.TestCase):
         self.assertEqual(status, 401)
         self.assertIn('outcome="rejected"} 1', self.auth_telemetry.metrics.render())
         self.assertEqual(self.collector.records()[0]['error_category'], 'authorization')
+
+    def test_untrusted_traceparent_on_unauthorized_request(self):
+        parent = '00-' + 'a' * 32 + '-' + 'b' * 16 + '-01'
+        status, headers, _ = self.request(extra={'Authorization': 'Bearer invalid', 'traceparent': parent})
+        self.assertEqual(status, 401)
+        record = self.collector.records()[0]
+        self.assertNotEqual(record['trace_id'], 'a' * 32)
+        self.assertIsNone(record['parent_span_id'])
+        self.assertNotIn('a' * 32, headers['traceparent'])
+
+    def test_database_sqlstate_remains_sanitized_with_telemetry(self):
+        error = RuntimeError('synthetic-secret-sql')
+        error.sqlstate = '40P01'
+        self.db.execute.side_effect = error
+        try:
+            with self.assertLogs('services.students.http', level='ERROR') as logs:
+                status, _, _ = self.request('/api/v1/students/modules')
+            self.assertEqual(status, 503)
+            self.assertIn('40P01', str(logs.output))
+            self.assertNotIn('synthetic-secret-sql', str(logs.output))
+            student = next(r for r in self.collector.records() if r['service'] == 'students')
+            self.assertEqual(student['error_category'], 'database')
+        finally:
+            self.db.execute.side_effect = None
+
+    def test_http_clock_and_drop_failure_does_not_change_authorization(self):
+        from unittest.mock import patch
+        self.observed.set()
+        with patch.object(self.auth_telemetry, 'monotonic', side_effect=RuntimeError('clock')):
+            with patch.object(self.auth_telemetry.metrics, 'dropped', side_effect=RuntimeError('drop')):
+                status, _, _ = self.request(extra={'Authorization': 'Bearer invalid'})
+        self.assertEqual(status, 401)
 
     def test_unavailable_sink_does_not_change_http_result(self):
         def broken(_line):
@@ -159,6 +192,22 @@ class HTTPInstrumentationTests(unittest.TestCase):
 
 
 class WorkerInstrumentationTests(unittest.TestCase):
+    def test_failed_telemetry_and_drop_counter_cannot_block_publish_or_commit(self):
+        scenario = SyntheticProof()
+        broken = Mock()
+        broken.context.side_effect = RuntimeError('synthetic-context-failure')
+        broken.make_id.side_effect = RuntimeError('synthetic-id-failure')
+        broken.safe_record.side_effect = RuntimeError('synthetic-record-failure')
+        broken.metrics.dropped.side_effect = RuntimeError('synthetic-drop-failure')
+        scenario.worker.telemetry = broken
+        message = next(scenario.broker.consume('photo.stored', 'recognition'))
+        broker = Mock(spec=['publish', 'commit'])
+        broker.publish.return_value = True
+        decision = process_message(scenario.worker, broker, message)
+        self.assertTrue(decision.records)
+        broker.publish.assert_called_once()
+        broker.commit.assert_called_once_with(message)
+
     def test_notifications_documented_cli_directory_remains_supported(self):
         root = Path(__file__).resolve().parents[1]
         env = {key: value for key, value in os.environ.items() if key != 'PYTHONPATH'}
@@ -229,3 +278,24 @@ class WorkerInstrumentationTests(unittest.TestCase):
         self.assertEqual({record['correlation_id'] for record in collector.records()}, {CORRELATION})
         self.assertEqual([r['outcome'] for r in collector.records()], ['success', 'duplicate'])
         self.assertNotIn('synthetic-reviewer', json.dumps(collector.records()))
+
+    def test_notifications_telemetry_failures_preserve_receipt_and_replay(self):
+        root = Path(__file__).resolve().parents[1]
+        sys.path.insert(0, str(root / 'services/notifications'))
+        from notifications import handlers, store
+        import tempfile
+        event = json.loads((root / 'tests/fixtures/contracts/kafka/valid/attendance.generated.json').read_text())
+        key, value = events.encode('attendance.generated', event)
+        broken = Mock()
+        broken.make_id.side_effect = RuntimeError('context')
+        broken.metrics.dropped.side_effect = RuntimeError('drop')
+        broken.safe_record.side_effect = RuntimeError('record')
+        with tempfile.TemporaryDirectory() as temporary:
+            conn = store.connect(str(Path(temporary) / 'synthetic.db'))
+            try:
+                first = handlers.handle(conn, handlers.DISPATCH, key, value, partition=0, offset=0, telemetry=broken)
+                second = handlers.handle(conn, handlers.DISPATCH, key, value, partition=0, offset=0, telemetry=broken)
+                self.assertEqual((first.kind, second.kind), ('created', 'duplicate'))
+                self.assertEqual(conn.execute('SELECT count(*) FROM requests').fetchone()[0], 1)
+            finally:
+                conn.close()

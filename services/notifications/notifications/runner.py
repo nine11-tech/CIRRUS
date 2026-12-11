@@ -19,6 +19,7 @@ import time
 from . import handlers, store
 from .handlers import events
 from services.observability.context import carrier_headers
+from services.observability.telemetry import safe_drop
 
 FLUSH_SECONDS = 30
 OUTBOX_RETRY_SECONDS = 5
@@ -137,9 +138,14 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
                 if message.error():
                     raise RuntimeError(f'{group}: consume error {message.error().code()}')
                 last_record = time.monotonic()
+                try:
+                    trace_headers = carrier_headers(message) if telemetry is not None else ()
+                except Exception:
+                    safe_drop(telemetry, 'notifications')
+                    trace_headers = ()
                 outcome = handlers.handle(conn, group, message.key(), message.value(),
                                           partition=message.partition(), offset=message.offset(), telemetry=telemetry,
-                                          trace_headers=carrier_headers(message) if telemetry is not None else ())
+                                          trace_headers=trace_headers)
                 if outcome.kind == 'rejected':
                     rejected = outcome.dlq
                     if not send(p, [(rejected.dlq_topic, None, events.compact(rejected.dlq_event))]):
@@ -183,4 +189,4 @@ def observe_outbox(telemetry, outcome):
         telemetry.safe_record('kafka.outbox', 'kafka.publish', outcome, context=context,
                               error_category='delivery')
     except Exception:
-        telemetry.metrics.dropped('notifications', 'invalid_signal')
+        safe_drop(telemetry, 'notifications')
