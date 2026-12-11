@@ -43,7 +43,10 @@ GRANT USAGE ON SCHEMA attendance TO {UPLOADER_ROLE}, {REFERENCE_ROLE};
 GRANT SELECT ON attendance.sessions, attendance.roster_snapshots, attendance.finalizations
     TO {UPLOADER_ROLE};
 GRANT UPDATE (revision, current_result_id) ON attendance.sessions TO {UPLOADER_ROLE};
-GRANT SELECT, INSERT, UPDATE ON attendance.photo_upload_requests, attendance.outbox TO {UPLOADER_ROLE};
+GRANT SELECT, INSERT ON attendance.photo_upload_requests, attendance.outbox TO {UPLOADER_ROLE};
+-- Only the columns the upload and the outbox change: never the digest, ETag, object or binding.
+GRANT UPDATE (state, stored_at) ON attendance.photo_upload_requests TO {UPLOADER_ROLE};
+GRANT UPDATE (published_at) ON attendance.outbox TO {UPLOADER_ROLE};
 GRANT INSERT ON attendance.photo_objects TO {UPLOADER_ROLE};
 GRANT SELECT ON attendance.photo_objects TO {REFERENCE_ROLE};
 """

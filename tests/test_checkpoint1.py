@@ -1333,6 +1333,13 @@ class RealServicesTests(unittest.TestCase):
         reference = [line for line in pg.GRANTS.splitlines() if line.strip().endswith(f'TO {pg.REFERENCE_ROLE};')]
         self.assertEqual(reference, [f'GRANT SELECT ON attendance.photo_objects TO {pg.REFERENCE_ROLE};'])
         self.assertIn('REVOKE ALL ON DATABASE', pg.GRANTS)
+        # UPDATE only ever names the columns the attendance code changes.
+        import re
+        updates = {table: columns for columns, table in
+                   re.findall(r'GRANT UPDATE \(([^)]*)\) ON attendance\.(\w+)', pg.GRANTS)}
+        self.assertEqual(updates, {'sessions': 'revision, current_result_id',
+                                   'photo_upload_requests': 'state, stored_at', 'outbox': 'published_at'})
+        self.assertEqual(grants.count('UPDATE'), 3)   # no table-wide UPDATE anywhere
 
     def test_the_superuser_password_never_appears_on_a_command_line(self):
         value = 's' * 32
