@@ -10,12 +10,13 @@
 **AC1 PASSED in the recorded environment.** The clean install, frontend
 checks, dev-server journey, and both byte-for-byte CSV comparisons succeeded.
 
-**AC2 ACCEPTED AS A DOCUMENTED DEVIATION, PENDING R4 CONFIRMATION.** On
-2026-12-11, the owner accepted AC2 as a documented deviation based on
-[Hamza's (R3) AI-assisted rehearsal](#hamzas-ai-assisted-rehearsal). The
-acceptance awaits Anass's (R4) confirmation on #33. The original wording
-"without help" is not met literally. The run also lacked the independent
-supervision that the 2026-12-05 team alternative required.
+**AC2 accepted as a documented deviation.** The owner (nine11-tech) confirmed
+the acceptance on 2026-12-13 in [#33](https://github.com/nine11-tech/CIRRUS/issues/33#issuecomment-7679651745).
+[Hamza (R3)](#hamzas-ai-assisted-rehearsal) ran commit `54a583d` with 60/60 unit
+tests and 24/24 E2E tests passing. The walkthrough yielded 4 P and 2 A, and the
+235-byte CSV matched `expected-reviewed.csv` with `cmp` exit 0.
+The run was Codex-assisted, and no independent human supervision was recorded.
+The original "without help" wording was not literally met.
 
 ## AC2 scope decision for independent review
 
@@ -27,7 +28,7 @@ supervision that the 2026-12-05 team alternative required.
 | Rationale for review | A fresh checkout at the fixed baseline, a pinned install, recorded command outcomes and an exact fixture comparison let a reviewer judge whether the written guide is reproducible. Independent supervision is part of the team-approved alternative. |
 | Supporting evidence | The [initial rehearsal](#initial-linked-worktree-rehearsal-environment), [Ismail's reported second rehearsal](#ismails-reported-second-ai-assisted-rehearsal), [focused setup validation](#focused-validation-of-the-readme-follow-up), [Khalid's R2-session rehearsal](#khalids-r2-session-technical-rehearsal), and [Hamza's AI-assisted rehearsal](#hamzas-ai-assisted-rehearsal) document the technical outcomes. |
 | Independent supervision | The second run's transcript identifies the simulation as R1-operated and AI-assisted. Ismail (R5) reported its results. A named independent supervisor, an observation record, and manual participation are unrecorded. Khalid's R2 report likewise leaves live human supervision and manual participation unverified. Hamza's R3 run also recorded no independent human supervision. |
-| Separate scope review | Owner acceptance as a deviation on 2026-12-11. Reviewed revision `54a583db9e3d73be636a53d6f27d2c5224eb6bb1`. [Owner acceptance on #33](https://github.com/nine11-tech/CIRRUS/issues/33#issuecomment-7632905630). R4 confirmation is pending. |
+| Separate scope review | Owner acceptance as a deviation on 2026-12-11. Reviewed revision `54a583db9e3d73be636a53d6f27d2c5224eb6bb1`. [Owner acceptance on #33](https://github.com/nine11-tech/CIRRUS/issues/33#issuecomment-7632905630). The owner (nine11-tech) [confirmed the deviation on 2026-12-13 in #33](https://github.com/nine11-tech/CIRRUS/issues/33#issuecomment-7679651745). |
 
 The [decision and risk log](../../docs/sprints/S01-01-scope-and-work-packages.md#4-decision-and-risk-log)
 tracks this under S01-01-Q07. The [S01-15 precedent](../../docs/sprints/S01-15-registration-and-calendar.md#sprint-planning)
@@ -193,7 +194,7 @@ from the earlier AI-assisted rehearsal. R5 confirmed participation
 in that earlier rehearsal and clarified that his approval does
 not establish independent supervision or separate scope acceptance.
 
-The original AC2 remained pending after that review. In his later PR comment,
+That review preceded the owner's AC2 acceptance. In his later PR comment,
 Ismail clarified that his earlier verification was assistant-run in his session.
 
 ## Integrated onboarding correction validation
@@ -252,7 +253,7 @@ entries or scanner settings were changed. This reconciliation
 does not replace the official CI secrets gate on the published
 revision.
 
-Validation covered synthetic fixtures only. AC2 remains pending.
+Validation covered synthetic fixtures only.
 
 ## Khalid's R2-session technical rehearsal
 
@@ -317,8 +318,10 @@ no independent human supervision.
 ## Independent teammate checklist
 
 Ismail (R5) offered to do the manual walkthrough. He assessed Khalid's report
-as a technical pass and left both AC2 and the independently supervised Q07
-route pending. Record the completed checklist for Anass and Ismail to review.
+as a technical pass. The owner later accepted AC2 as a documented deviation
+based on Hamza's Codex-assisted run. That run had no recorded independent
+human supervision for the Q07 alternative. Record the completed checklist for
+Anass and Ismail to review.
 [Ismail's assessment and offer on PR #126](https://github.com/nine11-tech/CIRRUS/pull/126#issuecomment-7492974178)
 
 Start with a fresh clone, check out the exact revision under review, and
@@ -329,7 +332,7 @@ SHA-256. Use the [onboarding guide](../../apps/web/README.md) on your own.
 Perform section 4 with the browser controls yourself. Record steps actually
 performed, outcomes, and any assistance received.
 
-- Teammate, role and date: Hamza (R3), 2026-12-11. AI-assisted (Codex) and unsupervised.
+- Teammate, role and date: Hamza (R3), 2026-12-11. Codex-assisted, with no independent human supervision recorded.
 - Tested commit and documentation patch SHA-256, if applicable: `54a583db9e3d73be636a53d6f27d2c5224eb6bb1`. No documentation patch reported.
 - OS, CPU, Node and npm versions, Chromium version/path, and sandbox status: Ubuntu 26.04.1 WSL, x86-64, Node.js 24.21.0, npm 12.2.0, headless Chromium 159.0.8154.6 (cached; path not reported), sandbox enabled.
 - Starting checkout, cache and browser profile conditions ____________________
