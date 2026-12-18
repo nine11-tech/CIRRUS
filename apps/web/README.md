@@ -20,6 +20,23 @@ checks. To use the existing system Chromium with the configured sandbox, run
 The browser test compares the actual download to the golden CSV. The
 scripted review and golden output are test inputs only.
 
+## Classroom photo mock
+
+On the session roster, select **Choose a classroom photo** to upload a synthetic
+JPEG, PNG or WebP image of up to 10 MiB. The mock returns a photo receipt while
+the browser discovers and polls the recognition job. Once recognition completes,
+open human review to continue through the existing finalization and CSV flow.
+
+**Retry** preserves the chosen file and upload key when the photo receipt is
+unconfirmed. After the receipt appears, **Retry** resumes discovery or job
+polling using the stored photo. While the job remains pending, the photo step
+hides **Back to roster** and **Choose another photo**, including after a status
+error. Use **Retry** when polling stops. **Reset demo** starts a new replay and
+clears the receipt and pending job. Failed and incomplete results offer a new
+file selection. The mock keeps its state in the current page and uses a stored
+synthetic recognition scenario for the uploaded file. A deployed workflow
+still needs navigation and recovery for long-running jobs.
+
 ## Recovery and HTTP contract
 
 The replay keeps its React draft and MSW state in page memory. Refresh returns
