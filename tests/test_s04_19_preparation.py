@@ -42,8 +42,8 @@ class RecordingRecoveryTests(release_tests.ReportTestCase):
         runbook = (ROOT / "tests/e2e/S04-19-recording-recovery.md").read_text(encoding="utf-8")
         inputs = runbook.split("## Inputs and responsibilities", 1)[1].split("## Timed sequence", 1)[0]
         for text in ("tracked in PR #166", "`docs/demo/ten-minute-script.md`", "`docs/guides/enseignant.md`",
-                     "a61562266df3a09f8362c26d470633690ee62f0a8ba8d6ebe07feaf950a964e4",
-                     "9e6f433a1194b8f5f91f88f9cdf551ec09e42ee67e40c8d2ff28efb5a8c48aaf",
+                     "593f6ce3f069fbac2799760ebdf3d7cc2a05bb58a9eee1a0208f1da7ff1f0b25",
+                     "3dce33ff8798612bf89c14dca9d750bc869ddecb8b93e6b1ab6a9ff7c258084d",
                      "portability gate closes when PR #166 merges", "uses those exact revisions",
                      "8948b828f0cb44a2cc11a92f42bb23c8acfc3a99ff5e7f429f140f6eacdbeb03",
                      "synthetic rehearsal material only"):
