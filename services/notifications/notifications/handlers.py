@@ -100,10 +100,13 @@ def dispatch(conn, event, now):
         # (another teacher, session or module).
         kind = 'duplicate' if matches(existing, recipient, payload) else 'conflict'
         return kind, existing[0]['notification_id']
+    # finalized_at is kept for the notification text (S03-15, content.py); the first event
+    # for a finalization fixes it, like the teacher, session and module.
     conn.execute('INSERT INTO requests (notification_id, finalization_id, recipient_id, channel, session_id, '
-                 "module_id, correlation_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+                 "module_id, correlation_id, finalized_at, status, created_at) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
                  (notification_id, payload['finalization_id'], recipient, CHANNEL, payload['session_id'],
-                  payload['module_id'], event['correlation_id'], now))
+                  payload['module_id'], event['correlation_id'], payload['finalized_at'], now))
     # Only known fields are copied: unknown 1.x metadata never travels on (S01-08).
     requested = {
         'event_id': stable_id('nreq', notification_id),

@@ -2,12 +2,13 @@
 
 S02-13 MVP: the event-driven part of the notifications service. It turns a finalized
 attendance session into exactly one in-app notification for the teacher who finalized
-it, however often the event is delivered. Contracts: [OpenAPI v1](../../contracts/http/v1/notifications.openapi.json),
+it, however often the event is delivered. S03-15 adds the notification's content and the
+guard that keeps biometric and recognition data out of it. Contracts: [OpenAPI v1](../../contracts/http/v1/notifications.openapi.json),
 [events, consumer groups and DLQs](../../contracts/README.md#kafka-producers-consumers-and-dlq).
 
 Not yet: the HTTP API (it needs Keystone authorization, S02-04), the PostgreSQL schema
-and role, a container image and deployment (S03-11), retries with backoff and alerts
-(S03-05), and notification content (S03-15).
+and role, a container image and deployment (S03-11), and retries with backoff and alerts
+(S03-05).
 
 ## Flow
 
@@ -58,6 +59,45 @@ publish is not confirmed stays and is sent again with the same bytes: after the 
 record, and every 5 seconds while no record arrives, so a notification goes out once the
 broker is back even if nothing else comes in.
 
+## Notification content (S03-15)
+
+An inbox item is the stored IDs plus a title and a body:
+
+```text
+Attendance finalized
+Attendance for session synthetic-session (module synthetic-module) was finalized on 2026-01-01 at 10:01 UTC.
+```
+
+- **Only allowlisted fields.** [content.py](notifications/content.py) reads exactly
+  `module_id`, `session_id` and `finalized_at`, the fields `attendance.generated` carries
+  for this, whatever else the event or row holds. Dispatch stores `finalized_at` on the
+  request; nothing else from the event is kept. So unknown 1.x metadata, recognition
+  results and biometric data have no path into a notification, its storage or the
+  `notification.requested` event, and no contract changes.
+- **No counts or names.** The terminal event has no attendance totals, student names or
+  module titles, and S01-08 keeps rosters out of Kafka. Showing "N present, M absent"
+  needs an agreed, privacy-reviewed field first.
+- **Suspicious identifiers are not shown.** IDs are opaque strings someone chose. One that
+  breaks the contract pattern or mentions a biometric, recognition, storage or credential
+  term (face, embedding, crop, landmark, similarity, ETag, object, Swift, token...) makes
+  the notification fall back to "Attendance for one of your sessions was finalized.", with
+  no identifier at all. A malformed time is left out. The guard never blocks a delivery.
+- **Rendered on read, never stored.** `store.inbox_for` renders the text from the request
+  row each time, so the database holds only IDs and times, and a redelivery, restart or
+  replay always shows byte-identical content. The first event for a finalization fixes
+  its time, like its teacher, session and module; a later event with another time is a
+  duplicate (new event ID) or quarantined (same event ID).
+- Requests made before S03-15 have no `finalized_at` (the column is added empty), and
+  their notifications leave the time out.
+
+The guard is proven, not assumed: [the tests](../../tests/test_notification_content.py)
+feed 1.1.0 events carrying recognition fields. Those the consumer profile admits as
+metadata (`similarity`, `landmark_count`, `crop_count`, `match_distance`, `object_etag`,
+`swift_container`) are ignored; those it refuses (`face_embedding`, `photo_bytes`,
+`face_crop`, `similarity_score`, `landmarks`, `object_ref`) go to the DLQ with no effect.
+Neither their names nor their values may appear in the database dump, the outbox, the
+produced records, the DLQ events or the runner's logs.
+
 SQLite is the local adapter for this MVP. The deployed service will use its own
 PostgreSQL schema and role (S01-09 pattern) with the same constraints.
 
@@ -67,13 +107,15 @@ Needs the contract tools and Kafka client locks (see
 [infrastructure/kafka/README.md](../../infrastructure/kafka/README.md#broker-check)).
 
 ```sh
-python3 -m unittest tests.test_notifications   # offline, fake Kafka
+python3 -m unittest tests.test_notifications tests.test_notification_content   # offline, fake Kafka
 make notifications-check                      # real broker, throwaway
 cd services/notifications && python3 -m notifications --bootstrap localhost:9092 --db notifications.db
 ```
 
 `make notifications-check` starts a throwaway broker from the pinned image, produces the
-`attendance.generated` example twice plus three variants, and runs the service three
-times: first, after a restart, and replaying both groups from the beginning. After each
-run there must be one request (`sent`), one inbox entry and one `notification.requested`
-record on the broker.
+`attendance.generated` example twice plus five variants (two of them 1.1.0 events with
+recognition fields), and runs the service three times: first, after a restart, and
+replaying both groups from the beginning. After each run there must be one request
+(`sent`), one inbox entry with the expected title and body, one `notification.requested`
+record on the broker, and no recognition field or value in the database, the logs, that
+record or the DLQ.
