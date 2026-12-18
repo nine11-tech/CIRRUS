@@ -81,16 +81,20 @@ def _login_key(value):
 
 
 def start(run_dir, name, port, superuser_key):
-    """Start the pinned image on 127.0.0.1:port. The password goes in a root-only env file."""
+    """Start the pinned image on 127.0.0.1:port. The password goes in a root-only env file,
+    deleted as soon as `docker run` returns (Docker has read it by then), success or not."""
     content = f'POSTGRES_PASSWORD={_login_key(superuser_key)}\nPOSTGRES_DB={DATABASE}\n'
     env_file = Path(run_dir) / 'postgres.env'
     fd = os.open(env_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as handle:
         handle.write(content)
-    subprocess.run([_docker(), 'run', '-d', '--rm', '--name', name, '--memory', '1g',
-                    '--security-opt', 'no-new-privileges:true', '--env-file', str(env_file),
-                    '-p', f'127.0.0.1:{int(port)}:5432', image()],
-                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
+    try:
+        subprocess.run([_docker(), 'run', '-d', '--rm', '--name', name, '--memory', '1g',
+                        '--security-opt', 'no-new-privileges:true', '--env-file', str(env_file),
+                        '-p', f'127.0.0.1:{int(port)}:5432', image()],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=300)
+    finally:
+        env_file.unlink(missing_ok=True)
     return f'127.0.0.1:{int(port)}'
 
 
