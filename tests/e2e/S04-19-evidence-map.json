@@ -1,0 +1,271 @@
+{
+  "issue": "S04-19",
+  "github_issue": 80,
+  "owner": "R1",
+  "dependencies": [
+    "S04-13",
+    "S04-18"
+  ],
+  "purpose": "Preparation checklist for mapping observations to the existing S04-15 version 1 report",
+  "release_policy": "config/release-checklist.json",
+  "criteria": [
+    {
+      "criterion": "Video ≤10 minutes shows photo → Swift → recognition → Kafka → PostgreSQL → official list comparison → P/A export",
+      "checks": {
+        "timed-live-recording-covers-photo-upload": {
+          "owner": "R1",
+          "evidence": "Teacher selects and submits approved synthetic photo in the deployed web UI.",
+          "verification": "Play approved take and match session and upload receipt to source run.",
+          "report_fields": [
+            "issues.S04-19.timed-live-recording-covers-photo-upload",
+            "demo.recording_artifact"
+          ]
+        },
+        "timed-live-recording-covers-swift": {
+          "owner": "R2",
+          "evidence": "Matching private Swift object reference, ACL, encryption and expiry.",
+          "verification": "Compare masked object metadata and controls to the receipt and collector evidence.",
+          "report_fields": [
+            "issues.S04-19.timed-live-recording-covers-swift",
+            "demo.recording_artifact"
+          ]
+        },
+        "timed-live-recording-covers-recognition": {
+          "owner": "R4",
+          "evidence": "Worker Swift read and completed result using pinned Hugging Face model artifacts.",
+          "verification": "Match result, receipt, correlation ID and actual worker model checksums.",
+          "report_fields": [
+            "issues.S04-19.timed-live-recording-covers-recognition",
+            "demo.recording_artifact"
+          ]
+        },
+        "timed-live-recording-covers-kafka": {
+          "owner": "R5",
+          "evidence": "Correlated versioned broker envelopes and resulting notification.",
+          "verification": "Check causal order, shared correlation, v1 schema, metadata-only payloads and delivery sink.",
+          "report_fields": [
+            "issues.S04-19.timed-live-recording-covers-kafka",
+            "demo.recording_artifact"
+          ]
+        },
+        "timed-live-recording-covers-postgresql": {
+          "owner": "R3",
+          "evidence": "Sanitized PostgreSQL student, enrollment, roster, object-reference, attendance and audit records.",
+          "verification": "Inspect source-run structured records and match session, job and official snapshot.",
+          "report_fields": [
+            "issues.S04-19.timed-live-recording-covers-postgresql",
+            "demo.recording_artifact"
+          ]
+        },
+        "timed-live-recording-covers-official-roster-comparison": {
+          "owner": "R1/R3",
+          "evidence": "Recognized proposals compared to official versioned roster and individually reviewed.",
+          "verification": "Verify flags, result/snapshot binding, reasons, absence confirmations and finalization audit.",
+          "report_fields": [
+            "issues.S04-19.timed-live-recording-covers-official-roster-comparison",
+            "demo.recording_artifact"
+          ]
+        },
+        "timed-live-recording-covers-pa-export": {
+          "owner": "R1/R3",
+          "evidence": "Reviewed P/A download in official row order from the same session.",
+          "verification": "Compare exact bytes and SHA-256 with the candidate Git golden CSV.",
+          "report_fields": [
+            "issues.S04-19.timed-live-recording-covers-pa-export",
+            "demo.recording_artifact"
+          ]
+        }
+      }
+    },
+    {
+      "criterion": "Backup snapshot restores a working demo; recording stored with the report",
+      "checks": {
+        "backup-snapshot-restored-working-demo": {
+          "owner": "R2/R5 with R1/R3/R4",
+          "evidence": "Authorized, preserved and checksummed VM backup and witnessed working demo in a separate disposable restore context.",
+          "verification": "Verify capture custody before teardown, context and timeline after A/B, persisted synthetic state and all restored functional checks.",
+          "report_fields": [
+            "issues.S04-19.backup-snapshot-restored-working-demo",
+            "demo.restore_artifact"
+          ]
+        },
+        "recording-stored-with-report": {
+          "owner": "R1/R5",
+          "evidence": "Screened video stored with the report, with unrounded duration, playback and transfer checks.",
+          "verification": "Verify 0 < duration <= 600 seconds, end-to-end decode, defense playback, access and equal SHA-256.",
+          "report_fields": [
+            "issues.S04-19.recording-stored-with-report",
+            "demo.recording_artifact",
+            "demo.duration_seconds"
+          ]
+        }
+      }
+    }
+  ],
+  "brief_requirements": {
+    "attendance-workflow": {
+      "brief_lines": "4–13, 32",
+      "owner": "R1 with R2–R5",
+      "evidence": "Correlated teacher photo-to-export take and accepted full workflow.",
+      "verification": "Match R1 review and exact golden CSV to the same deployed job and snapshot.",
+      "report_field": "deployments[].brief_observations.attendance-workflow"
+    },
+    "five-services": {
+      "brief_lines": "15",
+      "owner": "R3/R5",
+      "evidence": "Runtime service inventory, scoped boundaries and notification.",
+      "verification": "Confirm all five services and match deployed routes and observed workloads.",
+      "report_field": "deployments[].brief_observations.five-services"
+    },
+    "openstack-services": {
+      "brief_lines": "16",
+      "owner": "R2",
+      "evidence": "DevStack inventory and supported control-plane checks.",
+      "verification": "Confirm Keystone, Nova, Neutron, Glance, Swift and Heat on the source deployment.",
+      "report_field": "deployments[].brief_observations.openstack-services"
+    },
+    "containers-orchestration": {
+      "brief_lines": "17",
+      "owner": "R5",
+      "evidence": "Docker image inventory and orchestrator health.",
+      "verification": "Match running workload digests to the candidate target platform and check nodes and replicas.",
+      "report_field": "deployments[].brief_observations.containers-orchestration"
+    },
+    "service-models": {
+      "brief_lines": "18",
+      "owner": "R2/R5/R1",
+      "evidence": "Technical report and architecture card covering IaaS, PaaS and SaaS.",
+      "verification": "Check explanations against the actual placement and teacher-facing application.",
+      "report_field": "deployments[].brief_observations.service-models"
+    },
+    "swift-privacy-retention": {
+      "brief_lines": "19",
+      "owner": "R2/R4",
+      "evidence": "Correlated private Swift metadata, ACL, encryption and object expiry.",
+      "verification": "Match object reference and authorized read; verify access denial, ciphertext proof and expiry.",
+      "report_field": "deployments[].brief_observations.swift-privacy-retention"
+    },
+    "postgresql-structured-data": {
+      "brief_lines": "20",
+      "owner": "R3",
+      "evidence": "PostgreSQL structured rows and audit with Swift references.",
+      "verification": "Match record keys to deployed workflow and check storage separation.",
+      "report_field": "deployments[].brief_observations.postgresql-structured-data"
+    },
+    "kafka-event-flow": {
+      "brief_lines": "21",
+      "owner": "R5",
+      "evidence": "Correlated Kafka v1 broker observations and burst evidence.",
+      "verification": "Check order, data minimization, job totals and lag returning to zero.",
+      "report_field": "deployments[].brief_observations.kafka-event-flow"
+    },
+    "autoscaling": {
+      "brief_lines": "22",
+      "owner": "R5/R4",
+      "evidence": "Frozen workload and measured lag, recognition replicas, cap and job counts.",
+      "verification": "Verify scaling trigger, increase within cap, drain and zero lost jobs.",
+      "report_field": "deployments[].brief_observations.autoscaling"
+    },
+    "replication-and-single-host-limits": {
+      "brief_lines": "23",
+      "owner": "R3/R5",
+      "evidence": "Replication, load distribution, failover timings and single-host limitation.",
+      "verification": "Review actual failures, unchanged committed records and physical failure domain.",
+      "report_field": "deployments[].brief_observations.replication-and-single-host-limits"
+    },
+    "cloud-security-and-biometric-privacy": {
+      "brief_lines": "24",
+      "owner": "R4 with R2/R3/R5",
+      "evidence": "Keystone authorization, secret handling, TLS and at-rest encryption tests, privacy review.",
+      "verification": "Verify denied access and plaintext, authorized synthetic scope, retention and human review.",
+      "report_field": "deployments[].brief_observations.cloud-security-and-biometric-privacy"
+    },
+    "observability": {
+      "brief_lines": "25",
+      "owner": "R3/R5",
+      "evidence": "Sanitized centralized logs, metrics, traces and alert evidence.",
+      "verification": "Match timing and correlation IDs back to source observations.",
+      "report_field": "deployments[].brief_observations.observability"
+    },
+    "cicd": {
+      "brief_lines": "26",
+      "owner": "R5",
+      "evidence": "Candidate build, CI tests, digest-gated deployment and rollback records.",
+      "verification": "Verify gate ordering, running and restored digests and post-rollback workflow.",
+      "report_field": "deployments[].brief_observations.cicd"
+    },
+    "sizing-cost-and-retention": {
+      "brief_lines": "27",
+      "owner": "R2/R5/R4",
+      "evidence": "Measured capacity, service sizing justification and object lifecycle.",
+      "verification": "Compare measured headroom and retention with approved budgets.",
+      "report_field": "deployments[].brief_observations.sizing-cost-and-retention"
+    },
+    "deployed-application": {
+      "brief_lines": "29",
+      "owner": "R1/R2",
+      "evidence": "Two accepted clean DevStack runs and candidate health.",
+      "verification": "Verify distinct fresh starts, mandatory passes and frozen performance targets.",
+      "report_field": "deployments[].brief_observations.deployed-application"
+    },
+    "architecture-diagram": {
+      "brief_lines": "30",
+      "owner": "R1",
+      "evidence": "Final S04-17 diagram and observed inventory distinguishing PostgreSQL and Swift.",
+      "verification": "R1 leads final architecture with R2/R5 supporting. Use a separately reviewed renderer or transformation to represent observed deviations. Match the diagram to the candidate inventories.",
+      "report_field": "deployments[].brief_observations.architecture-diagram"
+    },
+    "technical-documentation": {
+      "brief_lines": "31",
+      "owner": "R3",
+      "evidence": "Final technical report and deployment limitations.",
+      "verification": "R3 leads technical-documentation evidence and reviews claims against per-run and checkpoint evidence. R1 handles recording and report handoff.",
+      "report_field": "deployments[].brief_observations.technical-documentation"
+    },
+    "teacher-guide-and-demo-flow": {
+      "brief_lines": "32",
+      "owner": "R1/R3",
+      "evidence": "Revisioned S04-16 guide, independent walkthrough, final screenshots and source take.",
+      "verification": "Check tester independence, guide usability and complete deployed workflow.",
+      "report_field": "deployments[].brief_observations.teacher-guide-and-demo-flow"
+    },
+    "team-and-defense-deliverables": {
+      "brief_lines": "34–38",
+      "owner": "R1 with R2/R5",
+      "evidence": "Five-member submission acknowledgement, PowerPoint, verified video with report and live test/restore record.",
+      "verification": "Verify S01-15 registration, final S04-12 deck, duration and playback and independently observed recovery.",
+      "report_field": "deployments[].brief_observations.team-and-defense-deliverables"
+    },
+    "actual-ai-prompt-appendix": {
+      "brief_lines": "39",
+      "owner": "R2/R1",
+      "evidence": "Genuine deployment and Terraform object-storage prompts in report appendix.",
+      "verification": "Trace each genuine prompt to the applicable file or independently verified result.",
+      "report_field": "deployments[].brief_observations.actual-ai-prompt-appendix"
+    }
+  },
+  "artifact_bindings": {
+    "issues.S04-19.*": "S04-19 artifact with scope issue",
+    "demo.recording_artifact": "S04-19 final screened video with scope demo.run_id",
+    "demo.restore_artifact": "S04-19 sanitized preservation and verified recovery record with scope demo.run_id",
+    "demo.run_id": "Accepted clean source run ID. The restore record identifies its distinct disposable target."
+  },
+  "recovery_review": [
+    {
+      "owner": "R2/R5",
+      "required": "Approved VMware method, complete VM and backing chain scope, external dependency coverage, and per-volume capacity sign-off."
+    },
+    {
+      "owner": "R2/R5 with R3/R4",
+      "required": "Drain and consistency proof, snapshot reference and source provenance, copy manifest and checksum, restricted custody and retention before source teardown."
+    },
+    {
+      "owner": "R2/R5",
+      "required": "Distinct clean A/B installations and verified teardowns, independent B inputs, and restore started in a separate isolated disposable context after both teardowns."
+    },
+    {
+      "owner": "R1–R5 and independent reviewer",
+      "required": "Pre-backup synthetic state verified; all policy mandatory_functional_tests re-run in restore context; exact candidate golden export, recovery elapsed time and teardown evidence reviewed."
+    }
+  ]
+}
