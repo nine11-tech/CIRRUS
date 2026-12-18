@@ -34,6 +34,10 @@ test:
 	python3 -m unittest discover -s tests -v
 test-postgresql:
 	python3 -B scripts/checks/postgresql.py
+ha-postgresql:
+	python3 -B scripts/checks/ha_postgresql.py
+ha-kafka:
+	python3 -B scripts/checks/ha_kafka.py
 ci:
 	python3 scripts/checks/ci_gate.py
 ci-fixtures:

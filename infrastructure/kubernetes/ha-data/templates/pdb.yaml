@@ -1,0 +1,27 @@
+{{- if gt (int .Values.kafka.replicationFactor) (int .Values.kafka.replicas) }}
+{{- fail "Kafka replicationFactor exceeds broker replicas" }}
+{{- end }}
+{{- if gt (int .Values.kafka.minInsyncReplicas) (int .Values.kafka.replicationFactor) }}
+{{- fail "Kafka minInsyncReplicas exceeds replicationFactor" }}
+{{- end }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}-postgresql
+spec:
+  minAvailable: {{ .Values.pdb.postgresqlMinAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: postgresql
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ .Release.Name }}-kafka
+spec:
+  minAvailable: {{ .Values.pdb.kafkaMinAvailable }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: kafka
