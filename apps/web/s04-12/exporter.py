@@ -279,7 +279,8 @@ def pipeline(slide):
     blocks = heading(slide, 52, 700)
     nodes = slide["nodes"]
     first_row, top, second = 5, 128, 262
-    centre = lambda column: 52 + 179 * column + 70
+    def centre(column):
+        return 52 + 179 * column + 70
     for index, (kind, *lines) in enumerate(nodes):
         column, y = (index, top) if index < first_row else (index - first_row, second)
         x = 52 + 179 * column
