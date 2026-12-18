@@ -14,9 +14,9 @@ root. A clean run starts without `apps/web/node_modules`, `apps/web/dist`,
 The verified environments include Kali rolling 2026.3 and, as reported by R5,
 Debian trixie on Linux x86-64 with a regular user account and system Chromium.
 The commands use Git, Bash, curl, tar with xz support, sha256sum, cmp, and
-HTTPS access to nodejs.org and registry.npmjs.org. Use a desktop Chromium session for the walkthrough. The
-browser suite runs headless. Other operating systems and CPU architectures
-need their own verification.
+HTTPS access to nodejs.org and registry.npmjs.org. Use a desktop Chromium
+session for the walkthrough. The browser suite runs headless. Other operating
+systems and CPU architectures need their own verification.
 
 Install Chromium and its runtime libraries using your distribution's package
 manager if needed. On Kali, the package is available through
@@ -24,8 +24,13 @@ manager if needed. On Kali, the package is available through
 sandbox enabled and run Chromium as your regular user. Verify its path and
 version in the shell you will use for the rehearsal.
 
+On Ubuntu, Chromium is distributed as a Snap. Hamza reported that the Snap
+installation was interrupted on WSL. He used an existing cached Chromium with
+the sandbox enabled and reported its version. If using a cached executable,
+set `CIRRUS_CHROMIUM_PATH` to its verified path.
+
 ```bash
-export CIRRUS_CHROMIUM_PATH="$(command -v chromium)"
+export CIRRUS_CHROMIUM_PATH="${CIRRUS_CHROMIUM_PATH:-$(command -v chromium)}"
 test -n "$CIRRUS_CHROMIUM_PATH" && test -x "$CIRRUS_CHROMIUM_PATH"
 "$CIRRUS_CHROMIUM_PATH" --version
 ```
@@ -105,6 +110,12 @@ open <http://127.0.0.1:5173> in Chromium. Vite prints the local URL and MSW
 starts before **Teacher sign-in** appears. For an independent teammate
 rehearsal, operate the controls yourself in the browser and record your
 observations in the [teammate checklist](../../tests/e2e/S02-15-onboarding.md#independent-teammate-checklist).
+
+For a VM without a desktop, keep Vite on loopback and forward its port from
+your desktop with `ssh -N -L 5173:127.0.0.1:5173 user@vm-host`. Open the same
+local URL in your desktop browser and record its version and the tunnel in the
+checklist. If comparing the CSV on the VM, copy the downloaded file there with
+`scp` before running `cmp`.
 
 1. Choose **Synthetic teacher** in **Teacher identity** and click **Sign in**.
    Select **Synthetic module** and click **View current official roster**.
