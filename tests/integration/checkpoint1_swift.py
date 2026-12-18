@@ -179,9 +179,11 @@ class SwiftClient:
         self.token, self.storage_url = issued, storage_url
         return self.storage_url
 
-    def request(self, method, container, object_id=None, *, data=None, headers=None, anonymous=False):
+    def request(self, method, container, object_id=None, *, data=None, headers=None, anonymous=False,
+                reauthenticate=True):
         """(status, headers, body). HTTP errors are returned, not raised; a 401 with a token
-        authenticates again once. A redirect is refused: the token is never re-sent."""
+        authenticates again once, unless `reauthenticate` is false (the access matrix: one token
+        per probe and its control). A redirect is refused: the token is never re-sent."""
         for name in (container, object_id):
             if name is not None and not NAME.fullmatch(name):
                 raise SwiftError('container or object name outside the allowed characters')
@@ -201,7 +203,7 @@ class SwiftClient:
                 if 300 <= error.code < 400:
                     raise SwiftError(f'storage redirected the request (HTTP {error.code}); redirects are refused') \
                         from None
-                if error.code == 401 and not anonymous and attempt == 1:
+                if error.code == 401 and not anonymous and reauthenticate and attempt == 1:
                     self.authenticate()
                     continue
                 return error.code, dict(error.headers), b''

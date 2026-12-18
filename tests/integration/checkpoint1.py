@@ -1010,10 +1010,10 @@ def devstack_preflight(delivery, config, record, cleanup, run_id, redact, say):
         return all(owner.request('DELETE', container, name)[0] in (204, 404) for name in names)
     cleanup.add('preflight_objects', remove_probes,
                 lambda: all(owner.request('HEAD', container, name)[0] == 404 for name in names))
-    statuses, refused_by, gaps, found = devstack.run_matrix(clients, container, run_id,
-                                                            config['storage']['enforcement'])
+    statuses, controls, gaps, found = devstack.run_matrix(clients, container, run_id,
+                                                          config['storage']['enforcement'])
     results.update(enforcement=config['storage']['enforcement'], access_matrix=statuses,
-                   refused_by=refused_by, known_gaps=gaps)
+                   controls=controls, known_gaps=gaps)
     if found:
         record['problems'] += found
         raise RuntimeError('preflight: the access matrix failed')

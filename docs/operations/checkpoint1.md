@@ -281,12 +281,17 @@ the uploader DELETE and the cleanup PUT are then allowed and recorded under `kno
    reader GET 200 with the same bytes; anonymous GET 401; reader PUT and DELETE refused;
    cleanup PUT refused; every role refused on another container (404 would mean account-wide
    access and fails); uploader DELETE refused; cleanup DELETE, then both objects gone. A
-   refusal is 401 when an access rule rejects the token, 403 when an ACL or role does; the
-   record's `refused_by` says which for each step. The objects are removed and checked at
-   cleanup.
+   refusal is 401 or 403, and the code alone does not say why: an expired or invalid token
+   also gets 401. So each refusal is followed by a control, an allowed HEAD of the probe
+   object with the same credential and the same token, with no new login in between (the
+   matrix never re-authenticates); if the control is not 200, the refusal is not evidence and
+   the run fails. The objects are removed and checked at cleanup.
 
-The record's `preflight` holds these results (`access_matrix`, `refused_by`, `known_gaps`),
-without hosts or IDs.
+The record's `preflight` holds these results (`access_matrix`, the status codes as they came;
+`controls`, each refusal's control status; `known_gaps`), without hosts or IDs. It does not
+name the cause of a refusal. The fake cloud in `tests/test_checkpoint1_devstack.py` applies
+`ACCESS_RULES` itself, so the offline tests prove the runner's logic, not Keystone's
+middleware: that is shown only by the live DevStack run (#37, #148).
 
 ## Rehearsal with the real services
 

@@ -249,14 +249,19 @@ def check_endpoints(delivery):
 
 # How DevStack Swift limits each credential. access_rules (the evidence setting): Keystone
 # application-credential access rules per role (ACCESS_RULES), which need `service_type =
-# object-store` in Swift's authtoken section; a request outside the rules is refused by
-# keystonemiddleware, usually with 401. acl: container ACLs only (403), where a write ACL also
+# object-store` in Swift's authtoken section. acl: container ACLs only, where a write ACL also
 # allows DELETE, so the uploader's DELETE and the cleanup PUT cannot be refused; both are then
 # recorded as known gaps, and an evidence run refuses this setting.
+#
+# A refusal is 401 or 403, and the status alone does not say why: a 401 is also what an
+# expired or invalid token gets, which would make a forbidden operation look denied. So every
+# refusal is followed by a control, an allowed HEAD of the probe object with the same
+# credential and the same token (no new login in between); the refusal counts only if the
+# control succeeds. The record keeps the status codes as they came, without naming a cause.
 ENFORCEMENT = ('access_rules', 'acl')
 ACCESS_RULES = {'uploader': ('PUT', 'GET', 'HEAD'), 'reader': ('GET', 'HEAD'), 'cleanup': ('HEAD', 'DELETE')}
 REFUSED = frozenset({401, 403})
-REFUSED_BY = {401: 'token rejected (401: access rule)', 403: 'forbidden (403: ACL or role)'}
+CONTROL = ('HEAD', 200)
 
 
 def matrix_steps(container, other, a, b, enforcement):
@@ -282,29 +287,35 @@ def matrix_steps(container, other, a, b, enforcement):
 
 
 def run_matrix(clients, container, run_id, enforcement='access_rules'):
-    """Run the access matrix with `clients` (role -> client). Returns (statuses, refused_by,
-    gaps, problems). A 404 on the other container means the role can see the whole account."""
+    """Run the access matrix with `clients` (role -> client). Returns (statuses, controls,
+    gaps, problems): `controls` maps each refused step to its control's status. A 404 on the
+    other container means the role can see the whole account."""
     if enforcement not in ENFORCEMENT:
         raise ValueError(f'enforcement must be one of {ENFORCEMENT}')
     a, b = preflight_objects(run_id)
     other = f'cirrus-s0219-preflight-other-{run_id}'
-    statuses, refused_by, gaps, problems = {}, {}, [], []
+    statuses, controls, gaps, problems = {}, {}, [], []
     for name, role, method, where, object_id, expected, gap in matrix_steps(container, other, a, b, enforcement):
         client = clients[role or 'reader']
         data = PROBE_BYTES if method == 'PUT' else None
         headers = {'If-None-Match': '*', 'Content-Type': 'text/plain'} if method == 'PUT' else None
         status, _, body = client.request(method, where, object_id, data=data, headers=headers,
-                                         anonymous=role is None)
+                                         anonymous=role is None, reauthenticate=False)
         statuses[name] = status
-        if expected is REFUSED and status in REFUSED:
-            refused_by[name] = REFUSED_BY[status]
         if status in gap:
             gaps.append(f'{name}: allowed (HTTP {status}); container ACLs cannot refuse it, access rules can')
         elif status not in expected:
             problems.append(f'access matrix: {name}: HTTP {status}, expected {sorted(expected)}')
         elif name == 'reader reads' and body != PROBE_BYTES:
             problems.append('access matrix: reader read different bytes than the uploader wrote')
-    return statuses, refused_by, gaps, problems
+        if expected is REFUSED and status in REFUSED:
+            method, wanted = CONTROL
+            controls[name], _, _ = client.request(method, container, a, reauthenticate=False)
+            if controls[name] != wanted:
+                problems.append(f'access matrix: {name}: refused (HTTP {status}), but the same token was then '
+                                f'refused an allowed {method} (HTTP {controls[name]}, expected {wanted}); the '
+                                'token may be expired or invalid, so the refusal is not evidence')
+    return statuses, controls, gaps, problems
 
 
 def preflight_objects(run_id):

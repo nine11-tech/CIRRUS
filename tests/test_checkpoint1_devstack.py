@@ -32,7 +32,7 @@ class FakeCloud:
     `faults` switches single behaviours off or on to show each check catches them."""
 
     def __init__(self, server_dir):
-        self.faults, self.objects, self.tokens = set(), {}, {}
+        self.faults, self.objects, self.tokens, self.expired = set(), {}, {}, set()
         cloud = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -73,7 +73,7 @@ class FakeCloud:
                     return self.reply(307, headers={'Location': 'https://127.0.0.1:1/elsewhere'})
                 if role is None:
                     return self.reply(401)
-                issued = f'gAAAAA{role}' + 'T' * 60
+                issued = f'gAAAAA{role}{len(cloud.tokens):04d}' + 'T' * 56   # a new token per login
                 cloud.tokens[issued] = role
                 names = {'teacher': ['member']}.get(role, [ROLES.get(role)])
                 if 'extra_role' in cloud.faults:
@@ -90,9 +90,16 @@ class FakeCloud:
                 if not self.path.startswith(prefix):
                     return self.reply(404)
                 container, _, name = self.path[len(prefix):].partition('/')
-                role = cloud.tokens.get(self.headers.get('X-Auth-Token'))
-                if role is None:
+                given = self.headers.get('X-Auth-Token')
+                role = cloud.tokens.get(given)
+                # 'expire_reader': the reader's tokens expire right after its first read (a
+                # new login would get a working one). 'reject_cleanup': Keystone issues the
+                # cleanup token but Swift's middleware never accepts it. Both answer 401, the
+                # same code an access rule gives.
+                if role is None or given in cloud.expired or ('reject_cleanup' in cloud.faults and role == 'cleanup'):
                     return self.reply(401)
+                if 'expire_reader' in cloud.faults and role == 'reader' and method == 'GET':
+                    cloud.expired |= {token for token, owner in cloud.tokens.items() if owner == 'reader'}
                 # Default: Keystone access rules (a request outside them: 401 from the
                 # middleware). 'acl': container ACLs only (403), where a write ACL also
                 # allows DELETE and the cleanup account needs write access to delete.
@@ -164,7 +171,7 @@ class Base(unittest.TestCase):
         shutil.rmtree(cls.tls)
 
     def setUp(self):
-        self.cloud.faults, self.cloud.objects = set(), {}
+        self.cloud.faults, self.cloud.objects, self.cloud.expired = set(), {}, set()
 
     def credential(self, role):
         return {'auth_type': 'v3applicationcredential', 'auth_url': self.auth_url,
@@ -371,20 +378,45 @@ class PreflightTests(Base):
         self.assertTrue(any('refused without the delivered CA' in p and 'out of the system trust store' in p for p in problems))
         self.assertTrue(any('outside the certificate' in p for p in problems))
 
-    def test_access_rules_pass_and_the_record_says_who_refused(self):
-        statuses, refused_by, gaps, problems = devstack.run_matrix(self.clients(), CONTAINER, 'r1')
+    REFUSALS = {'reader write refused', 'reader delete refused', 'cleanup write refused',
+                'uploader other container refused', 'reader other container refused',
+                'cleanup other container refused', 'uploader delete refused'}
+
+    def test_access_rules_pass_and_every_refusal_has_a_passing_control(self):
+        before = len(self.cloud.tokens)
+        statuses, controls, gaps, problems = devstack.run_matrix(self.clients(), CONTAINER, 'r1')
         self.assertEqual((problems, gaps), ([], []))
         self.assertEqual(statuses['anonymous read refused'], 401)
         self.assertEqual(statuses['uploader delete refused'], 401)
-        self.assertEqual(refused_by['cleanup write refused'], 'token rejected (401: access rule)')
-        self.assertNotIn('anonymous read refused', refused_by)
+        self.assertEqual(controls, dict.fromkeys(self.REFUSALS, 200))   # status codes only, no cause named
+        self.assertEqual(len(self.cloud.tokens) - before, 3)   # one login per role, none during the matrix
         self.assertEqual(self.cloud.objects, {})
 
-    def test_a_403_refusal_is_accepted_and_named(self):
+    def test_a_403_refusal_is_accepted_with_its_control(self):
         self.cloud.faults = {'acl_403'}
-        _, refused_by, gaps, problems = devstack.run_matrix(self.clients(), CONTAINER, 'r1b')
+        statuses, controls, gaps, problems = devstack.run_matrix(self.clients(), CONTAINER, 'r1b')
         self.assertEqual((problems, gaps), ([], []))
-        self.assertEqual(refused_by['reader write refused'], 'forbidden (403: ACL or role)')
+        self.assertEqual(statuses['reader write refused'], 403)
+        self.assertEqual(controls, dict.fromkeys(self.REFUSALS, 200))
+
+    def test_an_expired_token_fails_the_matrix_instead_of_looking_refused(self):
+        self.cloud.faults = {'expire_reader'}
+        before = len(self.cloud.tokens)
+        statuses, controls, _, problems = devstack.run_matrix(self.clients(), CONTAINER, 'r1c')
+        self.assertEqual(statuses['reader reads'], 200)
+        self.assertEqual(statuses['reader write refused'], 401)   # looks refused...
+        self.assertEqual(controls['reader write refused'], 401)   # ...but the token is dead
+        for step in ('reader write refused', 'reader delete refused', 'reader other container refused'):
+            self.assertTrue(any(f'{step}: refused (HTTP 401), but the same token' in p for p in problems), problems)
+        self.assertEqual(len(self.cloud.tokens) - before, 3)   # no new login hid the expiry
+        self.assertEqual(controls['uploader delete refused'], 200)
+
+    def test_a_token_storage_never_accepts_fails_the_matrix(self):
+        self.cloud.faults = {'reject_cleanup'}
+        _, controls, _, problems = devstack.run_matrix(self.clients(), CONTAINER, 'r1d')
+        self.assertEqual(controls['cleanup write refused'], 401)
+        self.assertTrue(any('cleanup write refused: refused (HTTP 401), but the same token was then refused '
+                            'an allowed HEAD' in p for p in problems), problems)
 
     def test_with_access_rules_an_uploader_delete_fails(self):
         self.cloud.faults = {'uploader_delete'}
@@ -433,11 +465,28 @@ class PreflightTests(Base):
         self.assertEqual(record['preflight']['tokens'], 'ok')
         self.assertEqual(record['preflight']['known_gaps'], [])
         self.assertEqual(record['preflight']['enforcement'], 'access_rules')
-        self.assertEqual(len(record['preflight']['refused_by']), 7)
+        self.assertEqual(record['preflight']['controls'], dict.fromkeys(self.REFUSALS, 200))
+        self.assertNotIn('refused_by', record['preflight'])
         self.assertEqual(set(clients), set(ROLES))
         self.assertEqual(cleanup.run(), [])
         self.assertEqual(cleanup.results['preflight_objects'], 'ok')
         self.assertFalse(redact.leaks(json.dumps(record)))
+
+    def test_an_expired_token_fails_the_runner_preflight(self):
+        self.cloud.faults = {'expire_reader'}
+        record, redact = {'problems': []}, swift.Redactor()
+        cleanup = checkpoint.Cleanup({}, redact)
+        config = {'storage': {'container': CONTAINER, 'roles': ROLES, 'enforcement': 'access_rules'}}
+        with tempfile.TemporaryDirectory() as parent, self.assertRaisesRegex(RuntimeError, 'access matrix failed'):
+            try:
+                checkpoint.devstack_preflight(self.delivery(parent), config, record, cleanup, 'r3x',
+                                              redact, lambda line: None)
+            finally:
+                self.assertEqual(cleanup.run(), [])
+        self.assertEqual(record['preflight']['access_matrix']['reader write refused'], 401)
+        self.assertEqual(record['preflight']['controls']['reader write refused'], 401)
+        self.assertTrue(any('the refusal is not evidence' in p for p in record['problems']))
+        self.assertEqual(self.cloud.objects, {})
 
     def test_the_runner_passes_its_enforcement_and_records_the_gaps(self):
         self.cloud.faults = {'acl'}
