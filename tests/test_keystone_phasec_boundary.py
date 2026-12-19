@@ -1,4 +1,4 @@
-"""Offline runner-protocol boundary; a positive human flow awaits the owner decision.
+"""Offline runner-protocol boundary; live grant resolution remains unwired.
 
 The runner's teacher application-credential token is synthetic. These tests do not
 start the Phase C runner or claim that its real credential handoff is integrated.
@@ -10,22 +10,22 @@ import os
 import ssl
 import tempfile
 import unittest
+from dataclasses import replace
 from threading import Thread
 from unittest.mock import patch
 
 from services.attendance.__main__ import _factory
 from services.attendance.http import OPERATION, attendance_server
-from services.auth.keystone import TrustedGrants
 from services.auth.policy import Scope, allows
 from test_attendance_upload import FakeDB, FakeUploadService, IMAGE, multipart
-from test_keystone_attendance import CREDENTIAL, FRESH, NOW, Opener, Response, document
+from test_keystone_attendance import CREDENTIAL, NOW, Opener, Response, document, grants
 
 
 SUBJECT = "synthetic-teacher-bearer"
 
 
-def granted(_subject, _project):
-    return TrustedGrants(True, {"synthetic-module": frozenset({"attendance.upload"})}, FRESH)
+def granted(_subject, _project, *_context):
+    return grants(_subject, _project)
 
 
 def request_upload(validator):
@@ -101,8 +101,8 @@ class PhaseCBoundaryTests(unittest.TestCase):
         self.assertNotEqual(get[0].get_header("X-auth-token"), SUBJECT)
 
     def test_missing_expired_and_revoked_grants_return_403(self):
-        def expired(_subject, _project):
-            return TrustedGrants(True, {"synthetic-module": frozenset({"attendance.upload"})}, NOW)
+        def expired(_subject, _project, *_context):
+            return replace(granted(_subject, _project), valid_until=NOW)
 
         # A revoked association is represented as absent by the trusted resolver.
         for resolver in (None, expired, lambda *_: None):

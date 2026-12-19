@@ -7,13 +7,15 @@ import ssl
 import subprocess
 import tempfile
 import unittest
+from dataclasses import replace
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 from threading import Thread
 
 from services.attendance.__main__ import _factory
-from services.auth.keystone import IdentityUnavailable, KeystoneValidator, TrustedGrants, _credential, _endpoint
+from services.auth.keystone import (IdentityUnavailable, KeystoneValidator, ModuleMapping, TrustedGrants,
+                                    _credential, _endpoint)
 from services.auth.policy import Scope, allows
 from test_attendance_upload import FakeDB, FakeUploadService, IMAGE, multipart
 from services.attendance.http import attendance_server
@@ -63,15 +65,20 @@ class Opener:
         return Response(self.status, self.subject)
 
 
-def grants(subject, project):
-    assert (subject, project) == ("synthetic-teacher", "synthetic-project")
-    return TrustedGrants(True, {"synthetic-module": frozenset({"attendance.upload"})}, FRESH)
+def grants(subject, project, _methods=None, _roles=None):
+    return TrustedGrants(subject, project, frozenset({"password"}), frozenset({"teacher"}),
+                         frozenset({"synthetic-group"}),
+                         frozenset({("synthetic-group", "synthetic-project", "teacher")}), NOW, FRESH, False)
+
+
+MODULE_MAP = {"synthetic-module": ModuleMapping("synthetic-project", "teacher")}
 
 
 class KeystoneAttendanceTests(unittest.TestCase):
     def validator(self, opener=None, resolver=grants):
         return KeystoneValidator(CREDENTIAL, cafile="synthetic-ca", service_project="service-project",
-                                 grant_resolver=resolver, opener=opener or Opener(), clock=lambda: NOW)
+                                 grant_resolver=resolver, module_map=MODULE_MAP,
+                                 opener=opener or Opener(), clock=lambda: NOW)
 
     def test_valid_scoped_identity_and_wire_headers(self):
         opener = Opener()
@@ -108,24 +115,98 @@ class KeystoneAttendanceTests(unittest.TestCase):
     def test_missing_grants_wrong_role_and_service_classification_deny(self):
         scope = Scope("synthetic-project", "synthetic-module")
         self.assertFalse(allows(self.validator(resolver=None).validate("token"), RULE, scope))
-        def empty(_s, _p):
-            return TrustedGrants(True, {"synthetic-module": frozenset()}, FRESH)
+        def empty(_s, _p, *_context):
+            return replace(grants(_s, _p), assignments=frozenset())
         self.assertFalse(allows(self.validator(resolver=empty).validate("token"), RULE, scope))
         self.assertFalse(allows(self.validator(Opener(subject=document(role="student"))).validate("token"), RULE, scope))
         service = Opener(subject=document(methods=["application_credential"]))
         self.assertFalse(allows(self.validator(service).validate("token"), RULE, scope))
         wrong_project = Opener(subject=document(project="other-project"))
-        def resolver(_s, _p):
-            return TrustedGrants(True, {"synthetic-module": frozenset({"attendance.upload"})}, FRESH)
+        def resolver(_s, _p, *_context):
+            return grants(_s, _p)
         self.assertFalse(allows(self.validator(wrong_project, resolver).validate("token"), RULE, scope))
         self.assertFalse(allows(self.validator(resolver=lambda *_: None).validate("token"), RULE, scope))
-        def stale(_s, _p):
-            return TrustedGrants(True, {"synthetic-module": frozenset({"attendance.upload"})}, NOW)
+        def stale(_s, _p, *_context):
+            return replace(grants(_s, _p), valid_until=NOW)
         self.assertFalse(allows(self.validator(resolver=stale).validate("token"), RULE, scope))
-        def no_timezone(_s, _p):
-            return TrustedGrants(True, {}, datetime(2026, 1, 2))
+        def no_timezone(_s, _p, *_context):
+            return replace(grants(_s, _p), valid_until=datetime(2026, 1, 2))
         with self.assertRaises(IdentityUnavailable):
             self.validator(resolver=no_timezone).validate("token")
+
+    def test_evidence_must_match_current_identity_membership_and_assignment(self):
+        scope = Scope("synthetic-project", "synthetic-module")
+        evidence = grants("synthetic-teacher", "synthetic-project")
+        invalid = (
+            replace(evidence, subject_id="other-subject"),
+            replace(evidence, project_id="other-project"),
+            replace(evidence, methods=frozenset({"token"})),
+            replace(evidence, verified_roles=frozenset({"member"})),
+            replace(evidence, group_ids=frozenset()),
+            replace(evidence, assignments=frozenset()),
+            replace(evidence, assignments=frozenset({("synthetic-group", "other-project", "teacher")})),
+            replace(evidence, assignments=frozenset({("other-group", "synthetic-project", "teacher")})),
+            replace(evidence, observed_at=FRESH),
+            replace(evidence, valid_until=NOW),
+            replace(evidence, revoked=True),
+        )
+        for item in invalid:
+            with self.subTest(item=item):
+                identity = self.validator(resolver=lambda *_: item).validate("token")
+                self.assertFalse(allows(identity, RULE, scope))
+
+    def test_fresh_resolver_called_again_after_revocation(self):
+        evidence = grants("synthetic-teacher", "synthetic-project")
+        responses = iter((evidence, replace(evidence, revoked=True)))
+        validator = self.validator(resolver=lambda *_: next(responses))
+        scope = Scope("synthetic-project", "synthetic-module")
+        self.assertTrue(allows(validator.validate("token"), RULE, scope))
+        self.assertFalse(allows(validator.validate("token"), RULE, scope))
+
+    def test_resolver_receives_verified_context_without_bearer(self):
+        received = []
+        def resolver(*context):
+            received.append(context)
+            return grants(*context)
+        self.validator(resolver=resolver).validate("synthetic-teacher-token")
+        self.assertEqual(received, [("synthetic-teacher", "synthetic-project",
+                                     frozenset({"password"}), frozenset({"teacher"}))])
+
+    def test_mapping_cannot_create_grants_or_invent_teacher_role(self):
+        scope = Scope("synthetic-project", "synthetic-module")
+        for mapping in ({"synthetic-module": ModuleMapping("synthetic-project", "")},
+                        {"synthetic-module": {"project_id": "synthetic-project", "required_role": "teacher"}},
+                        {"bad module": ModuleMapping("synthetic-project", "teacher")}):
+            with self.subTest(mapping=mapping), self.assertRaises(ValueError):
+                KeystoneValidator(CREDENTIAL, cafile="synthetic-ca", service_project="service-project",
+                                  module_map=mapping, opener=Opener(), clock=lambda: NOW)
+        evidence = replace(grants("synthetic-teacher", "synthetic-project"),
+                           verified_roles=frozenset({"member"}),
+                           assignments=frozenset({("synthetic-group", "synthetic-project", "member")}))
+        validator = KeystoneValidator(CREDENTIAL, cafile="synthetic-ca", service_project="service-project",
+                                      module_map={"synthetic-module": ModuleMapping("synthetic-project", "member")},
+                                      grant_resolver=lambda *_: evidence,
+                                      opener=Opener(subject=document(role="member")), clock=lambda: NOW)
+        self.assertFalse(allows(validator.validate("token"), RULE, scope))
+
+    def test_module_mapping_is_a_read_only_snapshot(self):
+        mapping = dict(MODULE_MAP)
+        validator = KeystoneValidator(CREDENTIAL, cafile="synthetic-ca", service_project="service-project",
+                                      module_map=mapping, grant_resolver=grants,
+                                      opener=Opener(), clock=lambda: NOW)
+        mapping.clear()
+        with self.assertRaises(TypeError):
+            validator.module_map["synthetic-module"] = ModuleMapping("other-project", "teacher")
+        self.assertTrue(allows(validator.validate("token"), RULE,
+                               Scope("synthetic-project", "synthetic-module")))
+
+    def test_password_is_required_and_application_credentials_are_never_human(self):
+        scope = Scope("synthetic-project", "synthetic-module")
+        for methods in (["token"], ["application_credential"], ["password", "application_credential"]):
+            with self.subTest(methods=methods):
+                identity = self.validator(Opener(subject=document(methods=methods))).validate("token")
+                self.assertFalse(identity.human)
+                self.assertFalse(allows(identity, RULE, scope))
 
     def test_attendance_http_statuses(self):
         unscoped = document()
@@ -139,11 +220,11 @@ class KeystoneAttendanceTests(unittest.TestCase):
                 self.requests.append((request, timeout))
                 return Response(401, {"error": "synthetic-secret"})
 
-        def stale_grants(_subject, _project):
-            return TrustedGrants(True, {"synthetic-module": frozenset({"attendance.upload"})}, NOW)
+        def stale_grants(_subject, _project, *_context):
+            return replace(grants(_subject, _project), valid_until=NOW)
 
-        def wrong_module(_subject, _project):
-            return TrustedGrants(True, {"other-module": frozenset({"attendance.upload"})}, FRESH)
+        def wrong_module(_subject, _project, *_context):
+            return replace(grants(_subject, _project), group_ids=frozenset({"other-group"}))
 
         scenarios = ((Opener(), grants, 201), (Opener(status=404), grants, 401),
                      (Opener(subject=unscoped), grants, 401),
@@ -269,6 +350,7 @@ class KeystoneAttendanceTests(unittest.TestCase):
                 def client(ca, url=None):
                     return KeystoneValidator(dict(config, auth_url=url or config["auth_url"]), cafile=ca,
                                              service_project="service-project", grant_resolver=grants,
+                                             module_map=MODULE_MAP,
                                              clock=lambda: NOW)
                 ca = os.path.join(directory, "ca.pem")
                 self.assertTrue(allows(client(ca).validate("teacher-token"), RULE,

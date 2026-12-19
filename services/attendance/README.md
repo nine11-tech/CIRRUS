@@ -54,16 +54,30 @@ No admin or Swift access is required. Authentication is repeated for each
 validation; no secret or token is logged. Invalid/revoked tokens are denied;
 Keystone/TLS errors fail closed as dependency failures.
 
-**This factory deliberately provides no module grants and no human
-classification. It cannot authorize a live teacher upload yet.** Anass must
-identify and approve an authoritative, current subject/project/module grant and
-human-classification source. `KeystoneValidator` accepts an injectable trusted
-resolver returning `TrustedGrants`; that resolver must verify freshness and
-revocation and return no grants when unknown. Each grant snapshot must include
-a timezone-aware `valid_until`; expired snapshots are denied, and the approved
-source must determine that deadline and handle revocation before it. A generic Keystone teacher role
-or a client header is not a module grant. Attendance obtains the target module
-from its own stored session and enforces `attendance.upload` through `allows`.
+**This factory deliberately provides no resolver or module mapping and cannot
+authorize a live teacher upload yet.** The checkpoint decision on
+[#37](https://github.com/nine11-tech/CIRRUS/issues/37#issuecomment-7872665982)
+requires a password-authenticated synthetic teacher and verified Keystone group
+membership plus project-scoped role assignments. `TrustedGrants` is evidence
+from an independently trusted resolver: subject, project, token methods and
+roles, group IDs, group/project/role assignments, observation time, expiration
+and revocation status. The resolver receives the validated subject, project,
+methods and role names, but no bearer credential. It must query the authoritative source on each
+validation, fail closed on incomplete or ambiguous results, detect revocation,
+and choose an approved freshness bound. The validator checks these bindings;
+the data structure itself does not verify Keystone or provide revocation events.
+`ModuleMapping` only translates a module to a project and required role. A
+matching verified membership and assignment are still required. A password and
+the token's literal `teacher` role are required; `member` is never mapped to
+`teacher`. The current RBAC contract requires `teacher`, but the live inventory
+has not found that role. R1 must approve a compatible role design before any
+live integration; do not create a role or silently change RBAC. R2 must confirm
+the deployed group/assignment query policy, role and project scope, revocation
+and freshness limits and propose a reviewed implementation/rollback plan. R5
+must update the Phase C credential handoff for a password-authenticated teacher
+and the reviewed mapping, keeping the HTTPS/CA and access matrix gates.
+Attendance obtains the target module from its own stored session and enforces
+`attendance.upload` through `allows`.
 The runner must not use synthetic grants as a production fallback. Before
 Phase C, integrate the approved resolver, test positive and negative real scope,
 and verify TLS, policy, isolated credential delivery and cleanup on the host.

@@ -44,6 +44,14 @@ redirects and no proxy inferred from environment variables. Credentials are
 protected external files. Production retention remains required configuration;
 no duration is selected here.
 
+For the synthetic checkpoint, the R1 [identity decision](https://github.com/nine11-tech/CIRRUS/issues/37#issuecomment-7872665982)
+requires a password-authenticated teacher and current Keystone group membership
+and project-scoped role assignments. A reviewed module/project/role mapping
+does not itself grant access. The validator's injectable evidence contract and
+the pending role, policy and revocation approvals are described in the
+[Attendance runbook](../../services/attendance/README.md#keystone-validation-and-the-unresolved-grant-boundary).
+The default factory has no resolver and denies module uploads.
+
 ## Consequences
 
 - S02-19 can be tested with a disposable broker and real Swift without changing

@@ -7,6 +7,7 @@ import os
 import re
 import ssl
 import stat
+from types import MappingProxyType
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -24,11 +25,29 @@ class IdentityUnavailable(Exception):
 
 @dataclass(frozen=True)
 class TrustedGrants:
-    """A resolver's current, verified classification and module grants."""
+    """Evidence from a trusted resolver, freshly checked against Keystone on each call.
 
-    human: bool
-    module_permissions: dict[str, frozenset[str]]
+    Assignments are (group ID, project ID, role name) tuples. The resolver must
+    verify membership, project assignments and revocation; fixtures are not proof.
+    """
+
+    subject_id: str
+    project_id: str
+    methods: frozenset[str]
+    verified_roles: frozenset[str]
+    group_ids: frozenset[str]
+    assignments: frozenset[tuple[str, str, str]]
+    observed_at: datetime
     valid_until: datetime
+    revoked: bool
+
+
+@dataclass(frozen=True)
+class ModuleMapping:
+    """Reviewed translation only; it supplies no Keystone membership or assignment."""
+
+    project_id: str
+    required_role: str
 
 
 def _object(pairs):
@@ -102,7 +121,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class KeystoneValidator:
-    def __init__(self, credential, *, cafile, service_project, grant_resolver=None, opener=None, clock=None):
+    def __init__(self, credential, *, cafile, service_project, grant_resolver=None, module_map=None,
+                 opener=None, clock=None):
         self.credential = credential
         self.endpoint = _endpoint(credential["auth_url"])
         if not isinstance(service_project, str) or not _ID.fullmatch(service_project):
@@ -111,6 +131,16 @@ class KeystoneValidator:
             raise ValueError("Keystone CA file is required")
         self.service_project = service_project
         self.grant_resolver = grant_resolver
+        if module_map is None:
+            module_map = {}
+        if (type(module_map) is not dict or any(
+                not isinstance(module, str) or not _ID.fullmatch(module)
+                or type(mapping) is not ModuleMapping
+                or not isinstance(mapping.project_id, str) or not _ID.fullmatch(mapping.project_id)
+                or not isinstance(mapping.required_role, str) or not _ID.fullmatch(mapping.required_role)
+                for module, mapping in module_map.items())):
+            raise ValueError("invalid module mapping")
+        self.module_map = MappingProxyType(module_map.copy())
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         if opener is None:
             context = ssl.create_default_context(cafile=cafile)
@@ -184,24 +214,41 @@ class KeystoneValidator:
             if _expiry(token["expires_at"]) <= self.clock():
                 return None
             names = frozenset(r["name"] for r in roles) & {"teacher", "admin", "student", "worker"}
-            # Authentication methods alone do not establish human status.
-            grants = self.grant_resolver(subject, project) if self.grant_resolver else None
+            # A password alone does not establish a human or a module grant.
+            if "password" not in methods or "application_credential" in methods or "teacher" not in names:
+                return Identity(subject, project, names, False)
+            methods_set = frozenset(methods)
+            role_names = frozenset(r["name"] for r in roles)
+            grants = (self.grant_resolver(subject, project, methods_set, role_names)
+                      if self.grant_resolver else None)
             if grants is None:
                 return Identity(subject, project, names, False)
-            if (type(grants) is not TrustedGrants or type(grants.human) is not bool
-                    or type(grants.module_permissions) is not dict
-                    or not isinstance(grants.valid_until, datetime)
-                    or grants.valid_until.tzinfo is None or grants.valid_until.utcoffset() is None
-                    or any(not isinstance(k, str) or not _ID.fullmatch(k) or type(v) is not frozenset
-                           or not all(isinstance(p, str) for p in v)
-                           for k, v in grants.module_permissions.items())):
+            if (type(grants) is not TrustedGrants or type(grants.revoked) is not bool
+                    or type(grants.methods) is not frozenset or type(grants.verified_roles) is not frozenset
+                    or type(grants.group_ids) is not frozenset or type(grants.assignments) is not frozenset
+                    or any(not isinstance(v, str) or not _ID.fullmatch(v)
+                           for v in (grants.subject_id, grants.project_id, *grants.methods,
+                                     *grants.verified_roles, *grants.group_ids))
+                    or any(type(a) is not tuple or len(a) != 3 or any(
+                        not isinstance(v, str) or not _ID.fullmatch(v) for v in a)
+                           for a in grants.assignments)
+                    or any(not isinstance(t, datetime) or t.tzinfo is None or t.utcoffset() is None
+                           for t in (grants.observed_at, grants.valid_until))):
                 raise ValueError
-            if grants.valid_until <= self.clock():
+            now = self.clock()
+            if (grants.revoked or grants.subject_id != subject or grants.project_id != project
+                    or grants.methods != methods_set or grants.verified_roles != role_names
+                    or grants.observed_at > now or grants.valid_until <= now
+                    or grants.valid_until <= grants.observed_at):
                 return Identity(subject, project, names, False)
-            # A service application credential cannot be treated as a human teacher.
-            human = grants.human and "application_credential" not in methods
-            permissions = grants.module_permissions.copy() if human else {}
-            return Identity(subject, project, names, human, module_permissions=permissions)
+            permissions = {
+                module: frozenset({"attendance.upload"})
+                for module, mapping in self.module_map.items()
+                if mapping.project_id == project and mapping.required_role in grants.verified_roles
+                and any((group, project, mapping.required_role) in grants.assignments
+                        for group in grants.group_ids)
+            }
+            return Identity(subject, project, names, bool(permissions), module_permissions=permissions)
         except Exception:
             raise IdentityUnavailable("Keystone identity response or grants invalid") from None
 
