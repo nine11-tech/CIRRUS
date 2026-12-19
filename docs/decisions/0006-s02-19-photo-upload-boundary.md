@@ -72,3 +72,14 @@ R1/R2 approval of the live duration and revocation mechanism remains pending.
 - The implementation does not establish real DevStack HTTPS/CA configuration,
   credential issuance, a joint run or acceptance evidence. Those remain with
   their designated owners and approval gates on #37/#148.
+
+## Checkpoint live grant adapter
+
+The explicit `live_attendance_validator` factory implements the read-only
+Keystone group-membership/direct project-role resolver. The synthetic teacher
+uses the literal `teacher` role on the CIRRUS project through a group;
+`synthetic-module` maps to that project and role. Evidence is reread per upload
+and bounded to 15 seconds. The original factory stays fail-closed without a
+resolver. The host must supply reviewed permission for membership and project
+role reads as well as token validation; no provisioning or admin fallback is
+performed. See the Attendance runbook for API paths, limits and revocation races.

@@ -130,3 +130,37 @@ and documents the [ERD and review design](../../docs/architecture/postgresql-sch
 The schema ties the session to a local copy of the official roster snapshot.
 Finalization requires a complete review of the current recognition evidence,
 including resolution of its review flags.
+
+### Runnable checkpoint grant resolver
+
+For the S02-19 checkpoint, explicitly select
+`services.auth.keystone:live_attendance_validator` as the auth factory. It loads
+exactly the same private credential, CA and module map as `attendance_validator`.
+The original factory remains available for deployments that have not enabled live
+lookups. The Phase C example now selects the live factory and the literal
+`teacher` role. The synthetic teacher group is assigned that role on the CIRRUS
+project; there is no domain/system/admin grant or local identity store.
+
+The live resolver authenticates the validation service, reads
+`GET /v3/users/{subject}/groups`, reads
+`GET /v3/projects/{project}/groups/{group}/roles` for each group, then rechecks
+membership. These are read-only Keystone APIs. The service credential therefore
+needs reviewed permission for these two grant reads in addition to token
+validation. Its existing token-validation-only access policy is insufficient.
+No broad admin credential or policy bypass is substituted when a read is denied.
+The host operator must configure least-privilege policy and verify those reads
+against the deployed release. User listing and Swift access must remain denied.
+
+The checkpoint evidence limit is 15 seconds, with no grant cache. Every upload
+rechecks membership and direct project role assignments; removal is detected on
+the next request. Pagination, duplicate IDs/names, more than 64 groups/roles,
+malformed responses, TLS errors or denied queries fail closed. Large deployments
+need a separately reviewed pagination design. Keystone does not provide an
+atomic snapshot of these calls: a change after the final observation remains a
+race, bounded by request execution and token validation. No instantaneous
+revocation guarantee is claimed. The module map grants nothing by itself.
+
+Local validation uses synthetic responses and the actual Attendance HTTP route:
+`python -m unittest discover -s tests -p 'test_keystone*.py'`.
+Only the live #37 run can establish host policy, certificate and credential
+compatibility; this code does not provision them or close that checkpoint.
