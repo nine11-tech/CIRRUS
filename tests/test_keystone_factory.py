@@ -2,6 +2,8 @@
 import json
 import os
 import ssl
+import subprocess
+import sys
 import tempfile
 import unittest
 from dataclasses import replace
@@ -15,7 +17,7 @@ from test_keystone_attendance import CREDENTIAL, FRESH, NOW, TEST_MAX_AGE, Opene
 from test_keystone_phasec_boundary import request_upload
 
 
-@unittest.skipUnless(hasattr(os, 'O_NOFOLLOW') and hasattr(os, 'geteuid'), 'POSIX file policy')
+@unittest.skipUnless(hasattr(os, 'O_PATH') and hasattr(os, 'geteuid'), 'Linux O_PATH file policy')
 class KeystoneFactoryTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -96,6 +98,93 @@ class KeystoneFactoryTests(unittest.TestCase):
         os.link(self.scopes, self.folder / 'hardlink')
         with self.assertRaises(ValueError):
             self.make_factory()
+
+    def test_symlinks_at_each_parent_and_final_component_are_rejected(self):
+        first = self.folder / 'first'
+        second = first / 'second'
+        second.mkdir(parents=True)
+        target = second / 'scopes.json'
+        self.write_private(target, self.scopes.read_text(encoding='utf-8'))
+        (self.folder / 'first-link').symlink_to(first, target_is_directory=True)
+        (first / 'second-link').symlink_to(second, target_is_directory=True)
+        (second / 'file-link').symlink_to(target)
+        for path in (self.folder / 'first-link' / 'second' / 'scopes.json',
+                     first / 'second-link' / 'scopes.json', second / 'file-link'):
+            with self.subTest(path=path):
+                self.settings['CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE'] = str(path)
+                with self.assertRaises(ValueError):
+                    self.make_factory()
+
+    @unittest.skipUnless(hasattr(os, 'geteuid') and os.geteuid() == 0,
+                         'requires root to create a root-owned 0711 layout and drop UID')
+    def test_factory_as_unprivileged_uid_in_runner_traverse_only_layout(self):
+        uid = 65534
+        self.folder.chmod(0o711)
+        run_dir = self.folder / 'run'
+        services = run_dir / 'services'
+        uploader = services / 'uploader'
+        uploader.mkdir(parents=True)
+        run_dir.chmod(0o711)
+        services.chmod(0o711)
+        uploader.chmod(0o700)
+        os.chown(uploader, uid, uid)
+        scope_file = uploader / 'module-scopes.json'
+        credential_file = uploader / 'credential.json'
+        self.write_private(scope_file, self.scopes.read_text(encoding='utf-8'))
+        self.write_private(credential_file, json.dumps(CREDENTIAL))
+        for path in (scope_file, credential_file):
+            os.chown(path, uid, uid)
+            path.chmod(0o400)
+        for path in (run_dir, services):
+            self.assertEqual(path.stat().st_uid, 0)
+            self.assertEqual(path.stat().st_mode & 0o777, 0o711)
+        self.assertEqual(uploader.stat().st_uid, uid)
+        self.assertEqual(uploader.stat().st_mode & 0o777, 0o700)
+        self.assertEqual(scope_file.stat().st_uid, uid)
+        self.assertEqual(scope_file.stat().st_mode & 0o777, 0o400)
+        script = r'''
+import json, os, sys
+from unittest.mock import patch
+from services.attendance.__main__ import _factory
+from services.auth.keystone import ModuleMapping
+from services.auth.policy import Scope, allows
+
+run_dir, scope_file, credential_file, uid = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4])
+os.setgroups([])
+os.setgid(uid)
+os.setuid(uid)
+assert os.geteuid() == uid
+try:
+    fd = os.open(run_dir, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+except PermissionError:
+    pass
+else:
+    os.close(fd)
+    raise AssertionError('O_RDONLY unexpectedly opened the 0711 root-owned directory')
+os.environ.update({'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE': scope_file,
+                   'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE': credential_file,
+                   'CIRRUS_KEYSTONE_CA_FILE': 'synthetic-ca',
+                   'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID': 'service-project'})
+with patch('services.auth.keystone.ssl.create_default_context'), \
+        patch('services.auth.keystone.urllib.request.build_opener'):
+    validator = _factory('services.auth.keystone:attendance_validator')
+assert dict(validator.module_map) == {'synthetic-module': ModuleMapping('synthetic-project', 'teacher')}
+assert validator.grant_resolver is None
+body = json.dumps({'token': {'user': {'id': 'synthetic-teacher'},
+                           'project': {'id': 'synthetic-project'}, 'roles': [{'name': 'teacher'}],
+                           'methods': ['password'], 'expires_at': '2099-01-01T00:00:00Z'}}).encode()
+with patch.object(validator, '_service_token', return_value='synthetic-service'), \
+        patch.object(validator, '_request', return_value=(200, {}, body)):
+    identity = validator.validate('synthetic-bearer')
+assert not identity.human and identity.module_permissions == {}
+rule = {'allowed_roles': ['teacher'], 'required_permission': 'attendance.upload', 'module_scope_required': True}
+assert not allows(identity, rule, Scope('synthetic-project', 'synthetic-module'))
+print('UID', os.geteuid(), 'O_RDONLY denied; factory loaded map; no resolver denied upload')
+'''
+        result = subprocess.run([sys.executable, '-c', script, str(run_dir), str(scope_file),
+                                 str(credential_file), str(uid)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn('O_RDONLY denied; factory loaded map; no resolver denied upload', result.stdout)
 
     def test_oversized_file_and_empty_supplied_path_rejected(self):
         self.write_private(self.scopes, ' ' * 16385)
