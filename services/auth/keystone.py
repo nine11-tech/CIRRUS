@@ -168,12 +168,16 @@ class KeystoneValidator:
             raise IdentityUnavailable("Keystone token validation failed")
         try:
             token = _json(body)["token"]
-            subject, project = token["user"]["id"], token["project"]["id"]
+            user, scope = token.get("user"), token.get("project")
+            if type(user) is not dict or type(scope) is not dict:
+                return None
+            subject, project = user.get("id"), scope.get("id")
+            if (not isinstance(subject, str) or not _ID.fullmatch(subject)
+                    or not isinstance(project, str) or not _ID.fullmatch(project)):
+                return None
             roles = token["roles"]
             methods = token["methods"]
-            if (not isinstance(subject, str) or not _ID.fullmatch(subject)
-                    or not isinstance(project, str) or not _ID.fullmatch(project)
-                    or type(roles) is not list or not roles or type(methods) is not list or not methods
+            if (type(roles) is not list or not roles or type(methods) is not list or not methods
                     or any(type(r) is not dict or not isinstance(r.get("name"), str) for r in roles)
                     or any(not isinstance(m, str) or not m for m in methods)):
                 raise ValueError

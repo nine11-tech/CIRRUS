@@ -91,6 +91,20 @@ class KeystoneAttendanceTests(unittest.TestCase):
         self.assertIsNone(self.validator(Opener(status=404)).validate("revoked"))
         self.assertIsNone(self.validator(Opener(subject=document(expiry="2025-01-01T00:00:00Z"))).validate("expired"))
 
+    def test_invalid_subject_scope_and_user_rejected(self):
+        for field in ("project", "user"):
+            for value in (None, [], "invalid", {}, {"id": ""}, {"id": 123}):
+                subject = document()
+                if value is None:
+                    del subject["token"][field]
+                else:
+                    subject["token"][field] = value
+                with self.subTest(field=field, value=value):
+                    self.assertIsNone(self.validator(Opener(subject=subject)).validate("token"))
+            subject = document()
+            subject["token"][field] = None
+            self.assertIsNone(self.validator(Opener(subject=subject)).validate("token"))
+
     def test_missing_grants_wrong_role_and_service_classification_deny(self):
         scope = Scope("synthetic-project", "synthetic-module")
         self.assertFalse(allows(self.validator(resolver=None).validate("token"), RULE, scope))
@@ -114,8 +128,30 @@ class KeystoneAttendanceTests(unittest.TestCase):
             self.validator(resolver=no_timezone).validate("token")
 
     def test_attendance_http_statuses(self):
+        unscoped = document()
+        del unscoped["token"]["project"]
+        domain_scoped = document()
+        del domain_scoped["token"]["project"]
+        domain_scoped["token"]["domain"] = {"id": "synthetic-domain"}
+
+        class FailedServiceAuthentication(Opener):
+            def open(self, request, timeout):
+                self.requests.append((request, timeout))
+                return Response(401, {"error": "synthetic-secret"})
+
+        def stale_grants(_subject, _project):
+            return TrustedGrants(True, {"synthetic-module": frozenset({"attendance.upload"})}, NOW)
+
+        def wrong_module(_subject, _project):
+            return TrustedGrants(True, {"other-module": frozenset({"attendance.upload"})}, FRESH)
+
         scenarios = ((Opener(), grants, 201), (Opener(status=404), grants, 401),
-                     (Opener(), None, 403), (Opener(failure=TimeoutError("synthetic-secret")), grants, 503))
+                     (Opener(subject=unscoped), grants, 401),
+                     (Opener(subject=domain_scoped), grants, 401),
+                     (Opener(), None, 403), (Opener(), stale_grants, 403), (Opener(), wrong_module, 403),
+                     (Opener(subject=document(methods=["application_credential"])), grants, 403),
+                     (Opener(failure=TimeoutError("synthetic-secret")), grants, 503),
+                     (FailedServiceAuthentication(), grants, 503))
         for opener, resolver, expected in scenarios:
             with self.subTest(expected=expected):
                 upload = FakeUploadService()
@@ -140,6 +176,8 @@ class KeystoneAttendanceTests(unittest.TestCase):
                     self.assertEqual(response.status, expected)
                     self.assertNotIn(b"synthetic-secret", payload)
                     self.assertNotIn("synthetic-secret", str(logged.call_args_list))
+                    self.assertNotIn(b"synthetic-service-token", payload)
+                    self.assertNotIn("synthetic-service-token", str(logged.call_args_list))
                     self.assertEqual(len(upload.calls), int(expected == 201))
                     connection.close()
                 finally:
