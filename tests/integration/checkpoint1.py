@@ -90,7 +90,15 @@ COMPLETION_SECONDS = 120
 READY_SECONDS = 60
 STOP_SECONDS = 10
 CONFIG_KEYS = {'evidence', 'description', 'ports', 'identities', 'services', 'storage',
-               'reference_probe', 'reference_cleanup', 'photo', 'database'}
+               'reference_probe', 'reference_cleanup', 'photo', 'database', 'teacher', 'keystone_validator'}
+# The run's synthetic module (make_binding). In a DevStack run the reviewed "teacher" block maps
+# it to the Keystone role the teacher must hold on the module's project (#37, 19 Dec decision).
+MODULE_ID = 'synthetic-module'
+FACTORY = re.compile(r'^[A-Za-z_][A-Za-z0-9_.]{0,120}:[A-Za-z_][A-Za-z0-9_]{0,60}$')
+# What the runner itself gives the uploader in a DevStack run; a config may not set these.
+RUNNER_OWNED_ENV = ('CIRRUS_ATTENDANCE_AUTH_FACTORY', 'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE',
+                    'CIRRUS_KEYSTONE_CA_FILE', 'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID',
+                    'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE')
 # standin: the TEST STAND-IN object store (a configured service); saio: the pinned Swift
 # all-in-one container, started and removed by the runner; devstack: the real DevStack Swift
 # behind Keystone, with application credentials delivered outside GitHub (phase C, the only kind
@@ -197,6 +205,13 @@ def load_config(path):
             found = [marker for marker in REHEARSAL_ONLY if marker in text]
             if found:
                 problems.append(f'{service.get("name")}: rehearsal-only setting in a DevStack run ({", ".join(found)})')
+            owned = sorted(set(service.get('env', {})) & set(RUNNER_OWNED_ENV)) \
+                if isinstance(service.get('env'), dict) else []
+            if owned:
+                problems.append(f'{service.get("name")}: the runner sets {", ".join(owned)} in a DevStack run')
+        problems += devstack_identity_problems(config)
+    elif 'teacher' in config or 'keystone_validator' in config:
+        problems.append('"teacher" and "keystone_validator" belong to a DevStack run only')
     if config.get('evidence') is True:
         standins = [s['name'] for s in services or [] if isinstance(s, dict) and s.get('standin')]
         if standins or config.get('identities') == 'generate' or storage.get('kind') in ('standin', 'saio'):
@@ -204,6 +219,28 @@ def load_config(path):
     if problems:
         raise ConfigError('; '.join(problems))
     return config
+
+
+def devstack_identity_problems(config):
+    """The reviewed module scope and the uploader's Keystone validator in a DevStack config."""
+    problems = []
+    teacher, validator = config.get('teacher'), config.get('keystone_validator')
+    if 'REPLACE_WITH' in json.dumps([teacher, validator]):
+        return ['"teacher" and "keystone_validator" still hold REPLACE_WITH placeholders']
+    if not isinstance(teacher, dict) or set(teacher) != {'module_id', 'role'} \
+            or teacher.get('module_id') != MODULE_ID \
+            or not (isinstance(teacher.get('role'), str) and ROLE_NAME.fullmatch(teacher['role'])):
+        problems.append(f'"teacher" must be {{"module_id": "{MODULE_ID}", "role": <the Keystone role the '
+                        'teacher holds on the module\'s project>}')
+    if not isinstance(validator, dict) or set(validator) != {'factory', 'service_project_id'} \
+            or not (isinstance(validator.get('factory'), str) and FACTORY.fullmatch(validator['factory'])) \
+            or not (isinstance(validator.get('service_project_id'), str)
+                    and devstack.PROJECT.fullmatch(validator['service_project_id'])):
+        problems.append('"keystone_validator" must be {"factory": "<module>:<function>", "service_project_id": '
+                        '<32 hex: the validation credential\'s project>}')
+    elif 'checkpoint1_identity' in validator['factory']:
+        problems.append('"keystone_validator": the checkpoint bearer check is for the SAIO rehearsal only')
+    return problems
 
 
 def expand(value, values):
@@ -217,7 +254,7 @@ def expand(value, values):
 
 def make_binding(run_id):
     """A run-unique synthetic binding; IDs match the common contract's Id pattern."""
-    return {'session_id': f's0219-{run_id}', 'module_id': 'synthetic-module',
+    return {'session_id': f's0219-{run_id}', 'module_id': MODULE_ID,
             'snapshot_id': f's0219-roster-{run_id}', 'roster_version': 1}
 
 
@@ -635,12 +672,16 @@ def _read_exactly(fd, size):
     return b''.join(chunks)
 
 
-def prepare_services(run_dir, services, uids, identities, auth_url, ca_file, databases=None, credentials=None):
+def prepare_services(run_dir, services, uids, identities, auth_url, ca_file, databases=None, credentials=None,
+                     keystone=None):
     """One folder per service (mode 0700, owned by its UID) holding only that service's
     credential and a copy of the CA, its database DSN (from `databases`, by service name) and
     its private copies. `credentials` (DevStack) maps a role to its delivered application
-    credential, passed on unchanged; otherwise the run's TempAuth identity is written. Returns
-    {name: {uid, home, env}}; the env names the files."""
+    credential, passed on unchanged; otherwise the run's TempAuth identity is written.
+    `keystone` (DevStack) gives the uploader alone its Keystone token validator: the factory,
+    the validation credential and the module-to-project map as its own 0400 files, the CA copy
+    and the service project (uploader_keystone_env). Returns {name: {uid, home, env}}; the env
+    names the files."""
     base = run_dir / 'services'
     base.mkdir(mode=0o711)
     os.chmod(base, 0o711)
@@ -665,8 +706,23 @@ def prepare_services(run_dir, services, uids, identities, auth_url, ca_file, dat
             env['CIRRUS_DATABASE_DSN_FILE'] = str(_private_file(home / 'database.dsn', databases[name], uid))
         for variable, source in service.get('private_copy', {}).items():
             env[variable] = str(private_copy(source, home / variable.lower(), uid))
+        if keystone and name == 'uploader':
+            env.update(uploader_keystone_env(keystone, home, uid, env['CIRRUS_SWIFT_CA_FILE']))
         prepared[name] = {'uid': uid, 'home': home, 'env': env}
     return prepared
+
+
+def uploader_keystone_env(keystone, home, uid, ca_copy):
+    """The settings services.auth.keystone (#168) reads, with the files only the uploader's UID
+    can read. The module-to-project map is the reviewed "teacher" block applied to the delivered
+    project: the teacher's grant itself is the Keystone role assignment, never this file."""
+    credential = _private_file(home / 'keystone-validation.json', json.dumps(keystone['credential']), uid)
+    scopes = _private_file(home / 'module-scopes.json', json.dumps(keystone['module_scopes']), uid)
+    return {'CIRRUS_ATTENDANCE_AUTH_FACTORY': keystone['factory'],
+            'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE': str(credential),
+            'CIRRUS_KEYSTONE_CA_FILE': ca_copy,
+            'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID': keystone['service_project_id'],
+            'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE': str(scopes)}
 
 
 ISOLATION_PROBE = r'''
@@ -985,10 +1041,12 @@ def start_database(run_dir, binding, record, cleanup, new_key, say):
             REFERENCE_PROBE: pg.dsn(address, pg.REFERENCE_ROLE, keys['reference'])}
 
 
-def devstack_preflight(delivery, config, record, cleanup, run_id, redact, say):
+def devstack_preflight(delivery, config, record, cleanup, run_id, redact, say, *, validator):
     """Points 1-4 of the #148 checklist, before anything starts: plain HTTP refused, both HTTPS
     endpoints verified with the delivered CA only, each role's token checked (project,
     application-credential method, its one role) and the access matrix on throwaway objects.
+    Then the teacher's password login (scoped to the module's project, with the module role) and
+    the uploader's validation credential (devstack.check_validator).
     Returns (clients by role, the synthetic teacher's token for the upload, the project ID)."""
     results, problems = devstack.check_endpoints(delivery)
     record['preflight'] = results
@@ -1017,15 +1075,33 @@ def devstack_preflight(delivery, config, record, cleanup, run_id, redact, say):
     if found:
         record['problems'] += found
         raise RuntimeError('preflight: the access matrix failed')
-    bearer = swift.keystone_token(delivery.credentials['teacher'], project_id=delivery.project_id,
-                                  context=swift.tls_context(ca_file), redactor=redact)
-    say(f'preflight ok: endpoints, tokens and access matrix ({len(gaps)} known gaps)')
+    # The module maps to the delivered project: the uploader authorizes a session's module in
+    # the project it is configured with (CIRRUS_ATTENDANCE_PROJECT_ID), so for this checkpoint
+    # the teacher's project-scoped role assignment is on that same project.
+    try:
+        bearer = swift.teacher_token(delivery.credentials['teacher'], project_id=delivery.project_id,
+                                     role=config['teacher']['role'], context=swift.tls_context(ca_file),
+                                     redactor=redact)
+    except swift.SwiftError as error:
+        results['teacher'] = 'FAILED'
+        record['problems'].append(f'teacher login: {redact(str(error))}')
+        raise RuntimeError('preflight: the teacher login failed') from None
+    results['teacher'] = 'ok'
+    results['validator'], found = devstack.check_validator(delivery, validator,
+                                                           config['keystone_validator']['service_project_id'],
+                                                           bearer, redact)
+    if found:
+        record['problems'] += found
+        raise RuntimeError('preflight: the validation credential failed')
+    say(f'preflight ok: endpoints, tokens, access matrix ({len(gaps)} known gaps), teacher and validator')
     return clients, bearer, delivery.project_id
 
 
-def run(config, *, kafka, record_path, log=print, credentials_dir=None):
+def run(config, *, kafka, record_path, log=print, credentials_dir=None, validator_dir=None):
     if config['identities'] == 'external' and credentials_dir is None:
         raise ConfigError('a DevStack run needs the delivered credentials folder: --credentials DIR')
+    if config['identities'] == 'external' and validator_dir is None:
+        raise ConfigError('a DevStack run needs the uploader\'s validation credential folder: --validator DIR')
     require_isolation()
     sha, dirty = commit_state()
     if config['evidence'] and (dirty or sha == 'unavailable'):
@@ -1058,15 +1134,24 @@ def run(config, *, kafka, record_path, log=print, credentials_dir=None):
     try:
         os.chmod(run_dir, 0o711)   # services traverse to their own folder; nothing here is listable
         new_key = lambda: redact.add(secrets.token_urlsafe(24))  # noqa: E731
-        delivery = clients = identities = None
+        delivery = clients = identities = keystone = None
         if storage['kind'] == 'devstack':
             # Read and checked before anything starts; every secret is redacted from then on.
             owner = repository_owner()[0] if os.geteuid() == 0 else os.geteuid()
             delivery = devstack.read_delivery(credentials_dir, owner)
-            # Secrets, the project ID and the hosts never reach the log or the record.
-            for value in (*delivery.secrets(), delivery.project_id, *delivery.hosts()):
+            validator = devstack.read_validator(validator_dir, owner, delivery)
+            service_project = config['keystone_validator']['service_project_id']
+            # Secrets, the project IDs, the teacher's user ID and the hosts never reach the log
+            # or the record.
+            for value in (*delivery.secrets(), validator['application_credential_secret'], delivery.project_id,
+                          service_project, delivery.credentials['teacher']['user_id'], *delivery.hosts()):
                 redact.add(value)
-            clients, bearer, account = devstack_preflight(delivery, config, record, cleanup, run_id, redact, say)
+            clients, bearer, account = devstack_preflight(delivery, config, record, cleanup, run_id, redact, say,
+                                                          validator=validator)
+            keystone = {'factory': config['keystone_validator']['factory'], 'service_project_id': service_project,
+                        'credential': validator,
+                        'module_scopes': {MODULE_ID: {'project_id': delivery.project_id,
+                                                      'role': config['teacher']['role']}}}
         else:
             bearer, account = new_key(), swift.new_account()
             identities = swift.make_identities(new_key, account)
@@ -1102,7 +1187,8 @@ def run(config, *, kafka, record_path, log=print, credentials_dir=None):
         cleanup.add('service_processes', lambda: [kill_uid(uid) for uid in uids.values()],
                     lambda: not any(uid_processes(uid) for uid in uids.values()))
         prepared = prepare_services(run_dir, services + [{'name': REFERENCE_PROBE}], uids,
-                                    identities, auth_url, ca_file, databases, delivery.credentials if delivery else None)
+                                    identities, auth_url, ca_file, databases, delivery.credentials if delivery else None,
+                                    keystone=keystone)
         store = reference_store(run_dir, uids['uploader'], uids[REFERENCE_PROBE])
         # Checked before any service starts, and again once they run (their environments).
         isolation = check_isolation(prepared, {}, run_dir, shared={store: {'uploader', REFERENCE_PROBE}})
@@ -1263,7 +1349,9 @@ def main(argv=None, guard=None):
     parser.add_argument('--record', type=Path, help='where to write the JSON record '
                         '(default .local/s02-19/checkpoint1-<run>.json)')
     parser.add_argument('--credentials', type=Path, help='DevStack runs: the folder delivered outside '
-                        'GitHub (endpoint.json, ca.pem, one application credential per role)')
+                        'GitHub (endpoint.json, ca.pem, one application credential per role, teacher.json)')
+    parser.add_argument('--validator', type=Path, help='DevStack runs: the folder holding only validator.json, '
+                        'the application credential of the uploader\'s Keystone token validator')
     args = parser.parse_args(argv)
     record_path = args.record or ROOT / '.local/s02-19' / f'checkpoint1-{time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())}.json'
     if os.geteuid() == 0 and record_folder_problem(record_path):   # before anything else is loaded
@@ -1281,7 +1369,8 @@ def main(argv=None, guard=None):
     except (ConfigError, OSError, ValueError) as error:
         raise SystemExit(f'FAIL: configuration: {error}')
     try:
-        record = run(config, kafka=kafka, record_path=record_path, credentials_dir=args.credentials)
+        record = run(config, kafka=kafka, record_path=record_path, credentials_dir=args.credentials,
+                     validator_dir=args.validator)
     except ConfigError as error:
         raise SystemExit(f'FAIL: {error}')
     for problem in record['problems']:

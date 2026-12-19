@@ -7,7 +7,9 @@ probe and cleanup client, kept separate from the storage adapter the checkpoint 
 For the DevStack evidence run (phase C) it also authenticates with a Keystone v3
 application credential (KeystoneSwiftClient): the token must be scoped to the expected
 project, issued for the application-credential method, and carry exactly the expected role;
-the storage URL is the configured one, never taken from the token's catalog.
+the storage URL is the configured one, never taken from the token's catalog. The synthetic
+teacher logs in with Keystone's password method instead (teacher_token), because an
+application-credential token is a service identity and never a human teacher.
 
 The throwaway container runs the pinned image (`images.swift-saio` in
 infrastructure/versions.toml). For each run the runner generates:
@@ -45,6 +47,9 @@ AUTH_TYPE = 'v1tempauth'   # never converted to or from Keystone application cre
 KEYSTONE_AUTH_TYPE = 'v3applicationcredential'
 KEYSTONE_FIELDS = {'auth_type', 'auth_url', 'application_credential_id', 'application_credential_secret'}
 KEYSTONE_BODY_LIMIT = 1024 * 1024
+# The synthetic teacher logs in like a human: Keystone's password method for one user ID.
+TEACHER_AUTH_TYPE = 'v3password'
+TEACHER_FIELDS = {'auth_type', 'auth_url', 'user_id', 'user_secret'}
 READY_SECONDS = 120
 TLS_DIR = '/etc/swift/tls'
 TEMPAUTH_USERS = re.compile(r'(\[filter:tempauth\]\nuse = egg:swift#tempauth\n)(?:user_[^\n]*\n)+')
@@ -338,19 +343,18 @@ def start(run_dir, identities, port, name):
     raise RuntimeError(f'the Swift container was not ready over HTTPS within {READY_SECONDS} s')
 
 
-def keystone_token(credential, *, project_id, role=None, context=None, timeout=10, redactor=None):
-    """A Keystone v3 token for an application credential, checked before it is used: HTTPS,
-    no redirect, 201, scoped to `project_id`, issued for the application-credential method and,
-    when `role` is given, carrying exactly that one role. Returns the token (added to `redactor`)."""
-    if set(credential) != KEYSTONE_FIELDS or credential['auth_type'] != KEYSTONE_AUTH_TYPE:
-        raise SwiftError('not a Keystone application credential')
-    scheme, _, _ = endpoint(credential['auth_url'])
-    if scheme != 'https' or not urllib.parse.urlsplit(credential['auth_url']).path.rstrip('/').endswith('/v3'):
+def _keystone_auth_url(auth_url):
+    scheme, _, _ = endpoint(auth_url)
+    if scheme != 'https' or not urllib.parse.urlsplit(auth_url).path.rstrip('/').endswith('/v3'):
         raise SwiftError('the Keystone auth URL must be HTTPS and end in /v3')
-    given = {field: credential[f'application_credential_{field}'] for field in ('id', 'secret')}
-    body = json.dumps({'auth': {'identity': {'methods': ['application_credential'], 'application_credential': given}}},
-                      separators=(',', ':')).encode()
-    request = urllib.request.Request(credential['auth_url'].rstrip('/') + '/auth/tokens', data=body, method='POST',
+    return auth_url.rstrip('/')
+
+
+def _keystone_login(auth_url, auth, what, *, context, timeout, redactor):
+    """POST /v3/auth/tokens over verified HTTPS, no redirect. Returns (token, token document);
+    the token is added to `redactor` before anything else is checked."""
+    body = json.dumps({'auth': auth}, separators=(',', ':')).encode()
+    request = urllib.request.Request(_keystone_auth_url(auth_url) + '/auth/tokens', data=body, method='POST',
                                      headers={'Content-Type': 'application/json'})
     try:
         with no_redirect_opener(context or tls_context(None)).open(request, timeout=timeout) as response:
@@ -360,22 +364,60 @@ def keystone_token(credential, *, project_id, role=None, context=None, timeout=1
         error.close()
         if 300 <= error.code < 400:
             raise SwiftError(f'Keystone redirected the request (HTTP {error.code}); redirects are refused') from None
-        raise SwiftError(f'Keystone refused the application credential (HTTP {error.code})') from None
+        raise SwiftError(f'Keystone refused the {what} (HTTP {error.code})') from None
     if token and redactor is not None:
         redactor.add(token)
     if status != 201 or not token or len(document) > KEYSTONE_BODY_LIMIT:
         raise SwiftError(f'Keystone authentication failed (HTTP {status})')
     try:
         issued = json.loads(document)['token']
-        scoped = issued['project']['id'] == project_id
-        method = issued['methods'] == ['application_credential']
-        roles = [entry['name'] for entry in issued['roles']]
+        if not isinstance(issued, dict) or not isinstance(issued['project']['id'], str) \
+                or not isinstance(issued['methods'], list) \
+                or not all(isinstance(entry['name'], str) for entry in issued['roles']):
+            raise TypeError
     except (ValueError, KeyError, TypeError):
         raise SwiftError('Keystone returned an unreadable token document') from None
-    if not scoped or not method:
+    return token, issued
+
+
+def keystone_token(credential, *, project_id, role=None, context=None, timeout=10, redactor=None):
+    """A Keystone v3 token for an application credential, checked before it is used: HTTPS,
+    no redirect, 201, scoped to `project_id`, issued for the application-credential method and,
+    when `role` is given, carrying exactly that one role. Returns the token (added to `redactor`)."""
+    if set(credential) != KEYSTONE_FIELDS or credential['auth_type'] != KEYSTONE_AUTH_TYPE:
+        raise SwiftError('not a Keystone application credential')
+    given = {field: credential[f'application_credential_{field}'] for field in ('id', 'secret')}
+    auth = {'identity': {'methods': ['application_credential'], 'application_credential': given}}
+    token, issued = _keystone_login(credential['auth_url'], auth, 'application credential', context=context,
+                                    timeout=timeout, redactor=redactor)
+    if issued['project']['id'] != project_id or issued['methods'] != ['application_credential']:
         raise SwiftError('the Keystone token is not an application-credential token for the expected project')
-    if role is not None and roles != [role]:
+    if role is not None and [entry['name'] for entry in issued['roles']] != [role]:
         raise SwiftError(f'the Keystone token does not carry exactly the {role} role')
+    return token
+
+
+def teacher_token(credential, *, project_id, role, context=None, timeout=10, redactor=None):
+    """The synthetic teacher's token, as a human teacher logs in (#37, 19 Dec decision): the
+    password method for one Keystone user, scoped to the module's project. Checked: 201, the
+    password method only (never an application credential, which stays a service identity),
+    the same user, the expected project, and `role` among the token's roles (Keystone also
+    lists the roles it implies). Returns the token (added to `redactor`)."""
+    if set(credential) != TEACHER_FIELDS or credential['auth_type'] != TEACHER_AUTH_TYPE:
+        raise SwiftError('not a Keystone password login for the synthetic teacher')
+    user = {'id': credential['user_id'], 'password': credential['user_secret']}
+    auth = {'identity': {'methods': ['password'], 'password': {'user': user}},
+            'scope': {'project': {'id': project_id}}}
+    token, issued = _keystone_login(credential['auth_url'], auth, 'teacher login', context=context,
+                                    timeout=timeout, redactor=redactor)
+    if issued['methods'] != ['password'] or 'application_credential' in issued:
+        raise SwiftError('the teacher token was not issued for the password method alone')
+    if not isinstance(issued.get('user'), dict) or issued['user'].get('id') != credential['user_id']:
+        raise SwiftError('the teacher token belongs to another user')
+    if issued['project']['id'] != project_id:
+        raise SwiftError("the teacher token is not scoped to the module's project")
+    if role not in [entry['name'] for entry in issued['roles']]:
+        raise SwiftError(f'the teacher token does not carry the {role} role on the module\'s project')
     return token
 
 

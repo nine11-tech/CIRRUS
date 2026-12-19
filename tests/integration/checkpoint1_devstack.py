@@ -11,17 +11,27 @@ to the runner with `--credentials DIR`:
     uploader.json   one Keystone application credential per role, each
     reader.json       {"auth_type": "v3applicationcredential", "auth_url",
     cleanup.json       "application_credential_id", "application_credential_secret"}
-    teacher.json    the synthetic teacher whose token the runner uploads with
+    teacher.json    the synthetic teacher's own Keystone user, who logs in like a human:
+                      {"auth_type": "v3password", "auth_url", "user_id", "user_secret"}
 
-Root reads it, so the folder and every file are checked on what is actually opened: the folder
-owned by root or the account that ran sudo, nobody else may enter it; each file regular, one
-hard link, owned like the folder, mode 0400 or 0600, small, never through a link. Nothing else
-may be in the folder. No value is ever printed or recorded.
+An application-credential token is a service identity and never a human teacher (#37, 19 Dec
+decision), so the teacher is the only password login. The uploader's token-validation
+credential is not in this folder: it comes in a second folder (--validator DIR) that holds
+exactly validator.json, the application credential the uploader's Keystone validator uses
+(#168), so the runner's six files stay six.
+
+Root reads them, so each folder and every file are checked on what is actually opened: the
+folder owned by root or the account that ran sudo, nobody else may enter it; each file regular,
+one hard link, owned like the folder, mode 0400 or 0600, small, never through a link. Nothing
+else may be in a folder. No value is ever printed or recorded.
 
 Before anything starts, the preflight shows what #148 asks of the endpoints and credentials:
 plain HTTP refused; Keystone verified over HTTPS with the delivered CA only, refused without it
 and under a name outside the certificate; each role's token scoped and carrying its one role;
-and the access matrix below on throwaway objects in the checkpoint container.
+the access matrix below on throwaway objects in the checkpoint container; then the teacher's
+password login scoped to the module's project with the module role, and the validation
+credential: its own token (service project, exactly the service role), able to validate the
+teacher's token with GET, and refused by Swift and by the Keystone user list.
 """
 import json
 import os
@@ -38,6 +48,11 @@ import checkpoint1_swift as swift
 
 ROLES = ('uploader', 'reader', 'cleanup')
 FILES = {'endpoint.json', 'ca.pem', 'teacher.json', *(f'{role}.json' for role in ROLES)}
+VALIDATOR_FILES = {'validator.json'}
+USER_ID = re.compile(r'[0-9a-f]{32}')
+# Keystone's role for validating another identity's token with GET /v3/auth/tokens
+# (identity:validate_token); the validation credential carries it and nothing else.
+VALIDATOR_ROLE = 'service'
 FILE_LIMIT = 16 * 1024
 CA_LIMIT = 64 * 1024
 PROJECT = re.compile(r'[0-9a-f]{32}')
@@ -53,8 +68,9 @@ class DeliveryError(ValueError):
 
 
 class Delivery:
-    """What the folder holds, checked. `credentials` maps uploader/reader/cleanup/teacher to the
-    application-credential document; `ca_file` is the delivered CA's path."""
+    """What the folder holds, checked. `credentials` maps uploader/reader/cleanup to their
+    application-credential documents and teacher to the teacher's password login; `ca_file` is
+    the delivered CA's path."""
 
     def __init__(self, endpoint, credentials, ca_file):
         self.auth_url = endpoint['auth_url'].rstrip('/')
@@ -64,7 +80,7 @@ class Delivery:
         self.credentials, self.ca_file = credentials, ca_file
 
     def secrets(self):
-        return [c['application_credential_secret'] for c in self.credentials.values()]
+        return [c.get('application_credential_secret') or c['user_secret'] for c in self.credentials.values()]
 
     def hosts(self):
         return sorted({urllib.parse.urlsplit(url).hostname for url in (self.auth_url, self.storage_url, *self.plain_http)})
@@ -139,37 +155,76 @@ def check_credential(name, document, auth_url):
     return document
 
 
-def read_delivery(folder, trusted_owner):
-    """Check and read the delivered folder. `trusted_owner` is the UID that ran sudo (or root's 0)."""
+def check_teacher(document, auth_url):
+    if not isinstance(document, dict) or set(document) != swift.TEACHER_FIELDS \
+            or document['auth_type'] != swift.TEACHER_AUTH_TYPE:
+        raise DeliveryError('teacher.json must be exactly a v3password document (auth_type, auth_url, user_id, '
+                            'user_secret); an application credential cannot be a human teacher')
+    if not isinstance(document['auth_url'], str) or document['auth_url'].rstrip('/') != auth_url:
+        raise DeliveryError('teacher.json: auth_url must be the one in endpoint.json')
+    if not isinstance(document['user_id'], str) or not USER_ID.fullmatch(document['user_id']):
+        raise DeliveryError('teacher.json: user_id must be 32 lowercase hex characters')
+    if not isinstance(document['user_secret'], str) or not CREDENTIAL_VALUE_SHAPE.fullmatch(document['user_secret']):
+        raise DeliveryError('teacher.json: user_secret has an unexpected shape')
+    return document
+
+
+def _open_folder(folder, trusted_owner, files, what):
+    """(fd, owner) for a delivered folder holding exactly `files`; the caller closes fd."""
     try:
         folder_fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     except OSError:
-        raise DeliveryError('the credentials folder is missing, not a folder, or a link') from None
+        raise DeliveryError(f'the {what} folder is missing, not a folder, or a link') from None
     try:
         info = os.fstat(folder_fd)
         if info.st_uid not in (0, trusted_owner) or stat.S_IMODE(info.st_mode) & 0o077:
-            raise DeliveryError('the credentials folder must be owned by root or the sudo account, '
+            raise DeliveryError(f'the {what} folder must be owned by root or the sudo account, '
                                 'with no group or other access (0700)')
-        names = set(os.listdir(folder_fd))
-        if names != FILES:
-            raise DeliveryError(f'the credentials folder must hold exactly {sorted(FILES)}')
-        owner = info.st_uid
+        if set(os.listdir(folder_fd)) != files:
+            raise DeliveryError(f'the {what} folder must hold exactly {sorted(files)}')
+    except BaseException:
+        os.close(folder_fd)
+        raise
+    return folder_fd, info.st_uid
+
+
+def read_delivery(folder, trusted_owner):
+    """Check and read the delivered folder. `trusted_owner` is the UID that ran sudo (or root's 0)."""
+    folder_fd, owner = _open_folder(folder, trusted_owner, FILES, 'credentials')
+    try:
         endpoint_doc = check_endpoint(_json(_read(folder_fd, 'endpoint.json', owner, FILE_LIMIT), 'endpoint.json'))
+        auth_url = endpoint_doc['auth_url'].rstrip('/')
         ca = _read(folder_fd, 'ca.pem', owner, CA_LIMIT)
         if not ca.startswith(b'-----BEGIN CERTIFICATE-----') or b'PRIVATE KEY' in ca:
             raise DeliveryError('ca.pem must hold certificates only, never a key')
         credentials = {}
-        for role in (*ROLES, 'teacher'):
+        for role in ROLES:
             name = f'{role}.json'
-            credentials[role] = check_credential(name, _json(_read(folder_fd, name, owner, FILE_LIMIT), name),
-                                                 endpoint_doc['auth_url'].rstrip('/'))
+            credentials[role] = check_credential(name, _json(_read(folder_fd, name, owner, FILE_LIMIT), name), auth_url)
+        credentials['teacher'] = check_teacher(
+            _json(_read(folder_fd, 'teacher.json', owner, FILE_LIMIT), 'teacher.json'), auth_url)
     finally:
         os.close(folder_fd)
-    ids = [c['application_credential_id'] for c in credentials.values()]
-    found = [c['application_credential_secret'] for c in credentials.values()]
+    ids = [credentials[role]['application_credential_id'] for role in ROLES]
+    found = [credentials[role]['application_credential_secret'] for role in ROLES] + [credentials['teacher']['user_secret']]
     if len(set(ids)) != len(ids) or len(set(found)) != len(found):
         raise DeliveryError('each role needs its own application credential (no ID or secret reused)')
     return Delivery(endpoint_doc, credentials, Path(folder) / 'ca.pem')
+
+
+def read_validator(folder, trusted_owner, delivery):
+    """The uploader's token-validation credential, from its own folder (exactly validator.json):
+    an application credential for the same Keystone, its ID and secret used nowhere else."""
+    folder_fd, owner = _open_folder(folder, trusted_owner, VALIDATOR_FILES, 'validator')
+    try:
+        document = check_credential('validator.json', _json(_read(folder_fd, 'validator.json', owner, FILE_LIMIT),
+                                                            'validator.json'), delivery.auth_url)
+    finally:
+        os.close(folder_fd)
+    if document['application_credential_id'] in [c.get('application_credential_id') for c in delivery.credentials.values()] \
+            or document['application_credential_secret'] in delivery.secrets():
+        raise DeliveryError('the validation credential must be its own (no ID or secret shared with the six files)')
+    return document
 
 
 def _json(data, name):
@@ -320,3 +375,53 @@ def run_matrix(clients, container, run_id, enforcement='access_rules'):
 
 def preflight_objects(run_id):
     return [f's0219-preflight-{run_id}-a', f's0219-preflight-{run_id}-b']
+
+
+# ------------------------------------------------------------------ preflight: token validation
+
+def _call(url, method, headers, context, timeout=10):
+    """(status, body) for one request over verified HTTPS; a redirect is not followed."""
+    request = urllib.request.Request(url, method=method, headers=headers)
+    try:
+        with swift.no_redirect_opener(context).open(request, timeout=timeout) as response:
+            return response.status, response.read(swift.KEYSTONE_BODY_LIMIT + 1)
+    except urllib.error.HTTPError as error:
+        error.close()
+        return error.code, b''
+
+
+def check_validator(delivery, validator, service_project_id, bearer, redactor):
+    """What the uploader's Keystone validator (#168) relies on, shown before the run: the
+    validation credential's own token (service project, application-credential method, exactly
+    the service role); GET /v3/auth/tokens with it validates the teacher's token (the deployed
+    identity:validate_token policy allows it; HEAD is never used); and that token is refused by
+    Swift and by the Keystone user list. Returns (results, problems); no value is recorded."""
+    context = swift.tls_context(str(delivery.ca_file))
+    results, problems = {}, []
+    try:
+        service_bearer = swift.keystone_token(validator, project_id=service_project_id, role=VALIDATOR_ROLE,
+                                              context=context, redactor=redactor)
+    except (swift.SwiftError, OSError) as error:
+        results['token'] = 'FAILED'
+        problems.append(f'validation credential: {redactor(str(error))}')
+        return results, problems
+    results['token'] = 'ok'
+    status, body = _call(delivery.auth_url + '/auth/tokens', 'GET',
+                         {'X-Auth-Token': service_bearer, 'X-Subject-Token': bearer}, context)
+    results['validates_teacher'] = status
+    try:
+        validated = json.loads(body)['token'] if status == 200 else None
+        same = validated['user']['id'] == delivery.credentials['teacher']['user_id'] \
+            and validated['methods'] == ['password'] and validated['project']['id'] == delivery.project_id
+    except (ValueError, KeyError, TypeError):
+        same = False
+    if status != 200 or not same:
+        problems.append(f'validation credential: GET /v3/auth/tokens did not validate the teacher token '
+                        f'(HTTP {status}); the deployed policy must allow identity:validate_token for it')
+    for name, url, method in (('swift_refused', delivery.storage_url, 'HEAD'),
+                              ('user_list_refused', delivery.auth_url + '/users', 'GET')):
+        results[name], _ = _call(url, method, {'X-Auth-Token': service_bearer}, context)
+        if results[name] not in REFUSED:
+            problems.append(f'validation credential: {name.replace("_", " ")} expected 401 or 403, '
+                            f'got HTTP {results[name]}; it must not reach storage or list users')
+    return results, problems

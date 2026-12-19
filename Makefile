@@ -55,7 +55,8 @@ checkpoint1-real:
 	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.saio-real.json
 checkpoint1-devstack:
 	$(if $(CREDENTIALS),,$(error CREDENTIALS=<delivered credentials folder> is required))
-	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.devstack.json --credentials "$(CREDENTIALS)"
+	$(if $(VALIDATOR),,$(error VALIDATOR=<folder holding only validator.json> is required))
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.devstack.json --credentials "$(CREDENTIALS)" --validator "$(VALIDATOR)"
 tls-check:
 	python3 -B scripts/tls/tls_check.py
 sample-repro:

@@ -21,15 +21,23 @@ spec.loader.exec_module(checkpoint)
 swift, devstack = checkpoint.swift, checkpoint.devstack
 
 PROJECT = 'b' * 32
+SERVICE_PROJECT = 'e' * 32
 ROLES = {'uploader': 'cirrus-swift-uploader', 'reader': 'cirrus-swift-reader', 'cleanup': 'cirrus-swift-cleanup'}
 CONTAINER = 'cirrus-photos'
-IDS = {'uploader': '1' * 32, 'reader': '2' * 32, 'cleanup': '3' * 32, 'teacher': '4' * 32}
+# Application credentials: the three storage roles and the uploader's validation credential.
+IDS = {'uploader': '1' * 32, 'reader': '2' * 32, 'cleanup': '3' * 32, 'validator': '5' * 32}
 CREDENTIAL_KEYS = {role: f'{role}-Secret-{index}x' * 2 for index, role in enumerate(IDS)}
+# The synthetic teacher: a Keystone user with a password login and the module role on PROJECT.
+TEACHER_USER, TEACHER_KEY, TEACHER_ROLE = 'd' * 32, 'Teacher-Secret-9x' * 2, 'cirrus-module-teacher'
+MODULE_SCOPE = {'teacher': {'module_id': 'synthetic-module', 'role': TEACHER_ROLE},
+                'keystone_validator': {'factory': 'services.auth.keystone:attendance_validator',
+                                       'service_project_id': SERVICE_PROJECT}}
 
 
 class FakeCloud:
-    """Keystone v3 (application credentials) and Swift with keystoneauth-like rules, over TLS.
-    `faults` switches single behaviours off or on to show each check catches them."""
+    """Keystone v3 (application credentials, the teacher's password login, token validation)
+    and Swift with keystoneauth-like rules, over TLS. `faults` switches single behaviours off or
+    on to show each check catches them."""
 
     def __init__(self, server_dir):
         self.faults, self.objects, self.tokens, self.expired = set(), {}, {}, set()
@@ -52,6 +60,23 @@ class FakeCloud:
                     scheme = 'http' if 'http_links' in cloud.faults else 'https'
                     doc = {'version': {'id': 'v3.14', 'links': [{'rel': 'self', 'href': f'{scheme}://127.0.0.1/identity/v3/'}]}}
                     return self.reply(200, json.dumps(doc).encode())
+                caller = cloud.tokens.get(self.headers.get('X-Auth-Token'))
+                if self.path == '/identity/v3/auth/tokens':
+                    # identity:validate_token: the service role may validate (unless the fault
+                    # 'validate_forbidden' stands for a deployed policy that does not allow it).
+                    if caller is None:
+                        return self.reply(401)
+                    if caller != 'validator' or 'validate_forbidden' in cloud.faults:
+                        return self.reply(403)
+                    if cloud.tokens.get(self.headers.get('X-Subject-Token')) != 'teacher':
+                        return self.reply(404)
+                    doc = {'token': {'user': {'id': TEACHER_USER}, 'methods': ['password'],
+                                     'project': {'id': PROJECT}, 'roles': [{'name': TEACHER_ROLE}]}}
+                    return self.reply(200, json.dumps(doc).encode())
+                if self.path == '/identity/v3/users':
+                    if caller is None:
+                        return self.reply(401)
+                    return self.reply(200 if 'validator_lists_users' in cloud.faults else 403, b'{"users": []}')
                 return self.swift('GET')
 
             def do_HEAD(self):
@@ -67,31 +92,56 @@ class FakeCloud:
                 if self.path != '/identity/v3/auth/tokens':
                     return self.reply(404)
                 body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-                given = body['auth']['identity']['application_credential']
-                role = next((r for r, i in IDS.items() if i == given['id'] and CREDENTIAL_KEYS[r] == given['secret']), None)
                 if 'redirect' in cloud.faults:
                     return self.reply(307, headers={'Location': 'https://127.0.0.1:1/elsewhere'})
+                identity = body['auth']['identity']
+                if identity['methods'] == ['password']:
+                    return self.teacher_login(identity['password']['user'], body['auth'].get('scope'))
+                given = identity['application_credential']
+                role = next((r for r, i in IDS.items() if i == given['id'] and CREDENTIAL_KEYS[r] == given['secret']), None)
                 if role is None:
                     return self.reply(401)
                 issued = f'gAAAAA{role}{len(cloud.tokens):04d}' + 'T' * 56   # a new token per login
                 cloud.tokens[issued] = role
-                names = {'teacher': ['member']}.get(role, [ROLES.get(role)])
+                names = ['service'] if role == 'validator' else [ROLES.get(role)]
                 if 'extra_role' in cloud.faults:
                     names = names + ['member']
-                project = 'c' * 32 if 'wrong_project' in cloud.faults else PROJECT
+                project = SERVICE_PROJECT if role == 'validator' else PROJECT
+                project = 'c' * 32 if 'wrong_project' in cloud.faults else project
                 methods = ['password'] if 'password_method' in cloud.faults else ['application_credential']
                 doc = {'token': {'project': {'id': project}, 'methods': methods,
                                  'roles': [{'name': n} for n in names]}}
                 return self.reply(200 if 'status_200' in cloud.faults else 201, json.dumps(doc).encode(),
                                   {'X-Subject-Token': issued})
 
+            def teacher_login(self, user, scope):
+                if user.get('id') != TEACHER_USER or user.get('password') != TEACHER_KEY:
+                    return self.reply(401)
+                faults = cloud.faults
+                issued = f'gAAAAAteacher{len(cloud.tokens):04d}' + 'T' * 56
+                cloud.tokens[issued] = 'teacher'
+                roles = ['reader'] if 'teacher_no_role' in faults else [TEACHER_ROLE, 'reader']   # reader: implied
+                doc = {'token': {'user': {'id': 'f' * 32 if 'teacher_other_user' in faults else TEACHER_USER},
+                                 'project': {'id': 'c' * 32 if 'teacher_wrong_project' in faults
+                                             else scope['project']['id']},
+                                 'methods': ['application_credential'] if 'teacher_appcred' in faults else ['password'],
+                                 'roles': [{'name': n} for n in roles]}}
+                if 'teacher_appcred_section' in faults:
+                    doc['token']['application_credential'] = {'id': '9' * 32}
+                return self.reply(201, json.dumps(doc).encode(), {'X-Subject-Token': issued})
+
             def swift(self, method):
                 prefix = f'/v1/AUTH_{PROJECT}/'
-                if not self.path.startswith(prefix):
+                if not (self.path + '/').startswith(prefix):
                     return self.reply(404)
                 container, _, name = self.path[len(prefix):].partition('/')
                 given = self.headers.get('X-Auth-Token')
                 role = cloud.tokens.get(given)
+                if role in ('teacher', 'validator'):
+                    # No role on the account (the validator's token is for another project):
+                    # keystoneauth answers 403; 'validator_swift' lets it in.
+                    allowed = role == 'validator' and 'validator_swift' in cloud.faults
+                    return self.reply(200 if allowed else 403)
                 # 'expire_reader': the reader's tokens expire right after its first read (a
                 # new login would get a working one). 'reject_cleanup': Keystone issues the
                 # cleanup token but Swift's middleware never accepts it. Both answer 401, the
@@ -177,6 +227,21 @@ class Base(unittest.TestCase):
         return {'auth_type': 'v3applicationcredential', 'auth_url': self.auth_url,
                 'application_credential_id': IDS[role], 'application_credential_secret': CREDENTIAL_KEYS[role]}
 
+    def teacher(self, **changes):
+        fields = {'auth_type': 'v3password', 'auth_url': self.auth_url, 'user_id': TEACHER_USER}
+        return {**fields, 'user_secret': TEACHER_KEY, **changes}
+
+    def deliver_validator(self, folder, document=None, **files):
+        """The validator folder: 0700 with exactly validator.json (0400)."""
+        folder = Path(folder)
+        folder.mkdir(mode=0o700)
+        contents = {'validator.json': json.dumps(document or self.credential('validator')), **files}
+        for name, text in contents.items():
+            path = folder / name
+            path.write_text(text)
+            path.chmod(0o400)
+        return folder
+
     def endpoint(self, **changes):
         document = {'auth_url': self.auth_url, 'storage_url': self.storage_url, 'project_id': PROJECT,
                     'plain_http': [f'http://127.0.0.1:{closed_port()}']}
@@ -188,7 +253,8 @@ class Base(unittest.TestCase):
         folder = Path(folder)
         folder.mkdir(mode=0o700)
         contents = {'endpoint.json': json.dumps(endpoint or self.endpoint()), 'ca.pem': self.ca.read_text(),
-                    **{f'{role}.json': json.dumps(self.credential(role)) for role in IDS}}
+                    **{f'{role}.json': json.dumps(self.credential(role)) for role in ROLES},
+                    'teacher.json': json.dumps(self.teacher())}
         contents.update(files)
         for name, text in contents.items():
             if text is None:
@@ -205,8 +271,9 @@ class DeliveryTests(Base):
             delivery = devstack.read_delivery(self.deliver(Path(parent) / 'd'), os.getuid())
             self.assertEqual(delivery.project_id, PROJECT)
             self.assertEqual(delivery.storage_url, self.storage_url)
-            self.assertEqual(set(delivery.credentials), set(IDS))
-            self.assertEqual(sorted(delivery.secrets()), sorted(CREDENTIAL_KEYS.values()))
+            self.assertEqual(set(delivery.credentials), {*ROLES, 'teacher'})
+            self.assertEqual(sorted(delivery.secrets()), sorted([*(CREDENTIAL_KEYS[r] for r in ROLES), TEACHER_KEY]))
+            self.assertEqual(delivery.credentials['teacher']['auth_type'], 'v3password')
             self.assertEqual(delivery.hosts(), ['127.0.0.1'])
 
     def test_the_folder_must_be_private_and_not_a_link(self):
@@ -266,21 +333,58 @@ class DeliveryTests(Base):
     def test_credentials_are_checked_and_never_reused_or_shown(self):
         bad = dict(self.credential('reader'), auth_url='https://127.0.0.1:1/identity/v3')
         reused = dict(self.credential('cleanup'), application_credential_id=IDS['uploader'])
-        spaced = dict(self.credential('teacher'), application_credential_secret='has a space in it')
         tempauth = {'auth_type': 'v1tempauth', 'auth_url': self.auth_url, 'user': 'a:b', 'key': 'k' * 20}
+        shared = self.teacher(user_secret=CREDENTIAL_KEYS['reader'])
         cases = [({'reader.json': json.dumps(bad)}, 'auth_url must be the one in endpoint.json'),
                  ({'cleanup.json': json.dumps(reused)}, 'its own application credential'),
-                 ({'teacher.json': json.dumps(spaced)}, 'unexpected shape'),
                  ({'uploader.json': json.dumps(tempauth)}, 'exactly a v3applicationcredential'),
                  ({'uploader.json': '{not json'}, 'not valid JSON'),
-                 ({'ca.pem': self.ca.read_text() + '-----BEGIN ' + 'PRIVATE KEY-----\n'}, 'never a key')]
+                 ({'ca.pem': self.ca.read_text() + '-----BEGIN ' + 'PRIVATE KEY-----\n'}, 'never a key'),
+                 # The teacher logs in like a human: an application credential is refused.
+                 ({'teacher.json': json.dumps(self.credential('validator'))}, 'cannot be a human teacher'),
+                 ({'teacher.json': json.dumps(self.teacher(auth_type='v3applicationcredential'))},
+                  'cannot be a human teacher'),
+                 ({'teacher.json': json.dumps(self.teacher(user_secret='has a space in it'))}, 'unexpected shape'),
+                 ({'teacher.json': json.dumps(self.teacher(user_id='D' * 32))}, 'user_id must be 32 lowercase hex'),
+                 ({'teacher.json': json.dumps(self.teacher(auth_url=bad['auth_url']))}, 'teacher.json: auth_url'),
+                 ({'teacher.json': json.dumps(dict(self.teacher(), domain='default'))}, 'exactly a v3password'),
+                 ({'teacher.json': json.dumps(shared)}, 'no ID or secret reused')]
         for index, (files, message) in enumerate(cases):
             with self.subTest(message), tempfile.TemporaryDirectory() as parent:
                 folder = self.deliver(Path(parent) / f'd{index}', **files)
                 with self.assertRaisesRegex(devstack.DeliveryError, message) as caught:
                     devstack.read_delivery(folder, os.getuid())
-                for secret in CREDENTIAL_KEYS.values():
+                for secret in (*CREDENTIAL_KEYS.values(), TEACHER_KEY):
                     self.assertNotIn(secret, str(caught.exception))
+
+    def test_the_validator_folder_holds_only_its_own_credential(self):
+        with tempfile.TemporaryDirectory() as parent:
+            delivery = devstack.read_delivery(self.deliver(Path(parent) / 'd'), os.getuid())
+            ok = devstack.read_validator(self.deliver_validator(Path(parent) / 'v'), os.getuid(), delivery)
+            self.assertEqual(ok['application_credential_id'], IDS['validator'])
+            cases = [({'notes.txt': 'x'}, None, 'must hold exactly'),
+                     ({}, self.credential('uploader'), 'must be its own'),
+                     ({}, dict(self.credential('validator'), application_credential_secret=CREDENTIAL_KEYS['cleanup']),
+                      'must be its own'),
+                     ({}, dict(self.credential('validator'), auth_url='https://127.0.0.1:1/identity/v3'),
+                      'auth_url must be the one in endpoint.json'),
+                     ({}, self.teacher(), 'exactly a v3applicationcredential')]
+            for index, (files, document, message) in enumerate(cases):
+                with self.subTest(message):
+                    folder = self.deliver_validator(Path(parent) / f'v{index}', document, **files)
+                    with self.assertRaisesRegex(devstack.DeliveryError, message) as caught:
+                        devstack.read_validator(folder, os.getuid(), delivery)
+                    self.assertNotIn(CREDENTIAL_KEYS['validator'], str(caught.exception))
+            folder = self.deliver_validator(Path(parent) / 'loose')
+            folder.chmod(0o755)
+            with self.assertRaisesRegex(devstack.DeliveryError, 'validator folder must be owned by root'):
+                devstack.read_validator(folder, os.getuid(), delivery)
+            folder.chmod(0o700)
+            (folder / 'validator.json').chmod(0o644)
+            with self.assertRaisesRegex(devstack.DeliveryError, 'mode 0400 or 0600'):
+                devstack.read_validator(folder, os.getuid(), delivery)
+            with self.assertRaisesRegex(devstack.DeliveryError, 'validator folder is missing'):
+                devstack.read_validator(Path(parent) / 'absent', os.getuid(), delivery)
 
 
 class KeystoneTests(Base):
@@ -325,6 +429,42 @@ class KeystoneTests(Base):
                                            project_id=PROJECT, role=ROLES['uploader'], cafile=str(self.ca))
         self.assertEqual(client.request('PUT', CONTAINER, 'x', data=b'1')[0], 201)
         self.assertEqual(client.storage_url, self.storage_url)
+
+
+class TeacherLoginTests(Base):
+    def login(self, credential=None, role=TEACHER_ROLE, redactor=None):
+        return swift.teacher_token(credential or self.teacher(), project_id=PROJECT, role=role,
+                                   context=swift.tls_context(str(self.ca)), redactor=redactor)
+
+    def test_the_password_login_is_scoped_with_the_module_role(self):
+        redactor = swift.Redactor()
+        issued = self.login(redactor=redactor)
+        self.assertTrue(issued.startswith('gAAAAAteacher'))
+        self.assertIn(issued, redactor.secrets)
+        self.assertIn(TEACHER_KEY, json.dumps(self.teacher()))   # sanity: the fixture carries the secret...
+        self.assertNotIn(TEACHER_KEY, issued)                    # ...the token does not
+
+    def test_every_teacher_mismatch_is_refused(self):
+        for fault, message in (('teacher_appcred', 'password method alone'),
+                               ('teacher_appcred_section', 'password method alone'),
+                               ('teacher_other_user', 'another user'),
+                               ('teacher_wrong_project', "module's project"),
+                               ('teacher_no_role', f'the {TEACHER_ROLE} role'),
+                               ('redirect', 'redirects are refused')):
+            with self.subTest(fault):
+                self.cloud.faults = {fault}
+                with self.assertRaisesRegex(swift.SwiftError, message):
+                    self.login()
+
+    def test_an_application_credential_or_a_wrong_secret_cannot_log_in_as_the_teacher(self):
+        with self.assertRaisesRegex(swift.SwiftError, 'not a Keystone password login'):
+            self.login(self.credential('validator'))
+        with self.assertRaisesRegex(swift.SwiftError, 'teacher login \\(HTTP 401\\)'):
+            self.login(self.teacher(user_secret='Wrong-Secret-xx'))
+        with self.assertRaisesRegex(swift.SwiftError, 'must be HTTPS'):
+            self.login(self.teacher(auth_url=self.auth_url.replace('https', 'http')))
+        with self.assertRaisesRegex(swift.SwiftError, 'the other-role role'):
+            self.login(role='other-role')
 
 
 class PreflightTests(Base):
@@ -450,18 +590,25 @@ class PreflightTests(Base):
                 _, _, _, problems = devstack.run_matrix(self.clients(), CONTAINER, f'r-{fault}')
                 self.assertTrue(any(step in p for p in problems), problems)
 
+    def preflight(self, parent, record, cleanup, run_id, redact=None, enforcement='access_rules', delivery=None):
+        config = {'storage': {'container': CONTAINER, 'roles': ROLES, 'enforcement': enforcement}, **MODULE_SCOPE}
+        return checkpoint.devstack_preflight(delivery or self.delivery(parent), config, record, cleanup, run_id,
+                                             redact or swift.Redactor(), lambda line: None,
+                                             validator=self.credential('validator'))
+
     def test_the_runner_preflight_end_to_end(self):
         record, redact = {'problems': []}, swift.Redactor()
         cleanup = checkpoint.Cleanup({}, redact)
-        config = {'storage': {'container': CONTAINER, 'roles': ROLES, 'enforcement': 'access_rules'}}
         with tempfile.TemporaryDirectory() as parent:
             delivery = self.delivery(parent)
-            for value in delivery.secrets():
+            for value in (*delivery.secrets(), CREDENTIAL_KEYS['validator']):
                 redact.add(value)
-            clients, bearer, project = checkpoint.devstack_preflight(delivery, config, record, cleanup, 'r3',
-                                                                     redact, lambda line: None)
+            clients, bearer, project = self.preflight(parent, record, cleanup, 'r3', redact, delivery=delivery)
         self.assertEqual(project, PROJECT)
-        self.assertTrue(bearer.startswith('gAAAAAteacher'))
+        self.assertTrue(bearer.startswith('gAAAAAteacher'))   # the password login, not an application credential
+        self.assertEqual(record['preflight']['teacher'], 'ok')
+        self.assertEqual(record['preflight']['validator'], {'token': 'ok', 'validates_teacher': 200,
+                                                            'swift_refused': 403, 'user_list_refused': 403})
         self.assertEqual(record['preflight']['tokens'], 'ok')
         self.assertEqual(record['preflight']['known_gaps'], [])
         self.assertEqual(record['preflight']['enforcement'], 'access_rules')
@@ -472,15 +619,52 @@ class PreflightTests(Base):
         self.assertEqual(cleanup.results['preflight_objects'], 'ok')
         self.assertFalse(redact.leaks(json.dumps(record)))
 
+    def test_the_teacher_and_the_validation_credential_must_pass_before_the_run(self):
+        cases = [('teacher_appcred', 'the teacher login failed', 'teacher login: the teacher token was not issued '
+                                                                  'for the password method alone'),
+                 ('teacher_no_role', 'the teacher login failed', f'the {TEACHER_ROLE} role'),
+                 ('validate_forbidden', 'validation credential failed', 'identity:validate_token'),
+                 ('validator_swift', 'validation credential failed', 'swift refused expected 401 or 403, got HTTP 200'),
+                 ('validator_lists_users', 'validation credential failed', 'user list refused expected 401 or 403')]
+        for fault, stop, problem in cases:
+            with self.subTest(fault), tempfile.TemporaryDirectory() as parent:
+                self.cloud.faults, self.cloud.objects = {fault}, {}
+                record, cleanup = {'problems': []}, checkpoint.Cleanup({}, swift.Redactor())
+                with self.assertRaisesRegex(RuntimeError, stop):
+                    try:
+                        self.preflight(parent, record, cleanup, f'r7{fault}')
+                    finally:
+                        self.assertEqual(cleanup.run(), [])
+                self.assertTrue(any(problem in p for p in record['problems']), record['problems'])
+                self.assertEqual(self.cloud.objects, {})   # the preflight objects are removed either way
+
+    def test_a_validator_token_with_another_role_fails(self):
+        record = {'problems': []}
+        with tempfile.TemporaryDirectory() as parent:
+            delivery = self.delivery(parent)
+            bearer = swift.teacher_token(self.teacher(), project_id=PROJECT, role=TEACHER_ROLE,
+                                         context=swift.tls_context(str(self.ca)))
+            self.cloud.faults = {'extra_role'}
+            results, problems = devstack.check_validator(delivery, self.credential('validator'), SERVICE_PROJECT,
+                                                         bearer, swift.Redactor())
+            self.assertEqual(results, {'token': 'FAILED'})
+            self.assertTrue(any('exactly the service role' in p for p in problems), problems)
+            self.cloud.faults = set()
+            _, problems = devstack.check_validator(delivery, self.credential('validator'), 'c' * 32, bearer,
+                                                   swift.Redactor())
+            self.assertTrue(any('expected project' in p for p in problems), problems)
+            _, problems = devstack.check_validator(delivery, self.credential('validator'), SERVICE_PROJECT,
+                                                   'gAAAAAnot-a-teacher', swift.Redactor())
+            self.assertTrue(any('did not validate the teacher token (HTTP 404)' in p for p in problems), problems)
+        self.assertEqual(record['problems'], [])
+
     def test_an_expired_token_fails_the_runner_preflight(self):
         self.cloud.faults = {'expire_reader'}
         record, redact = {'problems': []}, swift.Redactor()
         cleanup = checkpoint.Cleanup({}, redact)
-        config = {'storage': {'container': CONTAINER, 'roles': ROLES, 'enforcement': 'access_rules'}}
         with tempfile.TemporaryDirectory() as parent, self.assertRaisesRegex(RuntimeError, 'access matrix failed'):
             try:
-                checkpoint.devstack_preflight(self.delivery(parent), config, record, cleanup, 'r3x',
-                                              redact, lambda line: None)
+                self.preflight(parent, record, cleanup, 'r3x', redact)
             finally:
                 self.assertEqual(cleanup.run(), [])
         self.assertEqual(record['preflight']['access_matrix']['reader write refused'], 401)
@@ -493,10 +677,8 @@ class PreflightTests(Base):
         for enforcement in ('acl', 'access_rules'):
             with self.subTest(enforcement), tempfile.TemporaryDirectory() as parent:
                 record, cleanup = {'problems': []}, checkpoint.Cleanup({}, swift.Redactor())
-                config = {'storage': {'container': CONTAINER, 'roles': ROLES, 'enforcement': enforcement}}
                 try:
-                    checkpoint.devstack_preflight(self.delivery(parent), config, record, cleanup, f'r6{enforcement}',
-                                                  swift.Redactor(), lambda line: None)
+                    self.preflight(parent, record, cleanup, f'r6{enforcement}', enforcement=enforcement)
                 except RuntimeError:
                     self.assertEqual(enforcement, 'access_rules')   # ACL-only gaps fail the evidence setting
                     self.assertTrue(any('cleanup write refused' in p for p in record['problems']))
@@ -511,8 +693,7 @@ class PreflightTests(Base):
         record, redact = {'problems': []}, swift.Redactor()
         cleanup = checkpoint.Cleanup({}, redact)
         with tempfile.TemporaryDirectory() as parent:
-            checkpoint.devstack_preflight(self.delivery(parent), {'storage': {'container': CONTAINER, 'roles': ROLES, 'enforcement': 'access_rules'}},
-                                          record, cleanup, 'r5', redact, lambda line: None)
+            self.preflight(parent, record, cleanup, 'r5', redact)
         self.cloud.objects['s0219-preflight-r5-a'] = b'left'
         self.cloud.faults = {'delete_noop'}   # Swift says 204 but the object stays
         self.assertTrue(cleanup.run())
@@ -523,8 +704,7 @@ class PreflightTests(Base):
         record = {'problems': []}
         cleanup = checkpoint.Cleanup({}, swift.Redactor())
         with tempfile.TemporaryDirectory() as parent, self.assertRaisesRegex(RuntimeError, 'access matrix failed'):
-            checkpoint.devstack_preflight(self.delivery(parent), {'storage': {'container': CONTAINER, 'roles': ROLES, 'enforcement': 'access_rules'}},
-                                          record, cleanup, 'r4', swift.Redactor(), lambda line: None)
+            self.preflight(parent, record, cleanup, 'r4')
         self.assertTrue(record['problems'])
         cleanup.run()
         self.assertEqual(self.cloud.objects, {})   # the probe object the reader wrote is removed too
@@ -532,8 +712,9 @@ class PreflightTests(Base):
 
 class DevstackConfigTests(unittest.TestCase):
     def config(self, **env):
+        """The committed config with its two placeholders replaced by reviewed-looking values."""
         config = json.loads((ROOT / 'tests/integration/checkpoint1.devstack.json').read_text())
-        config['services'][0]['env']['CIRRUS_ATTENDANCE_AUTH_FACTORY'] = 'services.auth.keystone:build'
+        config.update(json.loads(json.dumps(MODULE_SCOPE)))
         config['services'][0]['env'].update(env)
         return config
 
@@ -543,16 +724,49 @@ class DevstackConfigTests(unittest.TestCase):
             handle.flush()
             return checkpoint.load_config(handle.name)
 
-    def test_the_committed_config_waits_for_the_real_validator(self):
-        with self.assertRaisesRegex(checkpoint.ConfigError, 'rehearsal-only setting in a DevStack run'):
+    def test_the_committed_config_waits_for_the_reviewed_values(self):
+        with self.assertRaisesRegex(checkpoint.ConfigError, 'still hold REPLACE_WITH placeholders'):
             checkpoint.load_config(ROOT / 'tests/integration/checkpoint1.devstack.json')
-        self.assertTrue(self.load(self.config())['evidence'])
+        loaded = self.load(self.config())
+        self.assertTrue(loaded['evidence'])
+        self.assertEqual(loaded['keystone_validator']['factory'], 'services.auth.keystone:attendance_validator')
+        self.assertNotIn('CIRRUS_ATTENDANCE_AUTH_FACTORY', loaded['services'][0]['env'])   # the runner sets it
 
     def test_rehearsal_settings_are_refused(self):
         for env in ({'CIRRUS_SAIO_REHEARSAL': '1'},
                     {'CIRRUS_ATTENDANCE_AUTH_FACTORY': 'tests.integration.checkpoint1_identity:build'}):
             with self.subTest(env), self.assertRaisesRegex(checkpoint.ConfigError, 'rehearsal-only'):
                 self.load(self.config(**env))
+        config = self.config()
+        config['keystone_validator']['factory'] = 'tests.integration.checkpoint1_identity:build'
+        with self.assertRaisesRegex(checkpoint.ConfigError, 'for the SAIO rehearsal only'):
+            self.load(config)
+
+    def test_the_runner_owns_the_uploader_keystone_settings(self):
+        for name in checkpoint.RUNNER_OWNED_ENV:
+            with self.subTest(name), self.assertRaisesRegex(checkpoint.ConfigError, f'the runner sets {name}'):
+                self.load(self.config(**{name: 'x'}))
+
+    def test_the_teacher_and_validator_blocks_are_checked(self):
+        cases = [(('teacher', 'module_id'), 'other-module', '"teacher" must be'),
+                 (('teacher', 'role'), 'has space', '"teacher" must be'),
+                 (('teacher', 'role'), 'REPLACE_WITH_TEACHER_MODULE_ROLE', 'REPLACE_WITH placeholders'),
+                 (('keystone_validator', 'factory'), 'no-colon', '"keystone_validator" must be'),
+                 (('keystone_validator', 'service_project_id'), 'E' * 32, '"keystone_validator" must be')]
+        for (block, key), value, message in cases:
+            with self.subTest(f'{block}.{key}={value}'):
+                config = self.config()
+                config[block][key] = value
+                with self.assertRaisesRegex(checkpoint.ConfigError, message):
+                    self.load(config)
+        config = self.config()
+        del config['teacher']
+        with self.assertRaisesRegex(checkpoint.ConfigError, '"teacher" must be'):
+            self.load(config)
+        saio = json.loads((ROOT / 'tests/integration/checkpoint1.saio-real.json').read_text())
+        saio['teacher'] = MODULE_SCOPE['teacher']
+        with self.assertRaisesRegex(checkpoint.ConfigError, 'belong to a DevStack run only'):
+            self.load(saio)
 
     def test_roles_and_identities_must_match_the_storage(self):
         config = self.config()
@@ -580,9 +794,41 @@ class DevstackConfigTests(unittest.TestCase):
         config['evidence'] = False
         self.assertEqual(self.load(config)['storage']['enforcement'], 'acl')
 
-    def test_a_devstack_run_needs_the_delivered_folder(self):
+    def test_a_devstack_run_needs_both_delivered_folders(self):
         with self.assertRaisesRegex(checkpoint.ConfigError, '--credentials DIR'):
             checkpoint.run(self.load(self.config()), kafka=None, record_path=Path('/nonexistent/r.json'))
+        with self.assertRaisesRegex(checkpoint.ConfigError, '--validator DIR'):
+            checkpoint.run(self.load(self.config()), kafka=None, record_path=Path('/nonexistent/r.json'),
+                           credentials_dir=Path('/nonexistent/c'))
+
+
+class UploaderKeystoneTests(Base):
+    def test_only_the_uploader_gets_the_validator_files_and_settings(self):
+        keystone = {'factory': MODULE_SCOPE['keystone_validator']['factory'], 'service_project_id': SERVICE_PROJECT,
+                    'credential': self.credential('validator'),
+                    'module_scopes': {'synthetic-module': {'project_id': PROJECT, 'role': TEACHER_ROLE}}}
+        services = [{'name': 'uploader', 'swift_identity': 'uploader'}, {'name': 'worker', 'swift_identity': 'reader'}]
+        uid = os.getuid()
+        with tempfile.TemporaryDirectory() as parent:
+            prepared = checkpoint.prepare_services(
+                Path(parent), services, {'uploader': uid, 'worker': uid}, None, self.auth_url, str(self.ca),
+                credentials={role: self.credential(role) for role in ROLES}, keystone=keystone)
+            uploader, worker = prepared['uploader']['env'], prepared['worker']['env']
+            self.assertEqual(uploader['CIRRUS_ATTENDANCE_AUTH_FACTORY'], 'services.auth.keystone:attendance_validator')
+            self.assertEqual(uploader['CIRRUS_KEYSTONE_SERVICE_PROJECT_ID'], SERVICE_PROJECT)
+            self.assertEqual(uploader['CIRRUS_KEYSTONE_CA_FILE'], uploader['CIRRUS_SWIFT_CA_FILE'])
+            for name in ('CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE', 'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE'):
+                path = Path(uploader[name])
+                self.assertEqual(path.parent, prepared['uploader']['home'])
+                self.assertEqual(path.stat().st_mode & 0o777, 0o400)
+                self.assertEqual(path.stat().st_nlink, 1)
+            self.assertEqual(json.loads(Path(uploader['CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE']).read_text()),
+                             self.credential('validator'))
+            self.assertEqual(json.loads(Path(uploader['CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE']).read_text()),
+                             {'synthetic-module': {'project_id': PROJECT, 'role': TEACHER_ROLE}})
+            self.assertFalse([name for name in worker if name in checkpoint.RUNNER_OWNED_ENV])
+            self.assertNotIn(CREDENTIAL_KEYS['validator'],
+                             ''.join(p.read_text() for p in prepared['worker']['home'].iterdir() if p.is_file()))
 
 
 if __name__ == '__main__':
