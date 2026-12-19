@@ -712,6 +712,12 @@ def prepare_services(run_dir, services, uids, identities, auth_url, ca_file, dat
     return prepared
 
 
+def module_scopes(config, project_id):
+    """The module-to-project map for the uploader, in the shape of #168's ModuleMapping
+    (project_id, required_role): the reviewed "teacher" block applied to the delivered project."""
+    return {config['teacher']['module_id']: {'project_id': project_id, 'required_role': config['teacher']['role']}}
+
+
 def uploader_keystone_env(keystone, home, uid, ca_copy):
     """The settings services.auth.keystone (#168) reads, with the files only the uploader's UID
     can read. The module-to-project map is the reviewed "teacher" block applied to the delivered
@@ -1150,8 +1156,7 @@ def run(config, *, kafka, record_path, log=print, credentials_dir=None, validato
                                                           validator=validator)
             keystone = {'factory': config['keystone_validator']['factory'], 'service_project_id': service_project,
                         'credential': validator,
-                        'module_scopes': {MODULE_ID: {'project_id': delivery.project_id,
-                                                      'role': config['teacher']['role']}}}
+                        'module_scopes': module_scopes(config, delivery.project_id)}
         else:
             bearer, account = new_key(), swift.new_account()
             identities = swift.make_identities(new_key, account)

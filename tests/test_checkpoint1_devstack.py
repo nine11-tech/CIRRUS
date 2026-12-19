@@ -803,10 +803,15 @@ class DevstackConfigTests(unittest.TestCase):
 
 
 class UploaderKeystoneTests(Base):
+    def test_the_module_map_has_the_shape_of_the_validator_module_mapping(self):
+        # services.auth.keystone.ModuleMapping (#168): project_id and required_role.
+        self.assertEqual(checkpoint.module_scopes(MODULE_SCOPE, PROJECT),
+                         {'synthetic-module': {'project_id': PROJECT, 'required_role': TEACHER_ROLE}})
+
     def test_only_the_uploader_gets_the_validator_files_and_settings(self):
         keystone = {'factory': MODULE_SCOPE['keystone_validator']['factory'], 'service_project_id': SERVICE_PROJECT,
                     'credential': self.credential('validator'),
-                    'module_scopes': {'synthetic-module': {'project_id': PROJECT, 'role': TEACHER_ROLE}}}
+                    'module_scopes': {'synthetic-module': {'project_id': PROJECT, 'required_role': TEACHER_ROLE}}}
         services = [{'name': 'uploader', 'swift_identity': 'uploader'}, {'name': 'worker', 'swift_identity': 'reader'}]
         uid = os.getuid()
         with tempfile.TemporaryDirectory() as parent:
@@ -825,7 +830,7 @@ class UploaderKeystoneTests(Base):
             self.assertEqual(json.loads(Path(uploader['CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE']).read_text()),
                              self.credential('validator'))
             self.assertEqual(json.loads(Path(uploader['CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE']).read_text()),
-                             {'synthetic-module': {'project_id': PROJECT, 'role': TEACHER_ROLE}})
+                             {'synthetic-module': {'project_id': PROJECT, 'required_role': TEACHER_ROLE}})
             self.assertFalse([name for name in worker if name in checkpoint.RUNNER_OWNED_ENV])
             self.assertNotIn(CREDENTIAL_KEYS['validator'],
                              ''.join(p.read_text() for p in prepared['worker']['home'].iterdir() if p.is_file()))

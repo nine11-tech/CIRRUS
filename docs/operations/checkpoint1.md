@@ -263,7 +263,8 @@ API, it is limited to `GET` on `/v3/auth/tokens`.
 
 The services get their own credential file and a copy of the CA. The uploader alone also gets,
 as its own 0400 files, the validation credential and the module-to-project map
-(`{"synthetic-module": {"project_id", "role"}}`), with `CIRRUS_ATTENDANCE_AUTH_FACTORY`,
+(`{"synthetic-module": {"project_id", "required_role"}}`, the shape of #168's
+`ModuleMapping`), with `CIRRUS_ATTENDANCE_AUTH_FACTORY`,
 `CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE`, `CIRRUS_KEYSTONE_CA_FILE`,
 `CIRRUS_KEYSTONE_SERVICE_PROJECT_ID` and `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE`. The map names
 the role to require; the grant itself stays in Keystone. The runner never prints or records a
