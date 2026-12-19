@@ -26,6 +26,50 @@ Required settings are `CIRRUS_DATABASE_DSN_FILE`, `CIRRUS_ATTENDANCE_PROJECT_ID`
 `10485760`. The factory must return the trusted Keystone `TokenValidator`; the
 service has no local-user fallback. `/healthz` checks database connectivity.
 
+### Keystone validation and the unresolved grant boundary
+
+Set `CIRRUS_ATTENDANCE_AUTH_FACTORY=services.auth.keystone:attendance_validator`,
+`CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE` to a separate owner-only file,
+`CIRRUS_KEYSTONE_CA_FILE` to the trusted CA bundle, and
+`CIRRUS_KEYSTONE_SERVICE_PROJECT_ID` to the validation service's scoped project.
+The JSON credential file has exactly these fields:
+
+```json
+{"auth_type":"v3applicationcredential","auth_url":"https://identity.example/v3",
+ "application_credential_id":"<id>","application_credential_secret":"<secret>"}
+```
+
+Use a regular file owned by the uploader UID, mode 0400 or 0600, with one link;
+never put this credential in the runner's exact six-file intake folder. Deliver it
+separately through the approved protected channel and revoke it after the run.
+The endpoint must be HTTPS with a trusted CA and matching hostname; redirects
+are refused. The client authenticates with the application credential, checks
+the service token's project, expiry, application-credential method and single
+`service` role, then uses GET `/v3/auth/tokens` with `X-Auth-Token` and
+`X-Subject-Token`. It never uses HEAD to validate a token. Khalid must verify
+that the deployed policy actually permits GET for this identity and, where
+Keystone enforces application-credential access rules on Identity, restrict it
+to GET on `/v3/auth/tokens`; verify user listing and Swift access are denied.
+No admin or Swift access is required. Authentication is repeated for each
+validation; no secret or token is logged. Invalid/revoked tokens are denied;
+Keystone/TLS errors fail closed as dependency failures.
+
+**This factory deliberately provides no module grants and no human
+classification. It cannot authorize a live teacher upload yet.** Anass must
+identify and approve an authoritative, current subject/project/module grant and
+human-classification source. `KeystoneValidator` accepts an injectable trusted
+resolver returning `TrustedGrants`; that resolver must verify freshness and
+revocation and return no grants when unknown. Each grant snapshot must include
+a timezone-aware `valid_until`; expired snapshots are denied, and the approved
+source must determine that deadline and handle revocation before it. A generic Keystone teacher role
+or a client header is not a module grant. Attendance obtains the target module
+from its own stored session and enforces `attendance.upload` through `allows`.
+The runner must not use synthetic grants as a production fallback. Before
+Phase C, integrate the approved resolver, test positive and negative real scope,
+and verify TLS, policy, isolated credential delivery and cleanup on the host.
+Synthetic tests can be run with `python -m unittest discover -s tests -p
+'test_keystone_attendance.py'`; they do not constitute a DevStack checkpoint.
+
 The writer uses create-only Swift PUT and reconciles an ambiguous response with
 a metadata-only HEAD. A retry with the same key/body keeps its PostgreSQL
 reservation and object ID; a different body gets 409. Expired reservations stop
