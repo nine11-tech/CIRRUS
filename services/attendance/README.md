@@ -81,15 +81,15 @@ Any integration supplying a resolver must explicitly pass a positive `timedelta`
 as `max_evidence_age`; no production duration is selected here. The validator
 rejects future or expired observations, revoked evidence, evidence older than
 the maximum, and evidence whose validity window exceeds it. A missing or invalid
-bound cannot grant access, including if a resolver is injected later. R1 and R2
-must approve the live maximum age and revocation mechanism. The validator checks these bindings;
+bound cannot grant access, including if a resolver is injected later. The explicit live checkpoint factory below selects a 15-second bound and
+per-request reads; the host must verify the deployed revocation behavior. The validator checks these bindings;
 the data structure itself does not verify Keystone or provide revocation events.
 `ModuleMapping` only translates a module to a project and required role. A
 matching verified membership and assignment are still required. A password and
 the token's literal `teacher` role are required; `member` is never mapped to
-`teacher`. The current RBAC contract requires `teacher`, but the live inventory
-has not found that role. R1 must approve a compatible role design before any
-live integration; do not create a role or silently change RBAC. R2 must confirm
+`teacher`. The checkpoint design selects the literal project-scoped `teacher` role through
+a dedicated synthetic teacher group. Host provisioning must still establish
+that assignment and the required API policy before a live integration. R2 must confirm
 the deployed group/assignment query policy, role and project scope, revocation
 and freshness limits and propose a reviewed implementation/rollback plan. R5
 must update the Phase C credential handoff for a password-authenticated teacher
