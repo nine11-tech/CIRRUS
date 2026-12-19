@@ -8,7 +8,7 @@ import subprocess
 import tempfile
 import unittest
 from dataclasses import replace
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest.mock import patch
 from threading import Thread
@@ -22,7 +22,8 @@ from services.attendance.http import attendance_server
 
 
 NOW = datetime(2026, 1, 1, tzinfo=timezone.utc)
-FRESH = datetime(2026, 1, 2, tzinfo=timezone.utc)
+TEST_MAX_AGE = timedelta(minutes=5)
+FRESH = NOW + TEST_MAX_AGE
 CREDENTIAL = {"auth_type": "v3applicationcredential", "auth_url": "https://identity.example/v3",
               "application_credential_id": "synthetic-id", "application_credential_secret": "synthetic-secret"}
 RULE = {"allowed_roles": ["teacher"], "required_permission": "attendance.upload",
@@ -78,6 +79,7 @@ class KeystoneAttendanceTests(unittest.TestCase):
     def validator(self, opener=None, resolver=grants):
         return KeystoneValidator(CREDENTIAL, cafile="synthetic-ca", service_project="service-project",
                                  grant_resolver=resolver, module_map=MODULE_MAP,
+                                 max_evidence_age=TEST_MAX_AGE,
                                  opener=opener or Opener(), clock=lambda: NOW)
 
     def test_valid_scoped_identity_and_wire_headers(self):
@@ -185,7 +187,7 @@ class KeystoneAttendanceTests(unittest.TestCase):
                            assignments=frozenset({("synthetic-group", "synthetic-project", "member")}))
         validator = KeystoneValidator(CREDENTIAL, cafile="synthetic-ca", service_project="service-project",
                                       module_map={"synthetic-module": ModuleMapping("synthetic-project", "member")},
-                                      grant_resolver=lambda *_: evidence,
+                                      grant_resolver=lambda *_: evidence, max_evidence_age=TEST_MAX_AGE,
                                       opener=Opener(subject=document(role="member")), clock=lambda: NOW)
         self.assertFalse(allows(validator.validate("token"), RULE, scope))
 
@@ -193,6 +195,7 @@ class KeystoneAttendanceTests(unittest.TestCase):
         mapping = dict(MODULE_MAP)
         validator = KeystoneValidator(CREDENTIAL, cafile="synthetic-ca", service_project="service-project",
                                       module_map=mapping, grant_resolver=grants,
+                                      max_evidence_age=TEST_MAX_AGE,
                                       opener=Opener(), clock=lambda: NOW)
         mapping.clear()
         with self.assertRaises(TypeError):
@@ -350,7 +353,7 @@ class KeystoneAttendanceTests(unittest.TestCase):
                 def client(ca, url=None):
                     return KeystoneValidator(dict(config, auth_url=url or config["auth_url"]), cafile=ca,
                                              service_project="service-project", grant_resolver=grants,
-                                             module_map=MODULE_MAP,
+                                             module_map=MODULE_MAP, max_evidence_age=TEST_MAX_AGE,
                                              clock=lambda: NOW)
                 ca = os.path.join(directory, "ca.pem")
                 self.assertTrue(allows(client(ca).validate("teacher-token"), RULE,

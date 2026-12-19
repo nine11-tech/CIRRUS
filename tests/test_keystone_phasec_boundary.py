@@ -18,7 +18,7 @@ from services.attendance.__main__ import _factory
 from services.attendance.http import OPERATION, attendance_server
 from services.auth.policy import Scope, allows
 from test_attendance_upload import FakeDB, FakeUploadService, IMAGE, multipart
-from test_keystone_attendance import CREDENTIAL, NOW, Opener, Response, document, grants
+from test_keystone_attendance import CREDENTIAL, NOW, TEST_MAX_AGE, Opener, Response, document, grants
 
 
 SUBJECT = "synthetic-teacher-bearer"
@@ -72,6 +72,7 @@ class PhaseCBoundaryTests(unittest.TestCase):
                     patch("services.auth.keystone.urllib.request.build_opener", return_value=opener):
                 validator = _factory("services.auth.keystone:attendance_validator")
         validator.clock = lambda: NOW
+        validator.max_evidence_age = TEST_MAX_AGE  # Test-only injection; production has no resolver.
         return validator
 
     def test_runner_application_credential_stays_nonhuman_even_with_grant(self):

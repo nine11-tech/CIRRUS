@@ -32,6 +32,19 @@ Set `CIRRUS_ATTENDANCE_AUTH_FACTORY=services.auth.keystone:attendance_validator`
 `CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE` to a separate owner-only file,
 `CIRRUS_KEYSTONE_CA_FILE` to the trusted CA bundle, and
 `CIRRUS_KEYSTONE_SERVICE_PROJECT_ID` to the validation service's scoped project.
+Optionally, set `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE` to the absolute path of
+the Phase C JSON mapping, for example:
+
+```json
+{"synthetic-module":{"project_id":"PROJECT_ID","required_role":"teacher"}}
+```
+
+The mapping accepts exactly `project_id` and `required_role` for each valid
+module ID; the old `role` field, duplicate keys and unknown fields are rejected.
+The file must be regular, owned by the effective uploader UID, mode 0400 or 0600,
+with one link and at most 16384 bytes. No path component may be a symlink.
+The factory rejects an invalid supplied file and passes a read-only snapshot to
+the validator. If the setting is absent, the map is empty and uploads remain denied.
 The JSON credential file has exactly these fields:
 
 ```json
@@ -54,7 +67,7 @@ No admin or Swift access is required. Authentication is repeated for each
 validation; no secret or token is logged. Invalid/revoked tokens are denied;
 Keystone/TLS errors fail closed as dependency failures.
 
-**This factory deliberately provides no resolver or module mapping and cannot
+**This factory deliberately provides no resolver and cannot
 authorize a live teacher upload yet.** The checkpoint decision on
 [#37](https://github.com/nine11-tech/CIRRUS/issues/37#issuecomment-7872665982)
 requires a password-authenticated synthetic teacher and verified Keystone group
@@ -63,8 +76,13 @@ from an independently trusted resolver: subject, project, token methods and
 roles, group IDs, group/project/role assignments, observation time, expiration
 and revocation status. The resolver receives the validated subject, project,
 methods and role names, but no bearer credential. It must query the authoritative source on each
-validation, fail closed on incomplete or ambiguous results, detect revocation,
-and choose an approved freshness bound. The validator checks these bindings;
+validation, fail closed on incomplete or ambiguous results, and detect revocation.
+Any integration supplying a resolver must explicitly pass a positive `timedelta`
+as `max_evidence_age`; no production duration is selected here. The validator
+rejects future or expired observations, revoked evidence, evidence older than
+the maximum, and evidence whose validity window exceeds it. A missing or invalid
+bound cannot grant access, including if a resolver is injected later. R1 and R2
+must approve the live maximum age and revocation mechanism. The validator checks these bindings;
 the data structure itself does not verify Keystone or provide revocation events.
 `ModuleMapping` only translates a module to a project and required role. A
 matching verified membership and assignment are still required. A password and

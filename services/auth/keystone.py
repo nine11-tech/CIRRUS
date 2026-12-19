@@ -1,7 +1,7 @@
 """Keystone token validation for Attendance; grants require an approved resolver."""
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
@@ -115,6 +115,50 @@ def _credential(path):
         raise ValueError("invalid Keystone credential file") from None
 
 
+def _module_scopes(path):
+    """Read a private mapping without following symlinks in any path component."""
+    try:
+        if (not isinstance(path, str) or not os.path.isabs(path)
+                or path != os.path.normpath(path) or path == os.path.sep):
+            raise ValueError
+        parts = path.split(os.path.sep)[1:]
+        directory = os.open(os.path.sep, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            try:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)
+                        or info.st_nlink != 1 or info.st_size > 16384):
+                    raise ValueError
+                with os.fdopen(fd, "rb", closefd=False) as stream:
+                    raw = stream.read(16385)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(directory)
+        if len(raw) > 16384:
+            raise ValueError
+        data = _json(raw)
+        if type(data) is not dict:
+            raise ValueError
+        result = {}
+        for module, entry in data.items():
+            if (not isinstance(module, str) or not _ID.fullmatch(module)
+                    or type(entry) is not dict or set(entry) != {"project_id", "required_role"}
+                    or not isinstance(entry["project_id"], str) or not _ID.fullmatch(entry["project_id"])
+                    or not isinstance(entry["required_role"], str) or not _ID.fullmatch(entry["required_role"])):
+                raise ValueError
+            result[module] = ModuleMapping(entry["project_id"], entry["required_role"])
+        return result
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError, AttributeError):
+        raise ValueError("invalid Attendance module scopes file") from None
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
@@ -122,6 +166,7 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class KeystoneValidator:
     def __init__(self, credential, *, cafile, service_project, grant_resolver=None, module_map=None,
+                 max_evidence_age=None,
                  opener=None, clock=None):
         self.credential = credential
         self.endpoint = _endpoint(credential["auth_url"])
@@ -131,6 +176,11 @@ class KeystoneValidator:
             raise ValueError("Keystone CA file is required")
         self.service_project = service_project
         self.grant_resolver = grant_resolver
+        if ((max_evidence_age is not None and
+             (type(max_evidence_age) is not timedelta or max_evidence_age <= timedelta(0)))
+                or (grant_resolver is not None and max_evidence_age is None)):
+            raise ValueError("invalid maximum evidence age")
+        self.max_evidence_age = max_evidence_age
         if module_map is None:
             module_map = {}
         if (type(module_map) is not dict or any(
@@ -217,6 +267,9 @@ class KeystoneValidator:
             # A password alone does not establish a human or a module grant.
             if "password" not in methods or "application_credential" in methods or "teacher" not in names:
                 return Identity(subject, project, names, False)
+            if self.grant_resolver is not None and (type(self.max_evidence_age) is not timedelta
+                                                    or self.max_evidence_age <= timedelta(0)):
+                return Identity(subject, project, names, False)
             methods_set = frozenset(methods)
             role_names = frozenset(r["name"] for r in roles)
             grants = (self.grant_resolver(subject, project, methods_set, role_names)
@@ -239,7 +292,9 @@ class KeystoneValidator:
             if (grants.revoked or grants.subject_id != subject or grants.project_id != project
                     or grants.methods != methods_set or grants.verified_roles != role_names
                     or grants.observed_at > now or grants.valid_until <= now
-                    or grants.valid_until <= grants.observed_at):
+                    or grants.valid_until <= grants.observed_at
+                    or now - grants.observed_at > self.max_evidence_age
+                    or grants.valid_until - grants.observed_at > self.max_evidence_age):
                 return Identity(subject, project, names, False)
             permissions = {
                 module: frozenset({"attendance.upload"})
@@ -256,5 +311,8 @@ class KeystoneValidator:
 def attendance_validator():
     """Factory: default denies module access until an approved grant source is integrated."""
     credential = _credential(os.environ.get("CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE"))
+    scopes_path = os.environ.get("CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE")
+    module_map = _module_scopes(scopes_path) if scopes_path is not None else {}
     return KeystoneValidator(credential, cafile=os.environ.get("CIRRUS_KEYSTONE_CA_FILE"),
-                             service_project=os.environ.get("CIRRUS_KEYSTONE_SERVICE_PROJECT_ID"))
+                             service_project=os.environ.get("CIRRUS_KEYSTONE_SERVICE_PROJECT_ID"),
+                             module_map=module_map)

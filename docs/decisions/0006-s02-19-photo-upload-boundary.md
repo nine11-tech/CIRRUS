@@ -50,7 +50,11 @@ and project-scoped role assignments. A reviewed module/project/role mapping
 does not itself grant access. The validator's injectable evidence contract and
 the pending role, policy and revocation approvals are described in the
 [Attendance runbook](../../services/attendance/README.md#keystone-validation-and-the-unresolved-grant-boundary).
-The default factory has no resolver and denies module uploads.
+The factory reads the private `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE` mapping
+using the exact `project_id`/`required_role` fields and denies uploads without a
+resolver. Any resolver must be configured with an explicit positive maximum
+evidence age; both observation age and evidence validity window are bounded.
+R1/R2 approval of the live duration and revocation mechanism remains pending.
 
 ## Consequences
 
