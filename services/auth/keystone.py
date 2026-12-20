@@ -1,0 +1,318 @@
+"""Keystone token validation for Attendance; grants require an approved resolver."""
+
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+import json
+import os
+import re
+import ssl
+import stat
+from types import MappingProxyType
+import urllib.error
+import urllib.parse
+import urllib.request
+
+from .policy import Identity
+
+_LIMIT = 1024 * 1024
+_TOKEN = re.compile(r"[A-Za-z0-9._~+/\-=]{1,8192}\Z", re.ASCII)
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z", re.ASCII)
+
+
+class IdentityUnavailable(Exception):
+    """A sanitized identity dependency failure; callers must deny access."""
+
+
+@dataclass(frozen=True)
+class TrustedGrants:
+    """Evidence from a trusted resolver, freshly checked against Keystone on each call.
+
+    Assignments are (group ID, project ID, role name) tuples. The resolver must
+    verify membership, project assignments and revocation; fixtures are not proof.
+    """
+
+    subject_id: str
+    project_id: str
+    methods: frozenset[str]
+    verified_roles: frozenset[str]
+    group_ids: frozenset[str]
+    assignments: frozenset[tuple[str, str, str]]
+    observed_at: datetime
+    valid_until: datetime
+    revoked: bool
+
+
+@dataclass(frozen=True)
+class ModuleMapping:
+    """Reviewed translation only; it supplies no Keystone membership or assignment."""
+
+    project_id: str
+    required_role: str
+
+
+def _object(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError("duplicate field")
+        result[key] = value
+    return result
+
+
+def _json(data):
+    return json.loads(data.decode("utf-8"), object_pairs_hook=_object,
+                      parse_constant=lambda _: (_ for _ in ()).throw(ValueError("invalid constant")))
+
+
+def _expiry(value):
+    if not isinstance(value, str) or not value.endswith("Z"):
+        raise ValueError("invalid expiry")
+    return datetime.fromisoformat(value[:-1] + "+00:00")
+
+
+def _endpoint(value):
+    if not isinstance(value, str) or value != value.strip() or any(ord(c) < 33 or ord(c) > 126 for c in value):
+        raise ValueError("invalid Keystone endpoint")
+    try:
+        parsed = urllib.parse.urlsplit(value)
+        port = parsed.port
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username is not None
+                or parsed.password is not None or parsed.query or parsed.fragment
+                or parsed.path.rstrip("/") not in ("/v3", "/identity/v3")
+                or "%" in parsed.netloc or "\\" in value or (port is not None and port < 1)):
+            raise ValueError
+    except ValueError:
+        raise ValueError("invalid Keystone endpoint") from None
+    return value.rstrip("/")
+
+
+def _credential(path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)
+                    or info.st_nlink != 1 or info.st_size > 16384):
+                raise ValueError
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                raw = stream.read(16385)
+        finally:
+            os.close(fd)
+        if len(raw) > 16384:
+            raise ValueError
+        data = _json(raw)
+        if (type(data) is not dict or set(data) != {"auth_type", "auth_url", "application_credential_id",
+                                                       "application_credential_secret"}
+                or data["auth_type"] != "v3applicationcredential"):
+            raise ValueError
+        _endpoint(data["auth_url"])
+        for key in ("application_credential_id", "application_credential_secret"):
+            if not isinstance(data[key], str) or not 1 <= len(data[key]) <= 4096 or data[key] != data[key].strip():
+                raise ValueError
+        return data
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError, AttributeError):
+        raise ValueError("invalid Keystone credential file") from None
+
+
+def _module_scopes(path):
+    """Read a private mapping without following symlinks in any path component."""
+    try:
+        if (not isinstance(path, str) or not os.path.isabs(path)
+                or path != os.path.normpath(path) or path == os.path.sep):
+            raise ValueError
+        parts = path.split(os.path.sep)[1:]
+        directory = os.open(os.path.sep, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            for part in parts[:-1]:
+                child = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
+                os.close(directory)
+                directory = child
+            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+            try:
+                info = os.fstat(fd)
+                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                        or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)
+                        or info.st_nlink != 1 or info.st_size > 16384):
+                    raise ValueError
+                with os.fdopen(fd, "rb", closefd=False) as stream:
+                    raw = stream.read(16385)
+            finally:
+                os.close(fd)
+        finally:
+            os.close(directory)
+        if len(raw) > 16384:
+            raise ValueError
+        data = _json(raw)
+        if type(data) is not dict:
+            raise ValueError
+        result = {}
+        for module, entry in data.items():
+            if (not isinstance(module, str) or not _ID.fullmatch(module)
+                    or type(entry) is not dict or set(entry) != {"project_id", "required_role"}
+                    or not isinstance(entry["project_id"], str) or not _ID.fullmatch(entry["project_id"])
+                    or not isinstance(entry["required_role"], str) or not _ID.fullmatch(entry["required_role"])):
+                raise ValueError
+            result[module] = ModuleMapping(entry["project_id"], entry["required_role"])
+        return result
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError, AttributeError):
+        raise ValueError("invalid Attendance module scopes file") from None
+
+
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args, **kwargs):
+        return None
+
+
+class KeystoneValidator:
+    def __init__(self, credential, *, cafile, service_project, grant_resolver=None, module_map=None,
+                 max_evidence_age=None,
+                 opener=None, clock=None):
+        self.credential = credential
+        self.endpoint = _endpoint(credential["auth_url"])
+        if not isinstance(service_project, str) or not _ID.fullmatch(service_project):
+            raise ValueError("invalid Keystone service project")
+        if not isinstance(cafile, str) or not cafile.strip():
+            raise ValueError("Keystone CA file is required")
+        self.service_project = service_project
+        self.grant_resolver = grant_resolver
+        if ((max_evidence_age is not None and
+             (type(max_evidence_age) is not timedelta or max_evidence_age <= timedelta(0)))
+                or (grant_resolver is not None and max_evidence_age is None)):
+            raise ValueError("invalid maximum evidence age")
+        self.max_evidence_age = max_evidence_age
+        if module_map is None:
+            module_map = {}
+        if (type(module_map) is not dict or any(
+                not isinstance(module, str) or not _ID.fullmatch(module)
+                or type(mapping) is not ModuleMapping
+                or not isinstance(mapping.project_id, str) or not _ID.fullmatch(mapping.project_id)
+                or not isinstance(mapping.required_role, str) or not _ID.fullmatch(mapping.required_role)
+                for module, mapping in module_map.items())):
+            raise ValueError("invalid module mapping")
+        self.module_map = MappingProxyType(module_map.copy())
+        self.clock = clock or (lambda: datetime.now(timezone.utc))
+        if opener is None:
+            context = ssl.create_default_context(cafile=cafile)
+            context.minimum_version = ssl.TLSVersion.TLSv1_2
+            opener = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}),
+                                                 urllib.request.HTTPSHandler(context=context))
+        self.opener = opener
+
+    def _request(self, method, *, headers=None, payload=None):
+        try:
+            request = urllib.request.Request(self.endpoint + "/auth/tokens", method=method,
+                                             headers=headers or {}, data=payload)
+            try:
+                response = self.opener.open(request, timeout=10)
+            except urllib.error.HTTPError as error:
+                response = error
+            with response:
+                status = response.status
+                response_headers = response.headers
+                body = response.read(_LIMIT + 1)
+            if len(body) > _LIMIT or 300 <= status < 400:
+                raise ValueError
+            return status, response_headers, body
+        except Exception:
+            raise IdentityUnavailable("Keystone identity dependency unavailable") from None
+
+    def _service_token(self):
+        payload = {"auth": {"identity": {"methods": ["application_credential"],
+                    "application_credential": {"id": self.credential["application_credential_id"],
+                                               "secret": self.credential["application_credential_secret"]}}}}
+        status, headers, body = self._request("POST", headers={"Content-Type": "application/json"},
+                                               payload=json.dumps(payload).encode())
+        try:
+            token = _json(body)["token"]
+            service_token = headers.get("X-Subject-Token")
+            if (status != 201 or not isinstance(service_token, str) or not _TOKEN.fullmatch(service_token)
+                    or token["project"]["id"] != self.service_project
+                    or token["methods"] != ["application_credential"]
+                    or [r["name"] for r in token["roles"]] != ["service"]
+                    or _expiry(token["expires_at"]) <= self.clock()):
+                raise ValueError
+            return service_token
+        except (ValueError, KeyError, TypeError, UnicodeError, RecursionError, AttributeError):
+            raise IdentityUnavailable("Keystone service authentication failed") from None
+
+    def validate(self, credential):
+        if not isinstance(credential, str) or not _TOKEN.fullmatch(credential):
+            return None
+        service_token = self._service_token()
+        status, _, body = self._request("GET", headers={"X-Auth-Token": service_token,
+                                                        "X-Subject-Token": credential})
+        if status == 404:
+            return None
+        if status != 200:
+            raise IdentityUnavailable("Keystone token validation failed")
+        try:
+            token = _json(body)["token"]
+            user, scope = token.get("user"), token.get("project")
+            if type(user) is not dict or type(scope) is not dict:
+                return None
+            subject, project = user.get("id"), scope.get("id")
+            if (not isinstance(subject, str) or not _ID.fullmatch(subject)
+                    or not isinstance(project, str) or not _ID.fullmatch(project)):
+                return None
+            roles = token["roles"]
+            methods = token["methods"]
+            if (type(roles) is not list or not roles or type(methods) is not list or not methods
+                    or any(type(r) is not dict or not isinstance(r.get("name"), str) for r in roles)
+                    or any(not isinstance(m, str) or not m for m in methods)):
+                raise ValueError
+            if _expiry(token["expires_at"]) <= self.clock():
+                return None
+            names = frozenset(r["name"] for r in roles) & {"teacher", "admin", "student", "worker"}
+            # A password alone does not establish a human or a module grant.
+            if "password" not in methods or "application_credential" in methods or "teacher" not in names:
+                return Identity(subject, project, names, False)
+            if self.grant_resolver is not None and (type(self.max_evidence_age) is not timedelta
+                                                    or self.max_evidence_age <= timedelta(0)):
+                return Identity(subject, project, names, False)
+            methods_set = frozenset(methods)
+            role_names = frozenset(r["name"] for r in roles)
+            grants = (self.grant_resolver(subject, project, methods_set, role_names)
+                      if self.grant_resolver else None)
+            if grants is None:
+                return Identity(subject, project, names, False)
+            if (type(grants) is not TrustedGrants or type(grants.revoked) is not bool
+                    or type(grants.methods) is not frozenset or type(grants.verified_roles) is not frozenset
+                    or type(grants.group_ids) is not frozenset or type(grants.assignments) is not frozenset
+                    or any(not isinstance(v, str) or not _ID.fullmatch(v)
+                           for v in (grants.subject_id, grants.project_id, *grants.methods,
+                                     *grants.verified_roles, *grants.group_ids))
+                    or any(type(a) is not tuple or len(a) != 3 or any(
+                        not isinstance(v, str) or not _ID.fullmatch(v) for v in a)
+                           for a in grants.assignments)
+                    or any(not isinstance(t, datetime) or t.tzinfo is None or t.utcoffset() is None
+                           for t in (grants.observed_at, grants.valid_until))):
+                raise ValueError
+            now = self.clock()
+            if (grants.revoked or grants.subject_id != subject or grants.project_id != project
+                    or grants.methods != methods_set or grants.verified_roles != role_names
+                    or grants.observed_at > now or grants.valid_until <= now
+                    or grants.valid_until <= grants.observed_at
+                    or now - grants.observed_at > self.max_evidence_age
+                    or grants.valid_until - grants.observed_at > self.max_evidence_age):
+                return Identity(subject, project, names, False)
+            permissions = {
+                module: frozenset({"attendance.upload"})
+                for module, mapping in self.module_map.items()
+                if mapping.project_id == project and mapping.required_role in grants.verified_roles
+                and any((group, project, mapping.required_role) in grants.assignments
+                        for group in grants.group_ids)
+            }
+            return Identity(subject, project, names, bool(permissions), module_permissions=permissions)
+        except Exception:
+            raise IdentityUnavailable("Keystone identity response or grants invalid") from None
+
+
+def attendance_validator():
+    """Factory: default denies module access until an approved grant source is integrated."""
+    credential = _credential(os.environ.get("CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE"))
+    scopes_path = os.environ.get("CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE")
+    module_map = _module_scopes(scopes_path) if scopes_path is not None else {}
+    return KeystoneValidator(credential, cafile=os.environ.get("CIRRUS_KEYSTONE_CA_FILE"),
+                             service_project=os.environ.get("CIRRUS_KEYSTONE_SERVICE_PROJECT_ID"),
+                             module_map=module_map)
