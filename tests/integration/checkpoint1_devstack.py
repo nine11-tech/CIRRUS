@@ -4,9 +4,10 @@ The credentials are delivered outside GitHub (#148) into one folder on the power
 to the runner with `--credentials DIR`:
 
     endpoint.json   {"auth_url": "https://<host>/.../v3",
-                     "storage_url": "https://<host>:<port>/v1/AUTH_<project_id>",
+                     "storage_url": "https://<host>[:<port>][/swift]/v1/AUTH_<project_id>",
                      "project_id": "<32 hex>",
-                     "plain_http": ["http://<host>:5000", ...]}   URLs that must refuse plain HTTP
+                     "plain_http": ["http://<host>[:<port>][/<API path>]", ...]}
+                    plain-HTTP URLs on the same hosts, whose connection must be refused
     ca.pem          the CA that verifies both HTTPS endpoints
     uploader.json   one Keystone application credential per role, each
     reader.json       {"auth_type": "v3applicationcredential", "auth_url",
@@ -125,8 +126,9 @@ def check_endpoint(document):
         raise DeliveryError('project_id must be 32 lowercase hex characters')
     if _https(document['auth_url'], 'auth_url') not in ('/v3', '/identity/v3'):
         raise DeliveryError('auth_url must use /v3 or /identity/v3')
-    if _https(document['storage_url'], 'storage_url') != f'/v1/AUTH_{project}':
-        raise DeliveryError('storage_url must end in /v1/AUTH_<project_id>')
+    _https(document['storage_url'], 'storage_url')
+    if not swift.account_path(document['storage_url'], project):
+        raise DeliveryError('storage_url must end in /v1/AUTH_<project_id> or /swift/v1/AUTH_<project_id>')
     plain = document['plain_http']
     if not isinstance(plain, list) or not 1 <= len(plain) <= PLAIN_HTTP_LIMIT:
         raise DeliveryError(f'plain_http must list 1 to {PLAIN_HTTP_LIMIT} http:// URLs that must be refused')
@@ -137,7 +139,26 @@ def check_endpoint(document):
             scheme = ''
         if scheme != 'http':
             raise DeliveryError('plain_http entries must be http:// URLs')
+    hosts = {urllib.parse.urlsplit(document[key]).hostname for key in ('auth_url', 'storage_url')}
+    paths = plain_http_paths(document)
+    for url in plain:
+        parts = urllib.parse.urlsplit(url)
+        if parts.hostname not in hosts or parts.path.rstrip('/') not in paths:
+            raise DeliveryError('plain_http entries must be on the auth_url or storage_url host, at the root '
+                                'or an API path (' + ', '.join(sorted(p or '/' for p in paths)) + ')')
+    if len(set(plain)) != len(plain):
+        raise DeliveryError('plain_http entries must not repeat')
+    if hosts - {urllib.parse.urlsplit(url).hostname for url in plain}:
+        raise DeliveryError('plain_http must probe every host of auth_url and storage_url')
     return document
+
+
+def plain_http_paths(document):
+    """The paths a plain_http probe may use: the root, the auth_url path, and the storage API
+    root and account path (with the storage URL's own prefix)."""
+    auth = urllib.parse.urlsplit(document['auth_url']).path.rstrip('/')
+    storage = urllib.parse.urlsplit(document['storage_url']).path.rstrip('/')
+    return {'', auth, storage.rsplit('/AUTH_', 1)[0], storage}
 
 
 def check_credential(name, document, auth_url):
@@ -237,15 +258,25 @@ def _json(data, name):
 # ------------------------------------------------------------------ preflight: endpoints
 
 def plain_http_refused(url, timeout=5):
-    """'refused' when nothing answers plain HTTP there; otherwise the HTTP status it gave."""
+    """What a plain-HTTP request to url met. Only 'refused' (the TCP connection was refused:
+    nothing listens there) passes. Any HTTP answer, 403 included, is 'answered HTTP <status>';
+    the other failures are 'timeout', 'name not resolved' or 'unreachable', and fail too, so a
+    wrong or dead URL never counts as evidence."""
     try:
         with swift.no_redirect_opener().open(url, timeout=timeout) as response:
             return f'answered HTTP {response.status}'
     except urllib.error.HTTPError as error:
         error.close()
         return f'answered HTTP {error.code}'
-    except (urllib.error.URLError, OSError):
-        return 'refused'
+    except (urllib.error.URLError, OSError) as error:
+        reason = error.reason if isinstance(error, urllib.error.URLError) else error
+        if isinstance(reason, ConnectionRefusedError):
+            return 'refused'
+        if isinstance(reason, socket.gaierror):
+            return 'name not resolved'
+        if isinstance(reason, TimeoutError):
+            return 'timeout'
+        return 'unreachable'
 
 
 def tls_handshake(url, context, server_hostname=None, timeout=5):
@@ -277,9 +308,12 @@ def check_endpoints(delivery):
     """Points 1-3 of the #148 checklist. Returns (results, problems)."""
     results, problems = {}, []
     answers = [plain_http_refused(url) for url in delivery.plain_http]
-    results['plain_http'] = 'refused' if all(a == 'refused' for a in answers) else 'ANSWERED'
+    results['plain_http'] = 'refused' if all(a == 'refused' for a in answers) else 'FAILED'
+    results['plain_http_outcomes'] = answers   # in endpoint.json order; no URL is recorded
     if results['plain_http'] != 'refused':
-        problems.append(f'{answers.count("refused")} of {len(answers)} plain-HTTP URLs refused; all must be')
+        others = ', '.join(sorted({a for a in answers if a != 'refused'}))
+        problems.append(f'{answers.count("refused")} of {len(answers)} plain-HTTP URLs refused the connection; '
+                        f'all must be (got {others}). An HTTP answer, 403 included, is not a refusal')
     trusted = swift.tls_context(str(delivery.ca_file))
     results['keystone_https'] = 'ok' if keystone_links_https(delivery.auth_url, trusted) else 'FAILED'
     if results['keystone_https'] != 'ok':

@@ -248,7 +248,7 @@ account that runs sudo, holding exactly these files, each a regular file with on
 
 | File | Content |
 | --- | --- |
-| `endpoint.json` | `auth_url` (HTTPS, ends in `/v3`), `storage_url` (HTTPS, ends in `/v1/AUTH_<project_id>`), `project_id` (32 hex), `plain_http`: the `http://` URLs (1 to 8) that must refuse plain HTTP |
+| `endpoint.json` | `auth_url` (HTTPS, path `/v3` or `/identity/v3`), `storage_url` (HTTPS, path `/v1/AUTH_<project_id>` or, behind DevStack's Apache mount, `/swift/v1/AUTH_<project_id>`), `project_id` (32 hex), `plain_http`: 1 to 8 distinct `http://` URLs whose connection must be refused. Each is on the `auth_url` or `storage_url` host (every such host probed at least once), any port, at the root or an API path (the `auth_url` path, the storage API root such as `/swift/v1`, or the account path) |
 | `ca.pem` | the CA certificate(s) that verify both endpoints; never a key |
 | `uploader.json`, `reader.json`, `cleanup.json` | one application credential each: exactly `auth_type: v3applicationcredential`, `auth_url` (the same as in `endpoint.json`), `application_credential_id`, `application_credential_secret`; no ID or secret is reused |
 | `teacher.json` | the synthetic teacher's password login: exactly `auth_type: v3password`, `auth_url` (the same as in `endpoint.json`), `user_id` (32 hex), `user_secret`; a run-window secret, removed after the run |
@@ -290,6 +290,9 @@ run requires:
 
   One rule per method, for example
   `[{"service": "object-store", "method": "PUT", "path": "/v1/AUTH_<project_id>/cirrus-photos/**"}, ...]`.
+  The rule paths are the paths Swift itself sees. Behind DevStack's Apache `/swift` mount that
+  is expected to be `/v1/AUTH_...` without the prefix; the access matrix in the preflight
+  shows on the live host whether the rules match.
   The teacher (a password login) and the validation credential get no Swift access.
   The `teacher` role must not appear in Swift `operator_roles` or imply an operator role.
   Preflight verifies that the teacher token is refused at the Swift account.
@@ -306,7 +309,14 @@ the uploader DELETE and the cleanup PUT are then allowed and recorded under `kno
 
 **Preflight**, before any service starts (any failure stops the run, after cleanup):
 
-1. every `plain_http` URL refuses the connection;
+1. every `plain_http` URL refuses the TCP connection (nothing listens there). Each outcome is
+   recorded in `plain_http_outcomes`: `refused`, `answered HTTP <status>`, `timeout`,
+   `name not resolved` or `unreachable`. Only `refused` passes. A route-level denial such as
+   `answered HTTP 403` means a plain-HTTP listener received the request, so it fails, and a
+   timeout or a DNS failure is never read as a refusal. Before the run, the host must stop
+   listening on plain HTTP at the Keystone and Swift addresses and ports in `plain_http`
+   (for example, no port 80 virtual host on that address). Accepting a 403 instead would
+   need an explicit decision recorded on #37 and a change to this check;
 2. Keystone `/v3` answers 200 over HTTPS verified with the delivered CA, with only `https`
    links; for both endpoints the TLS handshake succeeds with the delivered CA and fails with
    the system store alone and under a name outside the certificate;
