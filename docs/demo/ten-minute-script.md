@@ -42,7 +42,7 @@ Afficher les exemples Kafka depuis les fichiers
 [`recognition.completed`](../../tests/fixtures/contracts/kafka/valid/recognition.completed.json)
 et [`attendance.generated`](../../tests/fixtures/contracts/kafka/valid/attendance.generated.json).
 
-Les endpoints sont actuellement en HTTP simple ([#148](https://github.com/nine11-tech/CIRRUS/pull/148)) et le chart S03-19 ([#162](https://github.com/nine11-tech/CIRRUS/pull/162)) ne contient pas encore de workloads.
+Les endpoints sont actuellement en HTTP simple ([#148](https://github.com/nine11-tech/CIRRUS/issues/148)) et le chart S03-19 ([#162](https://github.com/nine11-tech/CIRRUS/pull/162)) ne contient pas encore de workloads.
 
 ## Carton d’architecture pour la soutenance
 
@@ -54,8 +54,9 @@ Les endpoints sont actuellement en HTTP simple ([#148](https://github.com/nine11
 - **IaaS, plateforme et application.** Justifier le socle IaaS DevStack
   (Keystone pour l’IAM, Nova pour les VM, Neutron pour le réseau, Glance pour
   les images, Swift pour les objets et Heat pour l’orchestration). Docker
-  conditionne les services et Kubernetes fournit la couche de plateforme
-  (PaaS), avec ordonnancement ; réplication prévue (à dire seulement si la preuve S04-18 le montre). Le parcours web est le service
+  conditionne les services. Kubernetes comme couche de plateforme (PaaS),
+  avec ordonnancement, n’est à dire que si la preuve S04-18 le montre ;
+  sinon, présenter la réplication comme prévue. Le parcours web est le service
   applicatif (SaaS) destiné à l’enseignant.
 - **Capacité et continuité.** Appuyer la présentation de l’autoscaling de
   reconnaissance, de la réplication, de l’équilibrage de charge et de la
