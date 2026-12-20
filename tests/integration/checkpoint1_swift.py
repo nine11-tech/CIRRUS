@@ -107,6 +107,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# Path prefixes a Keystone-backed storage URL may sit under: the root, or DevStack's Apache
+# "/swift" mount, as the services' adapter accepts (infrastructure/swift/http_adapter.py).
+STORAGE_PREFIXES = ('', '/swift')
+
+
+def account_path(url, project_id):
+    """True when url's path is exactly <prefix>/v1/AUTH_<project_id> for an allowed prefix."""
+    return urllib.parse.urlsplit(url).path.rstrip('/') in {f'{prefix}/v1/AUTH_{project_id}'
+                                                         for prefix in STORAGE_PREFIXES}
+
+
 def endpoint(url):
     """(scheme, host, port) of an http(s) URL; userinfo, query and fragment are refused."""
     parts = urllib.parse.urlsplit(url)
@@ -427,8 +438,8 @@ class KeystoneSwiftClient(SwiftClient):
 
     def __init__(self, credential, *, storage_url, project_id, role, cafile, timeout=10, redactor=None):
         scheme, _, _ = endpoint(storage_url)
-        if scheme != 'https' or urllib.parse.urlsplit(storage_url).path.rstrip('/') != f'/v1/AUTH_{project_id}':
-            raise SwiftError('the storage URL must be HTTPS and end in /v1/AUTH_<project_id>')
+        if scheme != 'https' or not account_path(storage_url, project_id):
+            raise SwiftError('the storage URL must be HTTPS and end in [/swift]/v1/AUTH_<project_id>')
         self.credential, self.project_id, self.role, self.timeout = credential, project_id, role, timeout
         self.auth_url = credential['auth_url'].rstrip('/')
         self.redact = redactor or Redactor()

@@ -141,6 +141,8 @@ class FakeCloud:
                 return self.reply(201, json.dumps(doc).encode(), {'X-Subject-Token': issued})
 
             def swift(self, method):
+                if self.path.startswith('/swift/v1/'):
+                    self.path = self.path[len('/swift'):]   # DevStack's Apache mount
                 prefix = f'/v1/AUTH_{PROJECT}/'
                 if not (self.path + '/').startswith(prefix):
                     return self.reply(404)
@@ -329,17 +331,49 @@ class DeliveryTests(Base):
     def test_endpoints_must_be_https_and_match_the_project(self):
         cases = [({'auth_url': self.auth_url.replace('https', 'http')}, 'auth_url must use HTTPS'),
                  ({'auth_url': self.auth_url[:-3]}, 'auth_url must use /v3 or /identity/v3'),
+                 ({'auth_url': self.auth_url.replace('/identity/v3', '/keystone/v3')},
+                  'auth_url must use /v3 or /identity/v3'),
                  ({'storage_url': self.storage_url.replace(PROJECT, 'c' * 32)}, 'storage_url must end in'),
                  ({'storage_url': 'https://user' + ':pw@127.0.0.1/v1/AUTH_' + PROJECT}, 'plain https URL'),
                  ({'project_id': 'B' * 32}, 'project_id must be'),
                  ({'plain_http': []}, 'plain_http must list'),
                  ({'plain_http': ['https://127.0.0.1:1']}, 'http:// URLs'),
+                 ({'plain_http': ['http://127.0.0.2:1']}, 'on the auth_url or storage_url host'),
+                 ({'plain_http': ['http://127.0.0.1:1/admin']}, 'on the auth_url or storage_url host'),
+                 ({'plain_http': ['http://127.0.0.1:1', 'http://127.0.0.1:1']}, 'must not repeat'),
+                 ({'storage_url': self.storage_url.replace('/v1/', '/object/v1/')}, 'storage_url must end in'),
+                 ({'storage_url': self.storage_url.replace('/v1/', '/swift/swift/v1/')}, 'storage_url must end in'),
                  ({'extra': 1}, 'exactly auth_url')]
         for index, (changes, message) in enumerate(cases):
             with self.subTest(message), tempfile.TemporaryDirectory() as parent:
                 folder = self.deliver(Path(parent) / f'd{index}', endpoint=self.endpoint(**changes))
                 with self.assertRaisesRegex(devstack.DeliveryError, message):
                     devstack.read_delivery(folder, os.getuid())
+
+    def test_storage_url_may_use_the_devstack_swift_mount(self):
+        mounted = self.storage_url.replace('/v1/', '/swift/v1/')
+        devstack.check_endpoint(self.endpoint(storage_url=mounted))   # no error
+        probes = ['http://127.0.0.1', 'http://127.0.0.1:8080/swift/v1', f'http://127.0.0.1/swift/v1/AUTH_{PROJECT}',
+                  'http://127.0.0.1:5000/identity/v3']
+        devstack.check_endpoint(self.endpoint(storage_url=mounted, plain_http=probes))   # no error
+
+    def test_every_endpoint_host_needs_a_plain_http_probe(self):
+        other = self.storage_url.replace('127.0.0.1', 'localhost')
+        with self.assertRaisesRegex(devstack.DeliveryError, 'every host'):
+            devstack.check_endpoint(self.endpoint(storage_url=other))
+        devstack.check_endpoint(self.endpoint(storage_url=other,
+                                              plain_http=['http://127.0.0.1:1', 'http://localhost:1']))
+
+    def test_auth_url_may_use_the_root_v3_path_as_the_validator_does(self):
+        root = self.auth_url.replace('/identity/v3', '/v3')
+        devstack.check_endpoint(self.endpoint(auth_url=root))   # no error
+
+    def test_a_network_failure_is_status_zero_without_detail(self):
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]   # closed once the block ends
+        self.assertEqual(devstack._call(f'https://127.0.0.1:{port}/v3/auth/tokens', 'GET', {},
+                                        ssl.create_default_context(), timeout=2), (0, b''))
 
     def test_credentials_are_checked_and_never_reused_or_shown(self):
         bad = dict(self.credential('reader'), auth_url='https://127.0.0.1:1/identity/v3')
@@ -478,6 +512,54 @@ class TeacherLoginTests(Base):
             self.login(role='other-role')
 
 
+class PlainHttpOutcomeTests(unittest.TestCase):
+    def test_only_a_refused_connection_counts_as_refused(self):
+        self.assertEqual(devstack.plain_http_refused(f'http://127.0.0.1:{closed_port()}'), 'refused')
+        self.assertEqual(devstack.plain_http_refused('http://cirrus-s0219-missing.invalid:1', timeout=2),
+                         'name not resolved')
+
+    def test_a_listener_that_never_answers_is_a_timeout(self):
+        with socket.socket() as silent:
+            silent.bind(('127.0.0.1', 0))
+            silent.listen(1)   # accepts the TCP connection, never answers
+            self.assertEqual(devstack.plain_http_refused(f'http://127.0.0.1:{silent.getsockname()[1]}',
+                                                         timeout=0.5), 'timeout')
+
+    def test_a_403_is_an_answer_not_a_refusal(self):
+        class Denied(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(403)
+                self.send_header('Content-Length', '0')
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+        server = ThreadingHTTPServer(('127.0.0.1', 0), Denied)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        try:
+            self.assertEqual(devstack.plain_http_refused(f'http://127.0.0.1:{server.server_address[1]}'),
+                             'answered HTTP 403')
+        finally:
+            server.shutdown()
+            server.server_close()
+
+    def test_each_network_failure_keeps_its_own_outcome(self):
+        import urllib.error
+        cases = [(urllib.error.URLError(ConnectionRefusedError()), 'refused'),
+                 (ConnectionRefusedError(), 'refused'),
+                 (urllib.error.URLError(socket.gaierror(-2, 'unknown name')), 'name not resolved'),
+                 (urllib.error.URLError(TimeoutError()), 'timeout'),
+                 (TimeoutError(), 'timeout'),
+                 (urllib.error.URLError(OSError(113, 'no route to host')), 'unreachable'),
+                 (urllib.error.URLError('tunnel failed'), 'unreachable'),
+                 (ConnectionResetError(), 'unreachable')]
+        for error, outcome in cases:
+            with self.subTest(outcome=outcome, error=type(error).__name__), \
+                    mock.patch.object(devstack.swift, 'no_redirect_opener') as opener:
+                opener.return_value.open.side_effect = error
+                self.assertEqual(devstack.plain_http_refused('http://127.0.0.1:1'), outcome)
+
+
 class PreflightTests(Base):
     def delivery(self, parent, **endpoint):
         return devstack.read_delivery(self.deliver(Path(parent) / 'd', endpoint=self.endpoint(**endpoint)), os.getuid())
@@ -491,6 +573,7 @@ class PreflightTests(Base):
             results, problems = devstack.check_endpoints(self.delivery(parent))
         self.assertEqual(problems, [])
         self.assertEqual(results['plain_http'], 'refused')
+        self.assertEqual(results['plain_http_outcomes'], ['refused'])
         self.assertEqual(results['keystone_https'], 'ok')
         self.assertEqual(results['swift_tls'], {'delivered_ca': 'verified', 'system_store_only': 'certificate refused',
                                                 'wrong_name': 'certificate refused'})
@@ -509,11 +592,12 @@ class PreflightTests(Base):
             self.cloud.faults = {'http_links'}
             with tempfile.TemporaryDirectory() as parent:
                 _, problems = devstack.check_endpoints(
-                    self.delivery(parent, plain_http=[f'http://127.0.0.1:{plain.server_address[1]}']))
+                    self.delivery(parent, plain_http=[f'http://127.0.0.1:{closed_port()}',
+                                                      f'http://127.0.0.1:{plain.server_address[1]}']))
         finally:
             plain.shutdown()
             plain.server_close()
-        self.assertTrue(any('plain-HTTP URLs refused' in p for p in problems))
+        self.assertTrue(any('1 of 2 plain-HTTP URLs refused' in p and 'answered HTTP 200' in p for p in problems))
         self.assertTrue(any('https-only links' in p for p in problems))
 
     def test_a_certificate_the_system_store_trusts_or_another_ca_fails(self):
@@ -727,6 +811,15 @@ class PreflightTests(Base):
         self.assertEqual(self.cloud.objects, {})   # the probe object the reader wrote is removed too
 
 
+class SwiftMountPreflightTests(PreflightTests):
+    """Every preflight test again, with the storage URL under DevStack's Apache /swift mount."""
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.storage_url = cls.storage_url.replace('/v1/', '/swift/v1/')
+
+
 class DevstackConfigTests(unittest.TestCase):
     def config(self, **env):
         """The committed config with its two placeholders replaced by reviewed-looking values."""
@@ -771,6 +864,7 @@ class DevstackConfigTests(unittest.TestCase):
                  (('keystone_validator', 'factory'), 'no-colon', '"keystone_validator" must be'),
                  (('keystone_validator', 'factory'), 'example.fake:build', 'must use'),
                  (('keystone_validator', 'factory'), 'services.auth.keystone:attendance_validator', 'must use'),
+                 (('keystone_validator', 'factory'), 'services.auth.keystone:other_validator', 'must use'),
                  (('keystone_validator', 'service_project_id'), 'E' * 32, '"keystone_validator" must be')]
         for (block, key), value, message in cases:
             with self.subTest(f'{block}.{key}={value}'):

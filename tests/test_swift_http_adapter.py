@@ -213,6 +213,25 @@ class SwiftAdapterTests(unittest.TestCase):
         with self.assertRaises(SwiftTransportError):
             provider.authenticate()
 
+    def test_keystone_provider_accepts_only_the_root_or_swift_account_path(self):
+        credential = {"auth_type": "v3applicationcredential", "auth_url": AUTH,
+                      "application_credential_id": "synthetic-id",
+                      "application_credential_secret": "EXAMPLE-SECRET"}
+        mounted = STORAGE.replace("/v1/", "/swift/v1/")
+        provider = KeystoneApplicationCredentialProvider(
+            credential, storage_url=mounted, project_id=PROJECT, cafile=None,
+            expected_role="cirrus-swift-reader")
+        self.assertEqual(provider.storage_url, mounted)
+        for path in ("/object/v1/", "/swift/swift/v1/", "/v1/swift/", "/Swift/v1/"):
+            with self.subTest(path), self.assertRaises(ValueError):
+                KeystoneApplicationCredentialProvider(
+                    credential, storage_url=STORAGE.replace("/v1/", path), project_id=PROJECT,
+                    cafile=None, expected_role="cirrus-swift-reader")
+        with self.assertRaises(ValueError):
+            KeystoneApplicationCredentialProvider(
+                credential, storage_url=mounted.replace(PROJECT, "b" * 32), project_id=PROJECT,
+                cafile=None, expected_role="cirrus-swift-reader")
+
     def test_keystone_provider_pins_https_independently_of_catalog(self):
         response_document = {
             "token": {

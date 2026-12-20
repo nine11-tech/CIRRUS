@@ -224,9 +224,10 @@ container. Anonymous requests get 401.
 `sudo make checkpoint1-devstack CREDENTIALS=DIR VALIDATOR=DIR`
 (`tests/integration/checkpoint1.devstack.json`) runs the real #160 uploader and worker against
 DevStack Swift behind Keystone, with the uploader's real Keystone token validator (#168). The
-committed configuration refuses to load until its two placeholders hold the reviewed values:
-`teacher.role`, the Keystone role the synthetic teacher holds on the module's project, and
-`keystone_validator.service_project_id`, the validation credential's project. It also refuses
+committed configuration refuses to load until its placeholder holds the reviewed value:
+`keystone_validator.service_project_id`, the validation credential's project. `teacher.role`
+must be exactly `teacher`, the role the synthetic teacher group holds on the CIRRUS project
+(#37, 20 Dec decision). It also refuses
 `CIRRUS_SAIO_REHEARSAL`, the checkpoint-only bearer check, and any service setting of the
 variables the runner gives the uploader itself (`CIRRUS_ATTENDANCE_AUTH_FACTORY`,
 `CIRRUS_KEYSTONE_*`, `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE`).
@@ -247,7 +248,7 @@ account that runs sudo, holding exactly these files, each a regular file with on
 
 | File | Content |
 | --- | --- |
-| `endpoint.json` | `auth_url` (HTTPS, ends in `/v3`), `storage_url` (HTTPS, ends in `/v1/AUTH_<project_id>`), `project_id` (32 hex), `plain_http`: the `http://` URLs (1 to 8) that must refuse plain HTTP |
+| `endpoint.json` | `auth_url` (HTTPS, path `/v3` or `/identity/v3`), `storage_url` (HTTPS, path `/v1/AUTH_<project_id>` or, behind DevStack's Apache mount, `/swift/v1/AUTH_<project_id>`), `project_id` (32 hex), `plain_http`: 1 to 8 distinct `http://` URLs whose connection must be refused. Each is on the `auth_url` or `storage_url` host (every such host probed at least once), any port, at the root or an API path (the `auth_url` path, the storage API root such as `/swift/v1`, or the account path) |
 | `ca.pem` | the CA certificate(s) that verify both endpoints; never a key |
 | `uploader.json`, `reader.json`, `cleanup.json` | one application credential each: exactly `auth_type: v3applicationcredential`, `auth_url` (the same as in `endpoint.json`), `application_credential_id`, `application_credential_secret`; no ID or secret is reused |
 | `teacher.json` | the synthetic teacher's password login: exactly `auth_type: v3password`, `auth_url` (the same as in `endpoint.json`), `user_id` (32 hex), `user_secret`; a run-window secret, removed after the run |
@@ -289,6 +290,9 @@ run requires:
 
   One rule per method, for example
   `[{"service": "object-store", "method": "PUT", "path": "/v1/AUTH_<project_id>/cirrus-photos/**"}, ...]`.
+  The rule paths are the paths Swift itself sees. Behind DevStack's Apache `/swift` mount that
+  is expected to be `/v1/AUTH_...` without the prefix; the access matrix in the preflight
+  shows on the live host whether the rules match.
   The teacher (a password login) and the validation credential get no Swift access.
   The `teacher` role must not appear in Swift `operator_roles` or imply an operator role.
   Preflight verifies that the teacher token is refused at the Swift account.
@@ -305,7 +309,14 @@ the uploader DELETE and the cleanup PUT are then allowed and recorded under `kno
 
 **Preflight**, before any service starts (any failure stops the run, after cleanup):
 
-1. every `plain_http` URL refuses the connection;
+1. every `plain_http` URL refuses the TCP connection (nothing listens there). Each outcome is
+   recorded in `plain_http_outcomes`: `refused`, `answered HTTP <status>`, `timeout`,
+   `name not resolved` or `unreachable`. Only `refused` passes. A route-level denial such as
+   `answered HTTP 403` means a plain-HTTP listener received the request, so it fails, and a
+   timeout or a DNS failure is never read as a refusal. Before the run, the host must stop
+   listening on plain HTTP at the Keystone and Swift addresses and ports in `plain_http`
+   (for example, no port 80 virtual host on that address). Accepting a 403 instead would
+   need an explicit decision recorded on #37 and a change to this check;
 2. Keystone `/v3` answers 200 over HTTPS verified with the delivered CA, with only `https`
    links; for both endpoints the TLS handshake succeeds with the delivered CA and fails with
    the system store alone and under a name outside the certificate;
@@ -404,16 +415,16 @@ They exist so the runner is tested before the real pieces land. A stand-in recor
 - The runner checks one upload. Retries, duplicates and failure paths are covered by S02-14,
   S03-05 and S04-03.
 
-
 ### Live authorization prerequisite and credential cleanup
 
-The DevStack config requires exactly
-`services.auth.keystone:live_attendance_validator` from PR #169. The baseline
-factory in #168 deliberately has no resolver; selecting it cannot authorize an
-upload. Arbitrary factories are refused. The configured teacher role is exactly
+The DevStack config requires exactly `services.auth.keystone:attendance_validator`, the
+factory from #168; any other factory is refused. That factory has no grant resolver, so on its
+own it authorizes no upload: the preflight passes and the upload is refused with 403. The live
+run therefore needs #169, which adds the Keystone group resolver and changes the required
+factory to `services.auth.keystone:live_attendance_validator`. The configured teacher role is exactly
 `teacher`. The auth endpoint path must be `/v3` or `/identity/v3`, matching the
-validator. The checkpoint resolver and its preflight perform only read operations.
-Transport/TLS failures become sanitized failed-preflight entries.
+validator. The preflight's grant checks only read. A network or TLS failure is recorded as
+status 0 and fails the preflight; no error text is recorded.
 
 For each application credential (uploader, reader, cleanup and validator), the
 host setup must record `unrestricted: false` and `expires_at` shortly after the
@@ -423,3 +434,15 @@ run-window password; attach sanitized confirmation to #37. Local file cleanup
 alone does not revoke an issued Keystone credential. The runner cannot verify
 credential metadata with its intentionally restricted validation identity, so
 issuance and revocation evidence remain host-side requirements.
+
+
+### Final stacked factory
+
+After #169, the Phase C config requires exactly
+`services.auth.keystone:live_attendance_validator`. The baseline
+`attendance_validator` from #168 is refused for this run because it has no live
+grant resolver. The merged runner preserves #167's safe optional `/swift`
+mount, HTTP probe URL binding and distinct outcome classifications. HTTP 403
+remains `answered HTTP 403` and fails the strict no-plaintext-listener gate;
+it is never represented as a transport refusal. No route-denial exception is
+introduced here.
