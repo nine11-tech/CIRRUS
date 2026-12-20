@@ -56,12 +56,19 @@ network and virtualization settings with its owner.
 For the CIRRUS single-PC plan, the checked-in readiness profile calls for at
 least **12 vCPUs**, **32,768 MiB Linux-visible RAM**, and **100 GiB effective
 physical-backed free disk**, plus its explicit memory reservations and 15%
-headroom. The proposed VMware allocation was 34 GiB / 12 vCPU. Virtual disk
-free space alone is not proof of physical free space: on Windows, check
+headroom. The proposed VMware allocation was 34 GiB / 12 vCPU. The 100 GiB disk
+value is no longer the capacity gate: before each heavy operation (DevStack
+rebuild, image upload, VM snapshot, Kafka, PostgreSQL or model workload, live
+checkpoint run), apply the
+[S01-18 storage capacity rule](../sprints/S01-18-integration-coordination.md#storage-capacity-rule).
+Proceed only if physical free bytes cover the operation's estimated growth plus
+a 20 GiB reserve and rollback headroom, and record the reading and decision in
+the run evidence. Read-only work is exempt. Virtual disk free space alone is not
+proof of physical free space: on Windows, check
 `Get-Volume -DriveLetter C | Select-Object SizeRemaining` on the drive that
 actually stores the VM. Check nested virtualization with the project's readiness
 probe and perform the KVM usability test; CPU flags alone are insufficient.
-Refresh capacity before starting. If a requirement fails, stop and resolve it.
+If any other requirement fails, stop and resolve it.
 
 ## 3. Get the reviewed project configuration
 
