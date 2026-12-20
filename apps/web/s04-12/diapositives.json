@@ -157,12 +157,12 @@
       "title": "Du contrôle local à la recette",
       "status": "CI FUSIONNÉE · DÉPLOIEMENT COMPLET À PROUVER",
       "items": [
-        ["Fondation", "Verrous, lint, contrôle de secrets et tests"],
-        ["Exploitation", "Relances Kafka, quarantaine et corrélation"],
+        ["Fondation", "Verrous, lint, secrets, tests et point de contrôle S02-19"],
+        ["Exploitation", "Relances Kafka, quarantaine et corrélation (en revue)"],
         ["Cible", "Métriques, alertes et élasticité par retard Kafka"]
       ],
       "evidence": "#79 · Traces de CI, perturbations et reprise sur cible",
-      "note": "Distinguer le pipeline de qualité fusionné, le catalogue Kafka v1 et les capacités opérationnelles en attente. Les quatre routes associent des groupes consommateurs et des files d’échec dédiées. Les PR #121, #124 et #152 restent gelées pour la fiabilité, l’autoscaling et l’observabilité. La PR #155 isole un projet de contrôle web hébergé. Les vérifications locales d’acceptation S04-15 utilisent des exemples et ne qualifient pas une version réelle. Sur le PC désigné, relever le retard Kafka, les reprises et les alertes corrélées si les essais les confirment. Rapporter également les défaillances."
+      "note": "L’exécuteur du point de contrôle S02-19 est fusionné (#146, #165) : il enchaîne téléversement, Swift, Kafka et reconnaissance avec les vrais services sur une répétition SAIO. La voie DevStack/Keystone (#167) est en revue et sera exercée sur le PC désigné (#37). Distinguer le pipeline de qualité fusionné, le catalogue Kafka v1 et les capacités opérationnelles en attente. Les quatre routes associent des groupes consommateurs et des files d’échec dédiées. Les PR #121, #124 et #152 restent gelées pour la fiabilité, l’autoscaling et l’observabilité. La PR #155 isole un projet de contrôle web hébergé. Les vérifications locales d’acceptation S04-15 utilisent des exemples et ne qualifient pas une version réelle. Sur le PC désigné, relever le retard Kafka, les reprises et les alertes corrélées si les essais les confirment. Rapporter également les défaillances."
     },
     {
       "speaker": "R5", "seconds": 65, "layout": "rows",
@@ -182,12 +182,12 @@
       "status": "PLAN PROPOSÉ · ENREGISTREMENT ATTENDU",
       "items": [
         ["Diaporama", "Cinq interventions · 12 min proposées"],
-        ["Vidéo · ≤10 min", "Photo → Swift → reconnaissance → Kafka",
+        ["Vidéo · ≤10 min", "Photo → Swift → Kafka → reconnaissance",
          "PostgreSQL → liste officielle → revue → CSV P/A"],
         ["Tests en salle", "Parcours nominal, refus d’accès et reprise"]
       ],
       "evidence": "#79 · Captures et résultats · S04-19 · Vidéo et secours",
-      "note": "Les cinq prises de parole de la soutenance totalisent 12 minutes proposées. Suivre le minutage S04-19 pour la vidéo.\n\n- 00:00–00:45 — Objectif, photo synthétique autorisée, alternative non biométrique et identification de la recette source.\n- 00:45–01:45 — Connexion Keystone, module autorisé, séance et version de la liste officielle.\n- 01:45–02:35 — Sélection et dépôt de la photo, puis reçu lié à la séance.\n- 02:35–03:25 — Métadonnées de l’objet Swift privé, contrôle d’accès, expiration et chiffrement.\n- 03:25–04:25 — Reconnaissance depuis Swift, provenance du modèle Hugging Face et résultat corrélé.\n- 04:25–05:25 — Événements Kafka v1 et ordre causal. Montrer la notification après finalisation.\n- 05:25–07:05 — Données PostgreSQL, comparaison à la liste officielle versionnée et ouverture de la revue.\n- 07:05–08:10 — Revue humaine des cas à vérifier, motifs de décision et confirmation des absences.\n- 08:10–09:15 — Finalisation auditée, notification et export CSV P/A exactement égal à la référence.\n- 09:15–10:00 — Comparaison, architecture observée et limites. Terminer la narration à 09:45 et réserver les 15 dernières secondes à la conclusion.\n\nEn salle, montrer le parcours nominal et un refus d’accès ou de finalisation prématurée. R3 pilote les preuves de la documentation technique. R1 coordonne la transmission de l’enregistrement et de ses références au rapport. Prévoir la restauration vérifiée du secours et la vidéo finale selon S04-19. La répétition des cinq personnes reste à consigner."
+      "note": "Les cinq prises de parole de la soutenance totalisent 12 minutes proposées. Suivre le minutage S04-19 pour la vidéo.\n\n- 00:00–00:45 — Objectif, photo synthétique autorisée, alternative non biométrique et identification de la recette source.\n- 00:45–01:45 — Connexion Keystone, module autorisé, séance et version de la liste officielle.\n- 01:45–02:35 — Sélection et dépôt de la photo, puis reçu lié à la séance.\n- 02:35–03:25 — Métadonnées de l’objet Swift privé et expiration ; contrôle d’accès et chiffrement seulement si S04-18 les montre.\n- 03:25–04:25 — Reconnaissance depuis Swift, provenance du modèle Hugging Face et résultat corrélé.\n- 04:25–05:25 — Événements Kafka v1 et ordre causal.\n- 05:25–07:05 — Données PostgreSQL, comparaison à la liste officielle versionnée et ouverture de la revue.\n- 07:05–08:10 — Revue humaine des cas à vérifier, motifs de décision et confirmation des absences.\n- 08:10–09:15 — Finalisation auditée, notification et export CSV P/A exactement égal à la référence.\n- 09:15–10:00 — Comparaison, architecture observée et limites. Terminer la narration à 09:45 et réserver les 15 dernières secondes à la conclusion.\n\nEn salle, montrer le parcours nominal et un refus d’accès ou de finalisation prématurée. R3 pilote les preuves de la documentation technique. R1 coordonne la transmission de l’enregistrement et de ses références au rapport. Prévoir la restauration vérifiée du secours et la vidéo finale selon S04-19. La répétition des cinq personnes reste à consigner."
     }
   ]
 }
