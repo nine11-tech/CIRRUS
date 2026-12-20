@@ -525,6 +525,19 @@ class TeacherLoginTests(Base):
             self.login(role='other-role')
 
 
+class PortZeroTests(Base):
+    def test_an_explicit_port_zero_is_never_read_as_port_80(self):
+        # urlsplit gives port 0 for ':0' and ':00'; 0 is falsy, so 'port or 80' would read it as 80.
+        for port in ('0', '00'):
+            for plain in ([f'http://127.0.0.1:{port}/identity/v3'],
+                          [f'http://127.0.0.1:{port}'],
+                          ['http://127.0.0.1/identity/v3', f'http://127.0.0.1:{port}/identity/v3'],
+                          ['http://127.0.0.1:80', f'http://127.0.0.1:{port}']):
+                with self.subTest(plain=plain), self.assertRaisesRegex(devstack.DeliveryError,
+                                                                       'approved HTTP port 80'):
+                    devstack.check_endpoint(self.endpoint(plain_http=plain))
+
+
 class PlainHttpOutcomeTests(unittest.TestCase):
     def test_only_a_refused_connection_counts_as_refused(self):
         self.assertEqual(devstack.plain_http_refused(f'http://127.0.0.1:{closed_port()}'), 'refused')
@@ -571,6 +584,77 @@ class PlainHttpOutcomeTests(unittest.TestCase):
                     mock.patch.object(devstack.swift, 'no_redirect_opener') as opener:
                 opener.return_value.open.side_effect = error
                 self.assertEqual(devstack.plain_http_refused('http://127.0.0.1:1'), outcome)
+
+
+def ambient_proxy(url):
+    """The process environment with every proxy variable set to url and no proxy exemption."""
+    env = {k: v for k, v in os.environ.items() if k.lower() not in ('no_proxy', 'request_method')}
+    env.update(http_proxy=url, HTTP_PROXY=url, https_proxy=url, HTTPS_PROXY=url, all_proxy=url, ALL_PROXY=url)
+    return mock.patch.dict(os.environ, env, clear=True)
+
+
+def answering(status):
+    """A plain-HTTP listener on 127.0.0.1 that answers every GET with status."""
+    class Answer(BaseHTTPRequestHandler):
+        def do_GET(self):
+            self.send_response(status)
+            self.send_header('Content-Length', '0')
+            self.end_headers()
+
+        def log_message(self, *args):
+            pass
+    server = ThreadingHTTPServer(('127.0.0.1', 0), Answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server
+
+
+class ProxyIndependenceTests(unittest.TestCase):
+    """Ambient client proxy settings never decide a plain-HTTP outcome."""
+
+    def serve(self, status):
+        server = answering(status)
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        return f'http://127.0.0.1:{server.server_address[1]}'
+
+    def test_a_refusing_proxy_cannot_turn_an_answering_endpoint_into_refused(self):
+        endpoint = self.serve(403)
+        with ambient_proxy(f'http://127.0.0.1:{closed_port()}'):
+            self.assertEqual(devstack.plain_http_refused(endpoint), 'answered HTTP 403')
+
+    def test_an_answering_proxy_cannot_hide_a_refusing_endpoint(self):
+        proxy = self.serve(200)
+        with ambient_proxy(proxy):
+            self.assertEqual(devstack.plain_http_refused(f'http://127.0.0.1:{closed_port()}'), 'refused')
+
+    def test_the_opener_has_no_proxy_even_with_proxy_settings(self):
+        import urllib.request
+        with ambient_proxy(f'http://127.0.0.1:{closed_port()}'):
+            for opener in (swift.no_redirect_opener(), swift.no_redirect_opener(ssl.create_default_context())):
+                # The default opener registers a ProxyHandler holding the environment's proxies;
+                # an empty ProxyHandler({}) handles no scheme, so none is registered.
+                self.assertEqual([h for h in opener.handlers if isinstance(h, urllib.request.ProxyHandler)], [])
+        with ambient_proxy(f'http://127.0.0.1:{closed_port()}'):
+            self.assertTrue(any(isinstance(h, urllib.request.ProxyHandler)
+                                for h in urllib.request.build_opener().handlers))
+
+
+class ProxyPreflightTests(Base):
+    """The HTTPS endpoint checks connect directly whatever the proxy settings say."""
+
+    def setUp(self):
+        super().setUp()
+        probe = mock.patch.object(devstack, 'plain_http_refused', return_value='refused')
+        self.addCleanup(probe.stop)
+        probe.start()
+
+    def test_proxy_settings_cannot_change_the_https_endpoint_checks(self):
+        with tempfile.TemporaryDirectory() as parent, ambient_proxy(f'http://127.0.0.1:{closed_port()}'):
+            results, problems = devstack.check_endpoints(
+                devstack.read_delivery(self.deliver(Path(parent) / 'd', endpoint=self.endpoint()), os.getuid()))
+        self.assertEqual(problems, [])
+        self.assertEqual(results['keystone_https'], 'ok')
+        self.assertEqual(results['swift_tls']['delivered_ca'], 'verified')
 
 
 class PreflightTests(Base):

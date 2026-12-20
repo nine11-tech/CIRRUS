@@ -316,7 +316,10 @@ the uploader DELETE and the cleanup PUT are then allowed and recorded under `kno
    timeout or a DNS failure is never read as a refusal. Before the run, the host must stop
    listening on plain HTTP at the Keystone and Swift addresses and ports in `plain_http`
    (for example, no port 80 virtual host on that address). Accepting a 403 instead would
-   need an explicit decision recorded on #37 and a change to this check;
+   need an explicit decision recorded on #37 and a change to this check. The runner's
+   HTTP and HTTPS checks connect directly and ignore `http_proxy`, `https_proxy` and the
+   other proxy settings, so a client-side proxy can never answer or refuse in place of the
+   endpoint;
 2. Keystone `/v3` answers 200 over HTTPS verified with the delivered CA, with only `https`
    links; for both endpoints the TLS handshake succeeds with the delivered CA and fails with
    the system store alone and under a name outside the certificate;

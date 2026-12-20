@@ -136,7 +136,11 @@ def check_auth_url(url):
 
 
 def no_redirect_opener(context=None):
-    handlers = [_NoRedirect]
+    """An opener that follows no redirect and never uses a proxy: http_proxy, https_proxy and
+    the other proxy environment settings are ignored, as in infrastructure/swift/http_adapter.py.
+    Every check and every transport outcome is then about a direct connection to the delivered
+    endpoint, never about a client-side proxy that answered or refused in its place."""
+    handlers = [_NoRedirect, urllib.request.ProxyHandler({})]
     if context is not None:
         handlers.append(urllib.request.HTTPSHandler(context=context))
     return urllib.request.build_opener(*handlers)
