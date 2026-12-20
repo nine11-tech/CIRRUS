@@ -6,9 +6,8 @@ to the runner with `--credentials DIR`:
     endpoint.json   {"auth_url": "https://<host>/.../v3",
                      "storage_url": "https://<host>[:<port>][/swift]/v1/AUTH_<project_id>",
                      "project_id": "<32 hex>",
-                     "plain_http": ["http://<host>[:80|:5000|:8080][/<API path>]", ...]}
-                    plain-HTTP URLs on the same hosts (port 80 on each), whose connection must be
-                    refused
+                     "plain_http": ["http://<host>[:<port>][/<API path>]", ...]}
+                    plain-HTTP URLs on the same hosts, whose connection must be refused
     ca.pem          the CA that verifies both HTTPS endpoints
     uploader.json   one Keystone application credential per role, each
     reader.json       {"auth_type": "v3applicationcredential", "auth_url",
@@ -61,12 +60,6 @@ PROJECT = re.compile(r'[0-9a-f]{32}')
 CREDENTIAL_VALUE_SHAPE = re.compile(r'[\x21-\x7e]{8,512}')    # printable, no spaces; never echoed
 CREDENTIAL_ID = re.compile(r'[0-9a-f]{32}')
 PLAIN_HTTP_LIMIT = 8
-# Plain-HTTP probes go only to reviewed ports: 80 (Apache, which serves DevStack's /identity and
-# /swift), 5000 (Keystone's historical port) and 8080 (the Swift proxy's own port). Every endpoint
-# host must be probed on port 80, so a closed unrelated port can never stand in for the listener
-# that actually serves the API.
-PLAIN_HTTP_REQUIRED_PORT = 80
-PLAIN_HTTP_PORTS = frozenset({80, 5000, 8080})
 WRONG_NAME = 'cirrus-s0219-wrong-name.invalid'
 PROBE_BYTES = b's0219 preflight object: synthetic, deleted by the run\n'
 
@@ -153,16 +146,12 @@ def check_endpoint(document):
         if parts.hostname not in hosts or parts.path.rstrip('/') not in paths:
             raise DeliveryError('plain_http entries must be on the auth_url or storage_url host, at the root '
                                 'or an API path (' + ', '.join(sorted(p or '/' for p in paths)) + ')')
-        if (parts.port or 80) not in PLAIN_HTTP_PORTS:
-            raise DeliveryError('plain_http ports must be one of '
-                                + ', '.join(str(port) for port in sorted(PLAIN_HTTP_PORTS)))
+        if parts.port not in (None, 80):
+            raise DeliveryError('plain_http probes must use approved HTTP port 80')
     if len(set(plain)) != len(plain):
         raise DeliveryError('plain_http entries must not repeat')
-    probed = {urllib.parse.urlsplit(url).hostname for url in plain
-              if (urllib.parse.urlsplit(url).port or 80) == PLAIN_HTTP_REQUIRED_PORT}
-    if hosts - probed:
-        raise DeliveryError(f'plain_http must probe port {PLAIN_HTTP_REQUIRED_PORT} on every host of '
-                            'auth_url and storage_url')
+    if hosts - {urllib.parse.urlsplit(url).hostname for url in plain}:
+        raise DeliveryError('plain_http must probe every host of auth_url and storage_url')
     return document
 
 
