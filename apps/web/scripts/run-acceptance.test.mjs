@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { summarizeFixture } from "./run-acceptance.mjs";
@@ -89,24 +89,64 @@ test("rejects missing or inconsistent Playwright counters for a passing scenario
   }
 });
 
-test("the flip flag fails the command when Playwright passes and downloads the golden CSV", async () => {
-  await withDirectory(async (directory) => {
-    const digest = createHash("sha256").update(await readFile(golden)).digest("hex");
-    const npmStub = join(directory, "npm-stub.cjs");
-    await writeFile(npmStub, `
-      require("node:fs").writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE,
-        ${JSON.stringify(JSON.stringify(fixtureReport({ digest })))});
-    `);
-    const path = join(directory, "ineffective.json");
-    const run = runAcceptance(["--flip-pa", "--report", path], { npm_execpath: npmStub });
-    assert.equal(run.status, 1, run.stderr);
-    const report = JSON.parse(await readFile(path, "utf8"));
-    assert.equal(report.csv.exactMatch, true);
-    assert.equal(report.result.status, "failed");
-    assert.equal(report.result.reason, "fault_injection_ineffective");
-    assert.equal(report.result.playwrightExitCode, 0);
+for (const { name, flip, digest, childExit, reason, match } of [
+  { name: "a pass removes scratch", flip: false, childExit: 0, reason: null, match: true },
+  { name: "a detected flip keeps diagnostics", flip: true, digest: different, childExit: 1,
+    reason: "csv_mismatch", match: false },
+  { name: "a broken flip run also exits 1 without proving detection", flip: true, digest: "", childExit: 1,
+    reason: "fixture_check_failed", match: null },
+  { name: "an ineffective flip keeps diagnostics even when Playwright passes", flip: true, childExit: 0,
+    reason: "fault_injection_ineffective", match: true },
+]) {
+  test(name, async () => {
+    await withDirectory(async (directory) => {
+      const hash = createHash("sha256").update(await readFile(golden)).digest("hex");
+      const fixture = fixtureReport({ digest: digest ?? hash });
+      const npmStub = join(directory, "npm-stub.cjs");
+      await writeFile(npmStub, `
+        const fs = require("node:fs");
+        const { join } = require("node:path");
+        const output = process.argv[process.argv.indexOf("--output") + 1];
+        fs.writeFileSync(join(__dirname, "output"), output);
+        fs.mkdirSync(output, { recursive: true });
+        fs.writeFileSync(join(output, "trace.zip"), "trace");
+        fs.writeFileSync(join(output, "screenshot.png"), "screenshot");
+        fs.writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, ${JSON.stringify(JSON.stringify(fixture))});
+        process.exitCode = ${childExit};
+      `);
+      const path = join(directory, "report.json");
+      const args = flip ? ["--flip-pa"] : [];
+      const run = runAcceptance([...args, "--report", path], { npm_execpath: npmStub });
+      const output = await readFile(join(directory, "output"), "utf8");
+      const scratch = dirname(output);
+      const artifacts = fileURLToPath(new URL("../../../.local/acceptance", import.meta.url));
+      assert.equal(dirname(scratch), artifacts);
+      assert.match(scratch, /playwright-[a-zA-Z0-9]+$/);
+      try {
+        assert.equal(run.status, reason ? 1 : 0, run.stderr);
+        const report = JSON.parse(await readFile(path, "utf8"));
+        assert.equal(report.schemaVersion, 1);
+        assert.equal(report.fault, flip ? "flip_pa" : null);
+        assert.equal(report.result.status, reason ? "failed" : "passed");
+        assert.equal(report.result.reason, reason);
+        assert.equal(report.result.playwrightExitCode, childExit);
+        assert.equal(report.csv.exactMatch, match);
+        assert.equal(report.csv.expectedSha256, hash);
+        assert.equal(report.csv.downloadedSha256, match === null ? null : digest ?? hash);
+        if (reason === "csv_mismatch") assert.notEqual(report.csv.downloadedSha256, hash);
+        if (reason) {
+          assert.ok(run.stderr.includes(scratch));
+          assert.equal(await readFile(join(output, "trace.zip"), "utf8"), "trace");
+          assert.equal(await readFile(join(output, "screenshot.png"), "utf8"), "screenshot");
+        } else {
+          await assert.rejects(stat(scratch), { code: "ENOENT" });
+        }
+      } finally {
+        await rm(scratch, { recursive: true, force: true });
+      }
+    });
   });
-});
+}
 
 test("a manifest preflight failure invalidates an earlier successful report", async () => {
   await withDirectory(async (directory) => {

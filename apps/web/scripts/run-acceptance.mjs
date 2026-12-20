@@ -81,6 +81,7 @@ export function summarizeFixture(report, exitCode, expectedCsvSha256, flipPa = f
 async function runFixture(expectedCsvSha256, flipPa) {
   await mkdir(artifacts, { recursive: true });
   const scratch = await mkdtemp(join(artifacts, "playwright-"));
+  let outcome;
   try {
     const rawReport = join(scratch, "report.json");
     const args = ["run", "test:e2e", "--", "e2e/teacher-photo.spec.ts", "--grep", "@s04-07",
@@ -96,14 +97,18 @@ async function runFixture(expectedCsvSha256, flipPa) {
       if (error.code !== "ENOENT") throw error;
       return null;
     });
-    if (raw !== null) return summarizeFixture(JSON.parse(raw), run.status, expectedCsvSha256, flipPa);
-    return {
+    outcome = raw === null ? {
       downloadedCsvSha256: null,
       exactMatch: null,
       result: { status: "failed", reason: "playwright_report_missing", playwrightExitCode: run.status },
-    };
+    } : summarizeFixture(JSON.parse(raw), run.status, expectedCsvSha256, flipPa);
+    return outcome;
   } finally {
-    await rm(scratch, { recursive: true, force: true });
+    if (outcome?.result.status === "passed") {
+      await rm(scratch, { recursive: true, force: true });
+    } else {
+      console.error(`Playwright diagnostics: ${scratch}`);
+    }
   }
 }
 
