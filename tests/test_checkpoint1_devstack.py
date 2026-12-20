@@ -257,7 +257,7 @@ class Base(unittest.TestCase):
 
     def endpoint(self, **changes):
         document = {'auth_url': self.auth_url, 'storage_url': self.storage_url, 'project_id': PROJECT,
-                    'plain_http': [f'http://127.0.0.1:{closed_port()}']}
+                    'plain_http': ['http://127.0.0.1:80']}
         document.update(changes)
         return document
 
@@ -339,8 +339,8 @@ class DeliveryTests(Base):
                  ({'plain_http': []}, 'plain_http must list'),
                  ({'plain_http': ['https://127.0.0.1:1']}, 'http:// URLs'),
                  ({'plain_http': ['http://127.0.0.2:1']}, 'on the auth_url or storage_url host'),
-                 ({'plain_http': ['http://127.0.0.1:1/admin']}, 'on the auth_url or storage_url host'),
-                 ({'plain_http': ['http://127.0.0.1:1', 'http://127.0.0.1:1']}, 'must not repeat'),
+                 ({'plain_http': ['http://127.0.0.1:80/admin']}, 'on the auth_url or storage_url host'),
+                 ({'plain_http': ['http://127.0.0.1:80', 'http://127.0.0.1:80']}, 'must not repeat'),
                  ({'storage_url': self.storage_url.replace('/v1/', '/object/v1/')}, 'storage_url must end in'),
                  ({'storage_url': self.storage_url.replace('/v1/', '/swift/swift/v1/')}, 'storage_url must end in'),
                  ({'extra': 1}, 'exactly auth_url')]
@@ -353,8 +353,8 @@ class DeliveryTests(Base):
     def test_storage_url_may_use_the_devstack_swift_mount(self):
         mounted = self.storage_url.replace('/v1/', '/swift/v1/')
         devstack.check_endpoint(self.endpoint(storage_url=mounted))   # no error
-        probes = ['http://127.0.0.1', 'http://127.0.0.1:8080/swift/v1', f'http://127.0.0.1/swift/v1/AUTH_{PROJECT}',
-                  'http://127.0.0.1:5000/identity/v3']
+        probes = ['http://127.0.0.1', 'http://127.0.0.1:80/swift/v1', f'http://127.0.0.1/swift/v1/AUTH_{PROJECT}',
+                  'http://127.0.0.1:80/identity/v3']
         devstack.check_endpoint(self.endpoint(storage_url=mounted, plain_http=probes))   # no error
 
     def test_every_endpoint_host_needs_a_plain_http_probe(self):
@@ -362,7 +362,7 @@ class DeliveryTests(Base):
         with self.assertRaisesRegex(devstack.DeliveryError, 'every host'):
             devstack.check_endpoint(self.endpoint(storage_url=other))
         devstack.check_endpoint(self.endpoint(storage_url=other,
-                                              plain_http=['http://127.0.0.1:1', 'http://localhost:1']))
+                                              plain_http=['http://127.0.0.1:80', 'http://localhost:80']))
 
     def test_auth_url_may_use_the_root_v3_path_as_the_validator_does(self):
         root = self.auth_url.replace('/identity/v3', '/v3')
@@ -430,6 +430,19 @@ class DeliveryTests(Base):
                 devstack.read_validator(folder, os.getuid(), delivery)
             with self.assertRaisesRegex(devstack.DeliveryError, 'validator folder is missing'):
                 devstack.read_validator(Path(parent) / 'absent', os.getuid(), delivery)
+
+
+    def test_closed_unrelated_ports_cannot_satisfy_http_evidence(self):
+        for port in (0, 1, closed_port(), 443, 8080, 5000):
+            if port == 80:
+                continue
+            with self.subTest(port=port), tempfile.TemporaryDirectory() as parent:
+                folder = self.deliver(Path(parent) / 'd', endpoint=self.endpoint(
+                    plain_http=[f'http://127.0.0.1:{port}/identity/v3']))
+                with self.assertRaisesRegex(devstack.DeliveryError, 'approved HTTP port 80'):
+                    devstack.read_delivery(folder, os.getuid())
+        for address in ('http://127.0.0.1/identity/v3', 'http://127.0.0.1:80/identity/v3'):
+            devstack.check_endpoint(self.endpoint(plain_http=[address]))
 
 
 class KeystoneTests(Base):
@@ -561,6 +574,14 @@ class PlainHttpOutcomeTests(unittest.TestCase):
 
 
 class PreflightTests(Base):
+    def setUp(self):
+        super().setUp()
+        # Transport outcome classification is exercised separately against real
+        # listeners; these full TLS/matrix tests must not depend on host port 80.
+        probe = mock.patch.object(devstack, 'plain_http_refused', return_value='refused')
+        self.addCleanup(probe.stop)
+        probe.start()
+
     def delivery(self, parent, **endpoint):
         return devstack.read_delivery(self.deliver(Path(parent) / 'd', endpoint=self.endpoint(**endpoint)), os.getuid())
 
@@ -579,25 +600,12 @@ class PreflightTests(Base):
                                                 'wrong_name': 'certificate refused'})
 
     def test_plain_http_that_answers_and_http_links_fail(self):
-        class Plain(BaseHTTPRequestHandler):
-            def do_GET(self):
-                self.send_response(200)
-                self.end_headers()
-
-            def log_message(self, *args):
-                pass
-        plain = ThreadingHTTPServer(('127.0.0.1', 0), Plain)
-        threading.Thread(target=plain.serve_forever, daemon=True).start()
-        try:
-            self.cloud.faults = {'http_links'}
-            with tempfile.TemporaryDirectory() as parent:
-                _, problems = devstack.check_endpoints(
-                    self.delivery(parent, plain_http=[f'http://127.0.0.1:{closed_port()}',
-                                                      f'http://127.0.0.1:{plain.server_address[1]}']))
-        finally:
-            plain.shutdown()
-            plain.server_close()
-        self.assertTrue(any('1 of 2 plain-HTTP URLs refused' in p and 'answered HTTP 200' in p for p in problems))
+        self.cloud.faults = {'http_links'}
+        with tempfile.TemporaryDirectory() as parent, mock.patch.object(
+                devstack, 'plain_http_refused', side_effect=['refused', 'answered HTTP 403']):
+            _, problems = devstack.check_endpoints(self.delivery(
+                parent, plain_http=['http://127.0.0.1:80', 'http://127.0.0.1:80/identity/v3']))
+        self.assertTrue(any('1 of 2 plain-HTTP URLs refused' in p and 'answered HTTP 403' in p for p in problems))
         self.assertTrue(any('https-only links' in p for p in problems))
 
     def test_a_certificate_the_system_store_trusts_or_another_ca_fails(self):

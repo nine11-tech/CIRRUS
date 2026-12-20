@@ -146,6 +146,8 @@ def check_endpoint(document):
         if parts.hostname not in hosts or parts.path.rstrip('/') not in paths:
             raise DeliveryError('plain_http entries must be on the auth_url or storage_url host, at the root '
                                 'or an API path (' + ', '.join(sorted(p or '/' for p in paths)) + ')')
+        if parts.port not in (None, 80):
+            raise DeliveryError('plain_http probes must use approved HTTP port 80')
     if len(set(plain)) != len(plain):
         raise DeliveryError('plain_http entries must not repeat')
     if hosts - {urllib.parse.urlsplit(url).hostname for url in plain}:

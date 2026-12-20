@@ -248,7 +248,7 @@ account that runs sudo, holding exactly these files, each a regular file with on
 
 | File | Content |
 | --- | --- |
-| `endpoint.json` | `auth_url` (HTTPS, path `/v3` or `/identity/v3`), `storage_url` (HTTPS, path `/v1/AUTH_<project_id>` or, behind DevStack's Apache mount, `/swift/v1/AUTH_<project_id>`), `project_id` (32 hex), `plain_http`: 1 to 8 distinct `http://` URLs whose connection must be refused. Each is on the `auth_url` or `storage_url` host (every such host probed at least once), any port, at the root or an API path (the `auth_url` path, the storage API root such as `/swift/v1`, or the account path) |
+| `endpoint.json` | `auth_url` (HTTPS, path `/v3` or `/identity/v3`), `storage_url` (HTTPS, path `/v1/AUTH_<project_id>` or, behind DevStack's Apache mount, `/swift/v1/AUTH_<project_id>`), `project_id` (32 hex), `plain_http`: 1 to 8 distinct `http://` URLs whose connection must be refused. Each is on the `auth_url` or `storage_url` host (every such host probed at least once), approved HTTP port 80 only (implicit or explicit), at the root or an API path (the `auth_url` path, the storage API root such as `/swift/v1`, or the account path) |
 | `ca.pem` | the CA certificate(s) that verify both endpoints; never a key |
 | `uploader.json`, `reader.json`, `cleanup.json` | one application credential each: exactly `auth_type: v3applicationcredential`, `auth_url` (the same as in `endpoint.json`), `application_credential_id`, `application_credential_secret`; no ID or secret is reused |
 | `teacher.json` | the synthetic teacher's password login: exactly `auth_type: v3password`, `auth_url` (the same as in `endpoint.json`), `user_id` (32 hex), `user_secret`; a run-window secret, removed after the run |
@@ -446,3 +446,12 @@ mount, HTTP probe URL binding and distinct outcome classifications. HTTP 403
 remains `answered HTTP 403` and fails the strict no-plaintext-listener gate;
 it is never represented as a transport refusal. No route-denial exception is
 introduced here.
+
+
+For the current DevStack checkpoint, port 80 is the approved HTTP frontend.
+`plain_http` entries on other ports (including closed port 1, 5000 or 8080) are
+rejected at credential intake before probing. A refused unrelated port cannot
+satisfy the evidence gate. If a future deployment exposes another plaintext
+frontend, extend the approved policy and tests through review; do not substitute
+an unused port. This check covers the approved frontends, not arbitrary origin
+listeners; host isolation and the Swift access matrix remain separate gates.
