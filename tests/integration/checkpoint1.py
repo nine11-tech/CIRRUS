@@ -91,10 +91,12 @@ READY_SECONDS = 60
 STOP_SECONDS = 10
 CONFIG_KEYS = {'evidence', 'description', 'ports', 'identities', 'services', 'storage',
                'reference_probe', 'reference_cleanup', 'photo', 'database', 'teacher', 'keystone_validator'}
-# The run's synthetic module (make_binding). In a DevStack run the reviewed "teacher" block maps
-# it to the Keystone role the teacher must hold on the module's project (#37, 19 Dec decision).
+# The run's synthetic module (make_binding). In a DevStack run the "teacher" block maps it to the
+# literal teacher role, held through the synthetic teacher group on the CIRRUS project (#37).
 MODULE_ID = 'synthetic-module'
 FACTORY = re.compile(r'^[A-Za-z_][A-Za-z0-9_.]{0,120}:[A-Za-z_][A-Za-z0-9_]{0,60}$')
+# The validator factory the uploader must use in phase C (#168; #169 replaces it).
+FACTORY_NAME = 'services.auth.keystone:attendance_validator'
 # What the runner itself gives the uploader in a DevStack run; a config may not set these.
 RUNNER_OWNED_ENV = ('CIRRUS_ATTENDANCE_AUTH_FACTORY', 'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE',
                     'CIRRUS_KEYSTONE_CA_FILE', 'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID',
@@ -229,9 +231,8 @@ def devstack_identity_problems(config):
         return ['"teacher" and "keystone_validator" still hold REPLACE_WITH placeholders']
     if not isinstance(teacher, dict) or set(teacher) != {'module_id', 'role'} \
             or teacher.get('module_id') != MODULE_ID \
-            or not (isinstance(teacher.get('role'), str) and ROLE_NAME.fullmatch(teacher['role'])):
-        problems.append(f'"teacher" must be {{"module_id": "{MODULE_ID}", "role": <the Keystone role the '
-                        'teacher holds on the module\'s project>}')
+            or teacher.get('role') != 'teacher':
+        problems.append(f'"teacher" must be {{"module_id": "{MODULE_ID}", "role": "teacher"}}')
     if not isinstance(validator, dict) or set(validator) != {'factory', 'service_project_id'} \
             or not (isinstance(validator.get('factory'), str) and FACTORY.fullmatch(validator['factory'])) \
             or not (isinstance(validator.get('service_project_id'), str)
@@ -240,6 +241,8 @@ def devstack_identity_problems(config):
                         '<32 hex: the validation credential\'s project>}')
     elif 'checkpoint1_identity' in validator['factory']:
         problems.append('"keystone_validator": the checkpoint bearer check is for the SAIO rehearsal only')
+    elif validator['factory'] != FACTORY_NAME:
+        problems.append(f'"keystone_validator" must use {FACTORY_NAME}')
     return problems
 
 

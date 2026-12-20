@@ -28,7 +28,7 @@ CONTAINER = 'cirrus-photos'
 IDS = {'uploader': '1' * 32, 'reader': '2' * 32, 'cleanup': '3' * 32, 'validator': '5' * 32}
 CREDENTIAL_KEYS = {role: f'{role}-Secret-{index}x' * 2 for index, role in enumerate(IDS)}
 # The synthetic teacher: a Keystone user with a password login and the module role on PROJECT.
-TEACHER_USER, TEACHER_KEY, TEACHER_ROLE = 'd' * 32, 'Teacher-Secret-9x' * 2, 'cirrus-module-teacher'
+TEACHER_USER, TEACHER_KEY, TEACHER_ROLE = 'd' * 32, 'Teacher-Secret-9x' * 2, 'teacher'
 MODULE_SCOPE = {'teacher': {'module_id': 'synthetic-module', 'role': TEACHER_ROLE},
                 'keystone_validator': {'factory': 'services.auth.keystone:attendance_validator',
                                        'service_project_id': SERVICE_PROJECT}}
@@ -73,6 +73,16 @@ class FakeCloud:
                     doc = {'token': {'user': {'id': TEACHER_USER}, 'methods': ['password'],
                                      'project': {'id': PROJECT}, 'roles': [{'name': TEACHER_ROLE}]}}
                     return self.reply(200, json.dumps(doc).encode())
+                if self.path == f'/identity/v3/users/{TEACHER_USER}/groups':
+                    if caller != 'validator' or 'groups_forbidden' in cloud.faults:
+                        return self.reply(403)
+                    groups = [] if 'missing_membership' in cloud.faults else [{'id': 'e' * 32}]
+                    return self.reply(200, json.dumps({'groups': groups, 'links': {'next': None}}).encode())
+                if self.path == f'/identity/v3/projects/{PROJECT}/groups/{'e' * 32}/roles':
+                    if caller != 'validator' or 'roles_forbidden' in cloud.faults:
+                        return self.reply(403)
+                    roles = [] if 'missing_assignment' in cloud.faults else [{'id': 'f' * 32, 'name': 'teacher'}]
+                    return self.reply(200, json.dumps({'roles': roles, 'links': {'next': None}}).encode())
                 if self.path == '/identity/v3/users':
                     if caller is None:
                         return self.reply(401)
@@ -140,7 +150,8 @@ class FakeCloud:
                 if role in ('teacher', 'validator'):
                     # No role on the account (the validator's token is for another project):
                     # keystoneauth answers 403; 'validator_swift' lets it in.
-                    allowed = role == 'validator' and 'validator_swift' in cloud.faults
+                    allowed = ((role == 'validator' and 'validator_swift' in cloud.faults)
+                               or (role == 'teacher' and 'teacher_swift' in cloud.faults))
                     return self.reply(200 if allowed else 403)
                 # 'expire_reader': the reader's tokens expire right after its first read (a
                 # new login would get a working one). 'reject_cleanup': Keystone issues the
@@ -317,7 +328,9 @@ class DeliveryTests(Base):
 
     def test_endpoints_must_be_https_and_match_the_project(self):
         cases = [({'auth_url': self.auth_url.replace('https', 'http')}, 'auth_url must use HTTPS'),
-                 ({'auth_url': self.auth_url[:-3]}, 'auth_url must end in /v3'),
+                 ({'auth_url': self.auth_url[:-3]}, 'auth_url must use /v3 or /identity/v3'),
+                 ({'auth_url': self.auth_url.replace('/identity/v3', '/keystone/v3')},
+                  'auth_url must use /v3 or /identity/v3'),
                  ({'storage_url': self.storage_url.replace(PROJECT, 'c' * 32)}, 'storage_url must end in'),
                  ({'storage_url': 'https://user' + ':pw@127.0.0.1/v1/AUTH_' + PROJECT}, 'plain https URL'),
                  ({'project_id': 'B' * 32}, 'project_id must be'),
@@ -329,6 +342,17 @@ class DeliveryTests(Base):
                 folder = self.deliver(Path(parent) / f'd{index}', endpoint=self.endpoint(**changes))
                 with self.assertRaisesRegex(devstack.DeliveryError, message):
                     devstack.read_delivery(folder, os.getuid())
+
+    def test_auth_url_may_use_the_root_v3_path_as_the_validator_does(self):
+        root = self.auth_url.replace('/identity/v3', '/v3')
+        devstack.check_endpoint(self.endpoint(auth_url=root))   # no error
+
+    def test_a_network_failure_is_status_zero_without_detail(self):
+        with socket.socket() as probe:
+            probe.bind(('127.0.0.1', 0))
+            port = probe.getsockname()[1]   # closed once the block ends
+        self.assertEqual(devstack._call(f'https://127.0.0.1:{port}/v3/auth/tokens', 'GET', {},
+                                        ssl.create_default_context(), timeout=2), (0, b''))
 
     def test_credentials_are_checked_and_never_reused_or_shown(self):
         bad = dict(self.credential('reader'), auth_url='https://127.0.0.1:1/identity/v3')
@@ -608,7 +632,8 @@ class PreflightTests(Base):
         self.assertTrue(bearer.startswith('gAAAAAteacher'))   # the password login, not an application credential
         self.assertEqual(record['preflight']['teacher'], 'ok')
         self.assertEqual(record['preflight']['validator'], {'token': 'ok', 'validates_teacher': 200,
-                                                            'swift_refused': 403, 'user_list_refused': 403})
+                                                            'swift_refused': 403, 'user_list_refused': 403,
+                                                            'teacher_swift_refused': 403, 'group_grants': 'ok'})
         self.assertEqual(record['preflight']['tokens'], 'ok')
         self.assertEqual(record['preflight']['known_gaps'], [])
         self.assertEqual(record['preflight']['enforcement'], 'access_rules')
@@ -620,7 +645,12 @@ class PreflightTests(Base):
         self.assertFalse(redact.leaks(json.dumps(record)))
 
     def test_the_teacher_and_the_validation_credential_must_pass_before_the_run(self):
-        cases = [('teacher_appcred', 'the teacher login failed', 'teacher login: the teacher token was not issued '
+        cases = [('teacher_swift', 'validation credential failed', 'teacher must have no Swift'),
+                 ('groups_forbidden', 'validation credential failed', 'grant reads failed'),
+                 ('roles_forbidden', 'validation credential failed', 'grant reads failed'),
+                 ('missing_membership', 'validation credential failed', 'grant reads failed'),
+                 ('missing_assignment', 'validation credential failed', 'grant reads failed'),
+                 ('teacher_appcred', 'the teacher login failed', 'teacher login: the teacher token was not issued '
                                                                   'for the password method alone'),
                  ('teacher_no_role', 'the teacher login failed', f'the {TEACHER_ROLE} role'),
                  ('validate_forbidden', 'validation credential failed', 'identity:validate_token'),
@@ -749,9 +779,12 @@ class DevstackConfigTests(unittest.TestCase):
 
     def test_the_teacher_and_validator_blocks_are_checked(self):
         cases = [(('teacher', 'module_id'), 'other-module', '"teacher" must be'),
-                 (('teacher', 'role'), 'has space', '"teacher" must be'),
+                 (('teacher', 'role'), 'member', '"teacher" must be'),
                  (('teacher', 'role'), 'REPLACE_WITH_TEACHER_MODULE_ROLE', 'REPLACE_WITH placeholders'),
                  (('keystone_validator', 'factory'), 'no-colon', '"keystone_validator" must be'),
+                 (('keystone_validator', 'factory'), 'example.fake:build', 'must use'),
+                 (('keystone_validator', 'factory'), 'services.auth.keystone:live_attendance_validator', 'must use'),
+                 (('keystone_validator', 'factory'), 'services.auth.keystone:other_validator', 'must use'),
                  (('keystone_validator', 'service_project_id'), 'E' * 32, '"keystone_validator" must be')]
         for (block, key), value, message in cases:
             with self.subTest(f'{block}.{key}={value}'):
