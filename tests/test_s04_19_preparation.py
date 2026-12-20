@@ -41,8 +41,8 @@ class RecordingRecoveryTests(release_tests.ReportTestCase):
     def test_rehearsal_requires_portable_text_and_final_architecture_requires_review(self):
         runbook = (ROOT / "tests/e2e/S04-19-recording-recovery.md").read_text(encoding="utf-8")
         inputs = runbook.split("## Inputs and responsibilities", 1)[1].split("## Timed sequence", 1)[0]
-        for text in ("tracked in PR #166", "`docs/demo/ten-minute-script.md`", "`docs/guides/enseignant.md`",
-                     "593f6ce3f069fbac2799760ebdf3d7cc2a05bb58a9eee1a0208f1da7ff1f0b25",
+        for text in ("tracked in PR #166", "528495ec67f38d4522e2150df037e9845d8ff848", "`docs/demo/ten-minute-script.md`", "`docs/guides/enseignant.md`",
+                     "403c81c1404edc8188728caf77e478d13b99820b76e6886bcdfba9180d77bcc8",
                      "3dce33ff8798612bf89c14dca9d750bc869ddecb8b93e6b1ab6a9ff7c258084d",
                      "portability gate closes when PR #166 merges", "uses those exact revisions",
                      "8948b828f0cb44a2cc11a92f42bb23c8acfc3a99ff5e7f429f140f6eacdbeb03",
