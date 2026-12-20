@@ -525,6 +525,19 @@ class TeacherLoginTests(Base):
             self.login(role='other-role')
 
 
+class PortZeroTests(Base):
+    def test_an_explicit_port_zero_is_never_read_as_port_80(self):
+        # urlsplit gives port 0 for ':0' and ':00'; 0 is falsy, so 'port or 80' would read it as 80.
+        for port in ('0', '00'):
+            for plain in ([f'http://127.0.0.1:{port}/identity/v3'],
+                          [f'http://127.0.0.1:{port}'],
+                          ['http://127.0.0.1/identity/v3', f'http://127.0.0.1:{port}/identity/v3'],
+                          ['http://127.0.0.1:80', f'http://127.0.0.1:{port}']):
+                with self.subTest(plain=plain), self.assertRaisesRegex(devstack.DeliveryError,
+                                                                       'approved HTTP port 80'):
+                    devstack.check_endpoint(self.endpoint(plain_http=plain))
+
+
 class PlainHttpOutcomeTests(unittest.TestCase):
     def test_only_a_refused_connection_counts_as_refused(self):
         self.assertEqual(devstack.plain_http_refused(f'http://127.0.0.1:{closed_port()}'), 'refused')
