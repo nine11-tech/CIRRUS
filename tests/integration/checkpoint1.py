@@ -229,9 +229,8 @@ def devstack_identity_problems(config):
         return ['"teacher" and "keystone_validator" still hold REPLACE_WITH placeholders']
     if not isinstance(teacher, dict) or set(teacher) != {'module_id', 'role'} \
             or teacher.get('module_id') != MODULE_ID \
-            or not (isinstance(teacher.get('role'), str) and ROLE_NAME.fullmatch(teacher['role'])):
-        problems.append(f'"teacher" must be {{"module_id": "{MODULE_ID}", "role": <the Keystone role the '
-                        'teacher holds on the module\'s project>}')
+            or teacher.get('role') != 'teacher':
+        problems.append(f'"teacher" must be {{"module_id": "{MODULE_ID}", "role": "teacher"}}')
     if not isinstance(validator, dict) or set(validator) != {'factory', 'service_project_id'} \
             or not (isinstance(validator.get('factory'), str) and FACTORY.fullmatch(validator['factory'])) \
             or not (isinstance(validator.get('service_project_id'), str)
@@ -240,6 +239,8 @@ def devstack_identity_problems(config):
                         '<32 hex: the validation credential\'s project>}')
     elif 'checkpoint1_identity' in validator['factory']:
         problems.append('"keystone_validator": the checkpoint bearer check is for the SAIO rehearsal only')
+    elif validator['factory'] != 'services.auth.keystone:live_attendance_validator':
+        problems.append('"keystone_validator" must use services.auth.keystone:live_attendance_validator (#169)')
     return problems
 
 

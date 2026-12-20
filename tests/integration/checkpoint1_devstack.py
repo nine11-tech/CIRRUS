@@ -123,8 +123,8 @@ def check_endpoint(document):
     project = document['project_id']
     if not isinstance(project, str) or not PROJECT.fullmatch(project):
         raise DeliveryError('project_id must be 32 lowercase hex characters')
-    if not _https(document['auth_url'], 'auth_url').endswith('/v3'):
-        raise DeliveryError('auth_url must end in /v3')
+    if _https(document['auth_url'], 'auth_url') not in ('/v3', '/identity/v3'):
+        raise DeliveryError('auth_url must use /v3 or /identity/v3')
     if _https(document['storage_url'], 'storage_url') != f'/v1/AUTH_{project}':
         raise DeliveryError('storage_url must end in /v1/AUTH_<project_id>')
     plain = document['plain_http']
@@ -388,6 +388,8 @@ def _call(url, method, headers, context, timeout=10):
     except urllib.error.HTTPError as error:
         error.close()
         return error.code, b''
+    except (OSError, urllib.error.URLError, ValueError):
+        return 0, b''  # unavailable; only sanitized status is recorded
 
 
 def check_validator(delivery, validator, service_project_id, bearer, redactor):
@@ -418,6 +420,19 @@ def check_validator(delivery, validator, service_project_id, bearer, redactor):
     if status != 200 or not same:
         problems.append(f'validation credential: GET /v3/auth/tokens did not validate the teacher token '
                         f'(HTTP {status}); the deployed policy must allow identity:validate_token for it')
+    results['teacher_swift_refused'], _ = _call(delivery.storage_url, 'HEAD',
+                                               {'X-Auth-Token': bearer}, context)
+    if results['teacher_swift_refused'] not in REFUSED:
+        problems.append('teacher must have no Swift account access; check operator_roles')
+    if same:
+        try:
+            _check_teacher_grants(delivery, service_bearer, context)
+            results['group_grants'] = 'ok'
+        except (ValueError, DeliveryError, KeyError, TypeError):
+            results['group_grants'] = 'FAILED'
+            problems.append('validation credential: current teacher group/project grant reads failed')
+    else:
+        results['group_grants'] = 'FAILED'
     for name, url, method in (('swift_refused', delivery.storage_url, 'HEAD'),
                               ('user_list_refused', delivery.auth_url + '/users', 'GET')):
         results[name], _ = _call(url, method, {'X-Auth-Token': service_bearer}, context)
@@ -425,3 +440,45 @@ def check_validator(delivery, validator, service_project_id, bearer, redactor):
             problems.append(f'validation credential: {name.replace("_", " ")} expected 401 or 403, '
                             f'got HTTP {results[name]}; it must not reach storage or list users')
     return results, problems
+
+
+def _grant_collection(url, key, bearer, context):
+    status, body = _call(url, 'GET', {'X-Auth-Token': bearer}, context)
+    if status != 200 or len(body) > swift.KEYSTONE_BODY_LIMIT:
+        raise ValueError('grant read failed')
+    data = json.loads(body.decode('utf-8'), object_pairs_hook=_unique_grant_fields)
+    if (not isinstance(data, dict) or not isinstance(data.get(key), list)
+            or not isinstance(data.get('links'), dict) or data['links'].get('next') is not None
+            or len(data[key]) > 64):
+        raise ValueError('incomplete grants')
+    values = {}
+    for item in data[key]:
+        if (not isinstance(item, dict) or not isinstance(item.get('id'), str)
+                or not USER_ID.fullmatch(item['id']) or item['id'] in values):
+            raise ValueError('ambiguous grants')
+        values[item['id']] = item
+    return values
+
+
+def _check_teacher_grants(delivery, bearer, context):
+    subject = delivery.credentials['teacher']['user_id']
+    url = delivery.auth_url + f'/users/{subject}/groups'
+    groups = _grant_collection(url, 'groups', bearer, context)
+    allowed = False
+    for group in groups:
+        roles = _grant_collection(delivery.auth_url +
+                                 f'/projects/{delivery.project_id}/groups/{group}/roles',
+                                 'roles', bearer, context)
+        if any(role.get('name') == 'teacher' for role in roles.values()):
+            allowed = True
+    if not allowed or set(groups) != set(_grant_collection(url, 'groups', bearer, context)):
+        raise ValueError('teacher group grant missing or changed')
+
+
+def _unique_grant_fields(pairs):
+    result = {}
+    for key, value in pairs:
+        if key in result:
+            raise ValueError('duplicate grant field')
+        result[key] = value
+    return result

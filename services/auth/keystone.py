@@ -281,7 +281,9 @@ class KeystoneValidator:
                     or type(grants.group_ids) is not frozenset or type(grants.assignments) is not frozenset
                     or any(not isinstance(v, str) or not _ID.fullmatch(v)
                            for v in (grants.subject_id, grants.project_id, *grants.methods,
-                                     *grants.verified_roles, *grants.group_ids))
+                                     *grants.group_ids))
+                    or any(not isinstance(v, str) or not 1 <= len(v) <= 255
+                           for v in grants.verified_roles)
                     or any(type(a) is not tuple or len(a) != 3 or any(
                         not isinstance(v, str) or not _ID.fullmatch(v) for v in a)
                            for a in grants.assignments)
@@ -361,10 +363,11 @@ class KeystoneGroupResolver:
             names = set()
             for role in values.values():
                 name = role.get("name")
-                if not isinstance(name, str) or not _ID.fullmatch(name) or name in names:
+                if not isinstance(name, str) or name in names:
                     raise ValueError("ambiguous Keystone role")
                 names.add(name)
-                if name in roles:
+                if name in roles and any(m.project_id == project and m.required_role == name
+                                         for m in self.validator.module_map.values()):
                     assignments.add((group, project, name))
         # Membership must still exist after role lookup. A changed set invalidates
         # the observation; no atomic snapshot across Keystone endpoints is claimed.

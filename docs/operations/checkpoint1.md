@@ -259,7 +259,9 @@ credentials folder, which holds exactly the six files above. Its credential is s
 service project in `keystone_validator.service_project_id` and carries exactly the `service`
 role, which Keystone's default policy requires to validate another identity's token with
 `GET /v3/auth/tokens` (`HEAD` is never used); where Keystone applies access rules to its own
-API, it is limited to `GET` on `/v3/auth/tokens`.
+API, its read-only access rules cover `GET /v3/auth/tokens`,
+`GET /v3/users/{subject}/groups` and
+`GET /v3/projects/{project}/groups/{group}/roles` for the synthetic scope.
 
 The services get their own credential file and a copy of the CA. The uploader alone also gets,
 as its own 0400 files, the validation credential and the module-to-project map
@@ -288,6 +290,8 @@ run requires:
   One rule per method, for example
   `[{"service": "object-store", "method": "PUT", "path": "/v1/AUTH_<project_id>/cirrus-photos/**"}, ...]`.
   The teacher (a password login) and the validation credential get no Swift access.
+  The `teacher` role must not appear in Swift `operator_roles` or imply an operator role.
+  Preflight verifies that the teacher token is refused at the Swift account.
 - **`service_type = object-store`** in the `[keystone_authtoken]` section of Swift's proxy
   configuration. Without it keystonemiddleware cannot match access rules, and every request
   made with a credential that has rules is refused.
@@ -319,13 +323,16 @@ the uploader DELETE and the cleanup PUT are then allowed and recorded under `kno
    the run fails. The objects are removed and checked at cleanup;
 5. the teacher logs in with the password method: the token is issued for `password` alone (no
    application credential), for the delivered `user_id`, scoped to the module's project, and
-   carries `teacher.role` among its roles (Keystone also lists the roles it implies);
+   carries the literal `teacher` role (the config requires `teacher.role == "teacher"`);
+   the teacher token must receive 401/403 on HEAD of the Swift account;
 6. the validation credential: its token is scoped to `service_project_id`, issued for
    `application_credential` and carries exactly `service`; `GET /v3/auth/tokens` with it
    validates the teacher's token (200, the same user, `password`, the module's project), which
    shows the deployed `identity:validate_token` policy allows it; and with that token Swift
    (`HEAD` of the storage account) and the Keystone user list (`GET /v3/users`) both answer
-   401 or 403.
+   401 or 403. The credential must also read the teacher group membership and the
+   group roles on the exact CIRRUS project, with a current `teacher` assignment.
+   Missing assignments, denied reads or incomplete collections fail preflight.
 
 The record's `preflight` holds these results (`access_matrix`, the status codes as they came;
 `controls`, each refusal's control status; `known_gaps`; `teacher`; `validator`, with
@@ -396,3 +403,23 @@ They exist so the runner is tested before the real pieces land. A stand-in recor
   and its record is attached to #37.
 - The runner checks one upload. Retries, duplicates and failure paths are covered by S02-14,
   S03-05 and S04-03.
+
+
+### Live authorization prerequisite and credential cleanup
+
+The DevStack config requires exactly
+`services.auth.keystone:live_attendance_validator` from PR #169. The baseline
+factory in #168 deliberately has no resolver; selecting it cannot authorize an
+upload. Arbitrary factories are refused. The configured teacher role is exactly
+`teacher`. The auth endpoint path must be `/v3` or `/identity/v3`, matching the
+validator. The checkpoint resolver and its preflight perform only read operations.
+Transport/TLS failures become sanitized failed-preflight entries.
+
+For each application credential (uploader, reader, cleanup and validator), the
+host setup must record `unrestricted: false` and `expires_at` shortly after the
+approved run window. Deliver secrets only via the protected channel. After the
+run, revoke all four credentials and disable/remove the synthetic teacher's
+run-window password; attach sanitized confirmation to #37. Local file cleanup
+alone does not revoke an issued Keystone credential. The runner cannot verify
+credential metadata with its intentionally restricted validation identity, so
+issuance and revocation evidence remain host-side requirements.

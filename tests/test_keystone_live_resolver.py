@@ -37,6 +37,8 @@ class Cloud(Opener):
             values = [] if self.fault == 'no-role' else [{'id': 'role-1', 'name': 'teacher'}]
         else:
             raise AssertionError('unexpected API request')
+        if self.fault == 'unrelated-role' and key == 'roles':
+            values.append({'id': 'unrelated-role', 'name': 'Course Admin'})
         if self.elapsed:
             self.elapsed()
         if self.fault == 'duplicate':
@@ -106,3 +108,12 @@ class LiveResolverTests(unittest.TestCase):
                 validator = self.factory(Path(folder), cloud)
                 self.assertEqual(request_upload(validator)[0], 403)
                 self.assertEqual(cloud.group_reads, 0)
+
+    def test_unrelated_role_name_with_spaces_does_not_block_teacher(self):
+        with tempfile.TemporaryDirectory() as folder:
+            cloud = Cloud('unrelated-role')
+            from test_keystone_attendance import document
+            cloud.subject = document()
+            cloud.subject['token']['roles'].append({'name': 'Course Admin'})
+            validator = self.factory(Path(folder), cloud)
+            self.assertEqual(request_upload(validator)[0], 201)
