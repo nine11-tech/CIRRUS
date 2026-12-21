@@ -42,37 +42,36 @@ must be `v3applicationcredential` with an HTTPS Keystone v3 URL. Password profil
 embedded URL credentials, tokens, extra fields and control characters are refused.
 The parser returns credential values only to its caller; never print that mapping
 or include it in exceptions. Use a protected parent directory and trusted CA bundle.
-The cloud construction path `RecognitionWorker.from_service_credential` calls
-this loader through `services/recognition/swift_reader.py` before accepting broker
-work. It authenticates with the v3 application-credential method, checks the
-returned project, dedicated reader role and expiry, then sends the resulting token
-only to an explicitly configured HTTPS Swift account endpoint. Password/HTTP
-profiles fail before any network call. TLS uses the trusted CA bundle, hostname
-verification and TLS 1.2+, and credential-bearing redirects are refused.
+The runtime path is `services.recognition.runtime.build`, which constructs the
+same `SwiftObjectAdapter.from_credential_file` used by the uploader, with
+`actor="recognition-worker"`. The shared factory selects the exact
+`cirrus-swift-reader` role and checks the expected project. `RecognitionWorker`
+receives this adapter through its existing storage interface; do not maintain a
+second reader implementation with different failure or retry semantics.
+Password/HTTP profiles fail before any network call. TLS uses the trusted CA
+bundle, hostname verification and TLS 1.2+, and credential-bearing redirects are
+refused.
 
-```python
-worker = RecognitionWorker.from_service_credential(
-    credential_file, recognize,
-    project_id=approved_project_id,
-    storage_url=approved_https_swift_account_url,
-    max_photo_bytes=approved_upload_limit,
-    cafile=trusted_ca_file,
-)
-# Pass worker to the existing process_message broker boundary.
-```
+The recognition-worker adapter is read-only at its method boundary: `fetch` is
+allowed, while `upload` and upload-reconciliation `inspect` fail locally before
+making a request. There is no cleanup/delete method. The attendance-uploader
+instance is the only actor allowed to call `upload` or `inspect`; server-side
+Keystone access rules must still enforce the same boundary.
 
 The byte limit is an explicit deployment input, not a newly guessed upload-policy
-default. Only `cirrus-photos` and `cirrus-references` can be read; the adapter has
-no upload/delete operation. Token expiry and a Swift 401 raise the fatal
+default. A reader instance can fetch only its configured container, normally
+`cirrus-photos`; it has no upload/delete operation. Token expiry and Swift
+401/403 raise the fatal
 `ServiceAuthenticationRequired` error, deliberately outside `SwiftAdapterError`.
 It escapes `handle`/`process_message` without a result, DLQ publish, receipt or
 source-offset commit. The reader stays failed until replaced. The consumer must
 let this error terminate its loop; do not catch-and-continue or commit it in a
 `finally` block. Its supervisor must restart the process with freshly validated
 credentials. Automatic renewal is not implemented, and no password or anonymous
-fallback exists. A Swift 403 remains an object-authorization error. The injected local adapter
-remains for deterministic tests. This change supplies the cloud worker constructor,
-not a new Kafka daemon, and does not prove deployed service authentication.
+fallback exists. The injected local adapter remains for deterministic tests.
+The scoped-access integration test exercises the production adapter with the
+actual worker `process_message` boundary and synthetic Keystone/Swift responses.
+It does not prove deployed service authentication.
 
 ## Server-side enforcement and owner handoff
 
@@ -103,8 +102,9 @@ On the Swift proxy verify `authtoken` precedes `keystoneauth`,
 `include_service_catalog = True`. Swift documents that the catalog is required
 for application-credential access rules; verify middleware support and test the
 deny cases on the installed version before relying on them. Keep read and write
-ACLs free of anonymous/public grants. TLS rollout belongs to S03-17; the existing
-HTTP study cloud does not satisfy this HTTPS service-credential boundary yet.
+ACLs free of anonymous/public grants. Use the approved HTTPS endpoint and
+explicit trusted CA bundle for service requests; do not relabel an HTTP catalog
+URL as HTTPS or bypass certificate verification.
 
 The live handoff must record a successful read with the intended credential,
 same-project write denied, cross-project access denied, and anonymous GET denied.
@@ -114,7 +114,7 @@ an authentication failure, not proof that a write policy returned 403. The
 current fixtures are authored synthetic response records; they were not captured
 from the live cloud and cannot prove that these server settings are deployed.
 
-For both private containers, configure the S02-02 Terraform `read_acl` value as
+For each private container, configure the S02-02 Terraform `read_acl` value as
 `cirrus-swift-reader` (the resulting Swift header is
 `X-Container-Read: cirrus-swift-reader`), with no public grants or reader write
 ACL. Verify this role grant with the deployed Keystone middleware; role creation

@@ -54,20 +54,20 @@ The process logs `Recognition consumer joined its group and received a partition
 only after Kafka reports an assignment; the runner can use this line as its
 consumer readiness signal.
 
-## Scoped cloud-reader construction
+## Scoped cloud-reader path
 
-`RecognitionWorker.from_service_credential` is an explicit construction path
-for the strict read-only reader. It validates a protected application
-credential, authenticates the expected project and reader role over HTTPS, and
-requires an explicit storage endpoint, CA and byte limit. The default S02-19
-runtime remains the independently tested `SwiftObjectAdapter` factory above;
-the alternative constructor does not replace or weaken its decoding, ETag,
-retry, delivery-confirmation or offset-commit behavior. See the
-[least-privilege runbook](../../docs/operations/least-privilege-swift.md) and
-[S02-19 handoff](../../docs/operations/swift-worker-handoff.md) for scope and
-remaining live acceptance. Authentication expiry or HTTP 401 raises the shared
-`ServiceAuthenticationRequired` exception; let it escape so the consumer stops
-without publishing or committing the affected input.
+The consumer's default runtime factory builds the shared
+`SwiftObjectAdapter.from_credential_file` with actor `recognition-worker`; this
+maps to the exact `cirrus-swift-reader` role and the configured project. Keep
+that adapter as the single reader implementation: do not introduce a parallel
+client with different failure or retry semantics. HTTP 401/403 raises the
+shared `ServiceAuthenticationRequired` and stops the consumer without publishing
+or committing the input. Transient transport failures use the worker's bounded
+retry delays. See the
+[least-privilege runbook](../../docs/operations/least-privilege-swift.md) for
+credential and response-trace requirements, and the
+[S02-19 handoff](../../docs/operations/swift-worker-handoff.md) for live
+checkpoint boundaries.
 
 S01-08 [OpenAPI v1](../../contracts/http/v1/recognition.openapi.json) describes jobs
 and protected identity proposals. See [event ownership and pending team decisions](../../contracts/README.md).

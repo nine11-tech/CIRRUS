@@ -355,6 +355,8 @@ class SwiftObjectAdapter:
 
     def upload(self, *, container, object_id, content, content_type, retention_seconds,
                delete_at=None):
+        if self.actor != "attendance-uploader":
+            raise PermissionError("Swift write scope denied")
         if (container != self.container or not isinstance(object_id, str) or not _ID.fullmatch(object_id)
                 or not isinstance(content, bytes) or not content):
             raise ValueError("invalid Swift upload")
@@ -395,6 +397,8 @@ class SwiftObjectAdapter:
 
     def inspect(self, *, container, object_id):
         """Read metadata for an ambiguous create response; never fetch photo bytes."""
+        if self.actor != "attendance-uploader":
+            raise PermissionError("Swift reconciliation scope denied")
         if (container != self.container or not isinstance(object_id, str)
                 or not _ID.fullmatch(object_id)):
             raise ValueError("invalid Swift inspection target")
