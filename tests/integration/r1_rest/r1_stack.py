@@ -1,0 +1,265 @@
+"""Start the R1 REST walkthrough stack, optionally run a command against it, then clean up.
+
+Reuses the S02-19 SAIO rehearsal (#37, run 8656df775660) building blocks from the
+checked-out tree: tests/integration/checkpoint1_postgres.py (pinned PostgreSQL +
+database/migrate.py) and checkpoint1_swift.py (pinned Swift all-in-one, TLS, TempAuth).
+
+    python -B tests/integration/r1_rest/r1_stack.py --tree PATH_TO_PR147_CHECKOUT \
+        --ui-dist apps/web/dist-rest [--no-recognition-standin] -- CMD...
+
+CMD runs with R1_BASE_URL, R1_USERNAME, R1_PASSWORD and R1_PROJECT_ID set. Synthetic
+data only. Not S03 evidence and not a DevStack deployment: Keystone and the Recognition
+API are local stand-ins (see r1_services.py) and both services use the database superuser.
+"""
+import argparse
+import json
+import os
+from pathlib import Path
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import time
+import urllib.request
+from uuid import uuid4
+
+HERE = Path(__file__).resolve().parent
+MODULE = 'synthetic-module'
+# The Students contract example roster, in official order.
+ROSTER = [('SYN-003', 'Synthetic Student Gamma'), ('SYN-001', 'Synthetic Student Alpha'),
+          ('SYN-006', 'Synthetic Student Zeta'), ('SYN-002', 'Synthetic Student Beta'),
+          ('SYN-005', 'Synthetic Student Epsilon'), ('SYN-004', 'Synthetic Student Delta')]
+
+
+def free_port():
+    with socket.socket() as sock:
+        sock.bind(('127.0.0.1', 0))
+        return sock.getsockname()[1]
+
+
+def wait_port(port, process, seconds=30):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if process is not None and process.poll() is not None:
+            raise RuntimeError(f'process exited with {process.returncode} before listening on {port}')
+        try:
+            with socket.create_connection(('127.0.0.1', port), timeout=0.5):
+                return
+        except OSError:
+            time.sleep(0.2)
+    raise RuntimeError(f'nothing listening on {port}')
+
+
+def private_file(path, content):
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w', encoding='utf-8') as handle:
+        handle.write(content)
+    return str(path)
+
+
+def api(origin, method, path, token, body=None, expect=(200, 201)):
+    data = None if body is None else json.dumps(body).encode()
+    headers = {'Authorization': f'Bearer {token}', 'X-Correlation-ID': uuid4().hex}
+    if body is not None:
+        headers |= {'Content-Type': 'application/json'}
+    if method != 'GET':
+        headers['Idempotency-Key'] = uuid4().hex
+    request = urllib.request.Request(origin + path, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            status, payload = response.status, json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        status, payload = error.code, json.loads(error.read() or b'null')
+    if status not in expect:
+        raise RuntimeError(f'{method} {path}: HTTP {status} {payload}')
+    return payload
+
+
+def seed_students(origin, admin):
+    """Seed through the real Students API, as the administration import would."""
+    api(origin, 'POST', '/modules', admin, {'module_id': MODULE, 'module_name': 'Synthetic Module'})
+    for student_id, name in ROSTER:
+        api(origin, 'POST', '/students', admin, {'student_id': student_id, 'student_name': name})
+        api(origin, 'PUT', f'/modules/{MODULE}/enrollments/{student_id}', admin, {'state': 'enrolled'})
+    return api(origin, 'POST', f'/modules/{MODULE}/rosters', admin, {
+        'source_id': 'synthetic-administration', 'expected_roster_version': 0,
+        'students': [{'student_id': s, 'student_name': n} for s, n in ROSTER]})
+
+
+class Stack:
+    def __init__(self):
+        self.processes, self.containers, self.log_handles = {}, [], []
+
+    def spawn(self, name, args, *, env, cwd, logs):
+        handle = open(logs / f'{name}.log', 'wb')
+        self.log_handles.append(handle)
+        self.processes[name] = subprocess.Popen(args, cwd=cwd, env=env, stdout=handle, stderr=subprocess.STDOUT)
+        return self.processes[name]
+
+    def close(self):
+        report = {}
+        for name, process in reversed(list(self.processes.items())):
+            process.terminate()
+            try:
+                process.wait(10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+            report[name] = 'stopped'
+        for handle in self.log_handles:
+            handle.close()
+        for container in self.containers:
+            subprocess.run(['docker', 'rm', '-f', container], capture_output=True, timeout=60)
+            gone = subprocess.run(['docker', 'inspect', container], capture_output=True).returncode != 0
+            report[container.rsplit('-', 1)[0]] = 'removed' if gone else 'LEFT RUNNING'
+        return report
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--tree', required=True, type=Path, help='checkout providing services/ (PR #147)')
+    parser.add_argument('--ui-dist', required=True, type=Path, help='VITE_API_MODE=rest build output')
+    parser.add_argument('--python', default=sys.executable)
+    parser.add_argument('--attendance-image',
+                        help='run Attendance in this local image (Python 3.12 with services/attendance/requirements.lock)')
+    parser.add_argument('--no-recognition-standin', action='store_true')
+    parser.add_argument('--keep-logs', type=Path, help='copy service logs here before cleanup')
+    parser.add_argument('command', nargs=argparse.REMAINDER)
+    args = parser.parse_args()
+    tree, command = args.tree.resolve(), [c for c in args.command if c != '--']
+    sys.path[:0] = [str(tree / 'tests/integration'), str(tree / 'database'), str(tree)]
+    import checkpoint1_postgres as pg
+    import checkpoint1_swift as swift
+    import migrate
+
+    run_dir = Path(tempfile.mkdtemp(prefix='cirrus-r1-rest-'))
+    logs = run_dir / 'logs'
+    logs.mkdir()
+    stack, record = Stack(), {'kind': 'R1 REST walkthrough stack (local rehearsal, not evidence)',
+                              'tree_commit': subprocess.run(['git', '-C', str(tree), 'rev-parse', 'HEAD'],
+                                                            capture_output=True, text=True).stdout.strip(),
+                              'started_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
+    status = 1
+    try:
+        project = uuid4().hex   # also the Swift account, as in the S02-19 rehearsal
+        tokens = {name: secrets.token_urlsafe(32) for name in
+                  ('teacher', 'admin', 'attendance-service', 'recognition-service')}
+        ports = {name: free_port() for name in
+                 ('postgres', 'swift', 'auth', 'students', 'attendance', 'recognition', 'keystone', 'gateway')}
+
+        db_key = secrets.token_urlsafe(24)
+        db_name = pg.container_name()
+        stack.containers.append(db_name)
+        address = pg.start(run_dir, db_name, ports['postgres'], db_key)
+        if not pg.wait_ready(db_name):
+            raise RuntimeError('PostgreSQL did not become ready')
+        psql = pg.psql_wrapper(run_dir, db_name)
+        migrate.apply(pg.DATABASE, psql=psql)
+        record['database'] = {'image': pg.image(), 'migrations': list(migrate.MIGRATIONS)}
+
+        swift_config = None
+        identities = swift.make_identities(lambda: secrets.token_hex(16), project)
+        swift_name = swift.container_name()
+        stack.containers.append(swift_name)
+        auth_url, ca_file = swift.start(run_dir, identities, ports['swift'], swift_name)
+        admin = swift.SwiftClient(auth_url, identities['cleanup'], cafile=str(ca_file))
+        container = 'synthetic-private'
+        swift.ensure_container(admin, container, readers=[identities['uploader']['user']],
+                               writers=[identities['uploader']['user']])
+        swift_config = {
+            'container': container, 'storage_url': f'{auth_url}/v1/AUTH_{project}', 'ca_file': str(ca_file),
+            'credential_file': private_file(run_dir / 'uploader.json',
+                                            json.dumps(swift.credential(identities['uploader'], auth_url))),
+        }
+        record['storage'] = {'image': swift.image(), 'container': container, 'tls': True}
+
+        origin = lambda port, service: f'http://127.0.0.1:{port}/api/v1/{service}'
+        config = {
+            'project_id': project, 'module_id': MODULE, 'tokens': tokens,
+            'dsn': pg.dsn(address, 'postgres', db_key), 'swift': swift_config, 'ui_dist': str(args.ui_dist.resolve()),
+            'origins': {'auth': origin(ports['auth'], 'auth'), 'students': origin(ports['students'], 'students'),
+                        'attendance': origin(ports['attendance'], 'attendance'),
+                        'recognition': origin(ports['recognition'], 'recognition')},
+            'keystone': {'origin': f'http://127.0.0.1:{ports["keystone"]}', 'username': 'synthetic-teacher',
+                         'password': secrets.token_urlsafe(18)},
+        }
+        env = {'PATH': os.environ['PATH'], 'HOME': str(run_dir), 'LANG': 'C.UTF-8',
+               'CIRRUS_ENV': 'development', 'CIRRUS_DATA_MODE': 'synthetic',
+               'CIRRUS_R1_RUN_FILE': private_file(run_dir / 'run.json', json.dumps(config)),
+               'PYTHONPATH': os.pathsep.join([str(tree), str(HERE)])}
+        services = {
+            'auth': ['-m', 'r1_services', 'auth'], 'students': ['-m', 'r1_services', 'students'],
+            'keystone-standin': ['-m', 'r1_services', 'keystone'],
+            'attendance': ['-m', 'services.attendance', '--factory', 'r1_identity:attendance_config',
+                           '--bind', '127.0.0.1'],
+            'gateway': ['-m', 'r1_services', 'gateway'],
+        }
+        if not args.no_recognition_standin:
+            services['recognition-standin'] = ['-m', 'r1_services', 'recognition']
+        port_of = {'keystone-standin': 'keystone', 'recognition-standin': 'recognition'}
+        for name, argv in services.items():
+            port = ports[port_of.get(name, name)]
+            python = [args.python]
+            if name == 'attendance' and args.attendance_image:
+                # The lock's numpy/OpenCV wheels (photo decoding) exist only for CPython 3.12.
+                shared = os.path.commonpath([tree, HERE])
+                container = f'cirrus-r1-attendance-{uuid4().hex[:8]}'
+                stack.containers.append(container)
+                python = ['docker', 'run', '--rm', '--name', container, '--network', 'host',
+                          '--user', f'{os.getuid()}:{os.getgid()}', '--security-opt', 'no-new-privileges:true',
+                          '-v', f'{shared}:{shared}:ro', '-v', f'{run_dir}:{run_dir}:ro', '-w', str(tree),
+                          *[f'-e{key}' for key in env], args.attendance_image, 'python']
+            process = stack.spawn(name, [*python, '-B', *argv, '--port', str(port)], env=env, cwd=tree, logs=logs)
+            wait_port(port, process, seconds=60)
+        record['services'] = {name: ('STAND-IN' if 'standin' in name else 'real') for name in services}
+        if args.no_recognition_standin:
+            record['services']['recognition'] = 'absent (no Recognition HTTP service exists)'
+
+        roster = seed_students(config['origins']['students'], tokens['admin'])
+        record['seed'] = {'snapshot_id': roster['snapshot_id'], 'roster_version': roster['roster_version'],
+                          'students': len(roster['students'])}
+        base = f'http://127.0.0.1:{ports["gateway"]}'
+        print(json.dumps({'ready': base}), flush=True)
+        if command:
+            child_env = os.environ | {'R1_BASE_URL': base, 'R1_USERNAME': config['keystone']['username'],
+                                      'R1_PASSWORD': config['keystone']['password'], 'R1_PROJECT_ID': project}
+            status = subprocess.run(command, env=child_env).returncode
+            record['command_exit'] = status
+        else:
+            print('Stack ready; press Ctrl+C to stop.', flush=True)
+            try:
+                while True:
+                    time.sleep(1)
+            except KeyboardInterrupt:
+                status = 0
+        counts = subprocess.run([psql, '-X', '-qAt', '--dbname', pg.DATABASE, '-c',
+                                 "SELECT json_build_object("
+                                 "'sessions', (SELECT count(*) FROM attendance.sessions),"
+                                 "'photo_objects', (SELECT count(*) FROM attendance.photo_objects),"
+                                 "'photo_outbox_unpublished', (SELECT count(*) FROM attendance.outbox WHERE published_at IS NULL),"
+                                 "'finalizations', (SELECT count(*) FROM attendance.finalizations),"
+                                 "'finalization_outbox', (SELECT count(*) FROM attendance.finalization_outbox),"
+                                 "'audit_rows', (SELECT count(*) FROM attendance.audit_log))"],
+                                capture_output=True, text=True, timeout=30)
+        record['database']['after'] = json.loads(counts.stdout) if counts.returncode == 0 else counts.stderr.strip()[:300]
+    except Exception as error:
+        record['error'] = f'{type(error).__name__}: {error}'
+    finally:
+        for name, process in stack.processes.items():
+            if process.poll() is not None:
+                record.setdefault('exited_early', {})[name] = process.returncode
+        if args.keep_logs:
+            args.keep_logs.mkdir(parents=True, exist_ok=True)
+            for log in logs.glob('*.log'):
+                shutil.copy(log, args.keep_logs / log.name)
+        record['cleanup'] = stack.close()
+        shutil.rmtree(run_dir, ignore_errors=True)
+        record['cleanup']['run_dir'] = 'removed' if not run_dir.exists() else 'LEFT'
+        record['finished_at'] = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())
+        print(json.dumps(record, indent=1), flush=True)
+    sys.exit(status if 'error' not in record else 1)
+
+
+if __name__ == '__main__':
+    main()
