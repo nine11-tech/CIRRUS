@@ -2,7 +2,9 @@
 
 Statut : proposition R3, données synthétiques uniquement. Le registre ci-dessous
 identifie les responsables des décisions à confirmer. Ce travail définit le
-stockage et ses contraintes ; les cinq services restent à implémenter.
+stockage et ses contraintes. S02-05 réutilise ce schéma pour le
+[service Students](../../services/students/README.md) et ajoute une table de
+reçus d'idempotence dans le schéma Students.
 
 Sources : [brief](../source/requirements.txt),
 [roadmap canonique](../../roadmap.html#s01-09), [backlog](../sprints/backlog.json),
@@ -18,8 +20,8 @@ Critères exacts de S01-09, R3 avec soutien R4, dépendance S01-02 :
 
 `students` possède étudiants, modules, inscriptions, snapshots officiels et
 métadonnées Swift des photos de référence. `attendance` possède séances, références
-aux photos de séance, rapprochements, revues et finalisations. Chaque migration
-peut être appliquée seule dans une base indépendante. Aucun FK, trigger ou vue
+aux photos de séance, rapprochements, revues et finalisations. Chaque service
+applique ses migrations dans l'ordre dans sa propre base. Aucun FK, trigger ou vue
 n'accède à l'autre schéma. Les rôles de déploiement seront propres à chaque
 service ; ce bootstrap ne crée ni rôles globaux, ni identités, ni mots de passe.
 L'accès PUBLIC aux schémas est révoqué. Le provisionnement devra donner à chaque
