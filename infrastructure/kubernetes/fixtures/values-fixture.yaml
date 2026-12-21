@@ -1,0 +1,20 @@
+# S03-11 render fixture: the values `make k8s-render` lints, renders and checks.
+#
+# PLACEHOLDER IMAGES. No service image is built yet, so each service uses a reference with
+# tag 0.0.0-placeholder and an all-zero digest. infrastructure/versions.toml records these
+# images with status "tbd" and lists the placeholder; `make pins` accepts a placeholder only
+# in this folder, and `make k8s-render --release` rejects it. Never deploy these values.
+#
+# Secrets are referenced by the chart defaults (secretEnv, superuserPasswordRef). Nothing
+# here, or anywhere in the chart, creates a Secret or holds a credential value.
+services:
+  auth:
+    image: ghcr.io/nine11-tech/cirrus-auth:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  students:
+    image: ghcr.io/nine11-tech/cirrus-students:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  attendance:
+    image: ghcr.io/nine11-tech/cirrus-attendance:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  notifications:
+    image: ghcr.io/nine11-tech/cirrus-notifications:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  recognition:
+    image: ghcr.io/nine11-tech/cirrus-recognition:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
