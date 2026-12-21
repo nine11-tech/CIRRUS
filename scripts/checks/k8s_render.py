@@ -330,6 +330,28 @@ def check_fixture_files(root):
     return problems
 
 
+def pod_quantity(spec, kind, key, convert):
+    """One pod's effective request or limit, as the scheduler computes it.
+
+    Init containers run one at a time before the app containers. A sidecar (an init container
+    with restartPolicy Always) keeps running, so it adds to every later init container and to
+    the steady state. The pod needs the larger of the init peak and the steady state, plus
+    spec.overhead when a RuntimeClass sets one.
+    """
+    def value(container):
+        return convert(((container.get('resources') or {}).get(kind) or {}).get(key, 0))
+
+    sidecars = peak = 0.0
+    for container in spec.get('initContainers') or []:
+        if container.get('restartPolicy') == 'Always':
+            sidecars += value(container)
+            peak = max(peak, sidecars)
+        else:
+            peak = max(peak, sidecars + value(container))
+    steady = sidecars + sum(value(container) for container in spec.get('containers') or [])
+    return max(peak, steady) + convert((spec.get('overhead') or {}).get(key, 0))
+
+
 def check_placement(docs, placement, pools):
     problems = []
     used = {pool: [0.0, 0.0] for pool in pools}  # memory limit MiB, CPU request millicores
@@ -343,13 +365,11 @@ def check_placement(docs, placement, pools):
             problems.append(f'{name}: nodeSelector {POOL_LABEL}={actual} but the plan places it on cirrus-{expected}')
             continue
         replicas = (doc.get('spec') or {}).get('replicas', 1)
-        for container in spec.get('containers') or []:
-            resources = container.get('resources') or {}
-            try:
-                used[expected][0] += replicas * mebibytes((resources.get('limits') or {}).get('memory', 0))
-                used[expected][1] += replicas * millicores((resources.get('requests') or {}).get('cpu', 0))
-            except ValueError as error:
-                problems.append(f'{name}/{container.get("name")}: {error}')
+        try:
+            used[expected][0] += replicas * pod_quantity(spec, 'limits', 'memory', mebibytes)
+            used[expected][1] += replicas * pod_quantity(spec, 'requests', 'cpu', millicores)
+        except ValueError as error:
+            problems.append(f'{name}: {error}')
     for pool, (memory, cpu) in used.items():
         ram, vcpus = pools[pool]
         if memory > ram - NODE_RESERVE_MIB:
@@ -441,6 +461,9 @@ MUTATIONS = (
      {'services': {'recognition': {'env': {'CIRRUS_SWIFT_CA_FILE': '/etc/ssl/ca.pem'}}}}),
     ('a setting the service reads is missing', 'check', 'cirrus-attendance: missing settings',
      {'services': {'attendance': {'configFiles': None}}}),
+    ('init container over budget', 'check', 'pool general: memory limits',
+     {'credentialFileInstaller': {'resources': {'requests': {'cpu': '10m', 'memory': '16Mi'},
+                                                'limits': {'cpu': '100m', 'memory': '8Gi'}}}}),
 )
 
 

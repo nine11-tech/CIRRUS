@@ -318,6 +318,38 @@ class RenderCheckTests(unittest.TestCase):
         docs = self.mutate(lambda d: find(d, 'cirrus-recognition')['spec'].update(replicas=4))
         self.assertRejects(docs, 'pool recognition: memory limits 8192 MiB')
 
+    def test_init_container_over_vm_budget_fails(self):
+        def change(docs):
+            installer = pod(docs, 'cirrus-recognition')['initContainers'][0]
+            installer['resources'] = {'requests': {'cpu': '9', 'memory': '64Mi'},
+                                      'limits': {'cpu': '9', 'memory': '8Gi'}}
+        docs = self.mutate(change)
+        self.assertRejects(docs, 'pool recognition: memory limits 8192 MiB')
+        self.assertRejects(docs, 'pool recognition: CPU requests 9000m')
+
+    def test_effective_pod_resources_follow_the_scheduler(self):
+        def spec(init=(), app=(), overhead=None):
+            return {'initContainers': [dict(c, resources={'limits': {'memory': m}}) for c, m in init],
+                    'containers': [{'resources': {'limits': {'memory': m}}} for m in app],
+                    **({'overhead': overhead} if overhead else {})}
+        def memory(pod_spec):
+            return k8s.pod_quantity(pod_spec, 'limits', 'memory', k8s.mebibytes)
+        # A small init container does not change the steady state.
+        self.assertEqual(memory(spec([({}, '32Mi')], ['256Mi', '128Mi'])), 384)
+        # A larger one sets the peak.
+        self.assertEqual(memory(spec([({}, '1Gi')], ['256Mi'])), 1024)
+        # A sidecar keeps running: it adds to the steady state and to later init containers.
+        sidecar = ({'restartPolicy': 'Always'}, '100Mi')
+        self.assertEqual(memory(spec([sidecar], ['256Mi'])), 356)
+        self.assertEqual(memory(spec([sidecar, ({}, '1Gi')], ['256Mi'])), 1124)
+        # Pod overhead is added on top.
+        self.assertEqual(memory(spec([], ['256Mi'], overhead={'memory': '64Mi'})), 320)
+
+    def test_unreadable_init_quantity_is_reported(self):
+        def change(docs):
+            pod(docs, 'cirrus-recognition')['initContainers'][0]['resources']['limits']['memory'] = 'lots'
+        self.assertRejects(self.mutate(change), 'cirrus-recognition: memory quantity "lots" is not understood')
+
     def test_cpu_over_vm_budget_fails(self):
         docs = self.mutate(lambda d: container(d, 'cirrus-auth')['resources']['requests'].update(cpu='2'))
         self.assertRejects(docs, 'pool general: CPU requests')

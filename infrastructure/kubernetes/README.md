@@ -143,12 +143,15 @@ same helm container and turns each manifest into JSON. The check covers:
 - a Secret volume is mounted only by an init container;
 - attendance and recognition get every setting their entry points read;
 - tracked fixtures hold no Secret object;
-- each workload runs on its planned pool, and each pool fits its VM.
+- each workload runs on its planned pool, and each pool fits its VM. A pod counts as the
+  scheduler sizes it: the larger of its biggest init container and the sum of its running
+  containers (sidecar init containers included), plus any pod overhead.
 
-`--self-test`, which `make k8s-render` runs, renders 17 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 18 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
-empty deployment input and a setting the service reads left out.
+empty deployment input, a setting the service reads left out and an init container over the
+VM budget.
 It passes only if each copy fails at the expected stage (helm or the check) for the expected
 reason. [tests/test_k8s_render.py](../../tests/test_k8s_render.py) runs under `make ci` with no
 Docker. It mutates manifests one rule at a time, for the rules values cannot reach (for
