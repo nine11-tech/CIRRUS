@@ -4,6 +4,15 @@
 {{- if gt (int .Values.kafka.minInsyncReplicas) (int .Values.kafka.replicationFactor) }}
 {{- fail "Kafka minInsyncReplicas exceeds replicationFactor" }}
 {{- end }}
+{{- if ge (int .Values.pdb.postgresqlMinAvailable) (add (int .Values.postgresql.primaryReplicas) (int .Values.postgresql.standbyReplicas)) }}
+{{- fail "PostgreSQL PDB prevents every voluntary eviction" }}
+{{- end }}
+{{- if ge (int .Values.pdb.kafkaMinAvailable) (int .Values.kafka.replicas) }}
+{{- fail "Kafka PDB prevents every voluntary eviction" }}
+{{- end }}
+{{- if lt (int .Values.pdb.kafkaMinAvailable) (int .Values.kafka.minInsyncReplicas) }}
+{{- fail "Kafka PDB minAvailable is below minInsyncReplicas" }}
+{{- end }}
 apiVersion: policy/v1
 kind: PodDisruptionBudget
 metadata:

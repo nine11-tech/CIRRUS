@@ -21,3 +21,10 @@ that PVCs or pods exist. PDB `minAvailable` is one for PostgreSQL and two for
 Kafka. A PDB only controls voluntary evictions; it does not prevent loss from
 power, disk or host failure. Scheduling across independent failure domains is
 required before claiming host-level availability.
+
+PostgreSQL minAvailable=1 does not protect the primary specifically: Kubernetes
+may voluntarily evict it. Promotion is manual and writes may remain unavailable
+until recovery. PDBs address certain voluntary evictions, not host failures;
+configuration and PDBs alone do not demonstrate deployed workload HA.
+The Kafka PDB counts selected pods, not the in-sync replicas for each partition;
+even valid values do not guarantee that every partition retains its minimum ISR.
