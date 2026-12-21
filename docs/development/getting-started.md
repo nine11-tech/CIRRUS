@@ -49,6 +49,11 @@ broker from the pinned image; it needs Docker and the Kafka client lock (`tests/
 `make storage-kafka-ai-check` (S02-14) replays a synthetic upload from stub storage through the same kind of throwaway broker
 to a stub recognizer ([tests/integration](../../tests/integration/README.md)); its offline twin runs in `make test`.
 
+## API gateway check (S03-18)
+[infrastructure/kubernetes/gateway/README.md](../../infrastructure/kubernetes/gateway/README.md) records the exposure decision
+(floating IP + the k3s Traefik ingress, not Octavia) and the routes. `make gateway-check` runs the pinned Traefik in front of two
+sample backends in containers: routing, body limits, timeouts, load distribution, failover and rejoin. It needs only Docker.
+
 ## TLS in transit (S03-17)
 `make tls-check` starts an HTTPS sample service, Kafka and PostgreSQL with TLS only, using a throwaway test CA. It then proves
 that verified clients connect, while untrusted certificates, wrong hostnames and plaintext are refused. It needs only Docker;
