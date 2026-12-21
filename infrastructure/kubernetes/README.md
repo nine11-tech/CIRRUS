@@ -50,7 +50,9 @@ exceeds the VM's RAM in
 [single-host-plan.json](../architecture/single-host-plan.json) minus 1 GiB for Ubuntu and the
 k3s agent. It also fails if the CPU requests exceed the VM's vCPUs. Today the general pool
 holds 2.6 GiB of limits on 6 GiB, which leaves room for teacher-web and observability.
-Recognition holds 2 GiB of 8 GiB, which leaves room for S03-13 to scale it out.
+Recognition is sized to the S03-13 ScaledObject's per-pod budget (requests equal limits,
+1000m and 1536Mi), and the check counts it at the ScaledObject's `maxReplicaCount` (3), so
+4.5 GiB of 8 GiB.
 
 | Workload | Pool | Requests (CPU / memory) | Limits (CPU / memory) |
 | --- | --- | --- | --- |
@@ -60,7 +62,7 @@ Recognition holds 2 GiB of 8 GiB, which leaves room for S03-13 to scale it out.
 | notifications | general | 50m / 96Mi | 500m / 256Mi |
 | postgres | general | 100m / 256Mi | 1 / 512Mi (as in Compose) |
 | kafka | general | 250m / 768Mi | 1 / 1Gi (as in Compose, heap 512m) |
-| recognition | recognition | 1 / 1Gi | 2 / 2Gi |
+| recognition | recognition | 1000m / 1536Mi | 1000m / 1536Mi (S03-13 budget) |
 
 **Placement follows the deployment diagram.** `cirrus-general` runs the APIs, PostgreSQL and
 Kafka. `cirrus-recognition` runs CPU inference. `cirrus-control` runs no application pod. Pods
@@ -150,16 +152,21 @@ same helm container and turns each manifest into JSON. The check covers:
 - no Secret is rendered and credentials come from `secretKeyRef` or the copied credential files;
 - a Secret volume is mounted only by an init container;
 - attendance and recognition get every setting their entry points read;
+- the S03-13 ScaledObject's target is rendered with requests and limits equal to its per-pod
+  budget, and the Kafka address it reads (`bootstrapServersFromEnv`) is a fully qualified
+  `<service>.cirrus.svc.cluster.local:<port>` of a rendered Service, because the KEDA operator
+  resolves it from its own namespace;
 - tracked fixtures hold no Secret object;
 - each workload runs on its planned pool, and each pool fits its VM. A pod counts as the
   scheduler sizes it: the larger of its biggest init container and the sum of its running
-  containers (sidecar init containers included), plus any pod overhead.
+  containers (sidecar init containers included), plus any pod overhead. The ScaledObject's
+  target counts at its `maxReplicaCount`.
 
-`--self-test`, which `make k8s-render` runs, renders 18 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 20 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
-empty deployment input, a setting the service reads left out and an init container over the
-VM budget.
+empty deployment input, a setting the service reads left out, an init container over the
+VM budget, recognition sized apart from S03-13 and a short Kafka name KEDA cannot resolve.
 It passes only if each copy fails at the expected stage (helm or the check) for the expected
 reason. [tests/test_k8s_render.py](../../tests/test_k8s_render.py) runs under `make ci` with no
 Docker. It mutates manifests one rule at a time, for the rules values cannot reach (for

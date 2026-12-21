@@ -19,6 +19,9 @@ The manifests are then checked:
              value has a credential-like name; tracked fixtures hold no Secret
   settings   the attendance and recognition containers get every setting their S02-19
              entry points read at startup (SERVICE_SETTINGS)
+  autoscale  the S03-13 ScaledObject's target exists, has requests = limits = its per-pod
+             budget, and names a fully qualified Kafka address of a rendered Service; placement
+             budgets the target at maxReplicaCount
   placement  each workload is on the pool of the VM the architecture plan gives it, and each
              pool's limits fit its VM
 
@@ -58,6 +61,7 @@ WRITABLE_ROOT = {('cirrus-kafka', 'kafka')}
 CREDENTIAL_FILE_DIR = '/run/cirrus/secrets'
 # Settings the runnable services read at startup, besides the optional CIRRUS_SAIO_REHEARSAL
 # and CIRRUS_RECOGNITION_FACTORY. tests/test_k8s_render.py compares these with the sources.
+SCALED_OBJECT = 'infrastructure/kubernetes/autoscaling/recognition-scaledobject.yaml'
 SERVICE_SETTINGS = {
     'cirrus-attendance': {  # services/attendance/__main__.py
         'CIRRUS_ATTENDANCE_AUTH_FACTORY', 'CIRRUS_ATTENDANCE_BIND_HOST', 'CIRRUS_ATTENDANCE_PORT',
@@ -352,8 +356,59 @@ def pod_quantity(spec, kind, key, convert):
     return max(peak, steady) + convert((spec.get('overhead') or {}).get(key, 0))
 
 
-def check_placement(docs, placement, pools):
+def load_scaled_object(root):
+    """The S03-13 ScaledObject (JSON, so it needs no YAML library), or None before it exists."""
+    path = Path(root) / SCALED_OBJECT
+    return json.loads(path.read_text(encoding='utf-8')) if path.is_file() else None
+
+
+def check_autoscaling_handoff(docs, scaled):
+    if scaled is None:
+        return []
+    spec = scaled.get('spec') or {}
+    target = (spec.get('scaleTargetRef') or {}).get('name')
+    notes = (scaled.get('metadata') or {}).get('annotations') or {}
+    found = [(doc, pod) for doc, name, pod in workloads(docs) if name == target and doc.get('kind') == 'Deployment']
+    if not found:
+        return [f'ScaledObject {target}: no Deployment of that name is rendered']
+    problems, (_, pod) = [], found[0]
+    container = (pod.get('containers') or [{}])[0]
+    where = f'{target}/{container.get("name")}'
+    resources = container.get('resources') or {}
+    budget = {'cpu': (millicores, float(notes.get('autoscaling.cirrus/pod-cpu-millicores', 'nan')), 'm'),
+              'memory': (mebibytes, float(notes.get('autoscaling.cirrus/pod-memory-mib', 'nan')), 'Mi')}
+    for key, (convert, expected, unit) in budget.items():
+        for kind in ('requests', 'limits'):
+            value = (resources.get(kind) or {}).get(key)
+            try:
+                matches = value is not None and convert(value) == expected
+            except ValueError:
+                matches = False
+            if not matches:
+                problems.append(f'{where}: {kind} {key} {value} must equal the ScaledObject budget '
+                                f'{expected:.0f}{unit} (S03-13)')
+    env = {e.get('name'): e.get('value') for e in container.get('env') or []}
+    services = {doc['metadata']['name']: {p.get('port') for p in (doc.get('spec') or {}).get('ports') or []}
+                for doc in docs if doc.get('kind') == 'Service'}
+    for trigger in spec.get('triggers') or []:
+        variable = (trigger.get('metadata') or {}).get('bootstrapServersFromEnv')
+        if not variable:
+            continue
+        value = env.get(variable)
+        for address in (value or '').split(',') or ['']:
+            match = re.fullmatch(r'([a-z0-9-]+)\.' + NAMESPACE + r'\.svc\.cluster\.local:([0-9]+)', address)
+            if not match or int(match[2]) not in services.get(match[1], set()):
+                problems.append(f'{where}: env {variable}={value} must be <service>.{NAMESPACE}.svc.cluster.local:<port> '
+                                'of a rendered Service; KEDA resolves it from its own namespace')
+                break
+    return problems
+
+
+def check_placement(docs, placement, pools, scaled=None):
+    """Per-pool budget. A ScaledObject target counts at maxReplicaCount, its scaled-out size."""
     problems = []
+    spec = (scaled or {}).get('spec') or {}
+    scaled_to = {(spec.get('scaleTargetRef') or {}).get('name'): spec.get('maxReplicaCount', 1)} if scaled else {}
     used = {pool: [0.0, 0.0] for pool in pools}  # memory limit MiB, CPU request millicores
     for doc, name, spec in workloads(docs):
         expected = placement.get(name)
@@ -364,7 +419,7 @@ def check_placement(docs, placement, pools):
         if actual != expected:
             problems.append(f'{name}: nodeSelector {POOL_LABEL}={actual} but the plan places it on cirrus-{expected}')
             continue
-        replicas = (doc.get('spec') or {}).get('replicas', 1)
+        replicas = max((doc.get('spec') or {}).get('replicas', 1), scaled_to.get(name, 0))
         try:
             used[expected][0] += replicas * pod_quantity(spec, 'limits', 'memory', mebibytes)
             used[expected][1] += replicas * pod_quantity(spec, 'requests', 'cpu', millicores)
@@ -384,11 +439,13 @@ def check_manifests(root, docs, release=False):
     manifest = load_manifest(root)
     pinned, placeholders = pinned_images(manifest)
     placement, pools = load_plan(root)
+    scaled = load_scaled_object(root)
     if not any(True for _ in workloads(docs)):
         return ['render produced no workload']
     return (check_images(docs, pinned, placeholders, release) + check_resources(docs)
             + check_credential_files(docs) + check_service_settings(docs)
-            + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools))
+            + check_autoscaling_handoff(docs, scaled)
+            + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools, scaled))
 
 
 # --- helm in a container ------------------------------------------------------------------
@@ -461,6 +518,10 @@ MUTATIONS = (
      {'services': {'recognition': {'env': {'CIRRUS_SWIFT_CA_FILE': '/etc/ssl/ca.pem'}}}}),
     ('a setting the service reads is missing', 'check', 'cirrus-attendance: missing settings',
      {'services': {'attendance': {'configFiles': None}}}),
+    ('recognition sized apart from S03-13', 'check', 'must equal the ScaledObject budget',
+     {'services': {'recognition': {'resources': {'limits': {'memory': '2Gi'}}}}}),
+    ('short Kafka name KEDA cannot resolve', 'check', 'env KAFKA_BOOTSTRAP_SERVERS=cirrus-kafka:9092 must be',
+     {'services': {'recognition': {'env': {'KAFKA_BOOTSTRAP_SERVERS': 'cirrus-kafka:9092'}}}}),
     ('init container over budget', 'check', 'pool general: memory limits',
      {'credentialFileInstaller': {'resources': {'requests': {'cpu': '10m', 'memory': '16Mi'},
                                                 'limits': {'cpu': '100m', 'memory': '8Gi'}}}}),

@@ -68,11 +68,24 @@ def with_secret_file(doc, env_name='CIRRUS_SWIFT_CREDENTIAL_FILE'):
     return doc
 
 
+KAFKA_FQDN = 'cirrus-kafka.cirrus.svc.cluster.local:9092'
+
+
 def recognition():
     settings = sorted(k8s.SERVICE_SETTINGS['cirrus-recognition'] - {'CIRRUS_SWIFT_CREDENTIAL_FILE'})
-    doc = workload('cirrus-recognition', PLACEHOLDER.replace('auth', 'recognition'), 'recognition',
-                   memory='2Gi', cpu='1', env=[{'name': name, 'value': 'synthetic'} for name in settings])
+    env = [{'name': name, 'value': KAFKA_FQDN if name == 'KAFKA_BOOTSTRAP_SERVERS' else 'synthetic'}
+           for name in settings]
+    doc = workload('cirrus-recognition', PLACEHOLDER.replace('auth', 'recognition'), 'recognition', env=env)
+    # The S03-13 ScaledObject's per-pod budget: requests = limits = 1000m / 1536Mi.
+    budget = {'cpu': '1000m', 'memory': '1536Mi'}
+    doc['spec']['template']['spec']['containers'][0]['resources'] = {'requests': dict(budget),
+                                                                     'limits': dict(budget)}
     return with_secret_file(doc)
+
+
+def kafka_service():
+    return {'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'cirrus-kafka'},
+            'spec': {'clusterIP': 'None', 'ports': [{'name': 'kafka', 'port': 9092}]}}
 
 
 def release():
@@ -84,6 +97,7 @@ def release():
         workload('cirrus-students', PLACEHOLDER.replace('auth', 'students'), 'general',
                  env=[{'name': 'CIRRUS_DB_HOST', 'value': 'cirrus-postgres'}, db_ref]),
         recognition(),
+        kafka_service(),
         workload('cirrus-postgres', POSTGRES, 'general', kind='StatefulSet', memory='512Mi',
                  container='postgres'),
         workload('cirrus-kafka', KAFKA, 'general', kind='StatefulSet', memory='1Gi',
@@ -92,7 +106,7 @@ def release():
 
 
 def find(docs, name):
-    return next(d for d in docs if d['metadata']['name'] == name and d['kind'] != 'ServiceAccount')
+    return next(d for d in docs if d['metadata']['name'] == name and d['kind'] in k8s.WORKLOADS)
 
 
 def container(docs, name):
@@ -315,8 +329,39 @@ class RenderCheckTests(unittest.TestCase):
         self.assertRejects(docs, 'cirrus-gateway: not placed in')
 
     def test_memory_over_vm_budget_fails(self):
-        docs = self.mutate(lambda d: find(d, 'cirrus-recognition')['spec'].update(replicas=4))
-        self.assertRejects(docs, 'pool recognition: memory limits 8192 MiB')
+        docs = self.mutate(lambda d: find(d, 'cirrus-recognition')['spec'].update(replicas=5))
+        self.assertRejects(docs, 'pool recognition: memory limits 7680 MiB')
+
+    def test_scaled_target_is_budgeted_at_max_replicas(self):
+        scaled = k8s.load_scaled_object(ROOT)
+        self.assertEqual(scaled['spec']['scaleTargetRef']['name'], 'cirrus-recognition')
+        placement, pools = k8s.load_plan(ROOT)
+        # 1 replica in the Deployment, but 3 pods at the ScaledObject's cap: 3 x 1536 MiB fits.
+        self.assertEqual(k8s.check_placement(release(), placement, pools, scaled), [])
+        bigger = dict(scaled, spec=dict(scaled['spec'], maxReplicaCount=5))
+        self.assertTrue(any('pool recognition: memory limits 7680 MiB' in p
+                            for p in k8s.check_placement(release(), placement, pools, bigger)))
+
+    def test_recognition_must_match_the_scaled_object_budget(self):
+        def change(docs):
+            container(docs, 'cirrus-recognition')['resources']['limits']['memory'] = '2Gi'
+        self.assertRejects(self.mutate(change), 'limits memory 2Gi must equal the ScaledObject budget 1536Mi')
+        def burstable(docs):
+            container(docs, 'cirrus-recognition')['resources']['requests']['cpu'] = '500m'
+        self.assertRejects(self.mutate(burstable), 'requests cpu 500m must equal the ScaledObject budget 1000m')
+
+    def test_kafka_address_must_be_fully_qualified_and_rendered(self):
+        for value in ('cirrus-kafka:9092', 'cirrus-kafka.other.svc.cluster.local:9092',
+                      'cirrus-kafka.cirrus.svc.cluster.local:19092', 'missing.cirrus.svc.cluster.local:9092'):
+            def change(docs, value=value):
+                env = container(docs, 'cirrus-recognition')['env']
+                next(e for e in env if e['name'] == 'KAFKA_BOOTSTRAP_SERVERS')['value'] = value
+            with self.subTest(value=value):
+                self.assertRejects(self.mutate(change), f'env KAFKA_BOOTSTRAP_SERVERS={value} must be')
+
+    def test_scaled_object_target_must_be_rendered(self):
+        docs = [d for d in release() if d['metadata']['name'] != 'cirrus-recognition']
+        self.assertRejects(docs, 'ScaledObject cirrus-recognition: no Deployment of that name is rendered')
 
     def test_init_container_over_vm_budget_fails(self):
         def change(docs):
@@ -324,8 +369,9 @@ class RenderCheckTests(unittest.TestCase):
             installer['resources'] = {'requests': {'cpu': '9', 'memory': '64Mi'},
                                       'limits': {'cpu': '9', 'memory': '8Gi'}}
         docs = self.mutate(change)
-        self.assertRejects(docs, 'pool recognition: memory limits 8192 MiB')
-        self.assertRejects(docs, 'pool recognition: CPU requests 9000m')
+        # The init peak sets each pod's size, counted at the ScaledObject's 3 replicas.
+        self.assertRejects(docs, 'pool recognition: memory limits 24576 MiB')
+        self.assertRejects(docs, 'pool recognition: CPU requests 27000m')
 
     def test_effective_pod_resources_follow_the_scheduler(self):
         def spec(init=(), app=(), overhead=None):

@@ -163,7 +163,9 @@ services:
     replicas: 1
     args: []
     env:
-      KAFKA_BOOTSTRAP_SERVERS: cirrus-kafka:9092
+      # Fully qualified: the S03-13 ScaledObject reads this variable (bootstrapServersFromEnv)
+      # and the KEDA operator resolves it from its own namespace.
+      KAFKA_BOOTSTRAP_SERVERS: cirrus-kafka.cirrus.svc.cluster.local:9092
       CIRRUS_MAX_PHOTO_BYTES: "10485760"
       # Model cache is an emptyDir mounted here. The pinned model must be placed in it and
       # verified before use; the chart does not provision it.
@@ -185,9 +187,11 @@ services:
     probes: {}
     modelCache:
       sizeLimit: 1Gi
+    # Requests equal limits and match the S03-13 ScaledObject's per-pod budget
+    # (autoscaling.cirrus/pod-cpu-millicores, pod-memory-mib), which sets maxReplicaCount.
     resources:
-      requests: {cpu: "1", memory: 1Gi}
-      limits: {cpu: "2", memory: 2Gi}
+      requests: {cpu: 1000m, memory: 1536Mi}
+      limits: {cpu: 1000m, memory: 1536Mi}
     autoscaling: {enabled: false}
     ingress: {enabled: false}
 
