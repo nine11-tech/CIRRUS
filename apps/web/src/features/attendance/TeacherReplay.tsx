@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { createDemoClient } from "../../api/demo-client.js";
 import type { ReviewSubmission } from "../../api/demo-contract.js";
+import type { KeystonePassword } from "../../api/rest-client.js";
+import type { TeacherApi, TeacherBackend } from "../../api/teacher-api.js";
 import type { PhotoJob } from "../../api/photo-contract.js";
 import type { ScopedIdentity } from "../../api/teacher-setup-contract.js";
 import type { DemoApiError, FinalizedAttendance } from "../../api/types.js";
@@ -9,7 +10,7 @@ import { FinalizationStep } from "./FinalizationStep.js";
 import { PhotoStep } from "./PhotoStep.js";
 import { RecognitionStep } from "./RecognitionStep.js";
 import { ReviewStep } from "./ReviewStep.js";
-import { CurrentRosterStep, ModuleStep, RosterStep, SampleStep, SignInStep } from "./TeacherSetup.js";
+import { CurrentRosterStep, KeystoneSignInStep, ModuleStep, RosterStep, SampleStep, SignInStep } from "./TeacherSetup.js";
 import { initialDraft, ReplayRequestError, responseData } from "./replay-state.js";
 import type { ModuleScreen, PhotoScreen, ReplayScreen } from "./replay-state.js";
 
@@ -28,6 +29,15 @@ const headings: Record<ReplayScreen["step"], string> = {
 
 const loadingCurrentRoster = "Loading the current official roster…";
 
+const restSetupMessages: Partial<Record<DemoApiError["code"], string>> = {
+  unauthenticated: "Your sign-in is no longer valid. Sign in again to continue.",
+  forbidden: "This teacher does not have access to the requested resource.",
+  invalid_input: "The credentials or selected resource could not be used.",
+  not_found: "The requested resource is unavailable.",
+  invalid_response: "The CIRRUS API returned an invalid response.",
+  unavailable: "The CIRRUS API is unavailable. Try again.",
+};
+
 const setupMessages: Partial<Record<DemoApiError["code"], string>> = {
   unauthenticated: "Your synthetic sign-in is no longer valid. Sign in again to continue.",
   forbidden: "This teacher does not have access to the requested resource.",
@@ -37,8 +47,10 @@ const setupMessages: Partial<Record<DemoApiError["code"], string>> = {
   unavailable: "The synthetic demo API is unavailable. Try again.",
 };
 
-export function TeacherReplay() {
-  const [api] = useState(createDemoClient);
+export function TeacherReplay({ createBackend }: { createBackend: () => TeacherBackend }) {
+  const [backend] = useState(createBackend);
+  const api: TeacherApi = backend.client;
+  const messages = backend.mode === "rest" ? restSetupMessages : setupMessages;
   const [screen, setScreen] = useState<ReplayScreen>({ step: "sign-in" });
   const [identity, setIdentity] = useState<ScopedIdentity | null>(null);
   const [error, setError] = useState<DemoApiError | null>(null);
@@ -102,7 +114,7 @@ export function TeacherReplay() {
       }
       const setupMessage = failure.code === "not_found" && label === loadingCurrentRoster
         ? "No current official roster is available for this module."
-        : setupMessages[failure.code] ?? "The selected identity or resource could not be used.";
+        : messages[failure.code] ?? "The selected identity or resource could not be used.";
       setError({ ...failure, message: setup || failure.code === "unauthenticated" ? setupMessage : failure.message });
       if (retryAction && (failure.code === "unavailable" || canRetry?.(failure.code))) {
         setRetry(() => retryAction);
@@ -154,11 +166,32 @@ export function TeacherReplay() {
   }
 
   async function signIn(identityId: string) {
+    if (backend.mode !== "demo") return;
     const signedIn = await run("Signing in…", async () => {
       await api.signOut();
-      return responseData(await api.signIn(identityId));
+      return responseData(await backend.client.signIn(identityId));
     }, true, () => void signIn(identityId));
     if (signedIn) await verifyIdentity();
+  }
+
+  async function signInWithKeystone(credentials: KeystonePassword) {
+    if (backend.mode !== "rest") return;
+    // No retry closure: it would keep the password alive after the attempt.
+    const signedIn = await run("Signing in with Keystone…", async () => {
+      await api.signOut();
+      responseData(await backend.client.signInWithPassword(credentials));
+      return true;
+    }, true);
+    if (signedIn) await verifyIdentity();
+  }
+
+  function createSession(moduleId: string, listing: ModuleScreen["listing"]) {
+    if (backend.mode !== "rest") return;
+    void run("Creating an attendance session…", async () => {
+      const created = responseData(await backend.client.createSession(moduleId));
+      const context = responseData(await api.roster(created.sessionId));
+      setScreen({ step: "roster", context });
+    }, true, () => createSession(moduleId, listing));
   }
 
   function openCurrentRoster(moduleId: string, listing: ModuleScreen["listing"]) {
@@ -195,7 +228,7 @@ export function TeacherReplay() {
   }
 
   async function openReview(sessionId: string, expectedJob?: PhotoJob) {
-    const view = responseData(await api.review(sessionId));
+    const view = responseData(await api.review(sessionId, expectedJob?.result_id ?? undefined));
     const { result } = view;
     if (expectedJob && (result.sessionId !== sessionId || result.snapshotId !== expectedJob.snapshot_id ||
         result.rosterVersion !== expectedJob.roster_version || result.id !== expectedJob.result_id ||
@@ -310,14 +343,20 @@ export function TeacherReplay() {
           </button>}
         </div>
       )}
-      {screen.step === "sign-in" && (
-        <SignInStep loadIdentities={api.identities} busy={isBusy} onSignIn={(identityId) => void signIn(identityId)} />
+      {screen.step === "sign-in" && backend.mode === "demo" && (
+        <SignInStep loadIdentities={backend.client.identities} busy={isBusy}
+          onSignIn={(identityId) => void signIn(identityId)} />
+      )}
+      {screen.step === "sign-in" && backend.mode === "rest" && (
+        <KeystoneSignInStep defaultProjectId={backend.projectId} busy={isBusy}
+          onSignIn={(credentials) => void signInWithKeystone(credentials)} />
       )}
       {screen.step === "modules" && (
         <ModuleStep screen={screen} busy={isBusy}
           onSelectModule={(moduleId) => navigate({ step: "modules", listing: screen.listing, selectedModuleId: moduleId })}
           onModule={(moduleId) => openSessions(moduleId, screen.listing)}
           onCurrentRoster={(moduleId) => openCurrentRoster(moduleId, screen.listing)}
+          onCreateSession={backend.mode === "rest" ? (moduleId) => createSession(moduleId, screen.listing) : undefined}
           onSession={(sessionId, moduleId) => openSessionRoster(sessionId, moduleId, screen.listing)} />
       )}
       {screen.step === "current-roster" && (
@@ -326,7 +365,7 @@ export function TeacherReplay() {
         }} />
       )}
       {screen.step === "roster" && (
-        <RosterStep context={screen.context} busy={isBusy}
+        <RosterStep context={screen.context} busy={isBusy} samples={backend.mode === "demo"}
           canViewFinal={completed?.sessionId === screen.context.session.sessionId}
           onBack={reloadModules}
           onPhoto={() => navigate({ step: "photo", context: screen.context, file: null })}
@@ -339,11 +378,11 @@ export function TeacherReplay() {
             }
           }} />
       )}
-      {screen.step === "sample" && (
+      {screen.step === "sample" && backend.mode === "demo" && (
         <SampleStep initialCase={screen.caseName} busy={isBusy}
           onBack={() => navigate({ step: "roster", context: screen.context })}
           onSubmit={(caseName) => void run("Submitting the synthetic sample…", async () => {
-            const job = responseData(await api.submitJob(screen.context.session.sessionId, { caseName }));
+            const job = responseData(await backend.client.submitJob(screen.context.session.sessionId, { caseName }));
             setScreen({ step: "recognition", context: screen.context, caseName, job });
           })} />
       )}
@@ -355,10 +394,10 @@ export function TeacherReplay() {
           onBack={() => navigate({ step: "roster", context: screen.context })}
           onReselect={() => navigate({ step: "photo", context: screen.context, file: null })} />
       )}
-      {screen.step === "recognition" && (
+      {screen.step === "recognition" && backend.mode === "demo" && (
         <RecognitionStep job={screen.job} busy={isBusy}
           onAdvance={() => void run("Advancing recognition…", async () => {
-            const job = responseData(await api.advanceJob(screen.context.session.sessionId, screen.job.id));
+            const job = responseData(await backend.client.advanceJob(screen.context.session.sessionId, screen.job.id));
             setScreen({ ...screen, job });
           })}
           onReview={() => void run("Loading human review…", () => openReview(screen.context.session.sessionId))}
@@ -373,10 +412,11 @@ export function TeacherReplay() {
         <FinalizationStep saved={screen.saved} busy={isBusy}
           onBack={() => navigate({ step: "review", view: screen.view, draft: screen.draft })}
           onConfirm={(reason) => void run("Finalizing reviewed attendance…", async () => {
-            const { review, revision } = screen.saved;
+            const { review, revision, reviewId } = screen.saved;
             const { sessionId, snapshotId, rosterVersion, recognitionResultId } = review;
             const attendance = responseData(await api.finalize(sessionId, {
               sessionId, snapshotId, rosterVersion, recognitionResultId, revision, reason,
+              ...(reviewId === undefined ? {} : { reviewId }),
             }));
             setCompleted(attendance);
             setDownloadStarted(false);
@@ -390,11 +430,11 @@ export function TeacherReplay() {
       )}
       {screen.step !== "sign-in" && (
         <div className="demo-actions demo-session-actions">
-          <button type="button" className="demo-secondary" disabled={isBusy}
+          {backend.mode === "demo" && <button type="button" className="demo-secondary" disabled={isBusy}
             onClick={() => void run("Resetting the synthetic demo…", async () => {
-              responseData(await api.reset());
+              responseData(await backend.client.reset());
               showSignIn();
-            })}>Reset demo</button>
+            })}>Reset demo</button>}
           <button type="button" className="demo-secondary" disabled={screen.step === "current-roster" ? !canLeaveCurrentRoster : isBusy}
             onClick={() => {
               if (screen.step === "current-roster" && !cancelRosterRead()) return;

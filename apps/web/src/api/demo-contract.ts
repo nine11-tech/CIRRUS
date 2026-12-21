@@ -58,11 +58,15 @@ export type ReviewSubmission = ReviewContent & { readonly expectedRevision: numb
 export interface SavedReview {
   readonly revision: number;
   readonly review: HumanReview;
+  /** Attendance v1 review_id; set only by the REST client, required to finalize. */
+  readonly reviewId?: string;
 }
 
 export interface FinalizeRequest extends ReviewBinding {
   readonly revision: number;
   readonly reason: string;
+  /** Attendance v1 review_id from the recorded review; REST mode only. */
+  readonly reviewId?: string;
 }
 
 export type FlagReason = "uncertain_identity" | "duplicate_identity" | "outside_roster";

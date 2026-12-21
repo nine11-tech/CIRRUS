@@ -102,7 +102,7 @@ from the repository root.
 | Command | Expected result |
 | --- | --- |
 | `npm run typecheck` | Both TypeScript configurations pass. |
-| `npm run test:unit` | 80 tests pass across 5 files. |
+| `npm run test:unit` | 93 tests pass across 6 files, including the REST client contract tests. |
 | `npm run build` | Vite writes `dist/`. The existing JavaScript chunk-size warning is non-fatal. |
 | `npm run test:e2e` | 45 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
 
@@ -264,6 +264,48 @@ Keystone authorization, and a finalization audit and outbox transaction. The
 mock implements the review checks locally and replays the teacher UX. See the
 [merged S01-08 attendance contract](https://github.com/nine11-tech/CIRRUS/blob/b706f068aa4f7e9f03b35a1851fd1b3f19cc0ab5/contracts/http/v1/attendance.openapi.json)
 and [S01-09 attendance schema](https://github.com/nine11-tech/CIRRUS/blob/b706f068aa4f7e9f03b35a1851fd1b3f19cc0ab5/database/migrations/attendance/001_initial.sql).
+
+## REST mode (R1, S03-24)
+
+The build has two API modes, chosen at build time with `VITE_API_MODE`:
+
+| Mode | Build | Behaviour |
+| --- | --- | --- |
+| `demo` (default) | `npm run build` | MSW synthetic API, as described above. All unit and browser tests run in this mode. |
+| `rest` | `VITE_API_MODE=rest npm run build` | No MSW and no `mockServiceWorker.js`. Calls the real services under `/api/v1/<service>` on the same origin. |
+
+Optional REST build settings: `VITE_API_BASE` (default `/api/v1`),
+`VITE_KEYSTONE_BASE` (default `/identity/v3`), `VITE_KEYSTONE_USER_DOMAIN`
+(default `Default`) and `VITE_KEYSTONE_PROJECT_ID` (pre-fills the project
+field). Bases must be same-origin paths. The REST build refuses to start
+outside a secure context or while a service worker controls the page.
+
+In REST mode the teacher signs in with a Keystone v3 password token scoped to
+one project. The token stays in page memory and is sent only as a bearer to
+CIRRUS services. Sign-out asks Keystone to revoke it. CIRRUS still has no
+account store. The flow uses these operations from `contracts/http/v1`:
+
+| Step | Operations |
+| --- | --- |
+| Identity and setup | Auth `getCurrentIdentity`. Students `listModules`, `getCurrentOfficialRoster`, `getRosterSnapshot`. |
+| Session | Attendance `createAttendanceSession`, `getAttendanceSession`. |
+| Photo | Attendance `storeSessionPhoto`. Recognition `discoverPhotoRecognitionJob`, `getRecognitionJob`. |
+| Review | Attendance `reconcileAttendance`, `getAttendanceReconciliation`, `reviewAttendance`. Recognition `getRecognitionResult`. |
+| Finalize and export | Attendance `finalizeAttendance`, `exportAttendance`. |
+
+Only PR #147 (S03-01) serves the Attendance session, reconciliation, review,
+finalization and export routes. The client follows the dev contract, which #147
+implements unchanged. The contract has no session listing, so the module screen
+offers **Start a new attendance session** and **Open session** by ID.
+Detection flag reasons are derived in the browser for display only.
+Attendance decides which detections are flagged.
+
+`tests/rest-contract.test.ts` checks every request against the OpenAPI
+parameters and request schemas. It answers with the contract's own documented
+examples, which are also validated against their response schemas.
+
+For the local walkthrough against real services, see
+[tests/integration/r1_rest](../../tests/integration/r1_rest/README.md).
 
 ## Future optimization
 

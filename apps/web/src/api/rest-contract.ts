@@ -1,0 +1,231 @@
+// Decoders for the Attendance and Recognition v1 OpenAPI contracts
+// (contracts/http/v1/*.openapi.json). Responses are bound to the session,
+// snapshot and result the client asked for; anything else is rejected.
+import { choice, DecodeError } from "./demo-contract.js";
+import { exactFields, readContractId, readContractTimestamp } from "./teacher-setup-contract.js";
+import type { Assessment, AttendanceSession, RecognitionResult } from "./types.js";
+
+export const attendanceSessionsPath = "/api/v1/attendance/sessions";
+export const recognitionResultsPath = "/api/v1/recognition/results";
+export const rosterSnapshotsPath = "/api/v1/students/rosters";
+
+export interface RestSession extends AttendanceSession {
+  readonly revision: number;
+}
+
+export interface Reconciliation {
+  readonly sessionId: string;
+  readonly snapshotId: string;
+  readonly rosterVersion: number;
+  readonly recognitionResultId: string;
+  readonly revision: number;
+  readonly rows: readonly { readonly studentId: string; readonly proposed: "P" | null }[];
+  readonly flaggedDetectionIds: readonly string[];
+}
+
+export interface ReviewReceipt {
+  readonly reviewId: string;
+  readonly sessionId: string;
+  readonly reviewerId: string;
+  readonly reviewedAt: string;
+  readonly revision: number;
+}
+
+export interface Finalization {
+  readonly finalizationId: string;
+  readonly sessionId: string;
+  readonly moduleId: string;
+  readonly snapshotId: string;
+  readonly rosterVersion: number;
+  readonly reviewId: string;
+  readonly finalizedBy: string;
+  readonly finalizedAt: string;
+}
+
+function revision(value: unknown, field = "revision"): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1) {
+    throw new DecodeError(`Invalid ${field}.`);
+  }
+  return value;
+}
+
+function ids(value: unknown, field: string, min = 0, max = 1000): readonly string[] {
+  if (!Array.isArray(value) || value.length < min || value.length > max) {
+    throw new DecodeError(`Invalid length for ${field}.`);
+  }
+  const result = value.map((entry) => readContractId(entry, field));
+  if (new Set(result).size !== result.length) throw new DecodeError(`Duplicate ${field}.`);
+  return result;
+}
+
+function timestamp(value: unknown, field: string): string {
+  try {
+    return readContractTimestamp(value);
+  } catch {
+    throw new DecodeError(`Invalid ${field}.`);
+  }
+}
+
+export function readAttendanceSession(
+  value: unknown, expected: { sessionId?: string; moduleId?: string; snapshotId?: string; rosterVersion?: number },
+): RestSession {
+  const data = exactFields(value, "attendance session", "session_id", "module_id", "snapshot_id",
+    "roster_version", "state", "revision");
+  const session: RestSession = {
+    sessionId: readContractId(data.session_id, "session_id"),
+    moduleId: readContractId(data.module_id, "module_id"),
+    snapshotId: readContractId(data.snapshot_id, "snapshot_id"),
+    rosterVersion: revision(data.roster_version, "roster_version"),
+    state: choice(data.state, "state", "draft", "review_required", "reviewed", "finalized"),
+    revision: revision(data.revision),
+  };
+  for (const key of ["sessionId", "moduleId", "snapshotId", "rosterVersion"] as const) {
+    if (expected[key] !== undefined && expected[key] !== session[key]) {
+      throw new DecodeError(`Unexpected attendance session ${key}.`);
+    }
+  }
+  return session;
+}
+
+export function readReconciliation(value: unknown, session: AttendanceSession): Reconciliation {
+  const data = exactFields(value, "reconciliation", "session_id", "snapshot_id", "roster_version",
+    "recognition_result_id", "revision", "review_required", "rows", "flagged_detection_ids");
+  if (data.session_id !== session.sessionId || data.snapshot_id !== session.snapshotId ||
+      data.roster_version !== session.rosterVersion || data.review_required !== true) {
+    throw new DecodeError("Reconciliation does not match the session's bound roster.");
+  }
+  if (!Array.isArray(data.rows) || data.rows.length < 1 || data.rows.length > 1000) {
+    throw new DecodeError("Invalid reconciliation rows.");
+  }
+  const rows = data.rows.map((entry) => {
+    const row = exactFields(entry, "reconciliation row", "student_id", "proposed_status");
+    if (row.proposed_status !== "P" && row.proposed_status !== null) {
+      throw new DecodeError("Invalid proposed_status.");
+    }
+    const proposed: "P" | null = row.proposed_status === "P" ? "P" : null;
+    return { studentId: readContractId(row.student_id, "student_id"), proposed };
+  });
+  if (new Set(rows.map(({ studentId }) => studentId)).size !== rows.length) {
+    throw new DecodeError("Duplicate reconciliation student.");
+  }
+  return {
+    sessionId: session.sessionId,
+    snapshotId: session.snapshotId,
+    rosterVersion: session.rosterVersion,
+    recognitionResultId: readContractId(data.recognition_result_id, "recognition_result_id"),
+    revision: revision(data.revision),
+    rows,
+    flaggedDetectionIds: ids(data.flagged_detection_ids, "flagged_detection_ids"),
+  };
+}
+
+const candidateLimits: Record<Assessment, readonly [number, number]> = {
+  reliable: [1, 1], unknown: [0, 0], ambiguous: [2, 1000], low_confidence: [1, 1000],
+};
+
+export function readRecognitionResult(
+  value: unknown, expected: { resultId: string; sessionId: string; snapshotId: string; rosterVersion: number },
+): RecognitionResult {
+  const data = exactFields(value, "recognition result", "result_id", "job_id", "session_id",
+    "snapshot_id", "roster_version", "outcome", "detections", "photo_id", "correlation_id",
+    ...(value !== null && typeof value === "object" && Object.hasOwn(value, "error_code") ? ["error_code"] : []));
+  if (data.result_id !== expected.resultId || data.session_id !== expected.sessionId ||
+      data.snapshot_id !== expected.snapshotId || data.roster_version !== expected.rosterVersion) {
+    throw new DecodeError("Recognition result does not match the session's bound roster.");
+  }
+  readContractId(data.job_id, "job_id");
+  readContractId(data.photo_id, "photo_id");
+  readContractId(data.correlation_id, "correlation_id");
+  const outcome = choice(data.outcome, "outcome", "completed", "incomplete", "failed");
+  const hasError = Object.hasOwn(data, "error_code");
+  if (hasError) choice(data.error_code, "error_code", "object_unavailable", "invalid_image", "inference_failed");
+  // failed requires error_code, completed forbids it, incomplete may carry one.
+  if ((outcome === "failed" && !hasError) || (outcome === "completed" && hasError)) {
+    throw new DecodeError("Recognition error_code is inconsistent with its outcome.");
+  }
+  if (!Array.isArray(data.detections) || data.detections.length > 1000 ||
+      (outcome === "failed" && data.detections.length > 0)) {
+    throw new DecodeError("Invalid recognition detections.");
+  }
+  const detections = data.detections.map((entry) => {
+    const detection = exactFields(entry, "detection", "detection_id", "assessment", "candidates");
+    const assessment = choice(detection.assessment, "assessment", "reliable", "unknown", "ambiguous", "low_confidence");
+    const [min, max] = candidateLimits[assessment];
+    return {
+      id: readContractId(detection.detection_id, "detection_id"),
+      assessment,
+      candidateStudentIds: ids(detection.candidates, "candidates", min, max),
+    };
+  });
+  if (new Set(detections.map(({ id }) => id)).size !== detections.length) {
+    throw new DecodeError("Duplicate detection_id.");
+  }
+  return {
+    id: expected.resultId,
+    sessionId: expected.sessionId,
+    snapshotId: expected.snapshotId,
+    rosterVersion: expected.rosterVersion,
+    outcome,
+    detections,
+  };
+}
+
+export function readReviewReceipt(value: unknown, sessionId: string): ReviewReceipt {
+  const data = exactFields(value, "review", "review_id", "session_id", "reviewer_id", "reviewed_at",
+    "revision", "state");
+  if (data.session_id !== sessionId || data.state !== "reviewed") {
+    throw new DecodeError("Unexpected review receipt.");
+  }
+  return {
+    reviewId: readContractId(data.review_id, "review_id"),
+    sessionId,
+    reviewerId: readContractId(data.reviewer_id, "reviewer_id"),
+    reviewedAt: timestamp(data.reviewed_at, "reviewed_at"),
+    revision: revision(data.revision),
+  };
+}
+
+export function readFinalization(
+  value: unknown, expected: { sessionId: string; snapshotId: string; rosterVersion: number; reviewId?: string },
+): Finalization {
+  const data = exactFields(value, "finalization", "finalization_id", "session_id", "module_id",
+    "snapshot_id", "roster_version", "review_id", "finalized_by", "finalized_at", "export_version", "state");
+  if (data.session_id !== expected.sessionId || data.snapshot_id !== expected.snapshotId ||
+      data.roster_version !== expected.rosterVersion || data.export_version !== 1 ||
+      data.state !== "finalized" || (expected.reviewId !== undefined && data.review_id !== expected.reviewId)) {
+    throw new DecodeError("Finalization does not match the reviewed session.");
+  }
+  return {
+    finalizationId: readContractId(data.finalization_id, "finalization_id"),
+    sessionId: expected.sessionId,
+    moduleId: readContractId(data.module_id, "module_id"),
+    snapshotId: expected.snapshotId,
+    rosterVersion: expected.rosterVersion,
+    reviewId: readContractId(data.review_id, "review_id"),
+    finalizedBy: readContractId(data.finalized_by, "finalized_by"),
+    finalizedAt: timestamp(data.finalized_at, "finalized_at"),
+  };
+}
+
+/** The contract CSV: fixed header, one row per official student in snapshot order. */
+export function readExportCsv(body: string, studentIds: readonly string[]): string {
+  if (!body.startsWith("student_id,student_name,status\n") || body.length < 30) {
+    throw new DecodeError("Unexpected attendance export.");
+  }
+  const lines = body.slice("student_id,student_name,status\n".length).split("\n");
+  if (lines.at(-1) === "") lines.pop();
+  if (lines.length !== studentIds.length ||
+      lines.some((line, index) => !line.startsWith(`${studentIds[index]},`) || !/,(P|A)$/.test(line))) {
+    throw new DecodeError("Attendance export rows do not match the official roster.");
+  }
+  return body;
+}
+
+/** Keystone v3 issues the token in a header; the body is not used by the browser. */
+export function readKeystoneToken(response: Response): string {
+  const token = response.headers.get("X-Subject-Token");
+  if (response.status !== 201 || token === null || !/^[A-Za-z0-9._~+/=-]{1,8192}$/.test(token)) {
+    throw new DecodeError("Keystone did not issue a token.");
+  }
+  return token;
+}

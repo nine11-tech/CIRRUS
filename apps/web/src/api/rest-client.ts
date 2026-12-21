@@ -1,0 +1,402 @@
+// REST client for the deployed /api/v1 services (build with VITE_API_MODE=rest).
+// Contracts: contracts/http/v1/{auth,students,attendance,recognition}.openapi.json.
+// Attendance session, reconciliation, review, finalization and export routes
+// are served only by PR #147 (S03-01, not yet merged); this code follows the
+// dev contract, which #147 implements without changing it.
+import { DecodeError } from "./demo-contract.js";
+import type {
+  CsvDownload, Decoder, FinalizeRequest, FlagReason, ReviewSubmission, ReviewView, SavedReview, SessionRoster,
+} from "./demo-contract.js";
+import { contentType, createCanonicalCore, failure } from "./canonical-client.js";
+import type { Transport } from "./canonical-client.js";
+import {
+  attendanceSessionsPath, readAttendanceSession, readExportCsv, readFinalization, readKeystoneToken,
+  readReconciliation, readRecognitionResult, readReviewReceipt, recognitionResultsPath, rosterSnapshotsPath,
+} from "./rest-contract.js";
+import type { RestSession } from "./rest-contract.js";
+import { readSnapshot } from "./teacher-setup-contract.js";
+import type {
+  AttendanceSession, DemoApiErrorCode, DemoApiResponse, FinalizedAttendance, HumanReview,
+  OfficialRosterSnapshot, RecognitionResult,
+} from "./types.js";
+
+export interface RestConfig {
+  /** Base for every CIRRUS service; the contracts' servers are /api/v1/<service>. */
+  readonly apiBase: string;
+  /** Keystone identity v3 base, reverse-proxied on the same origin. */
+  readonly keystoneBase: string;
+  readonly userDomain: string;
+}
+
+export interface KeystonePassword {
+  readonly username: string;
+  readonly password: string;
+  readonly projectId: string;
+}
+
+export const defaultRestConfig: RestConfig = {
+  apiBase: "/api/v1", keystoneBase: "/identity/v3", userDomain: "Default",
+};
+
+const canonicalBase = "/api/v1";
+
+class CallFailure extends Error {
+  constructor(readonly response: DemoApiResponse<never>) {
+    super("REST call failed");
+  }
+}
+
+function unwrap<T>(response: DemoApiResponse<T>): T {
+  if (!response.ok) throw new CallFailure(response);
+  return response.data;
+}
+
+interface Call<T> {
+  readonly method: "GET" | "POST";
+  readonly path: string;
+  readonly status: number;
+  readonly decode: Decoder<T>;
+  readonly body?: object;
+  readonly mutation?: boolean;
+  /** Pass the raw Response to decode (non-JSON success bodies such as text/csv). */
+  readonly raw?: boolean;
+  /** Error code reported for 409/412 (stale revision or state). */
+  readonly conflict?: DemoApiErrorCode;
+}
+
+function flagReasons(result: RecognitionResult, rosterIds: ReadonlySet<string>) {
+  const counts = new Map<string, number>();
+  for (const { candidateStudentIds: [candidate], candidateStudentIds } of result.detections) {
+    if (candidateStudentIds.length === 1) counts.set(candidate, (counts.get(candidate) ?? 0) + 1);
+  }
+  return new Map(result.detections.map((detection): [string, FlagReason[]] => {
+    const candidates = detection.candidateStudentIds;
+    const reasons: FlagReason[] = [];
+    if (detection.assessment !== "reliable" || candidates.length !== 1) reasons.push("uncertain_identity");
+    if (candidates.some((id) => !rosterIds.has(id))) reasons.push("outside_roster");
+    if (candidates.length === 1 && (counts.get(candidates[0]) ?? 0) > 1) reasons.push("duplicate_identity");
+    return [detection.id, reasons];
+  }));
+}
+
+export function createRestClient(
+  config: RestConfig = defaultRestConfig,
+  transport: Transport = (path, options) => fetch(path, options),
+) {
+  let token: string | null = null;
+  // The contract has no session listing: remember sessions this tab created or opened.
+  const knownSessions = new Map<string, string>();
+  const snapshots = new Map<string, OfficialRosterSnapshot>();
+  const reviewed = new Map<string, HumanReview>();
+
+  const rebased: Transport = (path, options) => transport(
+    path.startsWith(`${canonicalBase}/`) ? config.apiBase + path.slice(canonicalBase.length) : path, options,
+  );
+  const { request, setupRead, methods } = createCanonicalCore(rebased, () => token);
+
+  async function call<T>(spec: Call<T>, signal?: AbortSignal): Promise<DemoApiResponse<T>> {
+    const correlation = globalThis.crypto.randomUUID();
+    let response: Response;
+    try {
+      response = await request(spec.method, spec.path, {
+        body: spec.body, correlation, signal,
+        idempotencyKey: spec.mutation ? globalThis.crypto.randomUUID() : undefined,
+      });
+    } catch {
+      return failure("unavailable", "The attendance service could not be reached. Try again.");
+    }
+    if (response.status === 401) {
+      token = null;
+      return failure("unauthenticated", "Sign in again to continue.");
+    }
+    if (response.status === 403) return failure("forbidden", "You do not have access to this attendance operation.");
+    if (response.status >= 500 || response.status === 429) {
+      return failure("unavailable", "The attendance service is unavailable. Try again.");
+    }
+    try {
+      if (response.headers.get("X-Correlation-ID") !== correlation) {
+        throw new DecodeError("Correlation mismatch.");
+      }
+      if (response.status === spec.status) {
+        if (spec.raw) return { ok: true, data: spec.decode(response) };
+        if (contentType(response) !== "application/json") throw new DecodeError("Expected JSON.");
+        return { ok: true, data: spec.decode(await response.json()) };
+      }
+      if (contentType(response) !== "application/json") throw new DecodeError("Expected a JSON error.");
+      const error: unknown = await response.json();
+      const code = typeof error === "object" && error !== null && "correlation_id" in error &&
+        error.correlation_id === correlation && "code" in error ? error.code : undefined;
+      if (response.status === 404 && code === "not_found") {
+        return failure("not_found", "The attendance record is unavailable.");
+      }
+      if ((response.status === 409 && code === "conflict") ||
+          (response.status === 412 && code === "precondition_failed")) {
+        return failure(spec.conflict ?? "invalid_input",
+          "The session changed since it was loaded. Open the current review to continue.");
+      }
+      if ((response.status === 400 || response.status === 422) && code === "validation_error") {
+        return failure("invalid_input", "The attendance service rejected this request.");
+      }
+    } catch {
+      return failure("invalid_response", "The attendance service returned an invalid response.");
+    }
+    return failure("invalid_response", "The attendance service returned an unexpected response.");
+  }
+
+  const sessionPath = (sessionId: string) => `${attendanceSessionsPath}/${encodeURIComponent(sessionId)}`;
+
+  async function session(sessionId: string, expected: Parameters<typeof readAttendanceSession>[1] = {}) {
+    const result = unwrap(await call({
+      method: "GET", path: sessionPath(sessionId), status: 200,
+      decode: (value) => readAttendanceSession(value, { ...expected, sessionId }),
+    }));
+    knownSessions.set(result.sessionId, result.moduleId);
+    return result;
+  }
+
+  async function snapshot(current: AttendanceSession): Promise<OfficialRosterSnapshot> {
+    const cached = snapshots.get(current.snapshotId);
+    if (cached) return cached;
+    // getRosterSnapshot through the setup read, so 401/403/404 match the current-roster screen.
+    const roster = unwrap(await setupRead(`${rosterSnapshotsPath}/${encodeURIComponent(current.snapshotId)}`,
+      (value): OfficialRosterSnapshot => {
+        const read = readSnapshot(value, current.moduleId);
+        if (read.id !== current.snapshotId || read.version !== current.rosterVersion) {
+          throw new DecodeError("Roster snapshot does not match the session binding.");
+        }
+        return { id: read.id, version: read.version, moduleId: read.moduleId, students: read.students };
+      }));
+    snapshots.set(roster.id, roster);
+    return roster;
+  }
+
+  async function guarded<T>(action: () => Promise<T>): Promise<DemoApiResponse<T>> {
+    try {
+      return { ok: true, data: await action() };
+    } catch (reason) {
+      if (reason instanceof CallFailure) return reason.response;
+      if (reason instanceof DecodeError) {
+        return failure("invalid_response", "The attendance service returned inconsistent data.");
+      }
+      return failure("unavailable", "The attendance service could not be reached. Try again.");
+    }
+  }
+
+  return {
+    mode: "rest" as const,
+
+    clearSession() {
+      token = null;
+      knownSessions.clear();
+      snapshots.clear();
+      reviewed.clear();
+    },
+
+    async signInWithPassword({ username, password, projectId }: KeystonePassword): Promise<DemoApiResponse<null>> {
+      token = null;
+      let response: Response;
+      try {
+        response = await transport(`${config.keystoneBase}/auth/tokens`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ auth: {
+            identity: { methods: ["password"], password: { user: {
+              name: username, domain: { name: config.userDomain }, password,
+            } } },
+            scope: { project: { id: projectId } },
+          } }),
+          credentials: "omit", redirect: "error", cache: "no-store",
+        });
+      } catch {
+        return failure("unavailable", "Keystone could not be reached. Try again.");
+      }
+      if (response.status === 401) return failure("unauthenticated", "Keystone did not accept these credentials.");
+      if (response.status >= 500 || response.status === 429) {
+        return failure("unavailable", "Keystone is unavailable. Try again.");
+      }
+      try {
+        token = readKeystoneToken(response);
+        return { ok: true, data: null };
+      } catch {
+        return failure("invalid_input", "Keystone did not issue a project-scoped token for these credentials.");
+      }
+    },
+
+    async signOut(): Promise<DemoApiResponse<null>> {
+      const current = token;
+      token = null;
+      knownSessions.clear();
+      if (current === null) return { ok: true, data: null };
+      try {
+        // Keystone v3 revocation; failure only leaves the token to expire.
+        await transport(`${config.keystoneBase}/auth/tokens`, {
+          method: "DELETE", headers: { "X-Auth-Token": current, "X-Subject-Token": current },
+          credentials: "omit", redirect: "error", cache: "no-store",
+        });
+      } catch {
+        // The UI already discarded the token.
+      }
+      return { ok: true, data: null };
+    },
+
+    me: methods.me,
+    authorizedModules: methods.authorizedModules,
+    currentOfficialRoster: methods.currentOfficialRoster,
+    uploadPhoto: methods.uploadPhoto,
+    discoverPhotoJob: methods.discoverPhotoJob,
+    readPhotoJob: methods.readPhotoJob,
+
+    /** createAttendanceSession bound to the module's current official roster. Served by #147. */
+    createSession: (moduleId: string) => guarded(async () => {
+      const roster = unwrap(await methods.currentOfficialRoster(moduleId));
+      const created = unwrap(await call({
+        method: "POST", path: attendanceSessionsPath, status: 201, mutation: true,
+        body: { module_id: moduleId, snapshot_id: roster.id, roster_version: roster.version },
+        decode: (value) => readAttendanceSession(value, {
+          moduleId, snapshotId: roster.id, rosterVersion: roster.version,
+        }),
+      }));
+      knownSessions.set(created.sessionId, moduleId);
+      return created;
+    }),
+
+    sessions: (moduleId: string) => guarded(async () => {
+      const ids = [...knownSessions].filter(([, module]) => module === moduleId).map(([id]) => id);
+      const result: RestSession[] = [];
+      for (const id of ids) result.push(await session(id, { moduleId }));
+      return result;
+    }),
+
+    roster: (sessionId: string) => guarded(async (): Promise<SessionRoster> => {
+      const current = await session(sessionId);
+      return { session: current, roster: await snapshot(current) };
+    }),
+
+    /** Reconcile once with the completed result, then build the human review view. Served by #147. */
+    review: (sessionId: string, resultId?: string) => guarded(async (): Promise<ReviewView> => {
+      let current = await session(sessionId);
+      if (current.state === "draft") {
+        if (resultId === undefined) throw new CallFailure(failure("invalid_input", "Upload a classroom photo first."));
+        current = unwrap(await call({
+          method: "POST", path: `${sessionPath(sessionId)}/reconciliations`, status: 200, mutation: true,
+          body: { recognition_result_id: resultId, expected_revision: current.revision },
+          conflict: "stale_review",
+          decode: (value) => readAttendanceSession(value, current),
+        }));
+      }
+      if (current.state !== "review_required") {
+        throw new CallFailure(failure("invalid_input", "This session's review is already recorded."));
+      }
+      const bound = current;
+      const reconciliation = unwrap(await call({
+        method: "GET", path: `${sessionPath(sessionId)}/reconciliation`, status: 200,
+        decode: (value) => readReconciliation(value, bound),
+      }));
+      if (resultId !== undefined && reconciliation.recognitionResultId !== resultId) {
+        throw new CallFailure(failure("stale_review", "The completed photo result is no longer current."));
+      }
+      const result = unwrap(await call({
+        method: "GET", status: 200,
+        path: `${recognitionResultsPath}/${encodeURIComponent(reconciliation.recognitionResultId)}`,
+        decode: (value) => readRecognitionResult(value, { ...bound, resultId: reconciliation.recognitionResultId }),
+      }));
+      const roster = await snapshot(bound);
+      const proposed = new Map(reconciliation.rows.map(({ studentId, proposed: status }) => [studentId, status]));
+      if (proposed.size !== roster.students.length || roster.students.some(({ id }) => !proposed.has(id))) {
+        throw new DecodeError("Reconciliation rows do not match the official roster.");
+      }
+      const detectionIds = new Set(result.detections.map(({ id }) => id));
+      if (reconciliation.flaggedDetectionIds.some((id) => !detectionIds.has(id))) {
+        throw new DecodeError("Flagged detection is not in the recognition result.");
+      }
+      const reasons = flagReasons(result, new Set(roster.students.map(({ id }) => id)));
+      return {
+        result,
+        revision: reconciliation.revision,
+        // Attendance decides which detections are flagged; reasons are derived for display only.
+        flags: reconciliation.flaggedDetectionIds.map((detectionId) => {
+          const derived = reasons.get(detectionId) ?? [];
+          return { detectionId, reasons: derived.length > 0 ? derived : ["uncertain_identity"] };
+        }),
+        rows: roster.students.map((student) => ({
+          student,
+          attendance: proposed.get(student.id) === "P" ? { kind: "proposed_presence" } : { kind: "undecided" },
+        })),
+        savedReview: null,
+      };
+    }),
+
+    /** reviewAttendance: records the complete human review (state "reviewed"). Served by #147. */
+    saveReview: (sessionId: string, input: ReviewSubmission) => guarded(async (): Promise<SavedReview> => {
+      const receipt = unwrap(await call({
+        method: "POST", path: `${sessionPath(sessionId)}/reviews`, status: 201, mutation: true,
+        conflict: "stale_review",
+        body: {
+          expected_revision: input.expectedRevision,
+          snapshot_id: input.snapshotId,
+          roster_version: input.rosterVersion,
+          recognition_result_id: input.recognitionResultId,
+          decisions: input.decisions.map(({ studentId, status, reason }) => ({ student_id: studentId, status, reason })),
+          resolutions: input.resolutions.map((resolution) => ({
+            detection_id: resolution.detectionId,
+            student_id: resolution.kind === "assigned" ? resolution.studentId : null,
+            reason: resolution.reason,
+          })),
+          ...(input.verification === "manual_no_faces" ? { no_faces_reason: input.zeroFacesReason } : {}),
+          reason: input.reason,
+        },
+        decode: (value) => readReviewReceipt(value, sessionId),
+      }));
+      const { expectedRevision: _expected, ...content } = input;
+      const review = { ...content, reviewerId: receipt.reviewerId, reviewedAt: receipt.reviewedAt } as HumanReview;
+      reviewed.set(sessionId, review);
+      return { revision: receipt.revision, review, reviewId: receipt.reviewId };
+    }),
+
+    /** finalizeAttendance with the recorded review_id. Served by #147. */
+    finalize: (sessionId: string, input: FinalizeRequest) => guarded(async (): Promise<FinalizedAttendance> => {
+      const review = reviewed.get(sessionId);
+      if (input.reviewId === undefined || review === undefined) {
+        throw new CallFailure(failure("review_required", "Record the human review before finalizing."));
+      }
+      const finalization = unwrap(await call({
+        method: "POST", path: `${sessionPath(sessionId)}/finalizations`, status: 201, mutation: true,
+        conflict: "stale_review",
+        body: { review_id: input.reviewId, expected_revision: input.revision, reason: input.reason },
+        decode: (value) => readFinalization(value, { ...input, reviewId: input.reviewId }),
+      }));
+      const roster = snapshots.get(input.snapshotId);
+      if (!roster) throw new DecodeError("The bound roster snapshot is not loaded.");
+      const status = new Map(review.decisions.map(({ studentId, status: value }) => [studentId, value]));
+      return {
+        sessionId, snapshotId: input.snapshotId, rosterVersion: input.rosterVersion,
+        recognitionResultId: input.recognitionResultId, finalizedAt: finalization.finalizedAt,
+        rows: roster.students.map((student) => {
+          const value = status.get(student.id);
+          if (value === undefined) throw new DecodeError("Finalized review is missing a student.");
+          return { student, status: value };
+        }),
+      };
+    }),
+
+    /** exportAttendance (text/csv, no-store). Served by #147. */
+    exportCsv: (sessionId: string) => guarded(async (): Promise<CsvDownload> => {
+      const current = await session(sessionId);
+      if (current.state !== "finalized") {
+        throw new CallFailure(failure("not_finalized", "Attendance must be finalized before export."));
+      }
+      const roster = await snapshot(current);
+      const response = unwrap(await call({
+        method: "GET", path: `${sessionPath(sessionId)}/export`, status: 200, raw: true,
+        decode: (value) => value as Response,
+      }));
+      if (contentType(response) !== "text/csv" || response.headers.get("Cache-Control") !== "no-store") {
+        throw new DecodeError("Unexpected export headers.");
+      }
+      const body = readExportCsv(await response.text(), roster.students.map(({ id }) => id));
+      return { filename: "attendance.csv", bytes: new TextEncoder().encode(body) };
+    }),
+  };
+}
+
+export type RestClient = ReturnType<typeof createRestClient>;
