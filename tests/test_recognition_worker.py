@@ -163,7 +163,7 @@ class RecognitionWorkerTests(unittest.TestCase):
 
     def test_storage_failure_is_retried_with_backoff_then_recognized(self):
         adapter = FlakyAdapter(failures=2)
-        worker = RecognitionWorker(adapter, lambda image: "completed", make_id=ids())
+        worker = self.worker(adapter, lambda image: "completed", make_id=ids())
         key, value = self.record()
         broker, waits = Broker(), []
         decision = process_message(worker, broker, Message(key, value), sleep=waits.append, rand=lambda: 0.5)
@@ -177,20 +177,20 @@ class RecognitionWorkerTests(unittest.TestCase):
         key, value = self.record()
         letters = []
         for worker_ids in (ids(), ids()):  # A restart: a fresh worker and ID source.
-            worker = RecognitionWorker(FlakyAdapter(failures=None), lambda image: "completed", make_id=worker_ids)
+            worker = self.worker(FlakyAdapter(failures=None), lambda image: "completed", make_id=worker_ids)
             broker = Broker()
             process_message(worker, broker, Message(key, value), sleep=lambda s: None)
             (_, _, dlq_value), = broker.published
             letters.append(json.loads(dlq_value))
         self.assertEqual(letters[0]["event_id"], letters[1]["event_id"])
         self.assertFalse(letters[0]["event_id"].startswith("synthetic-id-"))
-        other = RecognitionWorker(FlakyAdapter(failures=None), lambda image: "completed", make_id=ids())
+        other = self.worker(FlakyAdapter(failures=None), lambda image: "completed", make_id=ids())
         broker = Broker()
         process_message(other, broker, Message(key, value, offset=8), sleep=lambda s: None)
         self.assertNotEqual(json.loads(broker.published[0][2])["event_id"], letters[0]["event_id"])
 
     def test_storage_failure_after_every_retry_reaches_the_dlq_with_the_real_attempt_count(self):
-        worker = RecognitionWorker(FlakyAdapter(failures=None), lambda image: "completed", make_id=ids())
+        worker = self.worker(FlakyAdapter(failures=None), lambda image: "completed", make_id=ids())
         key, value = self.record()
         broker, waits = Broker(), []
         decision = process_message(worker, broker, Message(key, value), sleep=waits.append, rand=lambda: 0.5)
@@ -203,7 +203,7 @@ class RecognitionWorkerTests(unittest.TestCase):
         self.assertEqual(failed["correlation_id"], "synthetic-correlation")
         self.assertEqual(waits, [1.0, 5.0, 25.0])
         self.assertEqual(worker.jobs, {})  # Not remembered: a replay after the fix is recognized.
-        replayed = process_message(RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids()),
+        replayed = process_message(self.worker(Adapter(), lambda image: "completed", make_id=ids()),
                                    Broker(), Message(key, value), sleep=waits.append)
         self.assertEqual(replayed.kind, "completed")
 

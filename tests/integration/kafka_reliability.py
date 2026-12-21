@@ -349,8 +349,9 @@ def replay_recognition(broker, *, policy, sleep, rand, log=print):
     coordinator = pipeline.UploadCoordinator(storage, outbox)
     seen, waits = [], []
     from services.recognition.worker import RecognitionWorker, process_message
+    # The stand-in bytes are not a real photo: skip decoding, as storage_kafka_ai.py does.
     worker = RecognitionWorker(storage, lambda content: seen.append(content) or 'completed',
-                               actor=pipeline.RECOGNIZER)
+                               actor=pipeline.RECOGNIZER, decoder=lambda image: image)
     problems = []
     for name, photo_id in PHOTOS.items():
         result = coordinator.upload(pipeline.BINDING, photo_id, pipeline.CONTENT,
