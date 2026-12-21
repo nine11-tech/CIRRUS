@@ -147,7 +147,7 @@ for (const { theme, viewport } of themes.flatMap((theme) => viewports.map((viewp
     await expect(picker).toBeVisible();
     await capture("07-photo-upload");
     await picker.setInputFiles({ name: "unsupported.txt", mimeType: "text/plain", buffer: Buffer.from("synthetic") });
-    await expect(page.getByRole("alert")).toHaveText("Choose a supported, nonempty image up to 10 MiB.");
+    await expect(page.getByRole("alert")).toHaveText("Choose a valid JPEG or PNG image up to 10 MiB.");
     await expect(button(page, "Upload photo")).toBeDisabled();
     await capture("08-upload-error");
     await picker.setInputFiles(classroomImage);
