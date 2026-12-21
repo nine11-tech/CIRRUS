@@ -212,7 +212,14 @@ function readRoster(value: unknown): OfficialRosterSnapshot {
 
 export function readSessionRoster(value: unknown): SessionRoster {
   const item = object(value, "session roster");
-  return { session: readSession(item.session), roster: readRoster(item.roster) };
+  const session = readSession(item.session);
+  const roster = readRoster(item.roster);
+  if (session.moduleId !== roster.moduleId || session.snapshotId !== roster.id ||
+      session.rosterVersion !== roster.version || roster.students.length === 0 ||
+      new Set(roster.students.map(({ id }) => id)).size !== roster.students.length) {
+    throw new DecodeError("The official roster does not match the attendance session.");
+  }
+  return { session, roster };
 }
 
 function readDetection(value: unknown): Detection {
