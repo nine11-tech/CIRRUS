@@ -1,9 +1,0 @@
-apiVersion: v2
-name: cirrus
-description: >-
-  S03-11 CIRRUS release: the five application services, PostgreSQL and Kafka on the
-  three-VM k3s cluster. Images are digest-pinned; Secrets are referenced, never created.
-type: application
-version: 0.1.0
-appVersion: "0.1.0"
-kubeVersion: ">=1.35.0-0"
