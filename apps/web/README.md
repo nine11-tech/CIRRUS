@@ -271,7 +271,7 @@ The build has two API modes, chosen at build time with `VITE_API_MODE`:
 
 | Mode | Build | Behaviour |
 | --- | --- | --- |
-| `demo` (default) | `npm run build` | MSW synthetic API, as described above. All unit and browser tests run in this mode. |
+| `demo` (default) | `npm run build` | MSW synthetic API, as described above. The default browser suite runs in this mode. |
 | `rest` | `VITE_API_MODE=rest npm run build` | No MSW and no `mockServiceWorker.js`. Calls the real services under `/api/v1/<service>` on the same origin. |
 
 Optional REST build settings: `VITE_API_BASE` (default `/api/v1`),
@@ -290,15 +290,42 @@ account store. The flow uses these operations from `contracts/http/v1`:
 | Identity and setup | Auth `getCurrentIdentity`. Students `listModules`, `getCurrentOfficialRoster`, `getRosterSnapshot`. |
 | Session | Attendance `createAttendanceSession`, `getAttendanceSession`. |
 | Photo | Attendance `storeSessionPhoto`. Recognition `discoverPhotoRecognitionJob`, `getRecognitionJob`. |
-| Review | Attendance `reconcileAttendance`, `getAttendanceReconciliation`, `reviewAttendance`. Recognition `getRecognitionResult`. |
+| Review | Attendance `reconcileAttendance`, `getAttendanceReconciliation`, `saveAttendanceReviewDraft`, `getCurrentAttendanceReview`, `reviewAttendance`. Recognition `getRecognitionResult`. |
 | Finalize and export | Attendance `finalizeAttendance`, `exportAttendance`. |
 
 Only PR #147 (S03-01) serves the Attendance session, reconciliation, review,
 finalization and export routes. The client follows the dev contract, which #147
 implements unchanged. The contract has no session listing, so the module screen
 offers **Start a new attendance session** and **Open session** by ID.
-Detection flag reasons are derived in the browser for display only.
-Attendance decides which detections are flagged.
+
+### Save and reopen a review
+
+Copy the session ID shown on the roster or review screen. Enter a session
+reason, finish any started decisions and resolutions, and choose **Save draft**.
+Blank entries stay unresolved. Wait for **Draft saved** before leaving.
+After reload or in another tab, sign in, choose the same module, enter the
+**Existing session ID** and choose **Open session**. A draft resumes at its
+saved revision. A complete review opens the confirmation step. A finalized
+session offers CSV download. Only **Review final decisions** submits the
+complete review. Finalization requires a separate confirmation and reason.
+
+A missing review (GET 404) starts a blank review only when review is required.
+A stale review starts a fresh form with a warning. Failed writes retain the
+form in page memory. After a 401, sign back in as the same teacher and project
+in the same tab. Access is checked again. On conflict, copy any changes you
+want to retain before confirming **Open current review**. Reloading, signing
+out or switching accounts discards unsaved work. Identical writes retry with
+the same idempotency key within that signed-in page.
+
+Attendance v1 supplies flagged detection IDs without a reason or reason enum.
+Only `flagReasons` in `src/api/rest-client.ts` derives display labels from
+Recognition assessments, duplicate candidates and roster membership.
+Attendance owns the decision about which detections need resolution.
+
+The same-origin gateway forwards `Content-Disposition`, so the browser can
+read the suggested CSV filename. Unsafe or missing names fall back to
+`attendance.csv`. A cross-origin gateway would need to expose that header
+through `Access-Control-Expose-Headers`. This build requires same-origin paths.
 
 `tests/rest-contract.test.ts` checks every request against the OpenAPI
 parameters and request schemas. It answers with the contract's own documented
