@@ -1,0 +1,3 @@
+# Keep synthetic replay captures local.
+*
+!.gitignore

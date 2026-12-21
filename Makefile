@@ -1,13 +1,73 @@
-.PHONY: setup preflight lint test validate clean
+.PHONY: setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
+	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
+	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
+	smoke-events smoke-full check-kafka-host tls-check
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
 	python3 scripts/checks/preflight.py
+heat-template:
+	python3 -B scripts/checks/heat_template.py
+architecture-plan:
+	python3 -B scripts/checks/architecture_plan.py
+devstack-config:
+	python3 scripts/checks/devstack_config.py
 lint:
 	python3 -m compileall -q scripts tests
-validate: lint
+pins:
+	python3 -B scripts/checks/pins.py
+swift-contract:
+	python3 -B scripts/checks/swift_contract.py
+network-image-plan:
+	python3 -B scripts/checks/network_image_plan.py
+swift-container-plan:
+	python3 -B scripts/checks/swift_container_plan.py
+devstack-bootstrap-check:
+	python3 scripts/bootstrap/devstack.py --check
+devstack-bootstrap:
+	python3 scripts/bootstrap/devstack.py
+validate: lint pins heat-template architecture-plan swift-contract devstack-config network-image-plan swift-container-plan
 	python3 scripts/checks/validate.py
+	python3 scripts/checks/contracts.py
+	python3 scripts/kafka/events.py
 test:
 	python3 -m unittest discover -s tests -v
+test-postgresql:
+	python3 -B scripts/checks/postgresql.py
+ci:
+	python3 scripts/checks/ci_gate.py
+ci-fixtures:
+	python3 scripts/checks/ci_fixtures.py
+kafka-check:
+	python3 scripts/kafka/broker_check.py --start-broker
+notifications-check:
+	python3 services/notifications/broker_check.py
+storage-kafka-ai-check:
+	python3 tests/integration/storage_kafka_ai.py
+# Run as root (sudo). PYTHON names the interpreter with the Kafka client (e.g. .venv/bin/python);
+# -I -S: no PYTHONPATH, user site or .pth files; the launcher checks every file before root runs it.
+PYTHON ?= python3
+checkpoint1:
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py
+checkpoint1-swift:
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.saio.json
+checkpoint1-real:
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.saio-real.json
+checkpoint1-devstack:
+	$(if $(CREDENTIALS),,$(error CREDENTIALS=<delivered credentials folder> is required))
+	$(if $(VALIDATOR),,$(error VALIDATOR=<folder holding only validator.json> is required))
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.devstack.json --credentials "$(CREDENTIALS)" --validator "$(VALIDATOR)"
+tls-check:
+	python3 -B scripts/tls/tls_check.py
+sample-repro:
+	bash scripts/build/reproducible-sample.sh
+up-data up-events up-full:
+	bash scripts/compose/profile.sh up $(@:up-%=%)
+down:
+	bash scripts/compose/profile.sh down
+smoke-data smoke-events smoke-full:
+	bash scripts/compose/profile.sh smoke $(@:smoke-%=%)
+check-kafka-host:
+	bash scripts/compose/profile.sh check-kafka-host
 clean:
 	find scripts tests -type d -name __pycache__ -exec rm -rf {} +

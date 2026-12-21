@@ -1,0 +1,17 @@
+{
+  "issue": "S02-09",
+  "two_faces": {
+    "source": "Built-in imagegen, fictional adults generated for this test on 2026-11-27",
+    "sha256": "f9906307bfa76ba8f8435d9cdbf82881e33585d23e9b6f82c301a8f7e4e49793",
+    "expected_faces": 2,
+    "local_path": ".local/s02-09-fixtures/generated-two-faces.png",
+    "release_tag": "s02-09-fixture-v1",
+    "download_url": "https://github.com/nine11-tech/CIRRUS/releases/download/s02-09-fixture-v1/generated-two-faces.png",
+    "prompt": "Use case: scientific-educational. Asset type: synthetic face-detection test fixture for a local software test. Generate a plain studio photograph-like image of exactly two completely fictional adult human faces side by side, no resemblance to known or real people. Each face is frontal, eyes open looking straight at camera, neutral expression, unobstructed eyebrows eyes nose mouth chin and ears, even diffuse lighting. One fictional adult has short dark hair and the other short curly hair, naturally different face shapes. Heads and shoulders spaced apart with no overlap, each head approximately one third of the image height. Flat light grey background, no objects, no text, no watermarks. These are entirely generated fictional people for a synthetic software test, no real student data."
+  },
+  "no_faces": {
+    "generator": "320 by 320 by 3 zero-filled uint8 BGR bytes",
+    "sha256": "7818f5542a0404157573be6cffc0e0c8e68ce3c0f5d17d07ccdd9313fb700baf",
+    "expected_faces": 0
+  }
+}

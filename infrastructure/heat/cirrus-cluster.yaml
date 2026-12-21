@@ -1,0 +1,28 @@
+{
+  "heat_template_version": "2021-04-16",
+  "description": "CIRRUS single-host k3s guest topology; network resources are Terraform-owned.",
+  "parameters": {
+    "name_prefix": {"type": "string", "description": "Prefix for guest names."},
+    "image_id": {"type": "string", "description": "Checksum-verified Glance image ID.", "constraints": [{"glance.image": {}}]},
+    "network_id": {"type": "string", "description": "Terraform-managed Neutron network ID.", "constraints": [{"neutron.network": {}}]},
+    "ssh_security_group_id": {"type": "string", "description": "Terraform-managed bootstrap security group ID."},
+    "keypair_name": {"type": "string", "description": "Pre-created operator SSH keypair name.", "constraints": [{"nova.keypair": {}}]},
+    "control_flavor": {"type": "string", "description": "4 GiB / 2 vCPU control flavor.", "constraints": [{"nova.flavor": {}}]},
+    "general_flavor": {"type": "string", "description": "6 GiB / 2 vCPU general-worker flavor.", "constraints": [{"nova.flavor": {}}]},
+    "recognition_flavor": {"type": "string", "description": "8 GiB / 4 vCPU recognition flavor.", "constraints": [{"nova.flavor": {}}]}
+  },
+  "resources": {
+    "control": {"type": "OS::Nova::Server", "properties": {"name": {"str_replace": {"template": "$prefix-control", "params": {"$prefix": {"get_param": "name_prefix"}}}}, "image": {"get_param": "image_id"}, "image_update_policy": "REBUILD", "flavor": {"get_param": "control_flavor"}, "flavor_update_policy": "RESIZE", "key_name": {"get_param": "keypair_name"}, "networks": [{"network": {"get_param": "network_id"}}], "security_groups": [{"get_param": "ssh_security_group_id"}]}},
+    "general_worker": {"type": "OS::Nova::Server", "properties": {"name": {"str_replace": {"template": "$prefix-general", "params": {"$prefix": {"get_param": "name_prefix"}}}}, "image": {"get_param": "image_id"}, "image_update_policy": "REBUILD", "flavor": {"get_param": "general_flavor"}, "flavor_update_policy": "RESIZE", "key_name": {"get_param": "keypair_name"}, "networks": [{"network": {"get_param": "network_id"}}], "security_groups": [{"get_param": "ssh_security_group_id"}]}},
+    "recognition_worker": {"type": "OS::Nova::Server", "properties": {"name": {"str_replace": {"template": "$prefix-recognition", "params": {"$prefix": {"get_param": "name_prefix"}}}}, "image": {"get_param": "image_id"}, "image_update_policy": "REBUILD", "flavor": {"get_param": "recognition_flavor"}, "flavor_update_policy": "RESIZE", "key_name": {"get_param": "keypair_name"}, "networks": [{"network": {"get_param": "network_id"}}], "security_groups": [{"get_param": "ssh_security_group_id"}]}}
+  },
+  "outputs": {
+    "network_id": {"value": {"get_param": "network_id"}},
+    "control_id": {"value": {"get_resource": "control"}},
+    "general_worker_id": {"value": {"get_resource": "general_worker"}},
+    "recognition_worker_id": {"value": {"get_resource": "recognition_worker"}},
+    "control_address": {"value": {"get_attr": ["control", "networks", {"get_param": "network_id"}, 0]}},
+    "general_worker_address": {"value": {"get_attr": ["general_worker", "networks", {"get_param": "network_id"}, 0]}},
+    "recognition_worker_address": {"value": {"get_attr": ["recognition_worker", "networks", {"get_param": "network_id"}, 0]}}
+  }
+}

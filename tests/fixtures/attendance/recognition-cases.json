@@ -1,0 +1,61 @@
+{
+  "reviewed-example": {
+    "event_id": "synthetic-result-1",
+    "session_id": "synthetic-session",
+    "snapshot_id": "synthetic-roster",
+    "roster_version": 1,
+    "outcome": "completed",
+    "detections": [
+      {"detection_id": "face-known", "assessment": "reliable", "candidates": ["SYN-001"]},
+      {"detection_id": "face-duplicate", "assessment": "reliable", "candidates": ["SYN-001"]},
+      {"detection_id": "face-unknown", "assessment": "unknown", "candidates": []},
+      {"detection_id": "face-ambiguous", "assessment": "ambiguous", "candidates": ["SYN-004", "SYN-005"]}
+    ]
+  },
+  "failed": {
+    "event_id": "synthetic-failed",
+    "session_id": "synthetic-session",
+    "snapshot_id": "synthetic-roster",
+    "roster_version": 1,
+    "outcome": "failed",
+    "detections": []
+  },
+  "incomplete": {
+    "event_id": "synthetic-incomplete",
+    "session_id": "synthetic-session",
+    "snapshot_id": "synthetic-roster",
+    "roster_version": 1,
+    "outcome": "incomplete",
+    "detections": [
+      {"detection_id": "face-partial", "assessment": "reliable", "candidates": ["SYN-001"]}
+    ]
+  },
+  "no-faces": {
+    "event_id": "synthetic-no-faces",
+    "session_id": "synthetic-session",
+    "snapshot_id": "synthetic-roster",
+    "roster_version": 1,
+    "outcome": "completed",
+    "detections": []
+  },
+  "low-confidence": {
+    "event_id": "synthetic-low-confidence",
+    "session_id": "synthetic-session",
+    "snapshot_id": "synthetic-roster",
+    "roster_version": 1,
+    "outcome": "completed",
+    "detections": [
+      {"detection_id": "face-low", "assessment": "low_confidence", "candidates": ["SYN-002"]}
+    ]
+  },
+  "outside-roster": {
+    "event_id": "synthetic-outside-roster",
+    "session_id": "synthetic-session",
+    "snapshot_id": "synthetic-roster",
+    "roster_version": 1,
+    "outcome": "completed",
+    "detections": [
+      {"detection_id": "face-outside", "assessment": "reliable", "candidates": ["SYN-999"]}
+    ]
+  }
+}

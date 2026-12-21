@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cirrus.invalid/contracts/kafka/consumer-v1.policy.schema.json",
+  "$comment": "Consumer-only compatibility profile. Producers retain their exact version and closed payload schemas.",
+  "$defs": {
+    "Version": {
+      "type": "string",
+      "pattern": "^1\\.\\d+\\.\\d+$",
+      "not": {"pattern": "[^0-9.]"}
+    },
+    "MetadataLabel": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 64,
+      "pattern": "^[a-z][a-z0-9_-]*$",
+      "not": {
+        "pattern": "[^a-z0-9_-]|photo|image|picture|face|embedding|biometric|vector|feature|model|weight|secret|token|password|passwd|credential|authorization|cookie|signed|url|uri|student|name|email|address|roster|detection|candidate|score|confidence|original|message|body|payload|exception|stack|trace|raw|binary|base64|(^|[-_])keys?([-_]|$)|^(gh[pousr]_|github_pat_|sk_|xox[baprs]_)|^[a-f0-9]{32,}$"
+      }
+    },
+    "ExtensionName": {
+      "$ref": "#/$defs/MetadataLabel",
+      "not": {"pattern": "[^a-z0-9_]"}
+    },
+    "ExtensionValue": {
+      "$comment": "Unknown fields are ignored metadata. Short labels are allowed; free text, binary containers, arrays and objects are not. Producer schemas stay closed.",
+      "anyOf": [
+        {
+          "type": ["boolean", "integer", "null"],
+          "minimum": -9007199254740991,
+          "maximum": 9007199254740991
+        },
+        {"$ref": "#/$defs/MetadataLabel"}
+      ]
+    }
+  }
+}

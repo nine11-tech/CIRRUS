@@ -1,0 +1,23 @@
+{
+  "session_id": "synthetic-session",
+  "snapshot_id": "synthetic-roster",
+  "roster_version": 1,
+  "recognition_event_id": "synthetic-result-1",
+  "reviewer_id": "synthetic-reviewer",
+  "reviewed_at": "2026-01-01T10:00:00Z",
+  "reason": "Explicit synthetic session review before finalization",
+  "resolutions": [
+    {"detection_id": "face-known", "student_id": "SYN-001", "reason": "Verified first detection"},
+    {"detection_id": "face-duplicate", "student_id": "SYN-001", "reason": "Verified same student; one attendance row"},
+    {"detection_id": "face-unknown", "student_id": "SYN-002", "reason": "Identity verified manually using synthetic evidence"},
+    {"detection_id": "face-ambiguous", "student_id": "SYN-005", "reason": "Verified Epsilon rather than Delta"}
+  ],
+  "decisions": [
+    {"student_id": "SYN-003", "status": "P", "reason": "Present verified by synthetic non-biometric roll call"},
+    {"student_id": "SYN-001", "status": "P", "reason": "Recognized student confirmed; duplicate resolved"},
+    {"student_id": "SYN-006", "status": "A", "reason": "Absence explicitly confirmed by synthetic roll call"},
+    {"student_id": "SYN-002", "status": "P", "reason": "Unknown face identified and presence confirmed"},
+    {"student_id": "SYN-005", "status": "P", "reason": "Ambiguous identity resolved and presence confirmed"},
+    {"student_id": "SYN-004", "status": "A", "reason": "Absence explicitly verified independently of recognition"}
+  ]
+}

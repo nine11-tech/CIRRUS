@@ -1,0 +1,340 @@
+import { useEffect, useRef, useState } from "react";
+import { createDemoClient } from "../../api/demo-client.js";
+import type { ReviewSubmission } from "../../api/demo-contract.js";
+import type { ScopedIdentity } from "../../api/teacher-setup-contract.js";
+import type { DemoApiError, FinalizedAttendance } from "../../api/types.js";
+import { ExportStep } from "./ExportStep.js";
+import { FinalizationStep } from "./FinalizationStep.js";
+import { RecognitionStep } from "./RecognitionStep.js";
+import { ReviewStep } from "./ReviewStep.js";
+import { CurrentRosterStep, ModuleStep, RosterStep, SampleStep, SignInStep } from "./TeacherSetup.js";
+import { initialDraft, ReplayRequestError, responseData } from "./replay-state.js";
+import type { ModuleScreen, ReplayScreen } from "./replay-state.js";
+
+const headings: Record<ReplayScreen["step"], string> = {
+  "sign-in": "Teacher sign-in",
+  modules: "Authorized module selection",
+  "current-roster": "Current official roster",
+  roster: "Session and official roster",
+  sample: "Synthetic sample submission",
+  recognition: "Recognition processing",
+  review: "Human attendance review",
+  finalization: "Attendance finalization",
+  export: "Authorized CSV export",
+};
+
+const loadingCurrentRoster = "Loading the current official roster…";
+
+const setupMessages: Partial<Record<DemoApiError["code"], string>> = {
+  unauthenticated: "Your synthetic sign-in is no longer valid. Sign in again to continue.",
+  forbidden: "This teacher does not have access to the requested resource.",
+  invalid_input: "The selected identity or resource could not be used.",
+  not_found: "The requested resource is unavailable.",
+  invalid_response: "The synthetic API returned an invalid response.",
+  unavailable: "The synthetic demo API is unavailable. Try again.",
+};
+
+export function TeacherReplay() {
+  const [api] = useState(createDemoClient);
+  const [screen, setScreen] = useState<ReplayScreen>({ step: "sign-in" });
+  const [identity, setIdentity] = useState<ScopedIdentity | null>(null);
+  const [error, setError] = useState<DemoApiError | null>(null);
+  const [retry, setRetry] = useState<(() => void) | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [completed, setCompleted] = useState<FinalizedAttendance | null>(null);
+  const [downloadStarted, setDownloadStarted] = useState(false);
+  const running = useRef<{ label: string; controller: AbortController } | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const errorSummary = useRef<HTMLDivElement>(null);
+  const previousStep = useRef<ReplayScreen["step"]>("sign-in");
+
+  useEffect(() => {
+    if (previousStep.current !== screen.step) {
+      previousStep.current = screen.step;
+      heading.current?.focus();
+    }
+  }, [screen.step]);
+
+  useEffect(() => {
+    if (error) errorSummary.current?.focus();
+  }, [error]);
+
+  function showSignIn() {
+    setIdentity(null);
+    setCompleted(null);
+    setDownloadStarted(false);
+    setScreen({ step: "sign-in" });
+  }
+
+  async function run<T>(
+    label: string, action: (signal: AbortSignal) => Promise<T>, setup = false, retryAction?: () => void,
+  ): Promise<T | undefined> {
+    if (running.current) return;
+    const request = new AbortController();
+    running.current = { label, controller: request };
+    setBusy(label);
+    setError(null);
+    setRetry(null);
+    try {
+      const result = await action(request.signal);
+      if (!request.signal.aborted) return result;
+    } catch (reason) {
+      if (request.signal.aborted) return;
+      const failure: DemoApiError = reason instanceof ReplayRequestError
+        ? reason.apiError
+        : { code: "unavailable", message: "This demo action could not be completed. Try again." };
+      if (failure.code === "unauthenticated") {
+        api.clearSession();
+        showSignIn();
+      } else if (setup && failure.code === "forbidden") {
+        setCompleted(null);
+        setDownloadStarted(false);
+        setScreen((current) => {
+          const modules = current.step === "current-roster" ? current.previous : current;
+          return modules.step === "modules" ? { step: "modules", listing: modules.listing } : current;
+        });
+      }
+      const setupMessage = failure.code === "not_found" && label === loadingCurrentRoster
+        ? "No current official roster is available for this module."
+        : setupMessages[failure.code] ?? "The selected identity or resource could not be used.";
+      setError({ ...failure, message: setup || failure.code === "unauthenticated" ? setupMessage : failure.message });
+      if (retryAction && failure.code === "unavailable") setRetry(() => retryAction);
+    } finally {
+      if (running.current?.controller === request) {
+        running.current = null;
+        setBusy(null);
+      }
+    }
+  }
+
+  function cancelRosterRead() {
+    if (running.current && running.current.label !== loadingCurrentRoster) return false;
+    running.current?.controller.abort();
+    running.current = null;
+    setBusy(null);
+    return true;
+  }
+
+  function navigate(next: ReplayScreen) {
+    setError(null);
+    setRetry(null);
+    setScreen(next);
+  }
+
+  function loadModules(scopedIdentity: ScopedIdentity) {
+    void run("Loading authorized modules…", async (signal) => {
+      setScreen({ step: "modules", listing: null });
+      const listing = responseData(await api.authorizedModules(scopedIdentity.moduleIds, signal));
+      setScreen({ step: "modules", listing });
+    }, true, () => loadModules(scopedIdentity));
+  }
+
+  function reloadModules() {
+    if (identity) loadModules(identity);
+  }
+
+  async function verifyIdentity() {
+    const verifiedIdentity = await run("Verifying teacher identity…", async (signal) => {
+      const current = responseData(await api.me(signal));
+      if (!current.roles.includes("teacher")) {
+        throw new ReplayRequestError({ code: "forbidden", message: "This identity is not a teacher." });
+      }
+      setIdentity(current);
+      return current;
+    }, true, () => void verifyIdentity());
+    if (verifiedIdentity) loadModules(verifiedIdentity);
+  }
+
+  async function signIn(identityId: string) {
+    const signedIn = await run("Signing in…", async () => {
+      await api.signOut();
+      return responseData(await api.signIn(identityId));
+    }, true, () => void signIn(identityId));
+    if (signedIn) await verifyIdentity();
+  }
+
+  function openCurrentRoster(moduleId: string, listing: ModuleScreen["listing"]) {
+    const previous: ModuleScreen = { step: "modules", listing, selectedModuleId: moduleId };
+    void run(loadingCurrentRoster, async (signal) => {
+      setScreen({ step: "current-roster", previous, roster: null });
+      const result = await api.currentOfficialRoster(moduleId, signal);
+      if (signal.aborted) return;
+      setScreen({ step: "current-roster", previous, roster: responseData(result) });
+    }, true, () => openCurrentRoster(moduleId, listing));
+  }
+
+  function openSessions(moduleId: string, listing: ModuleScreen["listing"]) {
+    const modules: ModuleScreen = { step: "modules", listing, selectedModuleId: moduleId };
+    void run("Loading attendance sessions…", async () => {
+      setScreen(modules);
+      const sessions = responseData(await api.sessions(moduleId));
+      if (sessions.some((session) => session.moduleId !== moduleId)) {
+        throw new ReplayRequestError({ code: "invalid_response", message: "Unexpected attendance module." });
+      }
+      setScreen({ ...modules, selection: { moduleId, sessions } });
+    }, true, () => openSessions(moduleId, listing));
+  }
+
+  function openSessionRoster(sessionId: string, moduleId: string, listing: ModuleScreen["listing"]) {
+    void run("Loading the official roster…", async () => {
+      setScreen({ step: "modules", listing, selectedModuleId: moduleId });
+      const context = responseData(await api.roster(sessionId));
+      if (context.session.moduleId !== moduleId) {
+        throw new ReplayRequestError({ code: "invalid_response", message: "Unexpected roster module." });
+      }
+      setScreen({ step: "roster", context });
+    }, true, () => openSessionRoster(sessionId, moduleId, listing));
+  }
+
+  async function openReview(sessionId: string) {
+    const view = responseData(await api.review(sessionId));
+    setScreen({ step: "review", view, draft: initialDraft(view) });
+  }
+
+  function saveReview(input: ReviewSubmission, current: Extract<ReplayScreen, { step: "review" }>) {
+    void run("Saving the review…", async () => {
+      const saved = responseData(await api.saveReview(input.sessionId, input));
+      setScreen({
+        step: "finalization",
+        view: { ...current.view, revision: saved.revision, savedReview: saved },
+        draft: current.draft,
+        saved,
+      });
+    });
+  }
+
+  function download(attendance: FinalizedAttendance) {
+    void run("Preparing CSV…", async () => {
+      setDownloadStarted(false);
+      const file = responseData(await api.exportCsv(attendance.sessionId));
+      const bytes = Uint8Array.from(file.bytes);
+      const url = URL.createObjectURL(new Blob([bytes.buffer], { type: "text/csv;charset=utf-8" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = file.filename;
+      document.body.append(link);
+      try {
+        link.click();
+        setDownloadStarted(true);
+      } finally {
+        link.remove();
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+      }
+    });
+  }
+
+  const isBusy = busy !== null;
+  const canLeaveCurrentRoster = !isBusy || busy === loadingCurrentRoster;
+  const staleSession = error?.code === "stale_review" &&
+    (screen.step === "review" || screen.step === "finalization")
+    ? screen.view.result.sessionId
+    : null;
+
+  return (
+    <section className="demo-panel" aria-labelledby="teacher-step-title">
+      <h2 tabIndex={-1} ref={heading} id="teacher-step-title">{headings[screen.step]}</h2>
+      {identity && <p>Teacher {identity.subjectId} · Project {identity.projectId}</p>}
+      {busy && <p role="status">{busy}</p>}
+      {error && (
+        <div className="demo-error" role="alert" tabIndex={-1} ref={errorSummary}>
+          <p>{error.message}</p>
+          {retry && <button type="button" onClick={() => {
+            heading.current?.focus();
+            retry();
+          }}>Retry</button>}
+          {staleSession && <button type="button" disabled={isBusy}
+            onClick={() => void run("Loading the current review…", () => openReview(staleSession))}>
+            Open current review
+          </button>}
+        </div>
+      )}
+      {screen.step === "sign-in" && (
+        <SignInStep loadIdentities={api.identities} busy={isBusy} onSignIn={(identityId) => void signIn(identityId)} />
+      )}
+      {screen.step === "modules" && (
+        <ModuleStep screen={screen} busy={isBusy}
+          onSelectModule={(moduleId) => navigate({ step: "modules", listing: screen.listing, selectedModuleId: moduleId })}
+          onModule={(moduleId) => openSessions(moduleId, screen.listing)}
+          onCurrentRoster={(moduleId) => openCurrentRoster(moduleId, screen.listing)}
+          onSession={(sessionId, moduleId) => openSessionRoster(sessionId, moduleId, screen.listing)} />
+      )}
+      {screen.step === "current-roster" && (
+        <CurrentRosterStep roster={screen.roster} canGoBack={canLeaveCurrentRoster} onBack={() => {
+          if (cancelRosterRead()) navigate(screen.previous);
+        }} />
+      )}
+      {screen.step === "roster" && (
+        <RosterStep context={screen.context} busy={isBusy}
+          canViewFinal={completed?.sessionId === screen.context.session.sessionId}
+          onBack={reloadModules}
+          onContinue={() => {
+            if (screen.context.session.state !== "finalized") {
+              navigate({ step: "sample", context: screen.context });
+            } else if (completed?.sessionId === screen.context.session.sessionId) {
+              setDownloadStarted(false);
+              navigate({ step: "export", attendance: completed });
+            }
+          }} />
+      )}
+      {screen.step === "sample" && (
+        <SampleStep initialCase={screen.caseName} busy={isBusy}
+          onBack={() => navigate({ step: "roster", context: screen.context })}
+          onSubmit={(caseName) => void run("Submitting the synthetic sample…", async () => {
+            const job = responseData(await api.submitJob(screen.context.session.sessionId, { caseName }));
+            setScreen({ step: "recognition", context: screen.context, caseName, job });
+          })} />
+      )}
+      {screen.step === "recognition" && (
+        <RecognitionStep job={screen.job} busy={isBusy}
+          onAdvance={() => void run("Advancing recognition…", async () => {
+            const job = responseData(await api.advanceJob(screen.context.session.sessionId, screen.job.id));
+            setScreen({ ...screen, job });
+          })}
+          onReview={() => void run("Loading human review…", () => openReview(screen.context.session.sessionId))}
+          onRetry={() => navigate({ step: "sample", context: screen.context, caseName: screen.caseName })} />
+      )}
+      {screen.step === "review" && (
+        <ReviewStep key={screen.view.result.id} view={screen.view} draft={screen.draft}
+          busy={isBusy} onDraft={(draft) => setScreen({ ...screen, draft })}
+          onSave={(input) => saveReview(input, screen)} />
+      )}
+      {screen.step === "finalization" && (
+        <FinalizationStep saved={screen.saved} busy={isBusy}
+          onBack={() => navigate({ step: "review", view: screen.view, draft: screen.draft })}
+          onConfirm={(reason) => void run("Finalizing reviewed attendance…", async () => {
+            const { review, revision } = screen.saved;
+            const { sessionId, snapshotId, rosterVersion, recognitionResultId } = review;
+            const attendance = responseData(await api.finalize(sessionId, {
+              sessionId, snapshotId, rosterVersion, recognitionResultId, revision, reason,
+            }));
+            setCompleted(attendance);
+            setDownloadStarted(false);
+            setScreen({ step: "export", attendance });
+          })} />
+      )}
+      {screen.step === "export" && (
+        <ExportStep attendance={screen.attendance} busy={isBusy} downloadStarted={downloadStarted}
+          onDownload={() => download(screen.attendance)}
+          onModules={reloadModules} />
+      )}
+      {screen.step !== "sign-in" && (
+        <div className="demo-actions demo-session-actions">
+          <button type="button" className="demo-secondary" disabled={isBusy}
+            onClick={() => void run("Resetting the synthetic demo…", async () => {
+              responseData(await api.reset());
+              showSignIn();
+            })}>Reset demo</button>
+          <button type="button" className="demo-secondary" disabled={screen.step === "current-roster" ? !canLeaveCurrentRoster : isBusy}
+            onClick={() => {
+              if (screen.step === "current-roster" && !cancelRosterRead()) return;
+              void run("Signing out…", async () => {
+                showSignIn();
+                const result = await api.signOut();
+                if (!result.ok && result.error.code !== "unauthenticated") responseData(result);
+              }, true);
+            }}>Sign out</button>
+        </div>
+      )}
+    </section>
+  );
+}

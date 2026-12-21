@@ -1,0 +1,28 @@
+[
+  {
+    "topic": "photo.stored",
+    "event": {
+      "event_id": "synthetic-compatible-photo",
+      "event_type": "photo.stored",
+      "schema_version": "1.1.0",
+      "correlation_id": "synthetic-correlation",
+      "occurred_at": "2026-01-01T10:01:00Z",
+      "payload": {
+        "session_id": "synthetic-session",
+        "module_id": "synthetic-module",
+        "snapshot_id": "synthetic-roster",
+        "roster_version": 1,
+        "photo_id": "synthetic-photo",
+        "object_ref": {
+          "container": "synthetic-private",
+          "object_id": "synthetic-photo",
+          "etag": "00000000000000000000000000000000"
+        },
+        "processing_ms": 12,
+        "processing_mode": "batch",
+        "dry_run": true,
+        "optional_counter": null
+      }
+    }
+  }
+]

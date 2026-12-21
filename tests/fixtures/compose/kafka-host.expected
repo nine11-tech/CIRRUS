@@ -1,0 +1,3 @@
+check=kafka-host
+host-0001|{"schema_version":"1.0.0","type":"host-check","seq":1}
+status=ok

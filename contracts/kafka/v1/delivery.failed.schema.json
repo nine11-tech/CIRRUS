@@ -1,0 +1,162 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://cirrus.invalid/contracts/kafka/v1/delivery.failed.schema.json",
+  "type": "object",
+  "properties": {
+    "event_id": {
+      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+    },
+    "event_type": {
+      "const": "delivery.failed"
+    },
+    "schema_version": {
+      "const": "1.0.0"
+    },
+    "correlation_id": {
+      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+    },
+    "occurred_at": {
+      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Timestamp"
+    },
+    "payload": {
+      "type": "object",
+      "properties": {
+        "source_topic": {
+          "type": "string",
+          "enum": [
+            "photo.stored",
+            "recognition.completed",
+            "attendance.generated",
+            "notification.requested"
+          ]
+        },
+        "consumer": {
+          "type": "string",
+          "enum": [
+            "recognition",
+            "attendance",
+            "notifications-dispatch",
+            "notifications-delivery"
+          ]
+        },
+        "source_event_id": {
+          "anyOf": [
+            {
+              "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "source_partition": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source_offset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "attempt": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "failure_code": {
+          "type": "string",
+          "enum": [
+            "malformed",
+            "schema_invalid",
+            "unsupported_version",
+            "dependency_unavailable",
+            "retry_exhausted"
+          ]
+        }
+      },
+      "required": [
+        "source_topic",
+        "consumer",
+        "source_event_id",
+        "source_partition",
+        "source_offset",
+        "attempt",
+        "failure_code"
+      ],
+      "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "source_topic": {
+                "const": "photo.stored"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "consumer": {
+                "const": "recognition"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source_topic": {
+                "const": "recognition.completed"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "consumer": {
+                "const": "attendance"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source_topic": {
+                "const": "attendance.generated"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "consumer": {
+                "const": "notifications-dispatch"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "source_topic": {
+                "const": "notification.requested"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "consumer": {
+                "const": "notifications-delivery"
+              }
+            }
+          }
+        }
+      ]
+    }
+  },
+  "required": [
+    "event_id",
+    "event_type",
+    "schema_version",
+    "correlation_id",
+    "occurred_at",
+    "payload"
+  ],
+  "additionalProperties": false
+}

@@ -1,0 +1,44 @@
+{
+  "$comment": "S02-11 topic catalogue. Names, keys, consumers and DLQs follow contracts/README.md (S01-08). Partition counts and retention are R5 proposals for the single-broker local and powerful-PC setups, not measured sizing. scripts/kafka/events.py checks this file against the contracts.",
+  "replication_factor": 1,
+  "topics": [
+    {
+      "name": "photo.stored",
+      "partitions": 6,
+      "key": "photo_id",
+      "producer": "attendance",
+      "consumer_group": "recognition",
+      "dlq": "photo.stored.recognition.dlq"
+    },
+    {
+      "name": "recognition.completed",
+      "partitions": 3,
+      "key": "session_id",
+      "producer": "recognition",
+      "consumer_group": "attendance",
+      "dlq": "recognition.completed.attendance.dlq"
+    },
+    {
+      "name": "attendance.generated",
+      "partitions": 3,
+      "key": "session_id",
+      "producer": "attendance",
+      "consumer_group": "notifications-dispatch",
+      "dlq": "attendance.generated.notifications-dispatch.dlq"
+    },
+    {
+      "name": "notification.requested",
+      "partitions": 3,
+      "key": "session_id",
+      "producer": "notifications",
+      "consumer_group": "notifications-delivery",
+      "dlq": "notification.requested.notifications-delivery.dlq"
+    }
+  ],
+  "dlq_partitions": 1,
+  "config": {
+    "cleanup.policy": "delete",
+    "retention.ms": "604800000",
+    "min.insync.replicas": "1"
+  }
+}

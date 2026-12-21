@@ -1,0 +1,2 @@
+# Synthetic dependency so the fixture has a manifest and a lock.
+idna==3.10

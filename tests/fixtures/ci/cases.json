@@ -1,0 +1,173 @@
+{
+  "description": "S01-11 invalid fixtures. Each case starts from a copy of passing/, applies its file changes (null deletes a file) and must fail exactly the checks in expect_fail. {{FAKE_GITHUB_TOKEN}} is replaced at run time by a random token-shaped string, so no token-shaped text is ever committed. Files in remove_after_commit are deleted in a second commit, so the value exists only in history.",
+  "cases": [
+    {
+      "name": "failing-test",
+      "expect_fail": [
+        "tests"
+      ],
+      "files": {
+        "app/greet.py": "\"\"\"Synthetic code for the CI gate fixture.\"\"\"\n\n\ndef greet(name):\n    return f\"Hi, {name}!\"\n"
+      }
+    },
+    {
+      "name": "python-lint-error",
+      "expect_fail": [
+        "lint"
+      ],
+      "files": {
+        "app/unused.py": "import os\n"
+      }
+    },
+    {
+      "name": "shell-lint-error",
+      "expect_fail": [
+        "lint"
+      ],
+      "files": {
+        "scripts/list.sh": "#!/usr/bin/env bash\nls $1\n"
+      }
+    },
+    {
+      "name": "secret-in-working-tree",
+      "expect_fail": [
+        "secrets"
+      ],
+      "files": {
+        "config/app.ini": "[github]\napi_url = https://api.github.com\nauth = {{FAKE_GITHUB_TOKEN}}\n"
+      }
+    },
+    {
+      "name": "secret-only-in-history",
+      "expect_fail": [
+        "secrets"
+      ],
+      "files": {
+        "config/app.ini": "[github]\nauth = {{FAKE_GITHUB_TOKEN}}\n"
+      },
+      "remove_after_commit": [
+        "config/app.ini"
+      ]
+    },
+    {
+      "name": "missing-lockfile",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "requirements.lock": null
+      }
+    },
+    {
+      "name": "unhashed-lock",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "requirements.lock": "idna==3.10\n"
+      }
+    },
+    {
+      "name": "all-tests-skipped",
+      "expect_fail": [
+        "tests"
+      ],
+      "files": {
+        "tests/test_greet.py": "import unittest\n\nfrom app.greet import greet\n\n\nclass GreetTests(unittest.TestCase):\n    @classmethod\n    def setUpClass(cls):\n        raise unittest.SkipTest(\"not ready\")\n\n    def test_greets_by_name(self):\n        self.assertEqual(greet(\"CI\"), \"Hello, CI!\")\n"
+      }
+    },
+    {
+      "name": "empty-python-lock",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "requirements.lock": "# nothing locked\n"
+      }
+    },
+    {
+      "name": "unchecked-lock-format",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "requirements.lock": null,
+        "uv.lock": "version = 1\n"
+      }
+    },
+    {
+      "name": "optional-dependencies-without-lock",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "tool/pyproject.toml": "[project]\nname = \"tool\"\nversion = \"0.1.0\"\n\n[project.optional-dependencies]\ncli = [\"idna==3.10\"]\n"
+      }
+    },
+    {
+      "name": "dependency-groups-without-lock",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "tool/pyproject.toml": "[project]\nname = \"tool\"\nversion = \"0.1.0\"\n\n[dependency-groups]\ndev = [\"idna==3.10\"]\n"
+      }
+    },
+    {
+      "name": "terraform-missing-lock",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "infra/.terraform.lock.hcl": null
+      }
+    },
+    {
+      "name": "terraform-empty-lock",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "infra/.terraform.lock.hcl": "# no providers\n"
+      }
+    },
+    {
+      "name": "terraform-provider-not-locked",
+      "expect_fail": [
+        "locks"
+      ],
+      "files": {
+        "infra/network.tf": "terraform {\n  required_providers {\n    random = {\n      source  = \"hashicorp/random\"\n      version = \"= 3.7.2\"\n    }\n  }\n}\n"
+      }
+    },
+    {
+      "name": "npm-truncated-integrity",
+      "files": {
+        "web/package.json": "{\"dependencies\": {\"vite\": \"7.0.0\"}}\n",
+        "web/package-lock.json": "{\n  \"lockfileVersion\": 3,\n  \"packages\": {\n    \"\": {\n      \"name\": \"web\"\n    },\n    \"node_modules/vite\": {\n      \"version\": \"7.0.0\",\n      \"integrity\": \"sha256-A=\"\n    }\n  }\n}\n"
+      },
+      "expect_fail": [
+        "locks"
+      ]
+    },
+    {
+      "name": "go-truncated-h1",
+      "files": {
+        "cli/go.mod": "module example.com/cli\n\ngo 1.24\n\nrequire golang.org/x/text v0.21.0\n",
+        "cli/go.sum": "golang.org/x/text v0.21.0 h1:A=\ngolang.org/x/text v0.21.0/go.mod h1:A=\n"
+      },
+      "expect_fail": [
+        "locks"
+      ]
+    },
+    {
+      "name": "terraform-truncated-zh",
+      "files": {
+        "infra/.terraform.lock.hcl": "# Fixture lock. The zh: values are the registry's published SHA-256 checksums of the\n# provider 3.4.0 zips (linux/darwin, amd64/arm64), fetched 2026-11-25. h1: hashes are not\n# included because they are computed from the unpacked zips by terraform init.\nprovider \"registry.terraform.io/terraform-provider-openstack/openstack\" {\n  version     = \"3.4.0\"\n  constraints = \"3.4.0\"\n  hashes = [\n    \"zh:11b3c88e24197a29b13cf5ab41771944bd16707b561645323e8cbb4f1da00b7\",\n    \"zh:7b68bf81891a0445c543629d4d160226a6f2d5e8e5ee4baf21e0221412437d17\",\n    \"zh:8f117b8b17280598a92c6202b183a77168fe573397cfb597b9c2028da281846d\",\n    \"zh:c012cbda058aa7b76b718074fd73829ecd4009ad98e3dafe496e5f26099625c0\",\n  ]\n}\n"
+      },
+      "expect_fail": [
+        "locks"
+      ]
+    }
+  ]
+}

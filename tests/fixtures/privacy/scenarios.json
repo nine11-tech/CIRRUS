@@ -1,0 +1,19 @@
+[
+  {"name":"teacher authorized upload","action":"upload","expected":"accepted"},
+  {"name":"unverified claims upload","action":"upload","verified":false,"expected":"unverified_context"},
+  {"name":"worker cannot upload","action":"upload","roles":["worker"],"expected":"role_scope"},
+  {"name":"student cannot upload","action":"upload","roles":["student"],"expected":"role_scope"},
+  {"name":"teacher wrong module upload","action":"upload","modules":["other-module"],"expected":"module_scope"},
+  {"name":"teacher wrong project upload","action":"upload","project":"other-project","expected":"project_scope"},
+  {"name":"real photo no consent","action":"upload","source":"real","expected":"consent_missing"},
+  {"name":"consent alone is insufficient","action":"upload","source":"real","consent_recorded":true,"expected":"real_data_disabled"},
+  {"name":"unknown provenance upload","action":"upload","source":"unknown","expected":"real_data_disabled"},
+  {"name":"teacher authorized deletion","action":"delete","expected":"accepted"},
+  {"name":"unverified claims deletion","action":"delete","verified":false,"expected":"unverified_context"},
+  {"name":"worker cannot delete","action":"delete","roles":["worker"],"expected":"role_scope"},
+  {"name":"wrong module deletion","action":"delete","modules":["other-module"],"expected":"module_scope"},
+  {"name":"admin cannot cross project","action":"delete","roles":["privacy_admin"],"project":"other-project","expected":"project_scope"},
+  {"name":"wrong subject deletion","action":"delete","subject":"other-subject","expected":"object_scope"},
+  {"name":"wrong object module deletion","action":"delete","roles":["privacy_admin"],"module":"other-module","expected":"object_scope"},
+  {"name":"scoped privacy admin deletion","action":"delete","roles":["privacy_admin"],"modules":[],"expected":"accepted"}
+]

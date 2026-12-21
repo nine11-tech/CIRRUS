@@ -1,0 +1,6 @@
+profile=events
+topic=cirrus.smoke.v1 partitions=1
+corr-0001|{"schema_version":"1.0.0","type":"smoke","seq":1}
+corr-0002|{"schema_version":"1.0.0","type":"smoke","seq":2}
+corr-0003|{"schema_version":"1.0.0","type":"smoke","seq":3}
+status=ok

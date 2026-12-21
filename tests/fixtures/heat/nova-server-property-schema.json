@@ -1,0 +1,17 @@
+{
+  "source": {
+    "repository": "openstack/heat",
+    "path": "heat/engine/resources/openstack/nova/server.py",
+    "revision": "93d92b631af81b93b539af8c3366769f77f3c7ab"
+  },
+  "properties": {
+    "name": true,
+    "image": true,
+    "flavor": true,
+    "image_update_policy": true,
+    "flavor_update_policy": true,
+    "key_name": false,
+    "networks": true,
+    "security_groups": false
+  }
+}

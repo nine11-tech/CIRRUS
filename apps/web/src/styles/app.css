@@ -1,0 +1,273 @@
+:root {
+  color-scheme: light;
+  background: #eff3f7;
+  color: #192c3d;
+  font-family: system-ui, sans-serif;
+  line-height: 1.55;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+}
+
+:focus-visible {
+  outline: 3px solid #115c9a;
+  outline-offset: 3px;
+}
+
+.skip-link {
+  position: absolute;
+  inset-block-start: 0.75rem;
+  inset-inline-start: 0.75rem;
+  z-index: 1;
+  transform: translateY(-200%);
+  padding: 0.5rem 0.75rem;
+  border-radius: 0.25rem;
+  background: #fff;
+  color: #192c3d;
+  font-weight: 700;
+}
+
+.skip-link:focus {
+  transform: none;
+  outline: 3px solid #fff;
+  outline-offset: 3px;
+}
+
+.page-width {
+  width: min(calc(100% - 2rem), 60rem);
+  margin-inline: auto;
+}
+
+.site-header {
+  padding-block: clamp(0.875rem, 3vw, 1.5rem);
+  background: #214d6d;
+  color: #fff;
+}
+
+.site-header h1 {
+  margin: 0;
+  font-size: clamp(1.5rem, 4vw, 2rem);
+  line-height: 1.2;
+}
+
+.main-content {
+  padding-block: clamp(1.25rem, 4vw, 3rem);
+}
+
+.demo-notice {
+  padding: clamp(1rem, 4vw, 1.75rem);
+  border: 1px solid #9aaabb;
+  border-radius: 0.75rem;
+  background: #fff;
+}
+
+.demo-notice h2 {
+  margin: 0;
+  font-size: clamp(1.25rem, 3vw, 1.5rem);
+  line-height: 1.3;
+}
+
+.demo-notice p {
+  max-width: 65ch;
+  margin: 0.5rem 0 0;
+}
+
+.demo-panel {
+  margin-block-start: 1rem;
+  padding: clamp(1rem, 4vw, 1.75rem);
+  border: 1px solid #9aaabb;
+  border-radius: 0.75rem;
+  background: #fff;
+  overflow-wrap: anywhere;
+}
+
+.demo-panel h2 {
+  margin-block: 0 0.75rem;
+  line-height: 1.3;
+}
+
+.demo-panel h3 {
+  margin-block: 0 0.5rem;
+}
+
+.demo-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 0.65rem;
+}
+
+.demo-form + .demo-form {
+  margin-block-start: 1.25rem;
+}
+
+.demo-form label {
+  font-weight: 700;
+}
+
+.demo-form :is(select, input:not([type="checkbox"]), textarea) {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 2.75rem;
+  padding: 0.45rem 0.65rem;
+  border: 1px solid #5c7184;
+  border-radius: 0.35rem;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}
+
+.demo-form textarea {
+  resize: vertical;
+}
+
+.demo-panel button {
+  min-block-size: 2.75rem;
+  max-inline-size: 100%;
+  padding: 0.55rem 0.85rem;
+  border: 1px solid #214d6d;
+  border-radius: 0.35rem;
+  background: #214d6d;
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+
+.demo-panel button.demo-secondary {
+  background: #fff;
+  color: #214d6d;
+}
+
+.demo-panel button:disabled {
+  border-color: #9aaabb;
+  background: #eff3f7;
+  color: #3b5063;
+  cursor: default;
+}
+
+.demo-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  align-items: center;
+  margin-block-start: 0.5rem;
+}
+
+.demo-session-actions,
+.demo-alternative {
+  margin-block-start: 1.25rem;
+  padding-block-start: 0.85rem;
+  border-block-start: 1px solid #9aaabb;
+}
+
+.demo-alternative summary {
+  cursor: pointer;
+  font-weight: 700;
+}
+
+.demo-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+}
+
+.demo-table caption {
+  padding-block: 0.45rem;
+  text-align: start;
+  font-weight: 700;
+}
+
+.demo-table :is(th, td) {
+  padding: clamp(0.35rem, 2vw, 0.65rem);
+  border-block-end: 1px solid #b4c2d0;
+  text-align: start;
+  vertical-align: top;
+}
+
+.demo-table thead {
+  background: #eff3f7;
+}
+
+.demo-review-section,
+.demo-review-card {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0.85rem;
+  border: 1px solid #9aaabb;
+  border-radius: 0.4rem;
+}
+
+.demo-review-section legend,
+.demo-review-card legend {
+  padding-inline: 0.25rem;
+  font-weight: 700;
+}
+
+.demo-review-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+  gap: 0.85rem;
+}
+
+.demo-review-card label {
+  display: block;
+  margin-block-start: 0.7rem;
+}
+
+.demo-review-card p {
+  margin-block: 0.2rem 0.5rem;
+}
+
+.demo-review-card .demo-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.5rem;
+  padding-block: 0.45rem;
+}
+
+.demo-check input {
+  inline-size: 1.15rem;
+  block-size: 1.15rem;
+  margin-block-start: 0.25rem;
+  flex: none;
+  accent-color: #214d6d;
+}
+
+.demo-error {
+  padding: 0.8rem;
+  border: 1px solid #9b4736;
+  border-radius: 0.4rem;
+  background: #fff0eb;
+}
+
+.demo-error a {
+  color: #115c9a;
+}
+
+.demo-panel [aria-invalid="true"] {
+  border: 2px solid #9b4736;
+}
+
+.demo-panel dialog {
+  inline-size: min(calc(100% - 2rem), 32rem);
+  padding: clamp(1rem, 4vw, 1.75rem);
+  border: 1px solid #214d6d;
+  border-radius: 0.6rem;
+  background: #fff;
+  color: #192c3d;
+}
+
+.demo-panel dialog::backdrop {
+  background: rgb(25 44 61 / 64%);
+}
+
+@media (max-width: 36rem) {
+  .demo-actions button {
+    flex: 1 1 100%;
+  }
+}

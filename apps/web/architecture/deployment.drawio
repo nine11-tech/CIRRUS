@@ -1,0 +1,344 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net">
+  <diagram id="cirrus-deployment" name="Deployment architecture">
+    <mxGraphModel grid="1" gridSize="10" guides="1" page="1" pageScale="1" pageWidth="1664" pageHeight="1056" background="#f4f7fb" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="page" vertex="1" parent="1" style="rounded=0;absoluteArcSize=1;arcSize=0;html=0;fillColor=#f4f7fb;strokeColor=none;strokeWidth=1.2;locked=1;">
+          <mxGeometry as="geometry" x="0" y="0" width="1664" height="1056" />
+        </mxCell>
+        <mxCell id="header" vertex="1" parent="1" style="rounded=0;absoluteArcSize=1;arcSize=0;html=0;fillColor=#152944;strokeColor=none;strokeWidth=1.2;locked=1;">
+          <mxGeometry as="geometry" x="0" y="0" width="1664" height="108" />
+        </mxCell>
+        <mxCell id="text-1" value="CIRRUS  /  S01-17" vertex="1" parent="header" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#a9cffc;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="34" y="15" width="142" height="19" />
+        </mxCell>
+        <mxCell id="text-2" value="Deployment architecture" vertex="1" parent="header" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=31;fontColor=#ffffff;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="34" y="39" width="441" height="36" />
+        </mxCell>
+        <mxCell id="text-3" value="Single-host OpenStack target, k3s guest placement and provisioning ownership" vertex="1" parent="header" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#d4e3f7;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="35" y="79" width="563" height="19" />
+        </mxCell>
+        <mxCell id="status" vertex="1" parent="1" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#fff3d9;strokeColor=none;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="1320" y="28" width="310" height="39" />
+        </mxCell>
+        <mxCell id="text-4" value="PLANNED ARCHITECTURE • NOT DEPLOYED" vertex="1" parent="status" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#815011;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="9" y="11" width="295" height="17" />
+        </mxCell>
+        <mxCell id="pc" vertex="1" parent="1" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#a5bdd9;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="334" y="130" width="1294" height="892" />
+        </mxCell>
+        <mxCell id="text-5" value="Khalid’s designated physical PC" vertex="1" parent="pc" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=22;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="21" y="15" width="400" height="27" />
+        </mxCell>
+        <mxCell id="text-6" value="64 GiB architecture target  •  16 hardware threads" vertex="1" parent="pc" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="21" y="46" width="434" height="20" />
+        </mxCell>
+        <mxCell id="text-7" value="Nominally outside DevStack VM  •  30 GiB / 4 threads" vertex="1" parent="pc" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="706" y="40" width="380" height="19" />
+        </mxCell>
+        <mxCell id="devstack-vm" vertex="1" parent="pc" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#f1f6fd;strokeColor=#a9c3e4;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="20" y="77" width="1254" height="690" />
+        </mxCell>
+        <mxCell id="text-8" value="Ubuntu DevStack VM" vertex="1" parent="devstack-vm" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=21;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="19" y="14" width="254" height="26" />
+        </mxCell>
+        <mxCell id="text-9" value="34 GiB / 12 vCPUs planned  •  Linux must expose at least 32,768 MiB usable RAM" vertex="1" parent="devstack-vm" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="19" y="43" width="576" height="19" />
+        </mxCell>
+        <mxCell id="text-10" value="OPENSTACK SERVICES  /  IAAS  /  OUTSIDE KUBERNETES" vertex="1" parent="devstack-vm" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="19" y="82" width="412" height="18" />
+        </mxCell>
+        <mxCell id="keystone" vertex="1" parent="devstack-vm" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#b8cce6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="19" y="112" width="190" height="92" />
+        </mxCell>
+        <mxCell id="text-11" value="Keystone" vertex="1" parent="keystone" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="104" height="24" />
+        </mxCell>
+        <mxCell id="text-12" value="IAM and scoped access" vertex="1" parent="keystone" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="144" height="17" />
+        </mxCell>
+        <mxCell id="nova" vertex="1" parent="devstack-vm" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#b8cce6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="223" y="112" width="190" height="92" />
+        </mxCell>
+        <mxCell id="text-13" value="Nova" vertex="1" parent="nova" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="59" height="24" />
+        </mxCell>
+        <mxCell id="text-14" value="Nova guest compute" vertex="1" parent="nova" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="129" height="17" />
+        </mxCell>
+        <mxCell id="neutron" vertex="1" parent="devstack-vm" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#b8cce6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="427" y="112" width="190" height="92" />
+        </mxCell>
+        <mxCell id="text-15" value="Neutron" vertex="1" parent="neutron" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="92" height="24" />
+        </mxCell>
+        <mxCell id="text-16" value="Private tenant networking" vertex="1" parent="neutron" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="161" height="17" />
+        </mxCell>
+        <mxCell id="glance" vertex="1" parent="devstack-vm" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#b8cce6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="631" y="112" width="190" height="92" />
+        </mxCell>
+        <mxCell id="text-17" value="Glance" vertex="1" parent="glance" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="77" height="24" />
+        </mxCell>
+        <mxCell id="text-18" value="Pinned cloud images" vertex="1" parent="glance" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="129" height="17" />
+        </mxCell>
+        <mxCell id="heat" vertex="1" parent="devstack-vm" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#b8cce6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="835" y="112" width="190" height="92" />
+        </mxCell>
+        <mxCell id="text-19" value="Heat" vertex="1" parent="heat" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="55" height="24" />
+        </mxCell>
+        <mxCell id="text-20" value="Owns Nova guest" vertex="1" parent="heat" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="110" height="17" />
+        </mxCell>
+        <mxCell id="text-21" value="topology" vertex="1" parent="heat" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="63" width="57" height="17" />
+        </mxCell>
+        <mxCell id="swift" vertex="1" parent="devstack-vm" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#e7f6f2;strokeColor=#96c9be;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="1039" y="112" width="190" height="92" />
+        </mxCell>
+        <mxCell id="text-22" value="Swift" vertex="1" parent="swift" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="60" height="24" />
+        </mxCell>
+        <mxCell id="text-23" value="Private photos and" vertex="1" parent="swift" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="117" height="17" />
+        </mxCell>
+        <mxCell id="text-24" value="pinned model weights" vertex="1" parent="swift" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="63" width="137" height="17" />
+        </mxCell>
+        <mxCell id="k3s" vertex="1" parent="devstack-vm" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#a8c4ed;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="19" y="274" width="1214" height="390" />
+        </mxCell>
+        <mxCell id="text-25" value="Self-managed k3s cluster" vertex="1" parent="k3s" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=20;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="19" y="14" width="291" height="25" />
+        </mxCell>
+        <mxCell id="text-26" value="PaaS-like scheduling platform  •  3 Nova VMs  /  18 GiB  /  8 vCPUs total" vertex="1" parent="k3s" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="19" y="43" width="506" height="19" />
+        </mxCell>
+        <mxCell id="control" vertex="1" parent="k3s" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#eef5ff;strokeColor=#b8cce6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="19" y="79" width="260" height="257" />
+        </mxCell>
+        <mxCell id="text-27" value="cirrus-control" vertex="1" parent="control" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="13" width="150" height="24" />
+        </mxCell>
+        <mxCell id="text-28" value="4 GiB / 2 vCPUs" vertex="1" parent="control" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="46" width="134" height="20" />
+        </mxCell>
+        <mxCell id="text-29" value="k3s server" vertex="1" parent="control" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="81" width="72" height="18" />
+        </mxCell>
+        <mxCell id="text-30" value="Kubernetes API and control plane" vertex="1" parent="control" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="103" width="221" height="18" />
+        </mxCell>
+        <mxCell id="text-31" value="Application scheduling disabled." vertex="1" parent="control" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="125" width="215" height="18" />
+        </mxCell>
+        <mxCell id="general" vertex="1" parent="k3s" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#eef5ff;strokeColor=#b8cce6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="294" y="79" width="502" height="257" />
+        </mxCell>
+        <mxCell id="text-32" value="cirrus-general" vertex="1" parent="general" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="13" width="155" height="24" />
+        </mxCell>
+        <mxCell id="text-33" value="6 GiB / 2 vCPUs" vertex="1" parent="general" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="46" width="134" height="20" />
+        </mxCell>
+        <mxCell id="text-34" value="k3s general worker  •  stateful services and APIs" vertex="1" parent="general" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="77" width="320" height="18" />
+        </mxCell>
+        <mxCell id="text-35" value="teacher-web, auth, students, attendance, notifications" vertex="1" parent="general" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="98" width="358" height="18" />
+        </mxCell>
+        <mxCell id="text-36" value="Internal observability" vertex="1" parent="general" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="119" width="143" height="18" />
+        </mxCell>
+        <mxCell id="postgresql" vertex="1" parent="general" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#b8cce6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="14" y="153" width="227" height="71" />
+        </mxCell>
+        <mxCell id="text-37" value="PostgreSQL" vertex="1" parent="postgresql" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="130" height="24" />
+        </mxCell>
+        <mxCell id="text-38" value="Planned local persistent volume" vertex="1" parent="postgresql" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="197" height="17" />
+        </mxCell>
+        <mxCell id="kafka" vertex="1" parent="general" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#b8cce6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="258" y="153" width="227" height="71" />
+        </mxCell>
+        <mxCell id="text-39" value="Kafka" vertex="1" parent="kafka" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="66" height="24" />
+        </mxCell>
+        <mxCell id="text-40" value="One broker • planned local PV" vertex="1" parent="kafka" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="186" height="17" />
+        </mxCell>
+        <mxCell id="text-41" value="Both volumes use local paths on the general VM root disk." vertex="1" parent="general" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#087969;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="232" width="384" height="18" />
+        </mxCell>
+        <mxCell id="recognition-vm" vertex="1" parent="k3s" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#eef5ff;strokeColor=#b8cce6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="811" y="79" width="384" height="257" />
+        </mxCell>
+        <mxCell id="text-42" value="cirrus-recognition" vertex="1" parent="recognition-vm" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="13" width="196" height="24" />
+        </mxCell>
+        <mxCell id="text-43" value="8 GiB / 4 vCPUs" vertex="1" parent="recognition-vm" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="46" width="134" height="20" />
+        </mxCell>
+        <mxCell id="text-44" value="k3s recognition worker" vertex="1" parent="recognition-vm" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="77" width="153" height="18" />
+        </mxCell>
+        <mxCell id="text-45" value="recognition  •  CPU inference" vertex="1" parent="recognition-vm" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="98" width="193" height="18" />
+        </mxCell>
+        <mxCell id="model-cache" vertex="1" parent="recognition-vm" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#e7f6f2;strokeColor=#96c9be;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="15" y="148" width="353" height="96" />
+        </mxCell>
+        <mxCell id="text-46" value="Ephemeral model cache" vertex="1" parent="model-cache" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=17;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="13" y="12" width="233" height="22" />
+        </mxCell>
+        <mxCell id="text-47" value="Init fetches the pinned artifact from Swift." vertex="1" parent="model-cache" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="13" y="39" width="256" height="17" />
+        </mxCell>
+        <mxCell id="text-48" value="Verify revision and SHA-256 before use." vertex="1" parent="model-cache" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="13" y="58" width="243" height="17" />
+        </mxCell>
+        <mxCell id="heat-to-nova" edge="1" parent="1" source="heat" target="nova" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;dashed=1;dashPattern=6 4;exitX=0.37368421;exitY=1.00000000;exitPerimeter=0;entryX=0.50000000;entryY=1.00000000;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1260" y="435" />
+              <mxPoint x="672" y="435" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="text-49" value="Heat orchestrates Nova guests" vertex="1" parent="devstack-vm" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#6943ad;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="457" y="206" width="214" height="17" />
+        </mxCell>
+        <mxCell id="nova-to-k3s" edge="1" parent="1" source="nova" target="k3s" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;dashed=1;dashPattern=6 4;exitX=0.16842105;exitY=1.00000000;exitPerimeter=0;entryX=0.19439868;entryY=0.00000000;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="text-50" value="Guest compute" vertex="1" parent="devstack-vm" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#6943ad;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="272" y="245" width="107" height="17" />
+        </mxCell>
+        <mxCell id="swift-to-cache" edge="1" parent="1" source="swift" target="model-cache" style="edgeStyle=none;rounded=0;html=0;strokeColor=#087969;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;exitX=0.90000000;exitY=1.00000000;exitPerimeter=0;entryX=1.00000000;entryY=0.42708333;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1564" y="444" />
+              <mxPoint x="1577" y="444" />
+              <mxPoint x="1577" y="749" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="text-51" value="Private model artifact" vertex="1" parent="devstack-vm" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#087969;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="1019" y="243" width="153" height="17" />
+        </mxCell>
+        <mxCell id="text-52" value="Local volumes target pod and same-VM restarts. VM replacement or host disk loss can destroy the data." vertex="1" parent="k3s" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="19" y="356" width="683" height="18" />
+        </mxCell>
+        <mxCell id="provisioning" vertex="1" parent="1" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#c9d6e6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="34" y="130" width="276" height="433" />
+        </mxCell>
+        <mxCell id="text-53" value="Provisioning ownership" vertex="1" parent="provisioning" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=18;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="18" y="15" width="242" height="23" />
+        </mxCell>
+        <mxCell id="terraform" vertex="1" parent="provisioning" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#f1ebfb;strokeColor=#c7b3e5;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="15" y="54" width="246" height="141" />
+        </mxCell>
+        <mxCell id="text-54" value="Terraform" vertex="1" parent="terraform" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="110" height="24" />
+        </mxCell>
+        <mxCell id="text-55" value="Operator workflow" vertex="1" parent="terraform" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="116" height="17" />
+        </mxCell>
+        <mxCell id="text-56" value="Owns tenant network and" vertex="1" parent="terraform" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="63" width="160" height="17" />
+        </mxCell>
+        <mxCell id="text-57" value="security groups, Swift containers" vertex="1" parent="terraform" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="85" width="201" height="17" />
+        </mxCell>
+        <mxCell id="text-58" value="and Heat stack invocation." vertex="1" parent="terraform" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="107" width="165" height="17" />
+        </mxCell>
+        <mxCell id="kubernetes" vertex="1" parent="provisioning" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#f1ebfb;strokeColor=#c7b3e5;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="15" y="230" width="246" height="122" />
+        </mxCell>
+        <mxCell id="text-59" value="Kubernetes" vertex="1" parent="kubernetes" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="128" height="24" />
+        </mxCell>
+        <mxCell id="text-60" value="Owns workload scheduling" vertex="1" parent="kubernetes" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="165" height="17" />
+        </mxCell>
+        <mxCell id="text-61" value="and persistent volume claims" vertex="1" parent="kubernetes" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="63" width="182" height="17" />
+        </mxCell>
+        <mxCell id="text-62" value="inside the k3s cluster." vertex="1" parent="kubernetes" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="85" width="136" height="17" />
+        </mxCell>
+        <mxCell id="text-63" value="Dashed  •  provisioning" vertex="1" parent="provisioning" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#6943ad;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="18" y="376" width="163" height="17" />
+        </mxCell>
+        <mxCell id="text-64" value="Solid  •  private artifact path" vertex="1" parent="provisioning" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#087969;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="18" y="397" width="200" height="17" />
+        </mxCell>
+        <mxCell id="terraform-openstack" edge="1" parent="1" source="terraform" target="devstack-vm" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;dashed=1;dashPattern=6 4;exitX=1.00000000;exitY=0.59574468;exitPerimeter=0;entryX=0.00000000;entryY=0.18550725;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="323" y="268" />
+              <mxPoint x="323" y="335" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="kubernetes-workloads" edge="1" parent="1" source="kubernetes" target="k3s" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;dashed=1;dashPattern=6 4;exitX=1.00000000;exitY=0.52459016;exitPerimeter=0;entryX=0.00000000;entryY=0.06410256;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="322" y="424" />
+              <mxPoint x="322" y="506" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="host-budget" vertex="1" parent="pc" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#fff3d9;strokeColor=#e7c783;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="39" y="786" width="607" height="87" />
+        </mxCell>
+        <mxCell id="text-65" value="DevStack VM resource budget" vertex="1" parent="host-budget" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=17;fontColor=#815011;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="11" width="294" height="22" />
+        </mxCell>
+        <mxCell id="text-66" value="Ubuntu + DevStack  9 GiB / 4 vCPUs  •  Nova guests  18 GiB / 8 vCPUs" vertex="1" parent="host-budget" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="37" width="464" height="18" />
+        </mxCell>
+        <mxCell id="text-67" value="5 GiB protected reserve  •  2 GiB VM margin  •  ≥15% visible headroom" vertex="1" parent="host-budget" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="56" width="473" height="18" />
+        </mxCell>
+        <mxCell id="availability" vertex="1" parent="pc" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#faedf0;strokeColor=#e3b9c3;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="663" y="786" width="590" height="87" />
+        </mxCell>
+        <mxCell id="text-68" value="One physical failure domain" vertex="1" parent="availability" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=17;fontColor=#a0354a;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="11" width="273" height="22" />
+        </mxCell>
+        <mxCell id="text-69" value="A host outage takes down DevStack and k3s. The control plane," vertex="1" parent="availability" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="37" width="420" height="18" />
+        </mxCell>
+        <mxCell id="text-70" value="PostgreSQL and Kafka are each single instances." vertex="1" parent="availability" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="56" width="321" height="18" />
+        </mxCell>
+        <mxCell id="prerequisite" vertex="1" parent="1" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#fff3d9;strokeColor=#e7c783;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="34" y="585" width="276" height="148" />
+        </mxCell>
+        <mxCell id="text-71" value="Before provisioning" vertex="1" parent="prerequisite" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=18;fontColor=#815011;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="18" y="12" width="204" height="23" />
+        </mxCell>
+        <mxCell id="text-72" value="Resize and re-probe the" vertex="1" parent="prerequisite" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="18" y="45" width="160" height="18" />
+        </mxCell>
+        <mxCell id="text-73" value="documented 32 GiB / 8-vCPU VM." vertex="1" parent="prerequisite" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="18" y="65" width="221" height="18" />
+        </mxCell>
+        <mxCell id="text-74" value="S01-18 measures idle and peak" vertex="1" parent="prerequisite" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="18" y="85" width="210" height="18" />
+        </mxCell>
+        <mxCell id="text-75" value="load against the budget." vertex="1" parent="prerequisite" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="18" y="105" width="164" height="18" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

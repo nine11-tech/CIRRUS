@@ -1,0 +1,15 @@
+# S01-09 — SQL PostgreSQL
+
+- [ERD, tables, intégrité, frontières et décisions en attente](../docs/architecture/postgresql-schema.md).
+- [Ordre des migrations et tests locaux isolés](../docs/operations/postgresql.md).
+- [Manifeste psql pour une base neuve](apply.sql).
+- [Runner S02-06 avec historique et rollback limité](migrate.py).
+
+Migrations numérotées et transactionnelles par service. Aucun service de
+production, aucune donnée réelle, aucune écriture interservices. Les fixtures
+synthétiques sont réservées aux tests ; les détails des validations réellement
+exécutées figurent dans le rapport S01-09.
+
+S02-19 adds attendance-owned upload reservations and a durable photo.stored
+outbox. These tables keep request digests and Swift references only; image
+bytes remain in private Swift.

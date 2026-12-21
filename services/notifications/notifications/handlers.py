@@ -1,0 +1,176 @@
+"""S02-13 notifications handlers. Both consumer groups belong to this one service (S01-08).
+
+- dispatch (group `notifications-dispatch`) reads the terminal event `attendance.generated`
+  and records one notification request for the teacher who finalized the session, plus the
+  `notification.requested` event in the outbox;
+- delivery (group `notifications-delivery`) reads `notification.requested` and puts one
+  in-app notification in the recipient's inbox, marking the request `sent`.
+
+Each record first goes through the S02-11 consumer-side check. A rejected record has no
+effect and goes to the DLQ (the runner sends it). An accepted record is handled in one
+transaction with its receipt, so handling the same event again changes nothing.
+"""
+from dataclasses import dataclass
+import hashlib
+import json
+from pathlib import Path
+import sys
+
+ROOT = Path(__file__).resolve().parents[3]
+sys.path.insert(0, str(ROOT / 'scripts/kafka'))
+import events  # noqa: E402
+
+from . import store  # noqa: E402
+
+DISPATCH = 'notifications-dispatch'
+DELIVERY = 'notifications-delivery'
+TOPICS = {DISPATCH: 'attendance.generated', DELIVERY: 'notification.requested'}
+CHANNEL = 'in_app'  # The only v1 channel in the contracts.
+
+
+@dataclass(frozen=True)
+class Outcome:
+    """created: this record made the notification. duplicate: it already existed.
+    conflict: same event ID with different content, or a request that does not match the
+    stored one; quarantined, no effect. rejected: failed the record check; `dlq` holds what
+    to send."""
+    kind: str
+    notification_id: str | None = None
+    dlq: events.Rejected | None = None
+
+
+def content_hash(event):
+    # Sorted-key compact JSON. Not RFC 8785 JCS (still an S01-08 proposal); enough to tell
+    # a redelivery of the same event from a different event reusing its ID.
+    text = json.dumps(event, sort_keys=True, separators=(',', ':'), ensure_ascii=False)
+    return hashlib.sha256(text.encode('utf-8')).hexdigest()
+
+
+def stable_id(prefix, *parts):
+    """An ID derived from business keys, so every retry and replay produces the same one."""
+    digest = hashlib.sha256('\x1f'.join(parts).encode('utf-8')).hexdigest()
+    return f'{prefix}-{digest[:40]}'
+
+
+def handle(conn, consumer, key, value, *, partition, offset, now=events.utc_now):
+    topic = TOPICS[consumer]
+    result = events.check_record(topic, key, value, partition=partition, offset=offset, now=now)
+    if isinstance(result, events.Rejected):
+        return Outcome('rejected', dlq=result)
+    event = result.event
+    digest = content_hash(event)
+    with store.transaction(conn):
+        seen = conn.execute('SELECT content_hash, notification_id FROM receipts '
+                            'WHERE consumer = ? AND event_id = ?', (consumer, event['event_id'])).fetchone()
+        if seen is not None:
+            if seen['content_hash'] == digest:
+                return Outcome('duplicate', seen['notification_id'])
+            quarantine(conn, consumer, event, digest, topic, partition, offset, 'content_changed', now())
+            return Outcome('conflict')
+        effect = dispatch if consumer == DISPATCH else deliver
+        kind, notification_id = effect(conn, event, now())
+        if kind == 'conflict':
+            # Nothing was written; no receipt either, so the record is never taken as handled.
+            quarantine(conn, consumer, event, digest, topic, partition, offset, 'binding_mismatch', now())
+            return Outcome('conflict')
+        record_receipt(conn, consumer, event['event_id'], digest, notification_id, now())
+    return Outcome(kind, notification_id)
+
+
+def quarantine(conn, consumer, event, digest, topic, partition, offset, reason, now):
+    # Coordinates and content hash only, never the body.
+    conn.execute('INSERT OR IGNORE INTO quarantine (consumer, event_id, content_hash, source_topic, '
+                 'source_partition, source_offset, reason, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+                 (consumer, event['event_id'], digest, topic, partition, offset, reason, now))
+
+
+def record_receipt(conn, consumer, event_id, digest, notification_id, now):
+    conn.execute('INSERT INTO receipts (consumer, event_id, content_hash, notification_id, received_at) '
+                 'VALUES (?, ?, ?, ?, ?)', (consumer, event_id, digest, notification_id, now))
+
+
+def dispatch(conn, event, now):
+    """attendance.generated -> one request per (finalization, recipient, channel)."""
+    payload = event['payload']
+    recipient = payload['finalized_by']
+    notification_id = stable_id('ntf', payload['finalization_id'], recipient, CHANNEL)
+    existing = bound_requests(conn, payload['finalization_id'], CHANNEL)
+    if existing:
+        # Another event for this finalization: the same request, or one that contradicts it
+        # (another teacher, session or module).
+        kind = 'duplicate' if matches(existing, recipient, payload) else 'conflict'
+        return kind, existing[0]['notification_id']
+    conn.execute('INSERT INTO requests (notification_id, finalization_id, recipient_id, channel, session_id, '
+                 "module_id, correlation_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+                 (notification_id, payload['finalization_id'], recipient, CHANNEL, payload['session_id'],
+                  payload['module_id'], event['correlation_id'], now))
+    # Only known fields are copied: unknown 1.x metadata never travels on (S01-08).
+    requested = {
+        'event_id': stable_id('nreq', notification_id),
+        'event_type': 'notification.requested',
+        'schema_version': '1.0.0',
+        'correlation_id': event['correlation_id'],
+        'occurred_at': now,
+        'payload': {
+            'notification_id': notification_id,
+            'session_id': payload['session_id'],
+            'module_id': payload['module_id'],
+            'finalization_id': payload['finalization_id'],
+            'recipient_id': recipient,
+            'channel': CHANNEL,
+        },
+    }
+    record_key, value = events.encode('notification.requested', requested)
+    conn.execute('INSERT INTO outbox (event_id, topic, record_key, value) VALUES (?, ?, ?, ?)',
+                 (requested['event_id'], 'notification.requested', record_key, value))
+    return 'created', notification_id
+
+
+BINDING = ('finalization_id', 'recipient_id', 'channel', 'session_id', 'module_id')
+
+
+def bound_requests(conn, finalization_id, channel):
+    """Every request already recorded for this finalization and channel. A finalization is
+    bound to one teacher, session and module, whichever event or request recorded it first."""
+    return conn.execute('SELECT * FROM requests WHERE finalization_id = ? AND channel = ? '
+                        'ORDER BY created_at, notification_id', (finalization_id, channel)).fetchall()
+
+
+def matches(rows, recipient_id, payload):
+    want = (recipient_id, payload['session_id'], payload['module_id'])
+    return all((row['recipient_id'], row['session_id'], row['module_id']) == want for row in rows)
+
+
+def deliver(conn, event, now):
+    """notification.requested -> one in-app inbox entry; the request becomes `sent`.
+
+    Trust boundary: in S01-08, `notification.requested` is produced only by
+    notifications-dispatch, and dispatch is this service, writing the same database. Dispatch
+    records the request and its outbox event in one transaction before the event can be
+    published, so a genuine event always finds its request here. Delivery therefore accepts
+    only an event that
+    - names a request dispatch recorded (its notification ID is in `requests`);
+    - carries the event ID dispatch derives from that notification ID;
+    - agrees with that request, and with every request of the same finalization, on
+      finalization, recipient, channel, session and module.
+    Anything else is a conflict: quarantined with no effect and no receipt, so it can never
+    reserve an event ID or a notification that the genuine event needs later."""
+    payload = event['payload']
+    notification_id = payload['notification_id']
+    stored = conn.execute('SELECT * FROM requests WHERE notification_id = ?', (notification_id,)).fetchone()
+    if stored is None or event['event_id'] != stable_id('nreq', notification_id):
+        return 'conflict', notification_id
+    if any(stored[field] != payload[field] for field in BINDING):
+        return 'conflict', notification_id
+    # Requests made by an earlier version may bind one finalization to several teachers,
+    # sessions or modules. None of them is delivered until that is resolved by hand.
+    if not matches(bound_requests(conn, payload['finalization_id'], payload['channel']),
+                   payload['recipient_id'], payload):
+        return 'conflict', notification_id
+    inserted = conn.execute('INSERT OR IGNORE INTO inbox (notification_id, recipient_id, session_id, module_id, '
+                            'finalization_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+                            (notification_id, payload['recipient_id'], payload['session_id'],
+                             payload['module_id'], payload['finalization_id'], now)).rowcount
+    conn.execute("UPDATE requests SET status = 'sent' WHERE notification_id = ? AND status = 'queued'",
+                 (notification_id,))
+    return ('created' if inserted == 1 else 'duplicate'), notification_id

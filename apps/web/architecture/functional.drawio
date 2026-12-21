@@ -1,0 +1,519 @@
+<?xml version='1.0' encoding='utf-8'?>
+<mxfile host="app.diagrams.net">
+  <diagram id="cirrus-functional" name="Functional architecture">
+    <mxGraphModel grid="1" gridSize="10" guides="1" page="1" pageScale="1" pageWidth="1664" pageHeight="1180" background="#f4f7fb" math="0" shadow="0">
+      <root>
+        <mxCell id="0" />
+        <mxCell id="1" parent="0" />
+        <mxCell id="page" vertex="1" parent="1" style="rounded=0;absoluteArcSize=1;arcSize=0;html=0;fillColor=#f4f7fb;strokeColor=none;strokeWidth=1.2;locked=1;">
+          <mxGeometry as="geometry" x="0" y="0" width="1664" height="1180" />
+        </mxCell>
+        <mxCell id="header" vertex="1" parent="1" style="rounded=0;absoluteArcSize=1;arcSize=0;html=0;fillColor=#152944;strokeColor=none;strokeWidth=1.2;locked=1;">
+          <mxGeometry as="geometry" x="0" y="0" width="1664" height="108" />
+        </mxCell>
+        <mxCell id="text-1" value="CIRRUS  /  S01-17" vertex="1" parent="header" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#a9cffc;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="34" y="15" width="142" height="19" />
+        </mxCell>
+        <mxCell id="text-2" value="Functional architecture" vertex="1" parent="header" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=31;fontColor=#ffffff;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="34" y="39" width="412" height="36" />
+        </mxCell>
+        <mxCell id="text-3" value="Teacher photo upload, recognition, human review and official P/A export" vertex="1" parent="header" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#d4e3f7;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="35" y="79" width="510" height="19" />
+        </mxCell>
+        <mxCell id="status" vertex="1" parent="1" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#fff3d9;strokeColor=none;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="1320" y="28" width="310" height="39" />
+        </mxCell>
+        <mxCell id="text-4" value="PLANNED ARCHITECTURE • NOT DEPLOYED" vertex="1" parent="status" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#815011;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="9" y="11" width="295" height="17" />
+        </mxCell>
+        <mxCell id="teacher-web" vertex="1" parent="1" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#c9d6e6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="34" y="131" width="380" height="90" />
+        </mxCell>
+        <mxCell id="text-5" value="Teacher web interface" vertex="1" parent="teacher-web" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="242" height="24" />
+        </mxCell>
+        <mxCell id="text-6" value="Select roster • upload • review • export" vertex="1" parent="teacher-web" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="304" height="20" />
+        </mxCell>
+        <mxCell id="gateway" vertex="1" parent="1" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#eaf2ff;strokeColor=#a8c4ed;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="518" y="131" width="380" height="90" />
+        </mxCell>
+        <mxCell id="text-7" value="API Gateway" vertex="1" parent="gateway" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="139" height="24" />
+        </mxCell>
+        <mxCell id="text-8" value="Planned REST entry point • placement unspecified" vertex="1" parent="gateway" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="334" height="18" />
+        </mxCell>
+        <mxCell id="keystone" vertex="1" parent="1" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#eaf2ff;strokeColor=#a8c4ed;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="1164" y="131" width="464" height="90" />
+        </mxCell>
+        <mxCell id="text-9" value="OpenStack Keystone" vertex="1" parent="keystone" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="226" height="24" />
+        </mxCell>
+        <mxCell id="text-10" value="IAM and scoped authorization • outside Kubernetes" vertex="1" parent="keystone" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="391" height="20" />
+        </mxCell>
+        <mxCell id="teacher-to-api" edge="1" parent="1" source="teacher-web" target="gateway" style="edgeStyle=none;rounded=0;html=0;strokeColor=#205bb7;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;exitX=1.00000000;exitY=0.47777778;exitPerimeter=0;entryX=0.00000000;entryY=0.47777778;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="text-11" value="REST" vertex="1" parent="1" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="439" y="151" width="39" height="17" />
+        </mxCell>
+        <mxCell id="application" vertex="1" parent="1" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#c9d6e6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="34" y="248" width="1112" height="536" />
+        </mxCell>
+        <mxCell id="text-12" value="APPLICATION SERVICES" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="20" y="14" width="190" height="19" />
+        </mxCell>
+        <mxCell id="storage-area" vertex="1" parent="1" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#edf2f8;strokeColor=none;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="1164" y="248" width="464" height="536" />
+        </mxCell>
+        <mxCell id="text-13" value="DATA AND OBJECT STORAGE" vertex="1" parent="storage-area" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#087969;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="14" width="225" height="19" />
+        </mxCell>
+        <mxCell id="auth" vertex="1" parent="application" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#c9d6e6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="24" y="58" width="245" height="102" />
+        </mxCell>
+        <mxCell id="text-14" value="auth" vertex="1" parent="auth" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="53" height="24" />
+        </mxCell>
+        <mxCell id="text-15" value="Keystone-backed sessions" vertex="1" parent="auth" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="201" height="20" />
+        </mxCell>
+        <mxCell id="text-16" value="Scoped role enforcement" vertex="1" parent="auth" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="63" width="193" height="20" />
+        </mxCell>
+        <mxCell id="students" vertex="1" parent="application" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#c9d6e6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="24" y="318" width="245" height="146" />
+        </mxCell>
+        <mxCell id="text-17" value="students" vertex="1" parent="students" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="99" height="24" />
+        </mxCell>
+        <mxCell id="text-18" value="Student and enrollment data" vertex="1" parent="students" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="221" height="20" />
+        </mxCell>
+        <mxCell id="text-19" value="Official roster snapshots" vertex="1" parent="students" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="63" width="186" height="20" />
+        </mxCell>
+        <mxCell id="text-20" value="Reference photo metadata" vertex="1" parent="students" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="85" width="205" height="20" />
+        </mxCell>
+        <mxCell id="attendance" vertex="1" parent="application" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#eaf2ff;strokeColor=#aac7ed;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="367" y="90" width="395" height="375" />
+        </mxCell>
+        <mxCell id="text-21" value="attendance" vertex="1" parent="attendance" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=22;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="14" width="145" height="27" />
+        </mxCell>
+        <mxCell id="text-22" value="1–2  Set up session and upload" vertex="1" parent="attendance" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=16;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="50" width="284" height="21" />
+        </mxCell>
+        <mxCell id="text-23" value="Bind the official roster snapshot; write photo to Swift." vertex="1" parent="attendance" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="74" width="352" height="18" />
+        </mxCell>
+        <mxCell id="text-24" value="Record the Swift reference and schedule processing." vertex="1" parent="attendance" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="93" width="346" height="18" />
+        </mxCell>
+        <mxCell id="text-25" value="4  Reconcile against the official roster" vertex="1" parent="attendance" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=16;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="127" width="347" height="21" />
+        </mxCell>
+        <mxCell id="text-26" value="Fetch the protected result; propose P and flag issues." vertex="1" parent="attendance" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="151" width="351" height="18" />
+        </mxCell>
+        <mxCell id="text-27" value="Incomplete or failed recognition blocks finalization." vertex="1" parent="attendance" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="170" width="337" height="18" />
+        </mxCell>
+        <mxCell id="review" vertex="1" parent="attendance" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#fff3d9;strokeColor=#e6c783;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="11" y="198" width="372" height="96" />
+        </mxCell>
+        <mxCell id="text-28" value="5  Mandatory teacher review" vertex="1" parent="review" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=16;fontColor=#815011;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="12" y="9" width="265" height="21" />
+        </mxCell>
+        <mxCell id="text-29" value="Resolve flags and confirm each absence with a reason." vertex="1" parent="review" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="12" y="35" width="335" height="17" />
+        </mxCell>
+        <mxCell id="text-30" value="Bind review to the current roster, result and revision." vertex="1" parent="review" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="12" y="53" width="323" height="17" />
+        </mxCell>
+        <mxCell id="text-31" value="6  Finalize and export P/A CSV" vertex="1" parent="attendance" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=16;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="309" width="278" height="21" />
+        </mxCell>
+        <mxCell id="text-32" value="Record the audited decision; export finalized rows." vertex="1" parent="attendance" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="334" width="334" height="18" />
+        </mxCell>
+        <mxCell id="recognition" vertex="1" parent="application" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#c9d6e6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="837" y="226" width="252" height="124" />
+        </mxCell>
+        <mxCell id="text-33" value="recognition" vertex="1" parent="recognition" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="127" height="24" />
+        </mxCell>
+        <mxCell id="text-34" value="3  YuNet + SFace — CPU inference" vertex="1" parent="recognition" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="221" height="20" />
+        </mxCell>
+        <mxCell id="text-35" value="Persist jobs and results" vertex="1" parent="recognition" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="63" width="178" height="20" />
+        </mxCell>
+        <mxCell id="text-36" value="Expose protected results" vertex="1" parent="recognition" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=15;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="85" width="191" height="20" />
+        </mxCell>
+        <mxCell id="notifications" vertex="1" parent="application" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#c9d6e6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="837" y="393" width="252" height="107" />
+        </mxCell>
+        <mxCell id="text-37" value="notifications" vertex="1" parent="notifications" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="138" height="24" />
+        </mxCell>
+        <mxCell id="text-38" value="Dispatch requests" vertex="1" parent="notifications" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="131" height="19" />
+        </mxCell>
+        <mxCell id="text-39" value="Deliver in-app (v1 proposal)" vertex="1" parent="notifications" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="63" width="200" height="19" />
+        </mxCell>
+        <mxCell id="swift" vertex="1" parent="storage-area" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#e7f6f2;strokeColor=#98cabc;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="16" y="51" width="432" height="142" />
+        </mxCell>
+        <mxCell id="text-40" value="Private OpenStack Swift" vertex="1" parent="swift" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=19;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="12" width="265" height="24" />
+        </mxCell>
+        <mxCell id="text-41" value="Session and reference photos • Hugging Face weights" vertex="1" parent="swift" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="41" width="383" height="19" />
+        </mxCell>
+        <mxCell id="text-42" value="Keystone-scoped object access • outside Kubernetes" vertex="1" parent="swift" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="63" width="375" height="19" />
+        </mxCell>
+        <mxCell id="text-43" value="Photos stay in private objects." vertex="1" parent="swift" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="15" y="85" width="216" height="19" />
+        </mxCell>
+        <mxCell id="postgresql" vertex="1" parent="storage-area" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#a4c9c1;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="16" y="216" width="432" height="295" />
+        </mxCell>
+        <mxCell id="text-44" value="PostgreSQL" vertex="1" parent="postgresql" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=21;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="15" width="143" height="26" />
+        </mxCell>
+        <mxCell id="text-45" value="Structured records and Swift object IDs" vertex="1" parent="postgresql" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#087969;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="50" width="318" height="19" />
+        </mxCell>
+        <mxCell id="text-46" value="students  •  enrollments and official roster snapshots" vertex="1" parent="postgresql" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="80" width="350" height="18" />
+        </mxCell>
+        <mxCell id="text-47" value="recognition  •  jobs and detailed result records" vertex="1" parent="postgresql" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="112" width="307" height="18" />
+        </mxCell>
+        <mxCell id="text-48" value="attendance  •  session, review, final P/A and audit" vertex="1" parent="postgresql" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="144" width="329" height="18" />
+        </mxCell>
+        <mxCell id="text-49" value="notifications  •  requests and delivery status" vertex="1" parent="postgresql" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="176" width="294" height="18" />
+        </mxCell>
+        <mxCell id="text-50" value="Separate service schemas and roles." vertex="1" parent="postgresql" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="222" width="244" height="18" />
+        </mxCell>
+        <mxCell id="text-51" value="No cross-service SQL writes. Keystone owns identity." vertex="1" parent="postgresql" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="16" y="242" width="346" height="18" />
+        </mxCell>
+        <mxCell id="gateway-auth" edge="1" parent="1" source="gateway" target="auth" style="edgeStyle=none;rounded=0;html=0;strokeColor=#205bb7;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;exitX=0.07894737;exitY=1.00000000;exitPerimeter=0;entryX=0.90612245;entryY=0.00000000;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="548" y="237" />
+              <mxPoint x="280" y="237" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="gateway-attendance" edge="1" parent="1" source="gateway" target="attendance" style="edgeStyle=none;rounded=0;html=0;strokeColor=#205bb7;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;exitX=0.21315789;exitY=1.00000000;exitPerimeter=0;entryX=0.50126582;entryY=0.00000000;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="text-52" value="Session actions and CSV" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="579" y="53" width="170" height="17" />
+        </mxCell>
+        <mxCell id="gateway-students" edge="1" parent="1" source="gateway" target="students" style="edgeStyle=none;rounded=0;html=0;strokeColor=#205bb7;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;exitX=0.02631579;exitY=1.00000000;exitPerimeter=0;entryX=0.00000000;entryY=0.19178082;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="528" y="229" />
+              <mxPoint x="45" y="229" />
+              <mxPoint x="45" y="594" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="text-53" value="Official roster lookup (REST)" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="23" y="275" width="218" height="17" />
+        </mxCell>
+        <mxCell id="official-roster-endpoint" value="GET /modules/{module_id}/rosters/current" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="23" y="294" width="301" height="17" />
+        </mxCell>
+        <mxCell id="gateway-recognition" edge="1" parent="1" source="gateway" target="recognition" style="edgeStyle=none;rounded=0;html=0;strokeColor=#205bb7;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;exitX=0.92105263;exitY=1.00000000;exitPerimeter=0;entryX=0.91666667;entryY=0.00000000;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="868" y="237" />
+              <mxPoint x="1102" y="237" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="text-54" value="Scoped job / result reads" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="845" y="59" width="173" height="17" />
+        </mxCell>
+        <mxCell id="auth-keystone" edge="1" parent="1" source="auth" target="keystone" style="edgeStyle=none;rounded=0;html=0;strokeColor=#205bb7;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;jumpStyle=gap;jumpSize=8;exitX=1.00000000;exitY=0.25490196;exitPerimeter=0;entryX=0.00000000;entryY=0.46666667;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="322" y="332" />
+              <mxPoint x="322" y="290" />
+              <mxPoint x="996" y="290" />
+              <mxPoint x="996" y="173" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="text-55" value="Scoped IAM" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="728" y="21" width="84" height="17" />
+        </mxCell>
+        <mxCell id="attendance-swift" edge="1" parent="1" source="attendance" target="swift" style="edgeStyle=none;rounded=0;html=0;strokeColor=#087969;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;jumpStyle=gap;jumpSize=8;exitX=1.00000000;exitY=0.20266667;exitPerimeter=0;entryX=0.00000000;entryY=0.57042254;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="829" y="414" />
+              <mxPoint x="829" y="380" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="text-56" value="Write session photo" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#087969;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="839" y="107" width="140" height="17" />
+        </mxCell>
+        <mxCell id="recognition-swift" edge="1" parent="1" source="recognition" target="swift" style="edgeStyle=none;rounded=0;html=0;strokeColor=#087969;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;jumpStyle=gap;jumpSize=8;exitX=0.46031746;exitY=0.00000000;exitPerimeter=0;entryX=0.00000000;entryY=0.85211268;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="987" y="420" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="text-57" value="Swift read" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#087969;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="963" y="180" width="74" height="17" />
+        </mxCell>
+        <mxCell id="gateway-notifications" edge="1" parent="1" source="gateway" target="notifications" style="edgeStyle=none;rounded=0;html=0;strokeColor=#205bb7;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;jumpStyle=gap;jumpSize=8;exitX=1.00000000;exitY=0.76666667;exitPerimeter=0;entryX=1.00000000;entryY=0.11214953;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1">
+            <Array as="points">
+              <mxPoint x="1134" y="200" />
+              <mxPoint x="1134" y="653" />
+            </Array>
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="notification-status-label" value="Notification status (REST)" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=right;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="788" y="348" width="301" height="17" />
+        </mxCell>
+        <mxCell id="notification-status-endpoint" value="GET /requests/{notification_id}" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=right;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="788" y="361" width="301" height="17" />
+        </mxCell>
+        <mxCell id="notification-status-scope" value="Teachers: recipient or explicitly delegated scope" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=right;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=11;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="788" y="375" width="301" height="16" />
+        </mxCell>
+        <mxCell id="attendance-recognition" edge="1" parent="1" source="attendance" target="recognition" style="edgeStyle=none;rounded=0;html=0;strokeColor=#205bb7;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;exitX=1.00000000;exitY=0.52000000;exitPerimeter=0;entryX=0.00000000;entryY=0.47580645;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="text-58" value="GET&#10;protected&#10;result&#10;(REST)" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=center;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=11;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="766" y="212" width="67" height="64" />
+        </mxCell>
+        <mxCell id="attendance-students" edge="1" parent="1" source="attendance" target="students" style="edgeStyle=none;rounded=0;html=0;strokeColor=#205bb7;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;exitX=0.00000000;exitY=0.84533333;exitPerimeter=0;entryX=1.00000000;entryY=0.60958904;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="text-59" value="GET official" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=11;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="273" y="363" width="82" height="17" />
+        </mxCell>
+        <mxCell id="text-60" value="roster (REST)" vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=11;fontColor=#205bb7;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="273" y="380" width="92" height="17" />
+        </mxCell>
+        <mxCell id="owned-data" edge="1" parent="1" source="application" target="postgresql" style="edgeStyle=none;rounded=0;html=0;strokeColor=#087969;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;exitX=1.00000000;exitY=0.88992537;exitPerimeter=0;entryX=0.00000000;entryY=0.88474576;entryPerimeter=0;">
+          <mxGeometry as="geometry" relative="1" />
+        </mxCell>
+        <mxCell id="text-61" value="Protected REST reads check module and action scope. Attendance reads the roster and results through service APIs." vertex="1" parent="application" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="23" y="504" width="763" height="18" />
+        </mxCell>
+        <mxCell id="kafka" vertex="1" parent="1" style="rounded=1;absoluteArcSize=1;arcSize=20;html=0;fillColor=#ffffff;strokeColor=#c9d6e6;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="34" y="802" width="1594" height="317" />
+        </mxCell>
+        <mxCell id="text-62" value="Kafka events and consumer failure paths" vertex="1" parent="kafka" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=21;fontColor=#17253d;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="19" y="14" width="492" height="26" />
+        </mxCell>
+        <mxCell id="text-63" value="Versioned envelopes carry correlation IDs, references and limited metadata. Photo bytes and embeddings stay out of events." vertex="1" parent="kafka" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="19" y="47" width="884" height="19" />
+        </mxCell>
+        <mxCell id="text-64" value="PRODUCER" vertex="1" parent="kafka" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#6943ad;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="26" y="82" width="79" height="17" />
+        </mxCell>
+        <mxCell id="text-65" value="BUSINESS TOPIC" vertex="1" parent="kafka" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#6943ad;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="290" y="82" width="116" height="17" />
+        </mxCell>
+        <mxCell id="text-66" value="CONSUMER GROUP" vertex="1" parent="kafka" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#6943ad;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="630" y="82" width="133" height="17" />
+        </mxCell>
+        <mxCell id="text-67" value="CONSUMER DEAD-LETTER TOPIC" vertex="1" parent="kafka" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=12;fontColor=#a0354a;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="987" y="82" width="223" height="17" />
+        </mxCell>
+        <mxCell id="event-row-0" vertex="1" parent="kafka" style="rounded=1;absoluteArcSize=1;arcSize=10;html=0;fillColor=#f7f3fc;strokeColor=none;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="16" y="106" width="1562" height="36" />
+        </mxCell>
+        <mxCell id="text-68" value="attendance after Swift write" vertex="1" parent="event-row-0" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#17253d;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="10" y="7" width="200" height="19" />
+        </mxCell>
+        <mxCell id="text-69" value="photo.stored" vertex="1" parent="event-row-0" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#6943ad;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="274" y="7" width="107" height="19" />
+        </mxCell>
+        <mxCell id="text-70" value="recognition" vertex="1" parent="event-row-0" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#17253d;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="614" y="7" width="83" height="19" />
+        </mxCell>
+        <mxCell id="text-71" value="photo.stored.recognition.dlq" vertex="1" parent="event-row-0" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#a0354a;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="971" y="7" width="232" height="19" />
+        </mxCell>
+        <mxCell id="event-0-0" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="271" y="926" />
+            <mxPoint as="targetPoint" x="307" y="926" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="event-0-1" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="604" y="926" />
+            <mxPoint as="targetPoint" x="644" y="926" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="event-0-2" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#a0354a;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;dashed=1;dashPattern=6 4;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="952" y="926" />
+            <mxPoint as="targetPoint" x="1002" y="926" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="event-row-1" vertex="1" parent="kafka" style="rounded=1;absoluteArcSize=1;arcSize=10;html=0;fillColor=#fbf9fe;strokeColor=none;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="16" y="149" width="1562" height="36" />
+        </mxCell>
+        <mxCell id="text-72" value="recognition" vertex="1" parent="event-row-1" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#17253d;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="10" y="7" width="83" height="19" />
+        </mxCell>
+        <mxCell id="text-73" value="recognition.completed" vertex="1" parent="event-row-1" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#6943ad;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="274" y="7" width="183" height="19" />
+        </mxCell>
+        <mxCell id="text-74" value="attendance" vertex="1" parent="event-row-1" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#17253d;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="614" y="7" width="84" height="19" />
+        </mxCell>
+        <mxCell id="text-75" value="recognition.completed.attendance.dlq" vertex="1" parent="event-row-1" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#a0354a;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="971" y="7" width="308" height="19" />
+        </mxCell>
+        <mxCell id="event-1-0" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="271" y="969" />
+            <mxPoint as="targetPoint" x="307" y="969" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="event-1-1" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="604" y="969" />
+            <mxPoint as="targetPoint" x="644" y="969" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="event-1-2" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#a0354a;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;dashed=1;dashPattern=6 4;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="952" y="969" />
+            <mxPoint as="targetPoint" x="1002" y="969" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="event-row-2" vertex="1" parent="kafka" style="rounded=1;absoluteArcSize=1;arcSize=10;html=0;fillColor=#f7f3fc;strokeColor=none;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="16" y="192" width="1562" height="36" />
+        </mxCell>
+        <mxCell id="text-76" value="attendance after finalization" vertex="1" parent="event-row-2" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#17253d;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="10" y="7" width="203" height="19" />
+        </mxCell>
+        <mxCell id="text-77" value="attendance.generated" vertex="1" parent="event-row-2" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#6943ad;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="274" y="7" width="181" height="19" />
+        </mxCell>
+        <mxCell id="text-78" value="notifications-dispatch" vertex="1" parent="event-row-2" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#17253d;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="614" y="7" width="155" height="19" />
+        </mxCell>
+        <mxCell id="text-79" value="attendance.generated.notifications-dispatch.dlq" vertex="1" parent="event-row-2" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#a0354a;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="971" y="7" width="388" height="19" />
+        </mxCell>
+        <mxCell id="event-2-0" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="271" y="1012" />
+            <mxPoint as="targetPoint" x="307" y="1012" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="event-2-1" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="604" y="1012" />
+            <mxPoint as="targetPoint" x="644" y="1012" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="event-2-2" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#a0354a;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;dashed=1;dashPattern=6 4;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="952" y="1012" />
+            <mxPoint as="targetPoint" x="1002" y="1012" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="event-row-3" vertex="1" parent="kafka" style="rounded=1;absoluteArcSize=1;arcSize=10;html=0;fillColor=#fbf9fe;strokeColor=none;strokeWidth=1.2;">
+          <mxGeometry as="geometry" x="16" y="235" width="1562" height="36" />
+        </mxCell>
+        <mxCell id="text-80" value="notifications dispatch" vertex="1" parent="event-row-3" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#17253d;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="10" y="7" width="155" height="19" />
+        </mxCell>
+        <mxCell id="text-81" value="notification.requested" vertex="1" parent="event-row-3" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#6943ad;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="274" y="7" width="181" height="19" />
+        </mxCell>
+        <mxCell id="text-82" value="notifications-delivery" vertex="1" parent="event-row-3" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#17253d;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="614" y="7" width="152" height="19" />
+        </mxCell>
+        <mxCell id="text-83" value="notification.requested.notifications-delivery.dlq" vertex="1" parent="event-row-3" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=14;fontColor=#a0354a;fontStyle=1;" connectable="0">
+          <mxGeometry as="geometry" x="971" y="7" width="383" height="19" />
+        </mxCell>
+        <mxCell id="event-3-0" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="271" y="1055" />
+            <mxPoint as="targetPoint" x="307" y="1055" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="event-3-1" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="604" y="1055" />
+            <mxPoint as="targetPoint" x="644" y="1055" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="event-3-2" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#a0354a;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;dashed=1;dashPattern=6 4;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="952" y="1055" />
+            <mxPoint as="targetPoint" x="1002" y="1055" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="text-84" value="Invalid input or exhausted retry → minimized delivery.failed envelope on the consumer DLQ." vertex="1" parent="kafka" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#a0354a;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="19" y="284" width="605" height="18" />
+        </mxCell>
+        <mxCell id="legend-0" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#205bb7;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="52" y="1149" />
+            <mxPoint as="targetPoint" x="94" y="1149" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="text-85" value="REST requests and Keystone IAM" vertex="1" parent="1" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="105" y="1139" width="221" height="18" />
+        </mxCell>
+        <mxCell id="legend-1" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#6943ad;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="367" y="1149" />
+            <mxPoint as="targetPoint" x="409" y="1149" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="text-86" value="Kafka events" vertex="1" parent="1" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="420" y="1139" width="89" height="18" />
+        </mxCell>
+        <mxCell id="legend-2" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#087969;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="626" y="1149" />
+            <mxPoint as="targetPoint" x="668" y="1149" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="text-87" value="Storage access (Swift / PostgreSQL)" vertex="1" parent="1" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="679" y="1139" width="244" height="18" />
+        </mxCell>
+        <mxCell id="legend-3" edge="1" parent="1" style="edgeStyle=none;rounded=0;html=0;strokeColor=#a0354a;strokeWidth=2.4;endSize=7;endArrow=block;endFill=1;dashed=1;dashPattern=6 4;">
+          <mxGeometry as="geometry" relative="1">
+            <mxPoint as="sourcePoint" x="1050" y="1149" />
+            <mxPoint as="targetPoint" x="1092" y="1149" />
+          </mxGeometry>
+        </mxCell>
+        <mxCell id="text-88" value="Consumer failure → Kafka DLQ" vertex="1" parent="1" style="text;html=0;strokeColor=none;fillColor=none;align=left;verticalAlign=middle;spacing=0;overflow=visible;whiteSpace=nowrap;fontFamily=DejaVu Sans;fontSize=13;fontColor=#405573;fontStyle=0;" connectable="0">
+          <mxGeometry as="geometry" x="1103" y="1139" width="209" height="18" />
+        </mxCell>
+      </root>
+    </mxGraphModel>
+  </diagram>
+</mxfile>

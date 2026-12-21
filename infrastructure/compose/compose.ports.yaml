@@ -1,0 +1,9 @@
+# S01-14: host ports for `make up-<profile>` only. Bound to 127.0.0.1, never to all interfaces.
+# Smoke stacks do not load this file, so they never clash with a running development stack.
+services:
+  postgres:
+    ports:
+      - 127.0.0.1:${CIRRUS_POSTGRES_PORT:-5432}:5432
+  kafka:
+    ports:
+      - 127.0.0.1:${CIRRUS_KAFKA_PORT:-9092}:9092

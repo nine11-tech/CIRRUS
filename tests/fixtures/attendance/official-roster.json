@@ -1,0 +1,13 @@
+{
+  "snapshot_id": "synthetic-roster",
+  "version": 1,
+  "module_id": "synthetic-module",
+  "students": [
+    {"student_id": "SYN-003", "student_name": "Synthetic Student Gamma"},
+    {"student_id": "SYN-001", "student_name": "Synthetic Student Alpha"},
+    {"student_id": "SYN-006", "student_name": "Synthetic Student Zeta"},
+    {"student_id": "SYN-002", "student_name": "Synthetic Student Beta"},
+    {"student_id": "SYN-005", "student_name": "Synthetic Student Epsilon"},
+    {"student_id": "SYN-004", "student_name": "Synthetic Student Delta"}
+  ]
+}

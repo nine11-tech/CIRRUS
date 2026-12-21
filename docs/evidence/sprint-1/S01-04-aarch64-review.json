@@ -1,0 +1,200 @@
+{
+  "schema_version": 1,
+  "issue": "S01-04",
+  "runner_sha256": "ecac96ef377d5cec8d9dd876cbb53079684cad7cd97c0a75c9da19cbd450f6f4",
+  "dependency_lock_sha256": "92b50990e29198d14b0f0c4a1a8fde4be4727799aa41933ddf7ec05555a958c6",
+  "model_lock_sha256": "5404fd19eb9f551095117288db75addc52d9cc9686655f64b35ba94780d19b73",
+  "observed_at_utc": "2026-11-22T19:00:29.139788+00:00",
+  "host": {
+    "os": "linux",
+    "architecture": "aarch64",
+    "cpu_identity": {
+      "reported_processor": "aarch64",
+      "exposed_fields": {
+        "CPU implementer": "0x51",
+        "CPU architecture": "8",
+        "CPU variant": "0x1",
+        "CPU part": "0x001",
+        "CPU revision": "1"
+      }
+    },
+    "kernel": "6.18.58.1-microsoft-standard-WSL2",
+    "logical_cpus": 8,
+    "python": "3.12.3"
+  },
+  "runtime": {
+    "numpy": "2.2.6",
+    "opencv-python-headless": "4.12.0.88"
+  },
+  "opencv_threads": 1,
+  "target": "CPU",
+  "warmup_per_stage": 3,
+  "cold_model_load": {
+    "cpu_ms": 122.94880000000008,
+    "wall_ms": 127.85102200001575
+  },
+  "fixture": {
+    "generator": "synthetic_bgr-v1",
+    "scene_sha256": "708cd47a9f2420ca29c22ea61b9b83a762897f1983b779f92abc4cafafe3b4a0",
+    "crop_sha256": "e15fc6d0c567e30fc6c26b3e8e295465d6f24151c7dcae5f98d96dd147b8b50d",
+    "provenance": "integer-generated synthetic image; no real person"
+  },
+  "models": [
+    {
+      "id": "sface-fp32",
+      "role": "recognizer",
+      "repository": "opencv/face_recognition_sface",
+      "revision": "3d7082438a6e4551e840c9b2bb60b71e8da4b524",
+      "filename": "face_recognition_sface_2021dec.onnx",
+      "sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+      "size_bytes": 38696353,
+      "license": "Apache-2.0",
+      "license_sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+      "license_size_bytes": 11358
+    },
+    {
+      "id": "yunet-fp32",
+      "role": "detector",
+      "repository": "opencv/face_detection_yunet",
+      "revision": "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310",
+      "filename": "face_detection_yunet_2023mar.onnx",
+      "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "size_bytes": 232589,
+      "license": "MIT",
+      "license_sha256": "c83b8120c50ccbd4c4f96edf53141bdd566ebb8f8e9227e415326aa1b1aba958",
+      "license_size_bytes": 1085
+    }
+  ],
+  "detected_faces": 0,
+  "recognition_input": "Prepared synthetic crop; independent of detector output",
+  "recognition_output": {
+    "dimensions": 128,
+    "all_finite": true,
+    "persisted": false
+  },
+  "stages": {
+    "detection_320x320": {
+      "cpu": {
+        "samples": 20,
+        "mean_ms": 5.220535000000015,
+        "p50_ms": 5.133700000000019,
+        "p95_ms": 6.010999999999989
+      },
+      "wall": {
+        "samples": 20,
+        "mean_ms": 5.181321699998875,
+        "p50_ms": 5.083204500010652,
+        "p95_ms": 6.0714549999829615
+      },
+      "cpu_samples_ms": [
+        5.298400000000036,
+        6.010999999999989,
+        5.102200000000057,
+        5.038199999999993,
+        5.424499999999943,
+        5.0482999999998945,
+        5.19169999999991,
+        5.0858999999998655,
+        6.130200000000086,
+        5.165199999999981,
+        5.04490000000013,
+        4.995800000000106,
+        5.168800000000084,
+        5.448399999999909,
+        4.996600000000129,
+        4.966299999999979,
+        4.961400000000005,
+        5.169600000000107,
+        4.963500000000121,
+        5.199799999999977
+      ],
+      "wall_samples_ms": [
+        5.2505250000081105,
+        6.101822999994511,
+        5.05011600000671,
+        5.027759000029164,
+        5.372986999987006,
+        4.996105999964584,
+        5.139637000013408,
+        5.033201000003373,
+        6.0714549999829615,
+        5.167829000015445,
+        4.992049999998471,
+        4.943480999997973,
+        5.116885999996157,
+        5.392177000032916,
+        4.970088999982636,
+        4.914101999986542,
+        4.910639999991417,
+        5.116293000014593,
+        4.912419999982376,
+        5.146857999989152
+      ]
+    },
+    "recognition_prepared_112x112": {
+      "cpu": {
+        "samples": 20,
+        "mean_ms": 24.010470000000016,
+        "p50_ms": 23.766449999999995,
+        "p95_ms": 26.069600000000026
+      },
+      "wall": {
+        "samples": 20,
+        "mean_ms": 23.93551069999944,
+        "p50_ms": 23.558479000030275,
+        "p95_ms": 26.32292900000266
+      },
+      "cpu_samples_ms": [
+        24.00789999999997,
+        23.923100000000197,
+        22.52350000000014,
+        23.1155999999999,
+        22.761099999999868,
+        23.581100000000134,
+        23.035400000000152,
+        23.09530000000004,
+        26.069600000000026,
+        26.360799999999962,
+        24.74659999999984,
+        23.68379999999992,
+        23.72390000000002,
+        23.64960000000016,
+        24.47240000000006,
+        23.80899999999997,
+        23.468599999999952,
+        23.90479999999995,
+        25.831099999999996,
+        24.446200000000083
+      ],
+      "wall_samples_ms": [
+        23.787760999994134,
+        23.668860999976005,
+        22.315252999987933,
+        22.869990999993206,
+        22.555229999966286,
+        23.364684999990004,
+        23.16684599998098,
+        22.85030600000937,
+        26.743068000030235,
+        26.315044999989823,
+        24.486426999999367,
+        23.433630999988964,
+        23.472407000042494,
+        23.454007999987425,
+        24.22604400004502,
+        23.644551000018055,
+        23.38752299999669,
+        24.128050000001622,
+        26.32292900000266,
+        24.51759799998854
+      ]
+    }
+  },
+  "peak_process_rss_kib": 164900,
+  "peak_scope": "Whole fresh process including imports, model load, warmup and both stages",
+  "limitations": [
+    "No recognition accuracy, matching threshold or bias measured",
+    "No real faces, enrollment, identity matching, Swift, Kafka or attendance",
+    "Only this host/runtime was executed; no cross-CPU or deployment claim"
+  ]
+}

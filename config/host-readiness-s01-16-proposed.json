@@ -1,0 +1,10 @@
+{
+  "budget_status": "S01-16 proposal pending S01-18 team approval and live verification",
+  "minimum_vcpus": 12,
+  "minimum_memory_mib": 32768,
+  "minimum_available_memory_percent": 15,
+  "minimum_effective_free_disk_gib": 100,
+  "control_plane_reserved_memory_mib": 9216,
+  "nova_guest_reserved_memory_mib": 18432,
+  "devstack_data_path": "/opt/stack/data"
+}

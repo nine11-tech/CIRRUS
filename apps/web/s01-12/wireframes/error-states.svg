@@ -1,0 +1,266 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1400 1513" width="1400" height="1513" role="img" aria-labelledby="wireframe-title wireframe-description" xml:lang="en">
+  <title id="wireframe-title">S01-12 · Error states and recovery</title>
+  <desc id="wireframe-description">Thirteen editable sketches for authentication, scope, roster and submission failures, separate failed and incomplete recognition outcomes, zero-face and incomplete review, stale and rejected results, premature or denied export and finalized attendance. The storyboard provides a full text walkthrough.</desc>
+  <style>
+    text { font: 15px sans-serif; fill: #192c3d; }
+    .sheet-title { font-size: 30px; font-weight: 700; }
+    .heading { font-size: 20px; font-weight: 700; }
+    .label, .button-dark, .button-light, .button-disabled { font-size: 14px; font-weight: 700; }
+    .small, .annotation { font-size: 13px; }
+    .annotation { fill: #3b5063; }
+    .mono, .id { font: 13px monospace; }
+    .id { font-weight: 700; fill: #144661; }
+    .link { font-size: 14px; font-weight: 700; fill: #114b74; text-decoration: underline; }
+    .button-light { fill: #fff; }
+    .button-disabled { fill: #475a6b; }
+    .background { fill: #eff3f7; }
+    .card { fill: #fff; stroke: #9aaabb; }
+    .tag { fill: #e1edf6; }
+    .rule { fill: none; stroke: #c4d0db; }
+    .chevron { fill: none; stroke: #314f66; stroke-width: 1.5; }
+    .field, .secondary { fill: #fff; stroke: #5c7184; }
+    .primary { fill: #214d6d; stroke: #214d6d; }
+    .disabled { fill: #e9eef3; stroke: #9aaabb; }
+    .focus { fill: none; stroke: #115c9a; stroke-width: 2; }
+    .info { fill: #ecf4fa; stroke: #94b2c8; }
+    .alert { fill: #fff3e6; stroke: #a55c25; }
+    .success { fill: #eaf4ee; stroke: #6c9680; }
+    .table { fill: #fff; stroke: #9aaabb; }
+    .header-fill { fill: #eaf0f5; }
+  </style>
+<rect x="0" y="0" width="1400" height="1513" rx="0" class="background"/>
+<text x="36" y="48" class="sheet-title">S01-12 · Error states and recovery</text>
+<text x="36" y="77" class="body">E01–E12  ·  Separate failed (E05a) and incomplete (E05b) recognition</text>
+<g id="E01" transform="translate(36 105)">
+<title>E01 · Sign in to continue</title>
+<rect x="0" y="0" width="432" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E01</text>
+<text x="76" y="35" class="heading">Sign in to continue</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="79" class="label">T01 / A01 · Authentication</text>
+<rect x="20" y="95" width="392" height="76" rx="7" class="alert"/>
+<text x="31" y="117" class="label">Your session is missing or expired.</text>
+<text x="31" y="137" class="small">Protected content has been withheld.</text>
+<text x="31" y="157" class="small">An invalid demo identity also returns here.</text>
+<rect x="20" y="183" width="164" height="34" rx="7" class="primary"/>
+<text x="32" y="205" class="button-light">Return to sign-in</text>
+<path d="M20 227H412" class="rule"/>
+<text x="20" y="248" class="annotation">Focus the sign-in heading and label identity errors.</text>
+</g>
+<g id="E02" transform="translate(484 105)">
+<title>E02 · Module unavailable</title>
+<rect x="0" y="0" width="432" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E02</text>
+<text x="76" y="35" class="heading">Module unavailable</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="79" class="label">T02 / A02 / A06 · Scope and availability</text>
+<rect x="20" y="95" width="392" height="76" rx="7" class="alert"/>
+<text x="31" y="117" class="label">This resource is outside your permitted scope.</text>
+<text x="31" y="137" class="small">Direct entry uses the same denial view.</text>
+<text x="31" y="157" class="small">On load failure, offer retry. For no grants, explain.</text>
+<rect x="20" y="183" width="263" height="34" rx="7" class="primary"/>
+<text x="32" y="205" class="button-light">Return to permitted modules</text>
+<path d="M20 227H412" class="rule"/>
+<text x="20" y="248" class="annotation">Focus the denial heading and withhold scoped details.</text>
+</g>
+<g id="E03" transform="translate(932 105)">
+<title>E03 · Official roster unavailable</title>
+<rect x="0" y="0" width="432" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E03</text>
+<text x="76" y="35" class="heading">Official roster unavailable</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="79" class="label">T03 / A04 · Session and snapshot</text>
+<rect x="20" y="95" width="392" height="76" rx="7" class="alert"/>
+<text x="31" y="117" class="label">A usable official snapshot is required.</text>
+<text x="31" y="137" class="small">Missing, empty or mismatched snapshots block</text>
+<text x="31" y="157" class="small">progress. Retry a transient roster load failure.</text>
+<rect x="20" y="183" width="164" height="34" rx="7" class="secondary"/>
+<text x="32" y="205" class="button-dark">Retry roster load</text>
+<rect x="196" y="183" width="176" height="34" rx="7" class="secondary"/>
+<text x="208" y="205" class="button-dark">Return to sessions</text>
+<path d="M20 227H412" class="rule"/>
+<text x="20" y="248" class="annotation">Use a persistent message and a labeled recovery action.</text>
+</g>
+<g id="E04" transform="translate(36 381)">
+<title>E04 · Submission interrupted</title>
+<rect x="0" y="0" width="432" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E04</text>
+<text x="76" y="35" class="heading">Submission interrupted</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="79" class="label">T04 · Synthetic sample submission</text>
+<rect x="20" y="95" width="392" height="76" rx="7" class="alert"/>
+<text x="31" y="117" class="label">The synthetic sample could not be submitted.</text>
+<text x="31" y="137" class="small">Mixed detections remains selected for retry.</text>
+<text x="31" y="157" class="small">Show a selection error or denial when applicable.</text>
+<rect x="20" y="183" width="230" height="34" rx="7" class="primary"/>
+<text x="32" y="205" class="button-light">Retry sample submission</text>
+<path d="M20 227H412" class="rule"/>
+<text x="20" y="248" class="annotation">Announce the interruption next to the submit action.</text>
+</g>
+<g id="E05a" transform="translate(484 381)">
+<title>E05a · Failed recognition</title>
+<rect x="0" y="0" width="432" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="54" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E05a</text>
+<text x="86" y="35" class="heading">Failed recognition</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="79" class="label">T05 · Recognition result</text>
+<rect x="20" y="95" width="392" height="76" rx="7" class="alert"/>
+<text x="31" y="117" class="label">Finalization and CSV export are blocked.</text>
+<text x="31" y="137" class="small">failed · synthetic-failed</text>
+<text x="31" y="157" class="small">No detections returned.</text>
+<rect x="20" y="183" width="179" height="34" rx="7" class="primary"/>
+<text x="32" y="205" class="button-light">Retry recognition</text>
+<rect x="211" y="183" width="169" height="34" rx="7" class="secondary"/>
+<text x="223" y="205" class="button-dark">Return to sample</text>
+<path d="M20 227H412" class="rule"/>
+<text x="20" y="248" class="annotation">Announce the failure. Retry only with module access.</text>
+</g>
+<g id="E05b" transform="translate(932 381)">
+<title>E05b · Incomplete recognition</title>
+<rect x="0" y="0" width="432" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="54" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E05b</text>
+<text x="86" y="35" class="heading">Incomplete recognition</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="79" class="label">T05 · Recognition result</text>
+<rect x="20" y="95" width="392" height="76" rx="7" class="alert"/>
+<text x="31" y="117" class="label">Finalization and CSV export are blocked.</text>
+<text x="31" y="137" class="small">incomplete · synthetic-incomplete</text>
+<text x="31" y="157" class="small">Partial detection · face-partial</text>
+<rect x="20" y="183" width="179" height="34" rx="7" class="primary"/>
+<text x="32" y="205" class="button-light">Retry recognition</text>
+<rect x="211" y="183" width="169" height="34" rx="7" class="secondary"/>
+<text x="223" y="205" class="button-dark">Return to sample</text>
+<path d="M20 227H412" class="rule"/>
+<text x="20" y="248" class="annotation">Announce the incomplete result. Retry with module access.</text>
+</g>
+<g id="E06" transform="translate(36 657)">
+<title>E06 · Zero-face manual review</title>
+<rect x="0" y="0" width="432" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E06</text>
+<text x="76" y="35" class="heading">Zero-face manual review</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="79" class="label">T06 · Completed result with zero detections</text>
+<rect x="20" y="95" width="392" height="76" rx="7" class="info"/>
+<text x="31" y="117" class="label">Manual verification is required for this session.</text>
+<text x="31" y="137" class="small">Record a session-level verification reason.</text>
+<text x="31" y="157" class="small">Verify all six students and confirm each A separately.</text>
+<rect x="20" y="183" width="234" height="34" rx="7" class="primary"/>
+<text x="32" y="205" class="button-light">Open manual verification</text>
+<path d="M20 227H412" class="rule"/>
+<text x="20" y="248" class="annotation">Keep every row undecided until reviewed.</text>
+</g>
+<g id="E07" transform="translate(484 657)">
+<title>E07 · Complete the review</title>
+<rect x="0" y="0" width="432" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E07</text>
+<text x="76" y="35" class="heading">Complete the review</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="79" class="label">T06 / T07 · Validation before finalization</text>
+<rect x="17" y="92" width="398" height="82" rx="7" class="focus"/>
+<rect x="20" y="95" width="392" height="76" rx="7" class="alert"/>
+<text x="31" y="117" class="label">Review is incomplete.</text>
+<text x="31" y="137" class="small">SYN-006 · Confirm A individually and give a reason.</text>
+<text x="31" y="157" class="small">face-unknown · Resolve or exclude with a reason.</text>
+<rect x="20" y="183" width="148" height="34" rx="7" class="secondary"/>
+<text x="32" y="205" class="button-dark">Go to SYN-006</text>
+<rect x="180" y="183" width="192" height="34" rx="7" class="secondary"/>
+<text x="192" y="205" class="button-dark">Go to face-unknown</text>
+<path d="M20 227H412" class="rule"/>
+<text x="20" y="248" class="annotation">Focus this summary. Link errors to the affected controls.</text>
+</g>
+<g id="E08" transform="translate(932 657)">
+<title>E08 · Review is out of date</title>
+<rect x="0" y="0" width="432" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E08</text>
+<text x="76" y="35" class="heading">Review is out of date</text>
+<path d="M20 54H412" class="rule"/>
+<text x="20" y="79" class="label">T06 / T07 · New valid result</text>
+<rect x="20" y="95" width="392" height="76" rx="7" class="alert"/>
+<text x="31" y="117" class="label">A newer result has been accepted.</text>
+<text x="31" y="137" class="small">The previous decisions belong to the older result.</text>
+<text x="31" y="157" class="small">Finalization requires a fresh review.</text>
+<rect x="20" y="183" width="179" height="34" rx="7" class="primary"/>
+<text x="32" y="205" class="button-light">Open latest result</text>
+<path d="M20 227H412" class="rule"/>
+<text x="20" y="248" class="annotation">Announce the change and identify the current result.</text>
+</g>
+<g id="E09" transform="translate(36 933)">
+<title>E09 · Recognition result rejected</title>
+<rect x="0" y="0" width="656" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E09</text>
+<text x="76" y="35" class="heading">Recognition result rejected</text>
+<path d="M20 54H636" class="rule"/>
+<text x="20" y="79" class="label">T05 / T06 · Malformed or mismatched result</text>
+<rect x="20" y="95" width="616" height="76" rx="7" class="alert"/>
+<text x="31" y="117" class="label">The incoming result is invalid.</text>
+<text x="31" y="137" class="small">Example: the result repeats a detection ID.</text>
+<text x="31" y="157" class="small">Any previously accepted result remains available.</text>
+<rect x="20" y="183" width="235" height="34" rx="7" class="secondary"/>
+<text x="32" y="205" class="button-dark">Return to accepted result</text>
+<path d="M20 227H636" class="rule"/>
+<text x="20" y="248" class="annotation">Explain the rejection. Do not treat it as zero faces.</text>
+</g>
+<g id="E10" transform="translate(708 933)">
+<title>E10 · Export before finalization</title>
+<rect x="0" y="0" width="656" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E10</text>
+<text x="76" y="35" class="heading">Export before finalization</text>
+<path d="M20 54H636" class="rule"/>
+<text x="20" y="79" class="label">T08 · An authorized export is premature</text>
+<rect x="20" y="95" width="616" height="76" rx="7" class="alert"/>
+<text x="31" y="117" class="label">Finalize reviewed attendance before downloading.</text>
+<text x="31" y="137" class="small">A reviewed decision is required for every student.</text>
+<text x="31" y="157" class="small">The premature request returns no CSV.</text>
+<rect x="20" y="183" width="229" height="34" rx="7" class="primary"/>
+<text x="32" y="205" class="button-light">Return to session review</text>
+<path d="M20 227H636" class="rule"/>
+<text x="20" y="248" class="annotation">Explain the blocked download next to the action.</text>
+</g>
+<g id="E11" transform="translate(36 1209)">
+<title>E11 · CSV export denied</title>
+<rect x="0" y="0" width="656" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E11</text>
+<text x="76" y="35" class="heading">CSV export denied</text>
+<path d="M20 54H636" class="rule"/>
+<text x="20" y="79" class="label">T08 · Export scope denied</text>
+<rect x="20" y="95" width="616" height="76" rx="7" class="alert"/>
+<text x="31" y="117" class="label">You lack CSV export access for this resource.</text>
+<text x="31" y="137" class="small">Check current permission on the trusted module.</text>
+<text x="31" y="157" class="small">The refusal returns no CSV or protected details.</text>
+<rect x="20" y="183" width="263" height="34" rx="7" class="primary"/>
+<text x="32" y="205" class="button-light">Return to permitted modules</text>
+<path d="M20 227H636" class="rule"/>
+<text x="20" y="248" class="annotation">Announce denial. Expired authentication goes to E01.</text>
+</g>
+<g id="E12" transform="translate(708 1209)">
+<title>E12 · Attendance already finalized</title>
+<rect x="0" y="0" width="656" height="260" rx="12" class="card"/>
+<rect x="20" y="16" width="44" height="25" rx="5" class="tag"/>
+<text x="29" y="33" class="id">E12</text>
+<text x="76" y="35" class="heading">Attendance already finalized</text>
+<path d="M20 54H636" class="rule"/>
+<text x="20" y="79" class="label">T07 / T08 · Repeat request or late result</text>
+<rect x="20" y="95" width="616" height="76" rx="7" class="info"/>
+<text x="31" y="117" class="label">Attendance is finalized and read-only.</text>
+<text x="31" y="137" class="small">The final rows and audit stay as recorded.</text>
+<text x="31" y="157" class="small">CSV remains available with current export permission.</text>
+<rect x="20" y="183" width="235" height="34" rx="7" class="primary"/>
+<text x="32" y="205" class="button-light">View finalized attendance</text>
+<path d="M20 227H636" class="rule"/>
+<text x="20" y="248" class="annotation">Keep finalization status visible and announce it once.</text>
+</g>
+<text x="36" y="1494" class="annotation">See the storyboard for alternate branches, exact fixture IDs and the rules behind each refusal.</text>
+</svg>
