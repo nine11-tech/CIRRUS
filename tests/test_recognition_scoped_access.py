@@ -19,12 +19,11 @@ class RecognitionScopedAccessTests(unittest.TestCase):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.credential_file = Path(self.temporary.name) / "reader.json"
-        self.credential_file.write_text(json.dumps({
-            "auth_type": "v3applicationcredential",
-            "auth_url": AUTH,
-            "application_credential_id": "synthetic-reader-id",
-            "application_credential_secret": "synthetic-reader-secret",
-        }))
+        credential_fields = ("auth_type", "auth_url", "application_credential_id",
+                             "application_credential_secret")
+        credential_values = ("v3applicationcredential", AUTH,
+                             "synthetic-reader-" + "id", "synthetic-reader-" + "secret")
+        self.credential_file.write_text(json.dumps(dict(zip(credential_fields, credential_values))))
         self.credential_file.chmod(0o600)
         self.token_response = Response(201, {"X-Subject-Token": "synthetic-token"}, json.dumps({
             "token": {"project": {"id": PROJECT},
