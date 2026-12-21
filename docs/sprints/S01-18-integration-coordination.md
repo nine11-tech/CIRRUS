@@ -10,7 +10,31 @@ Khalid (R2) owns the physical PC and its DevStack VM and leads technical integra
 
 The Windows PC has an AMD Ryzen 7 PRO 7840U (8 cores / 16 threads) and 64 GB of RAM. The VMware Ubuntu VM is configured with 34 GiB RAM and 12 vCPUs. Linux reported 34,013.38 MiB of visible RAM. R2 verified KVM API version 12 and successful `KVM_CREATE_VM` as the regular DevStack account. [R2 host verification](https://github.com/nine11-tech/CIRRUS/issues/18#issuecomment-7420069408) · [S01-05 readiness evidence merged in PR #118](https://github.com/nine11-tech/CIRRUS/pull/118)
 
-The historical Windows measurement on 2026-12-04 was 106.46 GiB of physical free storage, 6.46 GiB above the 100 GiB minimum. A subsequent PowerShell reading was 113,270,718,464 bytes (105.49 GiB), with its observation date unconfirmed. R2 supplied the latest C: drive reading on 2026-12-06: 110,555,688,960 bytes (102.96 GiB), leaving approximately 2.96 GiB above the minimum. The exact capture time was not provided. This measurement alone does not establish snapshot or deployment safety. [R2 storage chronology review](https://github.com/nine11-tech/CIRRUS/pull/125#pullrequestreview-6207501634) · [R2 latest storage update](https://github.com/nine11-tech/CIRRUS/pull/125#issuecomment-7449729545). The thin-provisioned Ubuntu guest reported 437.89 GiB free at the DevStack data path. Use the physical backing measurement for capacity decisions. Total physical disk capacity and the backing-volume layout and snapshot location still need confirmation. Khalid will remeasure free space on the relevant physical backing storage before deployment and again before snapshot creation, accounting for expected disk and snapshot growth. [2026-12-04 live probe](../evidence/sprint-1/S01-05-live-2026-12-04.json)
+The historical Windows measurement on 2026-12-04 was 106.46 GiB of physical free storage, 6.46 GiB above the 100 GiB minimum then in force. A subsequent PowerShell reading was 113,270,718,464 bytes (105.49 GiB), with its observation date unconfirmed. R2 supplied a C: drive reading on 2026-12-06: 110,555,688,960 bytes (102.96 GiB), leaving approximately 2.96 GiB above that minimum. The exact capture time was not provided. The continuous 100 GiB minimum was retired on 2026-12-20 and replaced by the [storage capacity rule](#storage-capacity-rule) below. This measurement alone does not establish snapshot or deployment safety. [R2 storage chronology review](https://github.com/nine11-tech/CIRRUS/pull/125#pullrequestreview-6207501634) · [R2 latest storage update](https://github.com/nine11-tech/CIRRUS/pull/125#issuecomment-7449729545). The thin-provisioned Ubuntu guest reported 437.89 GiB free at the DevStack data path. Use the physical backing measurement for capacity decisions. Total physical disk capacity and the backing-volume layout and snapshot location still need confirmation. Khalid will remeasure free space on the relevant physical backing storage before deployment and again before snapshot creation, accounting for expected disk and snapshot growth. [2026-12-04 live probe](../evidence/sprint-1/S01-05-live-2026-12-04.json)
+
+## Storage capacity rule
+
+**Decision, 2026-12-20.** The continuous 100 GiB free-space floor is replaced by a check before each heavy operation, with a 20 GiB protected reserve. Khalid proposed the change, Ismail supported it and R1 approved it. [Khalid's proposal (#37, 2026-12-19)](https://github.com/nine11-tech/CIRRUS/issues/37#issuecomment-7869011534) · [Ismail's support (#35, 2026-12-18)](https://github.com/nine11-tech/CIRRUS/issues/35#issuecomment-7852849048) · [R1 approval (#37, 2026-12-20)](https://github.com/nine11-tech/CIRRUS/issues/37#issuecomment-7885010242)
+
+Khalid (R2) owns this check, as owner of the physical PC and its VM.
+
+Heavy operations are a DevStack rebuild, an image upload, a VM snapshot, a Kafka, PostgreSQL or model workload, and a live checkpoint run. Read-only work, such as probes, inspection, reviews and documentation, is exempt and may proceed at any free-space level.
+
+Before each heavy operation:
+
+1. **Read the host.** Immediately before starting, read the physical free bytes on the Windows volume that stores the VM disk and snapshots, for example `Get-Date -Format o; Get-Volume -DriveLetter C | Select-Object DriveLetter, SizeRemaining, Size`. Record the value in bytes with the timestamp. Guest free space does not count.
+2. **Estimate the growth.** Estimate in bytes what the operation adds: VM memory backing files, snapshot files (state the snapshot size if one is taken), thin-disk writes, images and caches, and logs.
+3. **Set the rollback headroom.** State in bytes the extra space needed to undo the operation, for example to revert a snapshot or to keep the previous image while uploading a new one. Record 0 only with a reason.
+4. **Decide.** Proceed only if free bytes ≥ estimate + 20 GiB reserve (21,474,836,480 bytes) + rollback headroom. Otherwise the operation does not start.
+5. **Record.** Put the reading, timestamp, estimate, reserve, rollback headroom and decision in that operation's run evidence.
+
+The reserve sits under each operation's estimate. It is not a free-space level to maintain between operations.
+
+The VMware crash review is a separate open gate. Its findings, including the rotated logs, must be reported before the live run, whatever the capacity check shows.
+
+**This does not declare the host ready.** The latest reading is 81,907,732,480 bytes (about 76.3 GiB) free on C:, reported on 2026-12-18 and cited again on 2026-12-19. It is an observation, not a go decision for any operation. HTTPS setup and the VMware crash review are still open. [2026-12-18 reading](https://github.com/nine11-tech/CIRRUS/issues/35#issuecomment-7852774715)
+
+The `disk_budget` check in `scripts/checks/preflight.py` still reads `minimum_effective_free_disk_gib: 100` from both host-readiness budgets in `config/`. That value is no longer the capacity gate, and a `disk_budget` failure from it alone does not decide whether an operation may start. Changing the probe and budgets is a separate change.
 
 ## Approved resource budget
 
