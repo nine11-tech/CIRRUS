@@ -1,7 +1,7 @@
 .PHONY: setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
 	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
-	smoke-events smoke-full check-kafka-host tls-check
+	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check tls-check
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -44,6 +44,10 @@ notifications-check:
 	python3 services/notifications/broker_check.py
 storage-kafka-ai-check:
 	python3 tests/integration/storage_kafka_ai.py
+autoscaling-check:
+	python3 -B scripts/checks/recognition_autoscaling.py --schema
+keda-live-check:
+	bash scripts/kubernetes/keda_live_check.sh
 # Run as root (sudo). PYTHON names the interpreter with the Kafka client (e.g. .venv/bin/python);
 # -I -S: no PYTHONPATH, user site or .pth files; the launcher checks every file before root runs it.
 PYTHON ?= python3
