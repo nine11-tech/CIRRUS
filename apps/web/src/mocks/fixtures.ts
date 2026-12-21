@@ -208,6 +208,14 @@ export function parseSyntheticFixtures(
   return { roster, session, recognitionCases };
 }
 
+export function exampleOfficialRoster(roster: OfficialRosterSnapshot) {
+  return {
+    ...roster,
+    sourceId: "synthetic-administration",
+    capturedAt: "2026-01-01T09:00:00Z",
+  };
+}
+
 export function loadSyntheticFixtures(): SyntheticAttendanceFixtures {
   return parseSyntheticFixtures(rosterJson, recognitionJson);
 }

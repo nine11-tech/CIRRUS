@@ -76,3 +76,8 @@ The log is written as
 After a real deployment, capture service health and readiness evidence under the
 live deployment task. Stub tests and a successful bootstrap process alone are not
 proof that all six services work.
+
+The current in-place cloud's sanitized service, Swift, Heat and tenant-boot
+observations are recorded in [S02-17 live integration evidence](../evidence/sprint-2/S02-17-live-run-2026-12-05.md).
+That evidence explicitly does not substitute for running this pinned bootstrap
+on a clean host.

@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
-import type { DemoApiResponse, SimulatedIdentity } from "../../api/types.js";
+import { useEffect, useRef, useState } from "react";
+import type { DemoApiResponse, SimulatedIdentity, Student } from "../../api/types.js";
 import type { SessionRoster } from "../../api/demo-contract.js";
 import type { StoredRecognitionCaseName } from "../../mocks/fixtures.js";
-import type { ReplayScreen } from "./replay-state.js";
+import type { CurrentOfficialRoster } from "../../api/teacher-setup-contract.js";
+import type { ModuleScreen } from "./replay-state.js";
 
 type IdentitiesRequest = () => Promise<DemoApiResponse<readonly SimulatedIdentity[]>>;
 
@@ -14,6 +15,11 @@ export function SignInStep({ loadIdentities, busy, onSignIn }: {
   const [load, setLoad] = useState(0);
   const [result, setResult] = useState<Awaited<ReturnType<IdentitiesRequest>> | null>(null);
   const [identityId, setIdentityId] = useState("");
+  const error = useRef<HTMLParagraphElement>(null);
+
+  useEffect(() => {
+    if (result?.ok === false) error.current?.focus();
+  }, [result]);
 
   useEffect(() => {
     let active = true;
@@ -30,8 +36,8 @@ export function SignInStep({ loadIdentities, busy, onSignIn }: {
       {result === null && <p role="status">Loading synthetic identities…</p>}
       {result?.ok === false && (
         <div>
-          <p role="alert">{result.error.message}</p>
-          <button type="button" onClick={() => { setResult(null); setLoad(load + 1); }}>
+          <p role="alert" tabIndex={-1} ref={error}>Synthetic teacher identities could not be loaded.</p>
+          <button type="button" onClick={() => { setResult(null); setLoad((count) => count + 1); }}>
             Retry loading identities
           </button>
         </div>
@@ -55,22 +61,19 @@ export function SignInStep({ loadIdentities, busy, onSignIn }: {
   );
 }
 
-export function ModuleStep({ screen, busy, onReload, onModule, onSession }: {
-  screen: Extract<ReplayScreen, { step: "modules" }>;
+export function ModuleStep({ screen, busy, onSelectModule, onModule, onCurrentRoster, onSession }: {
+  screen: ModuleScreen;
   busy: boolean;
-  onReload: () => void;
+  onCurrentRoster: (moduleId: string) => void;
+  onSelectModule: (id: string) => void;
   onModule: (id: string) => void;
-  onSession: (id: string) => void;
+  onSession: (id: string, moduleId: string) => void;
 }) {
-  const [moduleId, setModuleId] = useState(screen.selection?.moduleId ?? "");
+  const moduleId = screen.selectedModuleId ?? "";
   const sessions = screen.selection?.moduleId === moduleId ? screen.selection.sessions : undefined;
   const [sessionId, setSessionId] = useState("");
-  if (!screen.listing) {
-    return busy
-      ? <p>Loading authorized modules…</p>
-      : <button type="button" onClick={onReload}>Retry loading modules</button>;
-  }
-  const { modules, projects } = screen.listing;
+  const modules = screen.listing;
+  if (!modules) return null;
   if (modules.length === 0) {
     return <p role="status">No modules are assigned to this synthetic identity.</p>;
   }
@@ -79,27 +82,33 @@ export function ModuleStep({ screen, busy, onReload, onModule, onSession }: {
     <>
       <form className="demo-form" onSubmit={(event) => {
         event.preventDefault();
-        if (moduleId) onModule(moduleId);
+        if (moduleId) {
+          setSessionId("");
+          onModule(moduleId);
+        }
       }}>
         <label htmlFor="demo-module">Module</label>
         <select id="demo-module" value={moduleId} disabled={busy} required onChange={(event) => {
-          setModuleId(event.target.value);
+          onSelectModule(event.target.value);
           setSessionId("");
         }}>
           <option value="">Choose a permitted module</option>
-          {modules.map(({ id, name, projectId }) => (
-            <option key={id} value={id}>
-              {projects.find(({ id }) => id === projectId)?.name ?? projectId} · {name}
-            </option>
-          ))}
+          {modules.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
         </select>
-        <div className="demo-actions"><button disabled={busy || !moduleId}>Load sessions</button></div>
+        <div className="demo-actions">
+          <button disabled={busy || !moduleId}>Load sessions</button>
+          <button type="button" className="demo-secondary" disabled={busy || !moduleId}
+            onClick={() => onCurrentRoster(moduleId)}>View current official roster</button>
+        </div>
       </form>
       {sessions?.length === 0 && <p role="status">No attendance sessions are available for this module.</p>}
       {sessions && sessions.length > 0 && (
         <form className="demo-form" onSubmit={(event) => {
           event.preventDefault();
-          if (sessionId) onSession(sessionId);
+          if (sessionId) {
+            setSessionId("");
+            onSession(sessionId, moduleId);
+          }
         }}>
           <label htmlFor="demo-session">Attendance session</label>
           <select id="demo-session" value={sessionId} disabled={busy} required
@@ -116,6 +125,41 @@ export function ModuleStep({ screen, busy, onReload, onModule, onSession }: {
   );
 }
 
+function RosterTable({ students }: { students: readonly Student[] }) {
+  return (
+    <table className="demo-table">
+      <caption>Official roster in snapshot order</caption>
+      <thead><tr><th scope="col">Student ID</th><th scope="col">Official name</th></tr></thead>
+      <tbody>
+        {students.map(({ id, name }) => (
+          <tr key={id}><th scope="row">{id}</th><td>{name}</td></tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+export function CurrentRosterStep({ roster, canGoBack, onBack }: {
+  roster: CurrentOfficialRoster | null;
+  canGoBack: boolean;
+  onBack: () => void;
+}) {
+  return (
+    <>
+      {roster && (
+        <>
+          <p>Module {roster.moduleId} · Snapshot {roster.id} v{roster.version} · {roster.students.length} students</p>
+          <p>Source {roster.sourceId} · Captured <time dateTime={roster.capturedAt}>{roster.capturedAt}</time></p>
+          <RosterTable students={roster.students} />
+        </>
+      )}
+      <div className="demo-actions">
+        <button type="button" className="demo-secondary" disabled={!canGoBack} onClick={onBack}>Back to modules</button>
+      </div>
+    </>
+  );
+}
+
 export function RosterStep({ context, canViewFinal, busy, onContinue, onBack }: {
   context: SessionRoster;
   canViewFinal: boolean;
@@ -128,15 +172,7 @@ export function RosterStep({ context, canViewFinal, busy, onContinue, onBack }: 
   return (
     <>
       <p>{session.sessionId} · {roster.id} v{roster.version} · {roster.students.length} students</p>
-      <table className="demo-table">
-        <caption>Official roster in snapshot order</caption>
-        <thead><tr><th scope="col">Student ID</th><th scope="col">Official name</th></tr></thead>
-        <tbody>
-          {roster.students.map(({ id, name }) => (
-            <tr key={id}><th scope="row">{id}</th><td>{name}</td></tr>
-          ))}
-        </tbody>
-      </table>
+      <RosterTable students={roster.students} />
       {finalized && !canViewFinal && <p>Attendance is already finalized. Reset the demo to start a new replay.</p>}
       <div className="demo-actions">
         <button type="button" disabled={busy || (finalized && !canViewFinal)} onClick={onContinue}>

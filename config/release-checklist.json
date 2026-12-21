@@ -1,0 +1,338 @@
+{
+  "schema_version": 1,
+  "issue": "S04-15",
+  "dependencies": {
+    "S02-17": [
+      {
+        "criterion": "Keystone, Nova, Neutron, Glance, Swift and Heat pass health checks; a tenant VM boots",
+        "checks": [
+          "keystone-healthy",
+          "nova-healthy",
+          "neutron-healthy",
+          "glance-healthy",
+          "swift-healthy",
+          "heat-healthy",
+          "tenant-vm-booted"
+        ]
+      },
+      {
+        "criterion": "Rebuild from a clean host is documented and timed",
+        "checks": [
+          "approved-bootstrap-rebuilt-clean-host",
+          "rebuild-documented-and-timed"
+        ]
+      }
+    ],
+    "S02-18": [
+      {
+        "criterion": "Private Swift containers exist; anonymous GET is denied; a second apply shows no changes",
+        "checks": [
+          "swift-containers-private",
+          "anonymous-get-denied",
+          "second-apply-no-changes"
+        ]
+      },
+      {
+        "criterion": "Network, security groups and the Glance image exist; prompts used are archived",
+        "checks": [
+          "network-security-groups-and-glance-observed",
+          "actual-prompts-archived"
+        ]
+      }
+    ],
+    "S02-19": [
+      {
+        "criterion": "Photo bytes land in real Swift only; PostgreSQL holds the object reference",
+        "checks": [
+          "photo-bytes-only-in-real-swift",
+          "postgresql-object-reference"
+        ]
+      },
+      {
+        "criterion": "photo.stored and recognition.completed are emitted and the worker reads the image from real Swift",
+        "checks": [
+          "correlated-photo-stored-and-recognition-completed",
+          "worker-read-real-swift-object"
+        ]
+      }
+    ],
+    "S03-20": [
+      {
+        "criterion": "K8s nodes boot from the Glance image on the Terraform network; all nodes Ready",
+        "checks": [
+          "heat-nova-boot-from-glance-on-terraform-network",
+          "all-kubernetes-nodes-ready"
+        ]
+      },
+      {
+        "criterion": "Guest RAM stays within the S01-18 budget; teardown and redeploy work",
+        "checks": [
+          "observed-guest-ram-within-s01-18-budget",
+          "teardown-and-redeploy-passed"
+        ]
+      }
+    ],
+    "S03-21": [
+      {
+        "criterion": "All five services, PostgreSQL and Kafka are healthy behind the gateway",
+        "checks": [
+          "auth-healthy-in-gateway-deployment",
+          "students-healthy-in-gateway-deployment",
+          "recognition-healthy-in-gateway-deployment",
+          "attendance-healthy-in-gateway-deployment",
+          "notifications-healthy-in-gateway-deployment",
+          "postgresql-healthy-in-gateway-deployment",
+          "kafka-healthy-in-gateway-deployment",
+          "gateway-routing-healthy"
+        ]
+      },
+      {
+        "criterion": "Images match the release digests; no secret values in tracked files",
+        "checks": [
+          "running-images-match-approved-release-digests",
+          "tracked-secrets-scan-passed"
+        ]
+      }
+    ],
+    "S03-22": [
+      {
+        "criterion": "An object read from the Swift object-server disk is ciphertext; API reads return plaintext",
+        "checks": [
+          "swift-disk-ciphertext-and-api-plaintext",
+          "postgresql-volume-encryption-enabled"
+        ]
+      },
+      {
+        "criterion": "Non-TLS connections to the gateway, PostgreSQL and Kafka are refused",
+        "checks": [
+          "gateway-refuses-non-tls",
+          "postgresql-refuses-non-tls",
+          "kafka-refuses-non-tls"
+        ]
+      }
+    ],
+    "S03-23": [
+      {
+        "criterion": "Killing the PostgreSQL primary or one Kafka broker loses no committed attendance data",
+        "checks": [
+          "postgresql-primary-failure-no-committed-loss",
+          "kafka-broker-failure-no-committed-loss"
+        ]
+      },
+      {
+        "criterion": "Recovery times are recorded; single-host limits are stated",
+        "checks": [
+          "both-recovery-times-recorded",
+          "single-host-limits-documented"
+        ]
+      }
+    ],
+    "S03-24": [
+      {
+        "criterion": "Reviewed P/A export matches the golden fixture",
+        "checks": [
+          "live-workflow-human-reviewed-and-export-matches-golden"
+        ]
+      },
+      {
+        "criterion": "Burst shows lag rising, replicas increasing within the cap and lag returning to zero with no lost jobs",
+        "checks": [
+          "live-burst-absorbed-and-scaled-without-job-loss"
+        ]
+      }
+    ],
+    "S04-18": [
+      {
+        "criterion": "Both clean deployments pass 100% of mandatory functional tests and the frozen performance targets",
+        "checks": [
+          "two-clean-devstack-deployments",
+          "all-mandatory-tests-and-frozen-targets-passed"
+        ]
+      },
+      {
+        "criterion": "Two real evidence bundles map each brief requirement to observed results and record commit, model and image digests",
+        "checks": [
+          "two-brief-to-observation-maps",
+          "commit-model-and-image-provenance"
+        ]
+      },
+      {
+        "criterion": "An independent tester follows the runbook and teacher guide; final screenshots and limitations are captured",
+        "checks": [
+          "independent-runbook-and-guide-walkthrough",
+          "final-screenshots-and-limitations"
+        ]
+      }
+    ],
+    "S04-19": [
+      {
+        "criterion": "Video ≤10 minutes shows photo → Swift → recognition → Kafka → PostgreSQL → official list comparison → P/A export",
+        "checks": [
+          "timed-live-recording-covers-photo-upload",
+          "timed-live-recording-covers-swift",
+          "timed-live-recording-covers-recognition",
+          "timed-live-recording-covers-kafka",
+          "timed-live-recording-covers-postgresql",
+          "timed-live-recording-covers-official-roster-comparison",
+          "timed-live-recording-covers-pa-export"
+        ]
+      },
+      {
+        "criterion": "Backup snapshot restores a working demo; recording stored with the report",
+        "checks": [
+          "backup-snapshot-restored-working-demo",
+          "recording-stored-with-report"
+        ]
+      }
+    ],
+    "S04-20": [
+      {
+        "criterion": "Tests gate the deployment; the release deploys by digest",
+        "checks": [
+          "tests-gated-live-deploy",
+          "candidate-deployed-by-digest"
+        ]
+      },
+      {
+        "criterion": "Rollback restores the previous digest and the flow still passes",
+        "checks": [
+          "previous-digests-restored",
+          "post-rollback-flow-passed"
+        ]
+      }
+    ]
+  },
+  "required_image_workloads": [
+    "auth",
+    "students",
+    "recognition",
+    "attendance",
+    "notifications",
+    "postgresql",
+    "kafka",
+    "gateway"
+  ],
+  "mandatory_functional_tests": [
+    "keystone-and-module-access",
+    "teacher-photo-upload",
+    "swift-private-storage-and-retention",
+    "recognition-from-swift",
+    "kafka-correlated-events",
+    "postgresql-structured-data-and-object-references",
+    "official-roster-comparison",
+    "human-review-before-finalization",
+    "golden-pa-export",
+    "notification",
+    "deny-unauthorized-or-invalid-workflow"
+  ],
+  "brief_requirements": {
+    "attendance-workflow": "4–13, 32",
+    "five-services": "15",
+    "openstack-services": "16",
+    "containers-orchestration": "17",
+    "service-models": "18",
+    "swift-privacy-retention": "19",
+    "postgresql-structured-data": "20",
+    "kafka-event-flow": "21",
+    "autoscaling": "22",
+    "replication-and-single-host-limits": "23",
+    "cloud-security-and-biometric-privacy": "24",
+    "observability": "25",
+    "cicd": "26",
+    "sizing-cost-and-retention": "27",
+    "deployed-application": "29",
+    "architecture-diagram": "30",
+    "technical-documentation": "31",
+    "teacher-guide-and-demo-flow": "32",
+    "team-and-defense-deliverables": "34–38",
+    "actual-ai-prompt-appendix": "39"
+  },
+  "checkpoint_inputs": {
+    "S02-17": [
+      "config/host-readiness-budget.json",
+      "config/host-readiness-s01-16-proposed.json",
+      "infrastructure/architecture",
+      "infrastructure/devstack",
+      "infrastructure/versions.toml",
+      "scripts/bootstrap",
+      "scripts/checks/devstack_config.py",
+      "scripts/checks/preflight.py"
+    ],
+    "S02-18": [
+      "infrastructure/devstack",
+      "infrastructure/swift",
+      "infrastructure/terraform",
+      "infrastructure/versions.toml",
+      "scripts/checks/network_image_plan.py",
+      "scripts/checks/swift_container_plan.py",
+      "scripts/checks/swift_contract.py"
+    ],
+    "S02-19": [
+      ".env.example",
+      "contracts",
+      "database",
+      "infrastructure",
+      "scripts/compose",
+      "scripts/kafka",
+      "services/attendance",
+      "services/auth",
+      "services/recognition",
+      "services/students"
+    ],
+    "S03-20": [
+      "config/host-readiness-budget.json",
+      "config/host-readiness-s01-16-proposed.json",
+      "infrastructure/architecture",
+      "infrastructure/devstack",
+      "infrastructure/heat",
+      "infrastructure/kubernetes",
+      "infrastructure/terraform",
+      "infrastructure/versions.toml",
+      "scripts/bootstrap",
+      "scripts/checks/heat_template.py"
+    ],
+    "S03-21": [
+      ".env.example",
+      ".github/workflows",
+      "apps/web",
+      "contracts",
+      "database",
+      "docs/security/secret-scan-allowlist.json",
+      "infrastructure",
+      "scripts/build",
+      "scripts/checks/ci_gate.py",
+      "scripts/gateway",
+      "services"
+    ],
+    "S03-22": [
+      ".env.example",
+      "contracts",
+      "database",
+      "infrastructure",
+      "scripts/gateway",
+      "scripts/tls",
+      "services"
+    ],
+    "S03-23": [
+      ".env.example",
+      "contracts",
+      "database",
+      "infrastructure",
+      "scripts/kafka",
+      "services/attendance",
+      "services/notifications",
+      "services/recognition"
+    ],
+    "S03-24": [
+      ".env.example",
+      "apps/web",
+      "contracts",
+      "database",
+      "infrastructure",
+      "scripts/gateway",
+      "scripts/kafka",
+      "services",
+      "tests/fixtures/attendance"
+    ]
+  }
+}
