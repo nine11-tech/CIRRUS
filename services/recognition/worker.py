@@ -14,11 +14,18 @@ import time
 from typing import Callable, Protocol
 from time import sleep
 
-from infrastructure.swift.local_adapter import SwiftAdapterError
+from infrastructure.swift.local_adapter import AccessDenied, InvalidObject, RetentionExpired, SwiftAdapterError
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from infrastructure.swift.http_adapter import SwiftObjectMissing, SwiftObjectTooLarge
 from services.recognition.image_policy import InvalidPhoto, decode_photo
 from scripts.kafka import events, retry
+
+# Storage failures another attempt cannot fix: the object is over the limit, the reference
+# or object is invalid, its retention expired, or access is refused. They go to the DLQ without retries. A missing
+# object stays retryable: Swift is eventually consistent, so a read soon after the upload can
+# briefly return 404.
+PERMANENT_STORAGE_ERRORS = (SwiftObjectTooLarge, InvalidObject, RetentionExpired, AccessDenied, PermissionError,
+                            ValueError)
 
 
 PHOTO_TOPIC = "photo.stored"
@@ -109,16 +116,17 @@ class RecognitionWorker:
             # Authentication loss is not a photo-specific failure. Stop the
             # consumer for supervised credential recovery; do not DLQ or commit.
             raise
-        except (SwiftAdapterError, OSError, ValueError):
-            # A storage failure is retried (decide), so its letter may be sent for the same
-            # record after each replay: a stable event ID lets a DLQ reader deduplicate it.
+        except (SwiftAdapterError, OSError, ValueError) as error:
+            # A transient storage failure is retried (decide), and any letter may be sent again
+            # for the same record after a replay: a stable event ID lets a DLQ reader deduplicate it.
             letter_id = _stable_id("dlq-exhausted", f"{CONSUMER_GROUP}:{PHOTO_TOPIC}:{partition}:{offset}")
             failed = events.dlq_event(
                 PHOTO_TOPIC, event, "dependency_unavailable", partition=partition,
                 offset=offset, attempt=attempt, now=self.now, make_id=lambda: letter_id,
             )
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
-                                  "dependency_unavailable", kind="rejected", transient=True)
+                                  "dependency_unavailable", kind="rejected",
+                                  transient=not isinstance(error, PERMANENT_STORAGE_ERRORS))
         if not isinstance(image, bytes) or not image:
             failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
                                       offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)

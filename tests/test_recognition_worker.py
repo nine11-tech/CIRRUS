@@ -6,7 +6,9 @@ from hashlib import md5
 import zlib
 
 from scripts.kafka import events
-from infrastructure.swift.local_adapter import ObjectNotFound, SwiftAdapterError
+from infrastructure.swift.local_adapter import (AccessDenied, InvalidObject, ObjectNotFound, RetentionExpired,
+                                                SwiftAdapterError)
+from infrastructure.swift.http_adapter import SwiftObjectMissing, SwiftObjectTooLarge, SwiftTransportError
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from services.recognition.worker import (
     DeliveryNotConfirmed,
@@ -206,6 +208,44 @@ class RecognitionWorkerTests(unittest.TestCase):
         replayed = process_message(self.worker(Adapter(), lambda image: "completed", make_id=ids()),
                                    Broker(), Message(key, value), sleep=waits.append)
         self.assertEqual(replayed.kind, "completed")
+
+    def test_permanent_storage_failures_go_to_the_dlq_without_retries(self):
+        for error in (SwiftObjectTooLarge('synthetic'), InvalidObject('synthetic'), RetentionExpired('synthetic'),
+                      AccessDenied('synthetic'), PermissionError('synthetic'), ValueError('synthetic')):
+            with self.subTest(error=type(error).__name__):
+                adapter = Adapter(error=error)
+                worker = self.worker(adapter, lambda image: "completed", make_id=ids())
+                key, value = self.record()
+                broker, waits = Broker(), []
+                decision = process_message(worker, broker, Message(key, value), sleep=waits.append)
+                (topic, _, dlq_value), = broker.published
+                failed = json.loads(dlq_value)
+                self.assertEqual((topic, waits, len(adapter.calls)), ("photo.stored.recognition.dlq", [], 1))
+                self.assertEqual((failed["payload"]["failure_code"], failed["payload"]["attempt"]),
+                                 ("dependency_unavailable", 1))
+                self.assertEqual(len(broker.committed), 1)
+                self.assertEqual(decision.kind, "rejected")
+
+        class BadReference(Adapter):
+            def resolve(self, object_ref):
+                raise ValueError("synthetic invalid container")
+        adapter, waits = BadReference(), []
+        process_message(self.worker(adapter, lambda image: "completed", make_id=ids()), Broker(),
+                        Message(*self.record()), sleep=waits.append)
+        self.assertEqual((waits, adapter.calls), ([], []))
+
+    def test_transient_storage_failures_use_the_shared_policy_only(self):
+        # A missing object stays retryable (Swift is eventually consistent), like a lost
+        # connection. The production worker has no inner retries, so one attempt is one fetch.
+        for error in (SwiftObjectMissing('synthetic'), SwiftTransportError('synthetic'), OSError('synthetic'),
+                      ObjectNotFound('synthetic')):
+            with self.subTest(error=type(error).__name__):
+                adapter = Adapter(error=error)
+                worker = self.worker(adapter, lambda image: "completed", make_id=ids())
+                broker, waits = Broker(), []
+                process_message(worker, broker, Message(*self.record()), sleep=waits.append, rand=lambda: 0.5)
+                self.assertEqual((len(adapter.calls), waits), (4, [1.0, 5.0, 25.0]))
+                self.assertEqual(json.loads(broker.published[0][2])["payload"]["attempt"], 4)
 
     def test_poison_records_are_not_retried(self):
         worker = RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids())

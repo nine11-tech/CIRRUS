@@ -313,9 +313,12 @@ class RecognitionTests(unittest.TestCase):
                 p.broker.send([(PHOTO, key, events.compact(event))])
                 self.assertEqual(p.recognize(), stats(rejected=1))
                 [failed] = p.dlq()
-                # S03-05: retried with backoff first; the DLQ record carries the real attempt count.
+                # S03-05: a reference no object matches yet is retried with backoff first (Swift is
+                # eventually consistent); an expired object never comes back, so it is not retried.
+                # The DLQ record carries the real attempt count.
                 self.assertEqual(failed['payload']['failure_code'], 'dependency_unavailable')
-                self.assertEqual((failed['payload']['attempt'], p.waits), (4, [1.0, 5.0, 25.0]))
+                expected = (1, []) if change == 'expired' else (4, [1.0, 5.0, 25.0])
+                self.assertEqual((failed['payload']['attempt'], p.waits), expected)
                 self.assertEqual(failed['correlation_id'], 'synthetic-correlation')
                 self.assertEqual((p.results(), p.seen), ([], []))
 

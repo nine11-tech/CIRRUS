@@ -739,11 +739,56 @@ class ReliabilityTests(StoreCase):
         kafka.Consumer = capturing
         self.run_once(kafka, groups=(handlers.DISPATCH, handlers.DELIVERY))
         # Handle, DLQ send and record each retried with the default policy (4 attempts of up
-        # to 30 s plus 37.2 s of waits), then one flush and the commit, with 50 % headroom.
-        expected = math.ceil((3 * (4 * 30 + 37.2) + 2 * 30) * 1.5 * 1000)
-        self.assertEqual(runner.poll_interval_ms(runner.retry.DEFAULT), expected)
+        # to 30 s plus 37.2 s of waits), then one flush and the commit: one record. The loop
+        # handles a record from each of the two groups before it polls either again.
+        record = 3 * (4 * 30 + 37.2) + 2 * 30
+        expected = math.ceil(2 * record * 1.5 * 1000)
+        self.assertEqual(runner.poll_interval_ms(runner.retry.DEFAULT), math.ceil(record * 1.5 * 1000))
+        self.assertEqual(runner.poll_interval_ms(runner.retry.DEFAULT, 2), expected)
         self.assertEqual(len(configs), 2)
         self.assertTrue(all(c['max.poll.interval.ms'] == expected for c in configs), configs)
+        for groups in (0, -1, True, 1.5):
+            with self.subTest(groups=groups), self.assertRaises(ValueError):
+                runner.poll_interval_ms(runner.retry.DEFAULT, groups)
+
+    def test_worst_case_records_in_both_groups_fit_each_consumers_poll_interval(self):
+        # Every record takes the whole one-record budget (the clock jumps by it in handle), and
+        # both groups have records. A consumer's next poll then waits for the other group's
+        # record too: the gap between two polls of one consumer must stay within its interval.
+        policy = runner.retry.DEFAULT
+        budget = sum(policy.worst_case_seconds(s) for s in
+                     (store.BUSY_TIMEOUT_SECONDS, runner.FLUSH_SECONDS, store.BUSY_TIMEOUT_SECONDS))
+        budget += 2 * runner.FLUSH_SECONDS
+        clock, polls, configs = [0.0], {}, []
+        k, v = record(terminal_event())
+        kafka = FakeKafka({'attendance.generated': [FakeMessage('attendance.generated', k, v, i) for i in range(2)],
+                           'notification.requested': [FakeMessage('notification.requested', b'synthetic', b'{}', i)
+                                                      for i in range(2)]})
+        consumer_class = kafka.Consumer
+
+        def capturing(config):
+            configs.append(config)
+            consumer = consumer_class(config)
+            poll = consumer.poll
+
+            def timed_poll(timeout):
+                polls.setdefault(config['group.id'], []).append(clock[0])
+                return poll(timeout)
+            consumer.poll = timed_poll
+            return consumer
+        kafka.Consumer = capturing
+
+        def slow_handle(conn, group, key, value, **position):
+            clock[0] += budget
+            return handlers.handle(conn, group, key, value, **position)
+        self.run_once(kafka, groups=(handlers.DISPATCH, handlers.DELIVERY), handle=slow_handle)
+        interval = {c['group.id']: c['max.poll.interval.ms'] / 1000 for c in configs}
+        self.assertEqual(set(polls), {handlers.DISPATCH, handlers.DELIVERY})
+        for group, times in polls.items():
+            gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+            with self.subTest(group=group):
+                self.assertGreaterEqual(max(gaps), 2 * budget)  # Both groups were under pressure.
+                self.assertLessEqual(max(gaps), interval[group])
 
     def test_a_policy_that_cannot_fit_the_poll_interval_is_refused_before_reading(self):
         slow = runner.retry.RetryPolicy(max_attempts=10, base_seconds=1, factor=2, max_seconds=12)

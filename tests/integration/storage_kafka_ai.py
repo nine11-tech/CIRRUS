@@ -288,7 +288,13 @@ class RecognitionStub:
         try:
             ref = self.storage.resolve(payload['object_ref'])
             content = self.storage.fetch(ref, actor=RECOGNIZER)
-        except (swift.SwiftAdapterError, OSError) as error:
+        except (swift.SwiftAdapterError, OSError, ValueError) as error:
+            if isinstance(error, (swift.InvalidObject, swift.RetentionExpired, swift.AccessDenied,
+                                  PermissionError, ValueError)):
+                # Another attempt cannot fix it: the DLQ now, as the worker does.
+                failed = events.dlq_event(PHOTO, event, 'dependency_unavailable', now=self.now,
+                                          make_id=self.make_id, **position)
+                return self._dead_letter(failed, 'dependency_unavailable')
             # Swift is eventually consistent and can be briefly down: retried, then the DLQ.
             raise retry.Transient('photo not readable from storage') from error
         completed = {

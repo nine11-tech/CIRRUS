@@ -102,18 +102,24 @@ def producer(kafka, bootstrap):
     return kafka.Producer({'bootstrap.servers': bootstrap, 'acks': 'all', 'enable.idempotence': True, **QUIET})
 
 
-def poll_interval_ms(policy):
-    """max.poll.interval.ms for one record's worst case: handling it (each attempt may wait
-    for the database lock), sending its DLQ letter (each attempt may wait for the broker),
-    recording the letter as sent (the database again), then one outbox flush and the offset
-    commit, which are not retried. Raises ValueError if the policy cannot fit."""
-    return retry.poll_interval_ms((policy, store.BUSY_TIMEOUT_SECONDS), (policy, FLUSH_SECONDS),
-                                  (policy, store.BUSY_TIMEOUT_SECONDS), fixed_seconds=2 * FLUSH_SECONDS)
+def poll_interval_ms(policy, groups=1):
+    """max.poll.interval.ms for one pass of the run loop. One record's worst case is handling
+    it (each attempt may wait for the database lock), sending its DLQ letter (each attempt may
+    wait for the broker), recording the letter as sent (the database again), then one outbox
+    flush and the offset commit, which are not retried. The loop polls every group in turn and
+    handles what each returned, so a consumer's next poll can wait for a worst-case record in
+    each of the `groups`. Raises ValueError if the policy cannot fit."""
+    if isinstance(groups, bool) or not isinstance(groups, int) or groups < 1:
+        raise ValueError('groups must be a positive integer')
+    record = ((policy, store.BUSY_TIMEOUT_SECONDS), (policy, FLUSH_SECONDS), (policy, store.BUSY_TIMEOUT_SECONDS))
+    return retry.poll_interval_ms(*(record * groups), fixed_seconds=2 * FLUSH_SECONDS * groups)
 
 
-def consumer(kafka, bootstrap, group, *, from_beginning=False, on_assigned=None, policy=retry.DEFAULT):
+def consumer(kafka, bootstrap, group, *, from_beginning=False, on_assigned=None, policy=retry.DEFAULT,
+             groups=1):
     c = kafka.Consumer({'bootstrap.servers': bootstrap, 'group.id': group, 'enable.auto.commit': False,
-                        'auto.offset.reset': 'earliest', 'max.poll.interval.ms': poll_interval_ms(policy),
+                        'auto.offset.reset': 'earliest',
+                        'max.poll.interval.ms': poll_interval_ms(policy, groups),
                         **QUIET})
 
     def assigned(cons, partitions):
@@ -219,7 +225,7 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
         assigned.add(group)
         last_record = time.monotonic()  # The idle time counts from when reading can start.
     consumers = {g: consumer(kafka, bootstrap, g, from_beginning=from_beginning, on_assigned=on_assigned,
-                             policy=policy)
+                             policy=policy, groups=len(groups))
                  for g in groups}
     stats = {'created': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0, 'exhausted': 0}
     try:

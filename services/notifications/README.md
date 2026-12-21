@@ -72,9 +72,12 @@ Time budget: a consumer that is retrying does not poll, and Kafka removes one th
 poll within `max.poll.interval.ms` from its group. One record can run three retried steps
 (handling, the DLQ send, recording the letter as sent), each attempt blocking for up to
 30 s (the SQLite busy timeout, the producer flush), plus one flush and the commit. The
-runner sets `max.poll.interval.ms` from that worst case, every wait at the top of its jitter,
-with 50 % headroom: 797,400 ms for the default policy. A policy whose own waits can exceed
-120 s, or whose worst case needs more than 30 minutes, is refused before anything is read.
+runner polls the dispatch and delivery groups in turn in one loop, so a consumer's next
+poll can wait for a worst-case record in each group. It sets `max.poll.interval.ms` from
+that whole pass, every wait at the top of its jitter, with 50 % headroom: 1,594,800 ms for
+the default policy and both groups (797,400 ms when it runs one group). A policy whose own
+waits can exceed 120 s, or whose worst case needs more than 30 minutes, is refused before
+anything is read.
 
 A record that exhausts its retries is not recorded in `dead_letters`, so a replay before the
 cause is fixed sends another letter. Its event ID is derived from the group and the source
