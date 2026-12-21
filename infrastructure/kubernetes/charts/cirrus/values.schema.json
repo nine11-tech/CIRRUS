@@ -2,7 +2,7 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "CIRRUS release values (S03-11)",
   "type": "object",
-  "required": ["pools", "services", "postgres", "kafka", "serviceSecurity"],
+  "required": ["pools", "services", "postgres", "kafka", "serviceSecurity", "credentialFileInstaller"],
   "definitions": {
     "image": {
       "type": "string",
@@ -23,6 +23,16 @@
       "properties": {
         "requests": {"$ref": "#/definitions/quantities"},
         "limits": {"$ref": "#/definitions/quantities"}
+      }
+    },
+    "fileEnvName": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,40}_FILE$"},
+    "configReference": {
+      "type": "object",
+      "required": ["configMap", "key"],
+      "additionalProperties": false,
+      "properties": {
+        "configMap": {"type": "string", "minLength": 1},
+        "key": {"type": "string", "minLength": 1}
       }
     },
     "keyReference": {
@@ -70,11 +80,16 @@
         "fsGroup": {"type": "integer", "minimum": 1}
       }
     },
+    "credentialFileInstaller": {
+      "type": "object",
+      "required": ["resources"],
+      "properties": {"resources": {"$ref": "#/definitions/resources"}}
+    },
     "services": {
       "type": "object",
       "additionalProperties": {
         "type": "object",
-        "required": ["enabled", "pool", "replicas", "port", "resources", "autoscaling", "ingress"],
+        "required": ["enabled", "pool", "replicas", "resources", "autoscaling", "ingress"],
         "if": {"properties": {"enabled": {"const": true}}},
         "then": {"required": ["image"]},
         "properties": {
@@ -86,6 +101,10 @@
           "args": {"type": "array", "items": {"type": "string"}},
           "env": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]}},
           "secretEnv": {"type": "object", "additionalProperties": {"$ref": "#/definitions/keyReference"}},
+          "credentialFiles": {"type": "object", "propertyNames": {"$ref": "#/definitions/fileEnvName"},
+                          "additionalProperties": {"$ref": "#/definitions/keyReference"}},
+          "configFiles": {"type": "object", "propertyNames": {"$ref": "#/definitions/fileEnvName"},
+                          "additionalProperties": {"$ref": "#/definitions/configReference"}},
           "probes": {"type": "object"},
           "modelCache": {"type": "object", "properties": {"sizeLimit": {"type": "string"}}},
           "resources": {"$ref": "#/definitions/resources"},

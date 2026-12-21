@@ -73,29 +73,55 @@ architecture plan, so a workload that moves pool, or that the plan does not plac
 
 **Pods run hardened.** Every pod runs non-root with seccomp `RuntimeDefault`. Every container
 runs with no privilege escalation, all capabilities dropped and a read-only root filesystem.
-Writable paths are explicit `emptyDir`s: `/tmp`, the PostgreSQL socket folder and the
-recognition model cache. Kafka is the one reviewed exception: the `apache/kafka` start script
+Writable paths are explicit `emptyDir`s: `/tmp`, the PostgreSQL socket folder, the
+recognition model cache and the in-memory credential copies described below. Kafka is the one reviewed exception: the `apache/kafka` start script
 writes its generated configuration under `/opt/kafka`, so its root filesystem stays writable.
 No pod mounts a Kubernetes API credential, because no workload calls the API server. Service
 images must define a numeric non-root user. The chart runs them as 10001 (`serviceSecurity`).
 
 **Secrets are referenced, never created.** The chart renders no `Secret`. Credentials reach
-containers only through `secretKeyRef` (never optional, never `envFrom`). A plain `env` entry
-whose name looks like a credential stops the render. The Secrets are created out of band in
-the `cirrus` namespace, from files that never enter Git:
+containers through `secretKeyRef` (never optional, never `envFrom`) or as files
+(`credentialFiles`). A plain `env` entry whose name looks like a credential stops the render. The
+Secrets are created out of band in the `cirrus` namespace, from files that never enter Git:
 
 | Secret | Keys | Used by |
 | --- | --- | --- |
 | `cirrus-postgres` | `password` | PostgreSQL bootstrap superuser |
-| `cirrus-students-db`, `cirrus-attendance-db`, `cirrus-notifications-db` | `password` | each service's database role |
-| `cirrus-recognition-swift` | `id`, `credential` | Keystone application credential for the private Swift containers |
+| `cirrus-students-db`, `cirrus-notifications-db` | `password` | each service's database role (`secretEnv`) |
+| `cirrus-attendance-db` | `dsn` | attendance's PostgreSQL DSN file (`CIRRUS_DATABASE_DSN_FILE`) |
+| `cirrus-attendance-swift` | `credential.json` | Keystone application credential, uploader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
+| `cirrus-recognition-swift` | `credential.json` | Keystone application credential, reader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
+
+The Swift CA bundle is not secret: it comes from the ConfigMap `cirrus-swift-ca` (key
+`ca.pem`), mounted read-only (`configFiles`).
+
+**Credential files are copied, not mounted.** The attendance and recognition services read
+their DSN and Swift credential from files, and refuse a file that is a symlink, has more than
+one link, is not owned by the service user or is not mode 0400/0600
+(`services/attendance/__main__.py`, `infrastructure/swift/http_adapter.py`). A Secret volume
+fails all of these: the kubelet serves each key as a root-owned symlink into `..data`. So the
+Secret volume is mounted only in an init container, `install-secret-files`, which runs as the
+service user and copies each key with `umask 0377` into an in-memory `emptyDir` at
+`/run/cirrus/secrets`. The service mounts that folder read-only, and `ENV_NAME` holds the path.
+The init container uses the service image, so the image must provide `sh` and `cat`. The
+render check refuses a Secret volume mounted in a service container, and a credential path that
+is not on the read-only, in-memory folder.
 
 ```bash
 kubectl -n cirrus create secret generic cirrus-postgres --from-file=password=<file outside the repo>
 ```
 
-The environment variable names (`CIRRUS_DB_*`, `CIRRUS_KAFKA_BOOTSTRAP`, `OS_APPLICATION_CREDENTIAL_*`)
-are this chart's proposal. Each service owner confirms them when they build the image.
+**Settings follow the code.** The attendance and recognition settings are the names their S02-19
+entry points read (`services/attendance/__main__.py`, `services/recognition/consumer.py` and
+`runtime.py`). The render check requires each of them (`SERVICE_SETTINGS`), and
+`tests/test_k8s_render.py` fails if an entry point starts reading a name the chart does not
+set. Values with no safe default (project IDs, the Swift endpoint and container, retention,
+the attendance identity factory, the similarity threshold) are empty in `values.yaml`, and an
+empty value stops the render, so each environment must set them. Recognition does not listen
+on a port, so it has no `port` and no Service. The auth, students and notifications settings
+(`CIRRUS_LISTEN_PORT`, `CIRRUS_DB_*`, `CIRRUS_KAFKA_BOOTSTRAP`) remain this chart's proposal:
+their entry points on dev read no settings yet. Each service owner confirms them when they
+build the image.
 
 **One release per namespace, fixed names.** Resources are named `cirrus-<component>`, so
 services can reach `cirrus-postgres:5432` and `cirrus-kafka:9092` without templated hostnames.
@@ -113,13 +139,16 @@ same helm container and turns each manifest into JSON. The check covers:
 - every container (init containers included) uses a listed, digest-pinned image;
 - every container has CPU and memory requests and limits;
 - the hardening listed above holds;
-- no Secret is rendered and credentials come from `secretKeyRef`;
+- no Secret is rendered and credentials come from `secretKeyRef` or the copied credential files;
+- a Secret volume is mounted only by an init container;
+- attendance and recognition get every setting their entry points read;
 - tracked fixtures hold no Secret object;
 - each workload runs on its planned pool, and each pool fits its VM.
 
-`--self-test`, which `make k8s-render` runs, renders 13 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 17 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
-the wrong VM, an over-budget pool, a root user, and autoscaling or ingress enabled too early.
+the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
+empty deployment input and a setting the service reads left out.
 It passes only if each copy fails at the expected stage (helm or the check) for the expected
 reason. [tests/test_k8s_render.py](../../tests/test_k8s_render.py) runs under `make ci` with no
 Docker. It mutates manifests one rule at a time, for the rules values cannot reach (for
@@ -130,6 +159,10 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`).
 - The topic catalogue job (S02-11 `topics.json` → `kafka-topics.sh`) and database role
   migrations as Jobs. Auto topic creation is off, so they are needed before a real deploy.
 - Probes for the services: no health endpoint is in the contracts yet (`probes` takes them).
+- The recognition model: the cache is an empty `emptyDir`; nothing in the chart places and
+  verifies the pinned model in it yet.
+- A production identity factory for attendance (`CIRRUS_ATTENDANCE_AUTH_FACTORY`): dev has
+  only the checkpoint's test factory.
 - NetworkPolicies, TLS on the Kafka listener and PodDisruptionBudgets.
 - Validation against the Kubernetes API schemas (kubeconform). It needs a pinned schema
   bundle, because the check runs without network access.

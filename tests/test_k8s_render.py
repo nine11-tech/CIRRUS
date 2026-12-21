@@ -51,6 +51,30 @@ def workload(name, image, pool, kind='Deployment', memory='256Mi', cpu='100m', c
     }
 
 
+def with_secret_file(doc, env_name='CIRRUS_SWIFT_CREDENTIAL_FILE'):
+    """The chart's credentialFiles shape: Secret volume in the init container only, in-memory copy."""
+    spec = doc['spec']['template']['spec']
+    main = spec['containers'][0]
+    path = f'{k8s.CREDENTIAL_FILE_DIR}/{env_name.lower()}'
+    spec['initContainers'] = [dict(copy.deepcopy(main), name='install-secret-files', env=[],
+                                   volumeMounts=[{'name': 'secret-files', 'mountPath': k8s.CREDENTIAL_FILE_DIR},
+                                                 {'name': 'src', 'mountPath': '/run/cirrus/secret-sources/x',
+                                                  'readOnly': True}])]
+    main['env'] = main['env'] + [{'name': env_name, 'value': path}]
+    main['volumeMounts'] = [{'name': 'secret-files', 'mountPath': k8s.CREDENTIAL_FILE_DIR, 'readOnly': True}]
+    spec['volumes'] += [{'name': 'secret-files', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '1Mi'}},
+                        {'name': 'src', 'secret': {'secretName': 'cirrus-recognition-swift', 'defaultMode': 288,
+                                                   'items': [{'key': 'credential.json', 'path': 'value'}]}}]
+    return doc
+
+
+def recognition():
+    settings = sorted(k8s.SERVICE_SETTINGS['cirrus-recognition'] - {'CIRRUS_SWIFT_CREDENTIAL_FILE'})
+    doc = workload('cirrus-recognition', PLACEHOLDER.replace('auth', 'recognition'), 'recognition',
+                   memory='2Gi', cpu='1', env=[{'name': name, 'value': 'synthetic'} for name in settings])
+    return with_secret_file(doc)
+
+
 def release():
     db_ref = {'name': 'CIRRUS_DB_PASSWORD',
               'valueFrom': {'secretKeyRef': {'name': 'cirrus-students-db', 'key': 'password'}}}
@@ -59,8 +83,7 @@ def release():
         workload('cirrus-auth', PLACEHOLDER, 'general'),
         workload('cirrus-students', PLACEHOLDER.replace('auth', 'students'), 'general',
                  env=[{'name': 'CIRRUS_DB_HOST', 'value': 'cirrus-postgres'}, db_ref]),
-        workload('cirrus-recognition', PLACEHOLDER.replace('auth', 'recognition'), 'recognition',
-                 memory='2Gi', cpu='1'),
+        recognition(),
         workload('cirrus-postgres', POSTGRES, 'general', kind='StatefulSet', memory='512Mi',
                  container='postgres'),
         workload('cirrus-kafka', KAFKA, 'general', kind='StatefulSet', memory='1Gi',
@@ -206,6 +229,64 @@ class RenderCheckTests(unittest.TestCase):
         docs = self.mutate(lambda d: container(d, 'cirrus-students').update(
             envFrom=[{'secretRef': {'name': 'cirrus-students-db'}}]))
         self.assertRejects(docs, 'envFrom secretRef')
+
+    def test_secret_file_copy_passes_and_its_path_is_not_a_plain_credential(self):
+        self.assertEqual(k8s.check_credential_files(release()), [])
+        self.assertEqual(k8s.check_secrets(release()), [])
+
+    def test_secret_volume_mounted_in_the_service_fails(self):
+        def change(docs):
+            container(docs, 'cirrus-recognition')['volumeMounts'].append(
+                {'name': 'src', 'mountPath': '/etc/cirrus/credential', 'readOnly': True})
+        self.assertRejects(self.mutate(change), 'mounts Secret volume "src" directly')
+
+    def test_secret_file_mount_must_be_read_only(self):
+        def change(docs):
+            container(docs, 'cirrus-recognition')['volumeMounts'][0]['readOnly'] = False
+        self.assertRejects(self.mutate(change), 'must point into a read-only, in-memory emptyDir')
+
+    def test_secret_file_mount_must_be_in_memory(self):
+        def change(docs):
+            next(v for v in pod(docs, 'cirrus-recognition')['volumes']
+                 if v['name'] == 'secret-files')['emptyDir'] = {}
+        self.assertRejects(self.mutate(change), 'must point into a read-only, in-memory emptyDir')
+
+    def test_credential_file_path_without_the_mount_fails(self):
+        def change(docs):
+            container(docs, 'cirrus-recognition')['volumeMounts'] = []
+        self.assertRejects(self.mutate(change), 'must point into a read-only, in-memory emptyDir')
+
+    def test_credential_path_outside_the_secret_folder_is_still_a_plain_credential(self):
+        def change(docs):
+            env = container(docs, 'cirrus-recognition')['env']
+            next(e for e in env if e['name'] == 'CIRRUS_SWIFT_CREDENTIAL_FILE')['value'] = '/etc/credential.json'
+        self.assertRejects(self.mutate(change), 'CIRRUS_SWIFT_CREDENTIAL_FILE looks like a credential')
+        def climb(docs):
+            env = container(docs, 'cirrus-recognition')['env']
+            next(e for e in env if e['name'] == 'CIRRUS_SWIFT_CREDENTIAL_FILE')['value'] = \
+                k8s.CREDENTIAL_FILE_DIR + '/../credential.json'
+        self.assertRejects(self.mutate(climb), 'CIRRUS_SWIFT_CREDENTIAL_FILE looks like a credential')
+
+    def test_a_missing_service_setting_fails(self):
+        def change(docs):
+            env = container(docs, 'cirrus-recognition')['env']
+            env[:] = [e for e in env if e['name'] != 'KAFKA_BOOTSTRAP_SERVERS']
+        self.assertRejects(self.mutate(change), 'cirrus-recognition: missing settings its entry point reads: '
+                                                'KAFKA_BOOTSTRAP_SERVERS')
+
+    def test_service_settings_match_what_the_entry_points_read(self):
+        # Every CIRRUS_* or KAFKA_* name in the entry points, except the optional ones, must be
+        # in SERVICE_SETTINGS, so a new required setting cannot slip past the chart.
+        import re
+        optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY'}
+        sources = {'cirrus-attendance': ['services/attendance/__main__.py'],
+                   'cirrus-recognition': ['services/recognition/consumer.py', 'services/recognition/runtime.py']}
+        for name, files in sources.items():
+            read = set()
+            for file in files:
+                read |= set(re.findall(r'"((?:CIRRUS|KAFKA)_[A-Z0-9_]+)"', (ROOT / file).read_text()))
+            with self.subTest(service=name):
+                self.assertEqual(read - optional, k8s.SERVICE_SETTINGS[name])
 
     def test_fixture_with_secret_object_fails(self):
         root = Path(tempfile.mkdtemp())

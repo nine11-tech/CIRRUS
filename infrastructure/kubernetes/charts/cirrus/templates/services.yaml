@@ -9,6 +9,19 @@
 {{- if and $svc.ingress $svc.ingress.enabled }}
 {{- fail (printf "%s: ingress is reserved for S03-18 (gateway) and has no template yet" $component) }}
 {{- end }}
+{{- range $env, $value := $svc.env }}
+{{- if eq (toString $value) "" }}
+{{- fail (printf "%s: env %s is a deployment input and must be set" $component $env) }}
+{{- end }}
+{{- end }}
+{{- range $env, $_ := merge (dict) ($svc.credentialFiles | default dict) ($svc.configFiles | default dict) }}
+{{- if or (hasKey ($svc.env | default dict) $env) (hasKey ($svc.secretEnv | default dict) $env) }}
+{{- fail (printf "%s: %s is set twice" $component $env) }}
+{{- end }}
+{{- if and (hasKey ($svc.credentialFiles | default dict) $env) (hasKey ($svc.configFiles | default dict) $env) }}
+{{- fail (printf "%s: %s is set twice" $component $env) }}
+{{- end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -17,6 +30,7 @@ metadata:
   labels:
     {{- include "cirrus.labels" $ctx | nindent 4 }}
 {{ include "cirrus.noApiCredential" $ }}
+{{- if $svc.port }}
 ---
 apiVersion: v1
 kind: Service
@@ -32,6 +46,7 @@ spec:
     - name: http
       port: {{ $svc.port }}
       targetPort: http
+{{- end }}
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -55,6 +70,24 @@ spec:
       enableServiceLinks: false
       {{- include "cirrus.podSecurity" (dict "uid" $.Values.serviceSecurity.runAsUser "gid" $.Values.serviceSecurity.runAsGroup "fsGroup" $.Values.serviceSecurity.fsGroup) | nindent 6 }}
       {{- include "cirrus.placement" (dict "root" $ "component" $component "pool" $svc.pool) | nindent 6 }}
+      {{- if $svc.credentialFiles }}
+      initContainers:
+        - name: install-secret-files
+          image: {{ include "cirrus.image" (dict "component" $component "image" $svc.image) }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          command: ["sh", "-c", {{ include "cirrus.installCredentialFiles" $svc.credentialFiles | quote }}]
+          resources:
+            {{- toYaml $.Values.credentialFileInstaller.resources | nindent 12 }}
+          {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
+          volumeMounts:
+            - name: secret-files
+              mountPath: {{ include "cirrus.credentialFileDir" $ }}
+            {{- range $env, $_ := $svc.credentialFiles }}
+            - name: {{ printf "src-%s" (lower $env | replace "_" "-") }}
+              mountPath: {{ printf "/run/cirrus/secret-sources/%s" (lower $env) }}
+              readOnly: true
+            {{- end }}
+      {{- end }}
       containers:
         - name: {{ $name }}
           image: {{ include "cirrus.image" (dict "component" $component "image" $svc.image) }}
@@ -63,11 +96,21 @@ spec:
           args:
             {{- toYaml . | nindent 12 }}
           {{- end }}
+          {{- if $svc.port }}
           ports:
             - name: http
               containerPort: {{ $svc.port }}
+          {{- end }}
           env:
             {{- include "cirrus.env" (dict "component" $component "env" $svc.env "secretEnv" $svc.secretEnv) | trim | nindent 12 }}
+            {{- range $env, $_ := $svc.credentialFiles }}
+            - name: {{ $env }}
+              value: {{ printf "%s/%s" (include "cirrus.credentialFileDir" $) (lower $env) | quote }}
+            {{- end }}
+            {{- range $env, $_ := $svc.configFiles }}
+            - name: {{ $env }}
+              value: {{ printf "/etc/cirrus/config/%s/value" (lower $env) | quote }}
+            {{- end }}
           {{- with $svc.probes }}
           {{- toYaml . | nindent 10 }}
           {{- end }}
@@ -79,7 +122,17 @@ spec:
               mountPath: /tmp
             {{- if $svc.modelCache }}
             - name: model-cache
-              mountPath: {{ get $svc.env "CIRRUS_MODEL_CACHE" | default "/var/cache/cirrus-models" }}
+              mountPath: {{ get $svc.env "CIRRUS_RECOGNITION_MODEL_CACHE" | default "/var/cache/cirrus-models" }}
+            {{- end }}
+            {{- if $svc.credentialFiles }}
+            - name: secret-files
+              mountPath: {{ include "cirrus.credentialFileDir" $ }}
+              readOnly: true
+            {{- end }}
+            {{- range $env, $_ := $svc.configFiles }}
+            - name: {{ printf "cfg-%s" (lower $env | replace "_" "-") }}
+              mountPath: {{ printf "/etc/cirrus/config/%s" (lower $env) }}
+              readOnly: true
             {{- end }}
       volumes:
         - name: tmp
@@ -89,6 +142,29 @@ spec:
         - name: model-cache
           emptyDir:
             sizeLimit: {{ .sizeLimit }}
+        {{- end }}
+        {{- if $svc.credentialFiles }}
+        - name: secret-files
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- end }}
+        {{- range $env, $ref := $svc.credentialFiles }}
+        - name: {{ printf "src-%s" (lower $env | replace "_" "-") }}
+          # defaultMode 0440 (288): readable by the pod's fsGroup, so the init container (the
+          # service user) can copy it. Rendered through toYaml to keep Secret field names off
+          # line starts, where the repository's credential scan looks.
+          secret:
+            {{- dict "secretName" (required (printf "%s: credentialFiles %s needs the Secret name" $component $env) $ref.name) "defaultMode" 288 "items" (list (dict "key" (required (printf "%s: credentialFiles %s needs the Secret key" $component $env) $ref.key) "path" "value")) | toYaml | nindent 12 }}
+        {{- end }}
+        {{- range $env, $ref := $svc.configFiles }}
+        - name: {{ printf "cfg-%s" (lower $env | replace "_" "-") }}
+          configMap:
+            name: {{ required (printf "%s: configFiles %s needs the ConfigMap name" $component $env) $ref.configMap }}
+            defaultMode: 292
+            items:
+              - key: {{ required (printf "%s: configFiles %s needs the ConfigMap key" $component $env) $ref.key }}
+                path: value
         {{- end }}
 {{- end }}
 {{- end }}

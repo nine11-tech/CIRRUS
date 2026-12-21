@@ -13,8 +13,12 @@ The manifests are then checked:
   security   non-root, no privilege escalation, all capabilities dropped, read-only root
              filesystem (Kafka is the one reviewed exception), seccomp RuntimeDefault, no host
              namespaces or hostPath, no Kubernetes API credential mounted
-  secrets    no Secret object is rendered; credentials come only from secretKeyRef; no plain
-             env value has a credential-like name; tracked fixtures hold no Secret
+  secrets    no Secret object is rendered; credentials come only from secretKeyRef or as a
+             file: a Secret volume is mounted only in an init container, which copies it into
+             a read-only, in-memory /run/cirrus/secrets for the service; no other plain env
+             value has a credential-like name; tracked fixtures hold no Secret
+  settings   the attendance and recognition containers get every setting their S02-19
+             entry points read at startup (SERVICE_SETTINGS)
   placement  each workload is on the pool of the VM the architecture plan gives it, and each
              pool's limits fit its VM
 
@@ -50,6 +54,25 @@ CREDENTIAL_NAME = re.compile(r'password|passwd|secret|token|credential|api_?key|
 WORKLOADS = {'Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob', 'ReplicaSet', 'Pod'}
 # Reviewed exception: the apache/kafka start script writes its generated config under /opt/kafka.
 WRITABLE_ROOT = {('cirrus-kafka', 'kafka')}
+# credentialFiles: where a service reads its credential copies (see values.yaml).
+CREDENTIAL_FILE_DIR = '/run/cirrus/secrets'
+# Settings the runnable services read at startup, besides the optional CIRRUS_SAIO_REHEARSAL
+# and CIRRUS_RECOGNITION_FACTORY. tests/test_k8s_render.py compares these with the sources.
+SERVICE_SETTINGS = {
+    'cirrus-attendance': {  # services/attendance/__main__.py
+        'CIRRUS_ATTENDANCE_AUTH_FACTORY', 'CIRRUS_ATTENDANCE_BIND_HOST', 'CIRRUS_ATTENDANCE_PORT',
+        'CIRRUS_ATTENDANCE_PROJECT_ID', 'CIRRUS_DATABASE_DSN_FILE', 'CIRRUS_MAX_PHOTO_BYTES',
+        'CIRRUS_SWIFT_CA_FILE', 'CIRRUS_SWIFT_CONTAINER', 'CIRRUS_SWIFT_CREDENTIAL_FILE',
+        'CIRRUS_SWIFT_PROJECT_ID', 'CIRRUS_SWIFT_RETENTION_SECONDS', 'CIRRUS_SWIFT_STORAGE_URL',
+        'CIRRUS_UPLOAD_CONCURRENCY', 'KAFKA_BOOTSTRAP_SERVERS',
+    },
+    'cirrus-recognition': {  # services/recognition/consumer.py and runtime.py
+        'CIRRUS_MAX_PHOTO_BYTES', 'CIRRUS_RECOGNITION_MODEL_CACHE',
+        'CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD', 'CIRRUS_SWIFT_CA_FILE', 'CIRRUS_SWIFT_CONTAINER',
+        'CIRRUS_SWIFT_CREDENTIAL_FILE', 'CIRRUS_SWIFT_PROJECT_ID', 'CIRRUS_SWIFT_STORAGE_URL',
+        'KAFKA_BOOTSTRAP_SERVERS',
+    },
+}
 
 HELM_SCRIPT = r'''set -eu
 export HELM_CACHE_HOME=/tmp/helm/cache HELM_CONFIG_HOME=/tmp/helm/config HELM_DATA_HOME=/tmp/helm/data
@@ -234,7 +257,8 @@ def check_secrets(docs):
             where = f'{name}/{container.get("name")}'
             for env in container.get('env') or []:
                 source = env.get('valueFrom') or {}
-                if 'value' in env and CREDENTIAL_NAME.search(env.get('name', '')):
+                if ('value' in env and CREDENTIAL_NAME.search(env.get('name', ''))
+                        and not credential_file_path(env.get('value'))):
                     problems.append(f'{where}: env {env["name"]} looks like a credential but has a plain value')
                 if 'valueFrom' in env and CREDENTIAL_NAME.search(env.get('name', '')) and 'secretKeyRef' not in source:
                     problems.append(f'{where}: env {env["name"]} must come from a secretKeyRef')
@@ -250,6 +274,50 @@ def check_secrets(docs):
         for volume in spec.get('volumes') or []:
             if 'secret' in volume and not (volume['secret'] or {}).get('secretName'):
                 problems.append(f'{name}: secret volume "{volume.get("name")}" needs a secretName')
+    return problems
+
+
+def credential_file_path(value):
+    return isinstance(value, str) and value.startswith(CREDENTIAL_FILE_DIR + '/') and '..' not in value
+
+
+def check_credential_files(docs):
+    """A Secret volume reaches only init containers. A service that reads a credential file
+    gets it from a read-only, in-memory CREDENTIAL_FILE_DIR the init container filled."""
+    problems = []
+    for _, name, spec in workloads(docs):
+        volumes = {volume.get('name'): volume for volume in spec.get('volumes') or []}
+        for field in ('containers', 'ephemeralContainers'):
+            for container in spec.get(field) or []:
+                where = f'{name}/{container.get("name")}'
+                mounts = container.get('volumeMounts') or []
+                for mount in mounts:
+                    if 'secret' in (volumes.get(mount.get('name')) or {}):
+                        problems.append(f'{where}: mounts Secret volume "{mount.get("name")}" directly; '
+                                        'only the init container may, to copy it into ' + CREDENTIAL_FILE_DIR)
+                for env in container.get('env') or []:
+                    if not credential_file_path(env.get('value')):
+                        continue
+                    mount = next((m for m in mounts if m.get('mountPath') == CREDENTIAL_FILE_DIR), None)
+                    volume = volumes.get((mount or {}).get('name')) or {}
+                    if (mount is None or mount.get('readOnly') is not True
+                            or (volume.get('emptyDir') or {}).get('medium') != 'Memory'):
+                        problems.append(f'{where}: env {env.get("name")} must point into a read-only, '
+                                        f'in-memory emptyDir mounted at {CREDENTIAL_FILE_DIR}')
+    return problems
+
+
+def check_service_settings(docs):
+    problems = []
+    for _, name, spec in workloads(docs):
+        required = SERVICE_SETTINGS.get(name)
+        if not required:
+            continue
+        given = {env.get('name') for container in spec.get('containers') or []
+                 for env in container.get('env') or []}
+        missing = sorted(required - given)
+        if missing:
+            problems.append(f'{name}: missing settings its entry point reads: {", ".join(missing)}')
     return problems
 
 
@@ -299,6 +367,7 @@ def check_manifests(root, docs, release=False):
     if not any(True for _ in workloads(docs)):
         return ['render produced no workload']
     return (check_images(docs, pinned, placeholders, release) + check_resources(docs)
+            + check_credential_files(docs) + check_service_settings(docs)
             + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools))
 
 
@@ -364,6 +433,14 @@ MUTATIONS = (
      {'services': {'recognition': {'autoscaling': {'enabled': True}}}}),
     ('ingress before S03-18', 'helm', 'reserved for S03-18',
      {'services': {'auth': {'ingress': {'enabled': True}}}}),
+    ('deployment input left empty', 'helm', 'env CIRRUS_SWIFT_STORAGE_URL is a deployment input',
+     {'services': {'recognition': {'env': {'CIRRUS_SWIFT_STORAGE_URL': ''}}}}),
+    ('secret file without key', 'helm', 'credentialFiles/CIRRUS_SWIFT_CREDENTIAL_FILE',
+     {'services': {'attendance': {'credentialFiles': {'CIRRUS_SWIFT_CREDENTIAL_FILE': {'key': None}}}}}),
+    ('setting both plain and as a file', 'helm', 'CIRRUS_SWIFT_CA_FILE is set twice',
+     {'services': {'recognition': {'env': {'CIRRUS_SWIFT_CA_FILE': '/etc/ssl/ca.pem'}}}}),
+    ('a setting the service reads is missing', 'check', 'cirrus-attendance: missing settings',
+     {'services': {'attendance': {'configFiles': None}}}),
 )
 
 

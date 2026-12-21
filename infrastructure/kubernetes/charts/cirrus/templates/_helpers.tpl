@@ -64,6 +64,14 @@ securityContext:
 Plain env plus secretKeyRef env. A plain variable whose name looks like a credential stops the
 render: such a value belongs in a Secret, referenced through secretEnv.
 */}}
+{{- /* credentialFiles: the in-memory folder the service reads, and the init container's script.
+Each key is copied with umask 0377 (mode 0400) by the service user, so the copy is a regular,
+single-link file the service owns, as its credential loaders require. */ -}}
+{{- define "cirrus.credentialFileDir" -}}/run/cirrus/secrets{{- end -}}
+{{- define "cirrus.installCredentialFiles" -}}
+set -eu; umask 0377{{ range $env, $ref := . }}; rm -f /run/cirrus/secrets/{{ lower $env }}; cat /run/cirrus/secret-sources/{{ lower $env }}/value > /run/cirrus/secrets/{{ lower $env }}{{ end }}
+{{- end -}}
+
 {{- define "cirrus.env" -}}
 {{- $component := .component -}}
 {{- range $name, $value := .env }}
