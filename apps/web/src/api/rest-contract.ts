@@ -1,7 +1,8 @@
 // Decoders for the Attendance and Recognition v1 OpenAPI contracts
 // (contracts/http/v1/*.openapi.json). Responses are bound to the session,
 // snapshot and result the client asked for; anything else is rejected.
-import { choice, DecodeError } from "./demo-contract.js";
+import type { SavedReview } from "./demo-contract.js";
+import { array, choice, DecodeError, text } from "./demo-contract.js";
 import { exactFields, readContractId, readContractTimestamp } from "./teacher-setup-contract.js";
 import type { Assessment, AttendanceSession, RecognitionResult } from "./types.js";
 
@@ -228,4 +229,65 @@ export function readKeystoneToken(response: Response): string {
     throw new DecodeError("Keystone did not issue a token.");
   }
   return token;
+}
+
+function reason(value: unknown) {
+  const result = text(value, "reason");
+  if (Array.from(result).length > 200) throw new DecodeError("Invalid review reason.");
+  return result;
+}
+
+export function readCurrentReview(value: unknown, session: Pick<RestSession,
+  "sessionId" | "snapshotId" | "rosterVersion" | "revision">, state: "draft" | "reviewed" | "stale"): SavedReview {
+  const manual = !!value && typeof value === "object" && Object.hasOwn(value, "no_faces_reason");
+  const data = exactFields(value, "saved review", "review_id", "session_id", "snapshot_id", "roster_version",
+    "recognition_result_id", "revision", "current_revision", "state", "reviewer_id", "saved_at",
+    "decisions", "resolutions", "reason", ...(manual ? ["no_faces_reason"] : []));
+  const savedRevision = revision(data.revision);
+  if (data.session_id !== session.sessionId || data.snapshot_id !== session.snapshotId ||
+      data.roster_version !== session.rosterVersion || data.state !== state ||
+      (state === "stale" ? savedRevision >= session.revision : savedRevision !== session.revision) ||
+      data.current_revision !== session.revision) {
+    throw new DecodeError("Review does not match this session revision.");
+  }
+  const decisions = array(data.decisions, "decisions", (entry) => {
+    const item = exactFields(entry, "decision", "student_id", "status", "reason");
+    const fields = { studentId: readContractId(item.student_id, "student_id"), reason: reason(item.reason) };
+    const status = choice(item.status, "status", "P", "A");
+    return status === "A" ? { ...fields, status, confirmedIndividually: true as const } : { ...fields, status };
+  });
+  const resolutions = array(data.resolutions, "resolutions", (entry) => {
+    const item = exactFields(entry, "resolution", "detection_id", "student_id", "reason");
+    const fields = { detectionId: readContractId(item.detection_id, "detection_id"), reason: reason(item.reason) };
+    return item.student_id === null ? { ...fields, kind: "excluded" as const }
+      : { ...fields, kind: "assigned" as const, studentId: readContractId(item.student_id, "student_id") };
+  });
+  ids(decisions.map((d) => d.studentId), "student_id", state === "reviewed" ? 1 : 0);
+  ids(resolutions.map((r) => r.detectionId), "detection_id");
+  return {
+    reviewId: readContractId(data.review_id, "review_id"), revision: savedRevision,
+    review: {
+      sessionId: session.sessionId, snapshotId: session.snapshotId, rosterVersion: session.rosterVersion,
+      recognitionResultId: readContractId(data.recognition_result_id, "recognition_result_id"),
+      reviewerId: readContractId(data.reviewer_id, "reviewer_id"), reviewedAt: timestamp(data.saved_at, "saved_at"),
+      decisions, resolutions, reason: reason(data.reason),
+      ...(manual ? { verification: "manual_no_faces", zeroFacesReason: reason(data.no_faces_reason) }
+        : { verification: "recognition_review" }),
+    },
+  };
+}
+
+export function exportFilename(header: string | null): string {
+  const fallback = "attendance.csv";
+  if (!header) return fallback;
+  const extended = /;\s*filename\*\s*=\s*UTF-8'[^']*'([^;]+)/i.exec(header);
+  const plain = /;\s*filename\s*=\s*(?:"([^"]*)"|([^;"]+))\s*(?:;|$)/i.exec(header);
+  try {
+    const name = (extended ? decodeURIComponent(extended[1]) : plain?.[1] ?? plain?.[2] ?? "").trim();
+    if (!/^[\p{L}\p{N}_-][\p{L}\p{N} _.-]{0,119}\.csv$/iu.test(name) ||
+        /^(con|prn|aux|nul|com\d|lpt\d)\s*\./i.test(name)) return fallback;
+    return name;
+  } catch {
+    return fallback;
+  }
 }

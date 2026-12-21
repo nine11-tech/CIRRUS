@@ -59,6 +59,10 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
   const [completed, setCompleted] = useState<FinalizedAttendance | null>(null);
   const [downloadStarted, setDownloadStarted] = useState(false);
   const running = useRef<{ label: string; controller: AbortController } | null>(null);
+  const suspended = useRef<{
+    owner: ScopedIdentity;
+    screen: Extract<ReplayScreen, { step: "review" | "finalization" }>;
+  } | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const errorSummary = useRef<HTMLDivElement>(null);
   const previousStep = useRef<ReplayScreen["step"]>("sign-in");
@@ -102,7 +106,10 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
         ? reason.apiError
         : { code: "unavailable", message: "This demo action could not be completed. Try again." };
       if (failure.code === "unauthenticated") {
-        api.clearSession();
+        if (backend.mode === "rest" && identity && (screen.step === "review" || screen.step === "finalization")) {
+          suspended.current = { owner: identity, screen };
+        }
+        if (!suspended.current) api.clearSession();
         showSignIn();
       } else if (setup && failure.code === "forbidden") {
         setCompleted(null);
@@ -162,7 +169,26 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
       setIdentity(current);
       return current;
     }, true, () => void verifyIdentity());
-    if (verifiedIdentity) loadModules(verifiedIdentity);
+    if (!verifiedIdentity) return;
+    const pending = suspended.current;
+    if (pending && backend.mode === "rest") {
+      if (pending.owner.subjectId === verifiedIdentity.subjectId && pending.owner.projectId === verifiedIdentity.projectId) {
+        const { result } = pending.screen.view;
+        await run("Checking access to the interrupted review…", async () => {
+          const { session } = responseData(await api.roster(result.sessionId));
+          if (!verifiedIdentity.moduleIds.includes(session.moduleId) || session.snapshotId !== result.snapshotId ||
+              session.rosterVersion !== result.rosterVersion) {
+            throw new ReplayRequestError({ code: "forbidden", message: "Review access denied." });
+          }
+          suspended.current = null;
+          setScreen(pending.screen);
+        }, true, () => void verifyIdentity());
+        return;
+      }
+      suspended.current = null;
+      backend.client.clearReviewState();
+    }
+    loadModules(verifiedIdentity);
   }
 
   async function signIn(identityId: string) {
@@ -178,7 +204,7 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
     if (backend.mode !== "rest") return;
     // No retry closure: it would keep the password alive after the attempt.
     const signedIn = await run("Signing in with Keystone…", async () => {
-      await api.signOut();
+      if (!suspended.current) await api.signOut();
       responseData(await backend.client.signInWithPassword(credentials));
       return true;
     }, true);
@@ -224,6 +250,10 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
       if (context.session.moduleId !== moduleId) {
         throw new ReplayRequestError({ code: "invalid_response", message: "Unexpected roster module." });
       }
+      if (backend.mode === "rest" && ["review_required", "reviewed"].includes(context.session.state)) {
+        await openReview(sessionId);
+        return;
+      }
       setScreen({ step: "roster", context });
     }, true, () => openSessionRoster(sessionId, moduleId, listing));
   }
@@ -236,7 +266,12 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
         result.outcome !== "completed")) {
       throw new ReplayRequestError({ code: "stale_review", message: "The completed photo result is no longer current." });
     }
-    setScreen({ step: "review", view, draft: initialDraft(view) });
+    const draft = initialDraft(view);
+    if (backend.mode === "rest" && view.savedState === "reviewed" && view.savedReview) {
+      setScreen({ step: "finalization", view, draft, saved: view.savedReview });
+    } else {
+      setScreen({ step: "review", view, draft });
+    }
   }
 
   function processPhoto(current: PhotoScreen, file: File) {
@@ -299,10 +334,10 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
     });
   }
 
-  function download(attendance: FinalizedAttendance) {
+  function download(sessionId: string) {
     void run("Preparing CSV…", async () => {
       setDownloadStarted(false);
-      const file = responseData(await api.exportCsv(attendance.sessionId));
+      const file = responseData(await api.exportCsv(sessionId));
       const bytes = Uint8Array.from(file.bytes);
       const url = URL.createObjectURL(new Blob([bytes.buffer], { type: "text/csv;charset=utf-8" }));
       const link = document.createElement("a");
@@ -339,7 +374,11 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
             retry();
           }}>Retry</button>}
           {staleSession && <button type="button" disabled={isBusy}
-            onClick={() => void run("Loading the current review…", () => openReview(staleSession))}>
+            onClick={() => {
+              if (backend.mode === "demo" || window.confirm("Replace local edits with the current server review?")) {
+                void run("Loading the current review…", () => openReview(staleSession));
+              }
+            }}>
             Open current review
           </button>}
         </div>
@@ -379,6 +418,8 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
             }
           }} />
       )}
+      {backend.mode === "rest" && screen.step === "roster" && screen.context.session.state === "finalized" &&
+        <button disabled={isBusy} onClick={() => download(screen.context.session.sessionId)}>Download finalized attendance CSV</button>}
       {screen.step === "sample" && backend.mode === "demo" && (
         <SampleStep initialCase={screen.caseName} busy={isBusy}
           onBack={() => navigate({ step: "roster", context: screen.context })}
@@ -404,9 +445,20 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
           onReview={() => void run("Loading human review…", () => openReview(screen.context.session.sessionId))}
           onRetry={() => navigate({ step: "sample", context: screen.context, caseName: screen.caseName })} />
       )}
+      {screen.step === "review" && backend.mode === "rest" && <>
+        <p>Session {screen.view.result.sessionId} · Revision {screen.view.revision}</p>
+        {screen.view.savedState === "stale" && <p role="alert">
+          The earlier review is out of date. Review the current result from scratch.
+        </p>}
+        {screen.draftSaved && !error && <p role="status">Draft saved.</p>}
+      </>}
       {screen.step === "review" && (
         <ReviewStep key={screen.view.result.id} view={screen.view} draft={screen.draft}
-          busy={isBusy} onDraft={(draft) => setScreen({ ...screen, draft })}
+          busy={isBusy} onDraft={(draft) => setScreen({ ...screen, draft, draftSaved: false })}
+          onSaveDraft={backend.mode === "rest" ? (input) => void run("Saving draft…", async () => {
+            const saved = responseData(await backend.client.saveDraft(input.sessionId, input));
+            setScreen({ ...screen, draftSaved: true, view: { ...screen.view, revision: saved.revision, savedReview: saved, savedState: "draft" } });
+          }) : undefined}
           onSave={(input) => saveReview(input, screen)} />
       )}
       {screen.step === "finalization" && (
@@ -426,7 +478,7 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
       )}
       {screen.step === "export" && (
         <ExportStep attendance={screen.attendance} busy={isBusy} downloadStarted={downloadStarted}
-          onDownload={() => download(screen.attendance)}
+          onDownload={() => download(screen.attendance.sessionId)}
           onModules={reloadModules} />
       )}
       {screen.step !== "sign-in" && (

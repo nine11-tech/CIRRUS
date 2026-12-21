@@ -35,7 +35,39 @@ function syntheticPng(): Buffer {
     chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
 }
 
-type Outcome = { stage: string; status: "pass" | "fail" | "blocked"; detail?: string };
+type Outcome = { stage: string; status: "pass" | "fail" | "blocked" };
+
+async function signIn(page: Page, resuming = false) {
+  if (page.url() === "about:blank") await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeVisible();
+  await page.getByLabel("Username").fill(env("R1_USERNAME"));
+  await page.getByLabel("Password").fill(env("R1_PASSWORD"));
+  await page.getByLabel("Project ID").fill(env("R1_PROJECT_ID"));
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  if (resuming) return;
+  await expect(page.getByRole("heading", { name: "Authorized module selection" })).toBeVisible();
+  await expect(page.getByText(`Teacher synthetic-teacher · Project ${env("R1_PROJECT_ID")}`)).toBeVisible();
+}
+
+async function createSession(page: Page) {
+  await page.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
+  const created = page.waitForResponse((r) => r.url().endsWith("/attendance/sessions") && r.status() === 201);
+  await page.getByRole("button", { name: "Start a new attendance session" }).click();
+  const sessionId = (await (await created).json()).session_id;
+  await expect(page.getByRole("heading", { name: "Session and official roster" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Official roster in snapshot order" }).getByRole("row")).toHaveCount(7);
+  await expect(page.getByRole("button", { name: "Continue to sample" })).toHaveCount(0);
+  return sessionId as string;
+}
+
+async function upload(page: Page) {
+  await page.getByRole("button", { name: "Choose a classroom photo" }).click();
+  await page.getByLabel("Classroom photo", { exact: true }).setInputFiles({
+    name: "synthetic-classroom.png", mimeType: "image/png", buffer: syntheticPng(),
+  });
+  await page.getByRole("button", { name: "Upload photo" }).click();
+  await expect(page.getByText(/^Photo received: /)).toBeVisible({ timeout: 15_000 });
+}
 
 test("R1 REST walkthrough", async ({ page }) => {
   const outcomes: Outcome[] = [];
@@ -55,24 +87,23 @@ test("R1 REST walkthrough", async ({ page }) => {
     try {
       await test.step(name, () => body(page));
       outcomes.push({ stage: name, status: "pass" });
-    } catch (error) {
+    } catch {
       failed = true;
-      const alert = await page.getByRole("alert").first().textContent({ timeout: 500 }).catch(() => null);
-      outcomes.push({ stage: name, status: "fail", detail: [String(error).split("\n")[0], alert && `UI: ${alert}`]
-        .filter(Boolean).join(" | ") });
+      outcomes.push({ stage: name, status: "fail" });
     }
   }
 
-  await stage("1 sign-in (Keystone v3 password -> Auth /me)", async () => {
-    await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeVisible();
-    await page.getByLabel("Username").fill(env("R1_USERNAME"));
-    await page.getByLabel("Password").fill(env("R1_PASSWORD"));
-    await page.getByLabel("Project ID").fill(env("R1_PROJECT_ID"));
-    await page.getByRole("button", { name: "Sign in", exact: true }).click();
-    await expect(page.getByRole("heading", { name: "Authorized module selection" })).toBeVisible();
-    await expect(page.getByText(`Teacher synthetic-teacher · Project ${env("R1_PROJECT_ID")}`)).toBeVisible();
-  });
+  let sessionId = "";
+  let reason = "";
+  async function reopen() {
+    await page.reload();
+    await signIn(page);
+    await page.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
+    await page.getByLabel("Existing session ID").fill(sessionId);
+    await page.getByRole("button", { name: "Open session", exact: true }).click();
+  }
+
+  await stage("1 sign-in (Keystone v3 password -> Auth /me)", signIn);
 
   await stage("2 modules and current official roster (Students)", async () => {
     await page.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
@@ -86,20 +117,11 @@ test("R1 REST walkthrough", async ({ page }) => {
   });
 
   await stage("3 session create and bound snapshot (Attendance + Students)", async () => {
-    await page.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
-    await page.getByRole("button", { name: "Start a new attendance session" }).click();
-    await expect(page.getByRole("heading", { name: "Session and official roster" })).toBeVisible();
-    await expect(page.getByRole("table", { name: "Official roster in snapshot order" }).getByRole("row")).toHaveCount(7);
-    await expect(page.getByRole("button", { name: "Continue to sample" })).toHaveCount(0);
+    sessionId = await createSession(page);
   });
 
   await stage("4 photo upload (Attendance -> Swift)", async () => {
-    await page.getByRole("button", { name: "Choose a classroom photo" }).click();
-    await page.getByLabel("Classroom photo", { exact: true }).setInputFiles({
-      name: "synthetic-classroom.png", mimeType: "image/png", buffer: syntheticPng(),
-    });
-    await page.getByRole("button", { name: "Upload photo" }).click();
-    await expect(page.getByText(/^Photo received: /)).toBeVisible({ timeout: 15_000 });
+    await upload(page);
   });
 
   await stage("5 recognition poll (Recognition v1 jobs)", async () => {
@@ -109,12 +131,28 @@ test("R1 REST walkthrough", async ({ page }) => {
   await stage("6 reconcile and human review (Attendance + Recognition result)", async () => {
     await page.getByRole("button", { name: "Open human review" }).click();
     await expect(page.getByRole("heading", { name: "Human attendance review" })).toBeVisible();
-    await fillScriptedReview(page);
+    reason = await fillScriptedReview(page);
+    // Leave one student undecided to exercise partial persistence.
+    await page.locator("#decision-SYN-003-status").selectOption("");
+    await page.locator("#decision-SYN-003-reason").clear();
+    await page.getByRole("button", { name: "Save draft" }).click();
+    await expect(page.getByText("Draft saved.", { exact: true })).toBeVisible();
+  });
+
+  await stage("7 reload, reopen draft by ID and submit complete review", async () => {
+    await reopen();
+    await expect(page.getByLabel("Session review reason")).toHaveValue(reason);
+    await expect(page.locator("#decision-SYN-003-status")).toHaveValue("");
+    await expect(page.locator("#decision-SYN-006-confirm")).toBeChecked();
+    await page.locator("#decision-SYN-003-status").selectOption("P");
+    await page.locator("#decision-SYN-003-reason").fill("Synthetic teacher confirms presence");
     await page.getByRole("button", { name: "Review final decisions" }).click();
     await expect(page.getByText("4 Present (P) · 2 Absent (A)")).toBeVisible();
   });
 
-  await stage("7 finalize (Attendance reviews + finalizations)", async () => {
+  await stage("8 reopen saved complete review and finalize", async () => {
+    await reopen();
+    await expect(page.getByText("4 Present (P) · 2 Absent (A)")).toBeVisible();
     await page.getByRole("button", { name: "Finalize attendance", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Confirm attendance finalization" });
     await dialog.getByLabel("Finalization reason").fill("Synthetic teacher authorizes the reviewed roster for export");
@@ -122,11 +160,15 @@ test("R1 REST walkthrough", async ({ page }) => {
     await expect(page.getByRole("heading", { name: "Authorized CSV export" })).toBeVisible();
   });
 
-  await stage("8 export CSV matches golden (Attendance GET /export)", async () => {
+  await stage("9 export CSV matches golden (Attendance GET /export)", async () => {
+    const exported = page.waitForResponse((r) => r.url().endsWith("/export"));
     await expectGoldenDownload(page);
+    const response = await exported;
+    expect(new URL(response.url()).origin).toBe(new URL(page.url()).origin);
+    expect(await response.headerValue("content-disposition")).toBe('attachment; filename="attendance.csv"');
   });
 
-  await stage("9 sign-out revokes the browser token", async () => {
+  await stage("10 sign-out revokes the browser token", async () => {
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeVisible();
   });
@@ -134,4 +176,35 @@ test("R1 REST walkthrough", async ({ page }) => {
   const report = process.env.R1_REPORT;
   if (report) await writeFile(report, JSON.stringify({ outcomes, requests }, null, 1));
   expect(outcomes.filter(({ status }) => status !== "pass")).toEqual([]);
+});
+
+// Separate fault injection. These responses do not count toward the rehearsal stages.
+test("draft edits survive failed saves, conflict cancellation and reauthentication", async ({ page }) => {
+  await signIn(page);
+  await createSession(page);
+  await upload(page);
+  await page.getByRole("button", { name: "Open human review" }).click({ timeout: 30_000 });
+  const reason = await fillScriptedReview(page);
+  const save = page.getByRole("button", { name: "Save draft" });
+  for (const [status, code] of [[0, ""], [403, "forbidden"], [404, "not_found"],
+    [412, "precondition_failed"], [401, "unauthenticated"]] as const) {
+    await page.route("**/review-draft", async (route) => {
+      if (!status) return route.abort();
+      const correlation = await route.request().headerValue("x-correlation-id");
+      await route.fulfill({ status, headers: { "X-Correlation-ID": correlation! },
+        json: { code, correlation_id: correlation } });
+    }, { times: 1 });
+    await save.click();
+    await expect(page.getByRole("alert")).toBeVisible();
+    if (status === 412) {
+      page.once("dialog", (dialog) => dialog.dismiss());
+      await page.getByRole("button", { name: "Open current review" }).click();
+    }
+    if (status === 401) await signIn(page, true);
+    await expect(page.getByLabel("Session review reason")).toHaveValue(reason);
+    await expect(page.locator("#decision-SYN-006-confirm")).toBeChecked();
+  }
+  await save.click();
+  await expect(page.getByText("Draft saved.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Sign out" }).click();
 });

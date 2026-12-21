@@ -3,13 +3,15 @@
 // parameters and request schema; every response is that operation's own
 // documented example, itself validated against the response schema.
 import { describe, expect, it } from "vitest";
+import { exportFilename } from "../src/api/rest-contract.js";
+import { initialDraft, reviewSubmission } from "../src/features/attendance/replay-state.js";
 import { createRestClient, defaultRestConfig } from "../src/api/rest-client.js";
 import type { RestClient } from "../src/api/rest-client.js";
 import type { ReviewSubmission } from "../src/api/demo-contract.js";
 import type { AttendanceSession, DemoApiResponse } from "../src/api/types.js";
 import { example, operation, route, validateRequest, validateResponse } from "./openapi-fixture.js";
 
-const token = "synthetic-keystone-token";
+const token = crypto.randomUUID();
 const keystone = `${defaultRestConfig.keystoneBase}/auth/tokens`;
 const rosterOrder = ["SYN-003", "SYN-001", "SYN-006", "SYN-002", "SYN-005", "SYN-004"];
 
@@ -28,6 +30,9 @@ type Override = (sent: Sent, fallback: () => Reply) => Reply;
 function fixtureServer() {
   const sent: Sent[] = [];
   const overrides = new Map<string, Override>();
+  overrides.set("getCurrentAttendanceReview", ({ headers }) => ({
+    status: 404, body: { code: "not_found", correlation_id: headers.get("X-Correlation-ID") },
+  }));
   const values = new Map<string, unknown>();
 
   const transport = async (path: string, init: RequestInit): Promise<Response> => {
@@ -370,9 +375,141 @@ describe("REST client contract (OpenAPI v1 examples)", () => {
   it("uses only operations that exist in the v1 contracts", () => {
     for (const id of ["getCurrentIdentity", "listModules", "getCurrentOfficialRoster", "getRosterSnapshot",
       "createAttendanceSession", "getAttendanceSession", "storeSessionPhoto", "reconcileAttendance",
-      "getAttendanceReconciliation", "reviewAttendance", "finalizeAttendance", "exportAttendance",
+      "getAttendanceReconciliation", "getCurrentAttendanceReview", "saveAttendanceReviewDraft", "reviewAttendance", "finalizeAttendance", "exportAttendance",
       "discoverPhotoRecognitionJob", "getRecognitionJob", "getRecognitionResult"]) {
       expect(operation(id).definition.operationId).toBe(id);
     }
+  });
+});
+
+describe("REST saved work", () => {
+  const id = "synthetic-session";
+  const partial = {
+    ...review(), decisions: [{ studentId: "SYN-003", status: "P" as const, reason: "Synthetic human presence confirmation" }],
+    resolutions: [], reason: "Synthetic partial review",
+  };
+  const current = "getCurrentAttendanceReview";
+  const put = "saveAttendanceReviewDraft";
+
+  async function reopen(complete = false) {
+    const { server, api } = await signedIn();
+    server.values.set("getAttendanceSession", variant("getAttendanceSession", {
+      state: complete ? "reviewed" : "review_required", revision: 3,
+    }));
+    server.values.set("getAttendanceReconciliation", variant("getAttendanceReconciliation", { revision: 3 }));
+    server.overrides.delete(current);
+    if (complete) server.values.set(current, example(current, "resume-complete-unfinalized-review").value);
+    return { api, server };
+  }
+
+  it("saves only reasoned entries, resumes them in a fresh client and requires more work before submission", async () => {
+    const first = await signedIn();
+    const view = data(await first.api.review(id, "synthetic-result"));
+    expect(view.savedReview).toBeNull();
+    const blank = initialDraft(view);
+    const draft = { ...blank, reason: partial.reason, decisions: { ...blank.decisions,
+      "SYN-003": { status: "P" as const, reason: partial.decisions[0].reason, confirmed: false },
+    } };
+    expect(reviewSubmission(view, draft, true)).toEqual({ ok: true, input: partial });
+    expect(reviewSubmission(view, { ...draft, decisions: { ...draft.decisions,
+      "SYN-003": { status: "A", reason: "Absent", confirmed: false },
+    } }, true).ok).toBe(false);
+    const saved = data(await first.api.saveDraft(id, partial));
+    expect(first.server.sent.at(-1)?.method).toBe("PUT");
+    expect(saved.revision).toBe(3);
+    const { api } = await reopen();
+    const resumed = data(await api.review(id));
+    expect(initialDraft(resumed)).toEqual(draft);
+    expect(reviewSubmission(resumed, draft).ok).toBe(false);
+    expect(reviewSubmission(resumed, draft, true)).toEqual({ ok: true, input: { ...partial, expectedRevision: 3 } });
+    expect((await api.finalize(id, { ...partial, revision: 3, reviewId: saved.reviewId })).ok).toBe(false);
+  });
+
+  it("resumes the complete receipt without requesting a new reconciliation and refuses another review ID", async () => {
+    const { api, server } = await reopen(true);
+    const view = data(await api.review(id));
+    expect(server.sent.some((s) => s.operationId === "getAttendanceReconciliation")).toBe(false);
+    const input = { ...review(), revision: 3, reviewId: view.savedReview?.reviewId };
+    expect((await api.finalize(id, { ...input, reviewId: "older" })).ok).toBe(false);
+    expect((await api.finalize(id, { ...input, revision: 2 })).ok).toBe(false);
+    expect(data(await api.finalize(id, input)).rows).toHaveLength(6);
+    expect(server.sent.filter((s) => s.operationId === "finalizeAttendance")).toHaveLength(1);
+  });
+
+  it.each([
+    [401, "unauthenticated", "unauthenticated"], [403, "forbidden", "forbidden"],
+    [404, "not_found", "not_found"], [412, "precondition_failed", "stale_review"],
+    [409, "conflict", "stale_review"], [0, "", "unavailable"],
+  ] as const)("keeps draft input and retry key after %i", async (status, code, expected) => {
+    const { server, api } = await signedIn();
+    server.overrides.set(put, ({ headers }) => {
+      if (!status) throw new TypeError("offline");
+      return { status, body: { code, correlation_id: headers.get("X-Correlation-ID") } };
+    });
+    const before = structuredClone(partial);
+    const result = await api.saveDraft(id, partial);
+    expect(result.ok || result.error.code).toBe(expected);
+    expect(partial).toEqual(before);
+    server.overrides.delete(put);
+    if (status === 401) data(await api.signInWithPassword({ username: "u", password: "p", projectId: "synthetic-project" }));
+    data(await api.saveDraft(id, partial));
+    const keys = server.sent.filter((s) => s.operationId === put).map((s) => s.headers.get("Idempotency-Key"));
+    expect(keys[0]).toBeTruthy();
+    expect(keys[1]).toBe(keys[0]);
+  });
+
+  it.each([{ session_id: "foreign" }, { recognition_result_id: "other" }, { current_revision: 4 },
+    { snapshot_id: "other" }, { state: "stale" }, { decisions: [{ student_id: "other", status: "P", reason: "x" }] },
+  ])("does not rebind mismatched saved work %j", async (patch) => {
+    const { api, server } = await reopen();
+    server.values.set(current, variant(current, patch));
+    expect((await api.review(id)).ok).toBe(false);
+  });
+
+  it("warns about a stale draft and starts the current revision without rebinding its entries", async () => {
+    const { api, server } = await reopen();
+    server.values.set("getAttendanceSession", variant("getAttendanceSession", { state: "review_required", revision: 4 }));
+    server.values.set("getAttendanceReconciliation", variant("getAttendanceReconciliation", { revision: 4 }));
+    server.values.set(current, example(current, "resume-stale-review").value);
+    const view = data(await api.review(id));
+    expect(view).toMatchObject({ savedState: "stale", revision: 4, savedReview: null });
+    expect(initialDraft(view).decisions["SYN-003"].status).toBe("");
+  });
+
+  it.each([401, 403, 503])("never treats a failed review read (%i) as an empty review", async (status) => {
+    const { api, server } = await reopen();
+    server.overrides.set(current, () => ({ status, body: {} }));
+    expect((await api.review(id)).ok).toBe(false);
+  });
+
+  it("rejects a draft receipt for another result", async () => {
+    const { api, server } = await signedIn();
+    server.values.set(put, variant(put, { recognition_result_id: "other" }));
+    expect((await api.saveDraft(id, partial)).ok).toBe(false);
+  });
+
+  it("rejects a path instead of a session ID before making a request", async () => {
+    const { api, server } = await signedIn();
+    expect((await api.roster("..")).ok).toBe(false);
+    expect(server.sent).toHaveLength(1);
+  });
+
+  it("uses the server filename on a reopened finalized session", async () => {
+    const { api, server } = await signedIn();
+    server.values.set("getAttendanceSession", variant("getAttendanceSession", { state: "finalized", revision: 4 }));
+    server.overrides.set("exportAttendance", (_, fallback) => ({
+      ...fallback(), headers: { "Content-Disposition": 'attachment; filename="Class 3.csv"' },
+    }));
+    expect(data(await api.exportCsv(id)).filename).toBe("Class 3.csv");
+  });
+
+  it.each([null, "attachment", 'attachment; filename="../x.csv"', "attachment; filename=bad.exe",
+    "attachment; filename*=UTF-8''%zz.csv", "attachment; filename=CON.csv", "attachment; filename=x\u202ey.csv",
+  ])("uses a safe fallback for %s", (header) => {
+    expect(exportFilename(header)).toBe("attendance.csv");
+  });
+
+  it("prefers the encoded UTF-8 filename", () => {
+    expect(exportFilename("attachment; filename=x.csv; filename*=UTF-8''S%C3%A9ance.csv")).toBe("Séance.csv");
   });
 });

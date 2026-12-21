@@ -83,6 +83,8 @@ export interface ReviewView {
     readonly attendance: AttendanceDraft;
   }[];
   readonly savedReview: SavedReview | null;
+  /** REST only. Stale entries are never copied into the editable review. */
+  readonly savedState?: "draft" | "reviewed" | "stale";
 }
 
 export interface CsvDownload {

@@ -10,11 +10,11 @@ import type {
 import { contentType, createCanonicalCore, failure } from "./canonical-client.js";
 import type { Transport } from "./canonical-client.js";
 import {
-  attendanceSessionsPath, readAttendanceSession, readExportCsv, readFinalization, readKeystoneToken,
+  attendanceSessionsPath, exportFilename, readCurrentReview, readAttendanceSession, readExportCsv, readFinalization, readKeystoneToken,
   readReconciliation, readRecognitionResult, readReviewReceipt, recognitionResultsPath, rosterSnapshotsPath,
 } from "./rest-contract.js";
 import type { RestSession } from "./rest-contract.js";
-import { readSnapshot } from "./teacher-setup-contract.js";
+import { isContractId, readSnapshot } from "./teacher-setup-contract.js";
 import type {
   AttendanceSession, DemoApiErrorCode, DemoApiResponse, FinalizedAttendance, HumanReview,
   OfficialRosterSnapshot, RecognitionResult,
@@ -52,7 +52,7 @@ function unwrap<T>(response: DemoApiResponse<T>): T {
 }
 
 interface Call<T> {
-  readonly method: "GET" | "POST";
+  readonly method: "GET" | "POST" | "PUT";
   readonly path: string;
   readonly status: number;
   readonly decode: Decoder<T>;
@@ -66,6 +66,23 @@ interface Call<T> {
   readonly conflict?: DemoApiErrorCode;
 }
 
+function reviewBody(input: ReviewSubmission) {
+  return {
+    expected_revision: input.expectedRevision,
+    snapshot_id: input.snapshotId,
+    roster_version: input.rosterVersion,
+    recognition_result_id: input.recognitionResultId,
+    decisions: input.decisions.map(({ studentId, status, reason }) => ({ student_id: studentId, status, reason })),
+    resolutions: input.resolutions.map((resolution) => ({
+      detection_id: resolution.detectionId,
+      student_id: resolution.kind === "assigned" ? resolution.studentId : null,
+      reason: resolution.reason,
+    })),
+    ...(input.verification === "manual_no_faces" ? { no_faces_reason: input.zeroFacesReason } : {}),
+    reason: input.reason,
+  };
+}
+
 function flagReasons(result: RecognitionResult, rosterIds: ReadonlySet<string>) {
   const counts = new Map<string, number>();
   for (const { candidateStudentIds: [candidate], candidateStudentIds } of result.detections) {
@@ -77,7 +94,7 @@ function flagReasons(result: RecognitionResult, rosterIds: ReadonlySet<string>) 
     if (detection.assessment !== "reliable" || candidates.length !== 1) reasons.push("uncertain_identity");
     if (candidates.some((id) => !rosterIds.has(id))) reasons.push("outside_roster");
     if (candidates.length === 1 && (counts.get(candidates[0]) ?? 0) > 1) reasons.push("duplicate_identity");
-    return [detection.id, reasons];
+    return [detection.id, reasons.length ? reasons : ["uncertain_identity"]];
   }));
 }
 
@@ -89,7 +106,7 @@ export function createRestClient(
   // The contract has no session listing: remember sessions this tab created or opened.
   const knownSessions = new Map<string, string>();
   const snapshots = new Map<string, OfficialRosterSnapshot>();
-  const reviewed = new Map<string, HumanReview>();
+  const reviewed = new Map<string, SavedReview>();
   // One Idempotency-Key per logical mutation: a retry or re-click with the same operation and
   // body reuses it, so a lost response is replayed by the service instead of rejected as stale.
   const mutationKeys = new Map<string, string>();
@@ -163,6 +180,7 @@ export function createRestClient(
   const sessionPath = (sessionId: string) => `${attendanceSessionsPath}/${encodeURIComponent(sessionId)}`;
 
   async function session(sessionId: string, expected: Parameters<typeof readAttendanceSession>[1] = {}) {
+    if (!isContractId(sessionId)) throw new CallFailure(failure("invalid_input", "Invalid session ID."));
     const result = unwrap(await call({
       method: "GET", path: sessionPath(sessionId), status: 200,
       decode: (value) => readAttendanceSession(value, { ...expected, sessionId }),
@@ -199,15 +217,20 @@ export function createRestClient(
     }
   }
 
+  function clearReviewState() {
+    knownSessions.clear();
+    mutationKeys.clear();
+    snapshots.clear();
+    reviewed.clear();
+  }
+
   return {
     mode: "rest" as const,
+    clearReviewState,
 
     clearSession() {
       token = null;
-      knownSessions.clear();
-      mutationKeys.clear();
-      snapshots.clear();
-      reviewed.clear();
+      clearReviewState();
     },
 
     async signInWithPassword({ username, password, projectId }: KeystonePassword): Promise<DemoApiResponse<null>> {
@@ -243,8 +266,7 @@ export function createRestClient(
     async signOut(): Promise<DemoApiResponse<null>> {
       const current = token;
       token = null;
-      knownSessions.clear();
-      mutationKeys.clear();
+      clearReviewState();
       if (current === null) return { ok: true, data: null };
       try {
         // Keystone v3 revocation; failure only leaves the token to expire.
@@ -303,46 +325,80 @@ export function createRestClient(
           decode: (value) => readAttendanceSession(value, current),
         }));
       }
-      if (current.state !== "review_required") {
-        throw new CallFailure(failure("invalid_input", "This session's review is already recorded."));
-      }
       const bound = current;
-      const reconciliation = unwrap(await call({
+      if (bound.state === "finalized" || bound.state === "draft") {
+        throw new CallFailure(failure("invalid_input", "This session is unavailable for review."));
+      }
+      const complete = bound.state === "reviewed";
+      const response = await call({
+        method: "GET", path: `${sessionPath(sessionId)}/review`, status: 200,
+        decode: (value) => {
+          const stale = !complete && value && typeof value === "object" && "state" in value && value.state === "stale";
+          const state = complete ? "reviewed" : stale ? "stale" : "draft";
+          return { state, saved: readCurrentReview(value, bound, state) } as const;
+        },
+      });
+      // Only this operation defines 404 as no saved work.
+      const latest = !response.ok && response.error.code === "not_found" && !complete
+        ? null : unwrap(response);
+      const savedReview = latest?.state === "stale" ? null : latest?.saved ?? null;
+      const saved = savedReview?.review;
+      // #147 only serves reconciliation while review_required. A complete review
+      // already contains one resolution for every recorded flag.
+      const reconciliation = complete ? null : unwrap(await call({
         method: "GET", path: `${sessionPath(sessionId)}/reconciliation`, status: 200,
-        decode: (value) => readReconciliation(value, bound),
+        conflict: "stale_review", decode: (value) => readReconciliation(value, bound),
       }));
-      if (resultId !== undefined && reconciliation.recognitionResultId !== resultId) {
+      const recognitionResultId = reconciliation?.recognitionResultId ?? saved?.recognitionResultId;
+      if (!recognitionResultId || (resultId !== undefined && recognitionResultId !== resultId) ||
+          (saved && saved.recognitionResultId !== recognitionResultId) ||
+          (reconciliation && reconciliation.revision !== bound.revision)) {
         throw new CallFailure(failure("stale_review", "The completed photo result is no longer current."));
       }
       const result = unwrap(await call({
         method: "GET", status: 200,
-        path: `${recognitionResultsPath}/${encodeURIComponent(reconciliation.recognitionResultId)}`,
-        decode: (value) => readRecognitionResult(value, { ...bound, resultId: reconciliation.recognitionResultId }),
+        path: `${recognitionResultsPath}/${encodeURIComponent(recognitionResultId)}`,
+        decode: (value) => readRecognitionResult(value, { ...bound, resultId: recognitionResultId }),
       }));
       const roster = await snapshot(bound);
-      const proposed = new Map(reconciliation.rows.map(({ studentId, proposed: status }) => [studentId, status]));
-      if (proposed.size !== roster.students.length || roster.students.some(({ id }) => !proposed.has(id))) {
+      const proposed = new Map(reconciliation?.rows.map(({ studentId, proposed: status }) => [studentId, status]));
+      if (reconciliation && (proposed.size !== roster.students.length || roster.students.some(({ id }) => !proposed.has(id)))) {
         throw new DecodeError("Reconciliation rows do not match the official roster.");
       }
       const detectionIds = new Set(result.detections.map(({ id }) => id));
-      if (reconciliation.flaggedDetectionIds.some((id) => !detectionIds.has(id))) {
-        throw new DecodeError("Flagged detection is not in the recognition result.");
+      const flagged = reconciliation?.flaggedDetectionIds ?? saved?.resolutions.map((r) => r.detectionId) ?? [];
+      const students = new Set(roster.students.map(({ id }) => id));
+      if (result.outcome !== "completed" || flagged.some((id) => !detectionIds.has(id)) ||
+          saved?.decisions.some((d) => !students.has(d.studentId)) ||
+          saved?.resolutions.some((r) => !flagged.includes(r.detectionId) ||
+            (r.kind === "assigned" && !students.has(r.studentId))) ||
+          (complete && saved?.decisions.length !== students.size) ||
+          (saved?.zeroFacesReason && detectionIds.size > 0)) {
+        throw new DecodeError("Review does not match the roster and recognition result.");
       }
-      const reasons = flagReasons(result, new Set(roster.students.map(({ id }) => id)));
+      if (complete && savedReview) reviewed.set(sessionId, savedReview);
+      else reviewed.delete(sessionId);
+      const reasons = flagReasons(result, students);
       return {
-        result,
-        revision: reconciliation.revision,
-        // Attendance decides which detections are flagged; reasons are derived for display only.
-        flags: reconciliation.flaggedDetectionIds.map((detectionId) => {
-          const derived = reasons.get(detectionId) ?? [];
-          return { detectionId, reasons: derived.length > 0 ? derived : ["uncertain_identity"] };
-        }),
+        result, revision: bound.revision,
+        flags: flagged.map((detectionId) => ({ detectionId, reasons: reasons.get(detectionId)! })),
         rows: roster.students.map((student) => ({
           student,
           attendance: proposed.get(student.id) === "P" ? { kind: "proposed_presence" } : { kind: "undecided" },
         })),
-        savedReview: null,
+        savedReview, savedState: latest?.state,
       };
+    }),
+
+    saveDraft: (sessionId: string, input: ReviewSubmission) => guarded(async () => {
+      const saved = unwrap(await call({
+        method: "PUT", path: `${sessionPath(sessionId)}/review-draft`, status: 200, mutation: true,
+        conflict: "stale_review", body: reviewBody(input),
+        decode: (value) => readCurrentReview(value, { ...input, sessionId, revision: input.expectedRevision + 1 }, "draft"),
+      }));
+      if (saved.review.recognitionResultId !== input.recognitionResultId) throw new DecodeError("Unexpected result.");
+      reviewed.delete(sessionId);
+      return saved;
     }),
 
     /** reviewAttendance: records the complete human review (state "reviewed"). Served by #147. */
@@ -350,32 +406,24 @@ export function createRestClient(
       const receipt = unwrap(await call({
         method: "POST", path: `${sessionPath(sessionId)}/reviews`, status: 201, mutation: true,
         conflict: "stale_review",
-        body: {
-          expected_revision: input.expectedRevision,
-          snapshot_id: input.snapshotId,
-          roster_version: input.rosterVersion,
-          recognition_result_id: input.recognitionResultId,
-          decisions: input.decisions.map(({ studentId, status, reason }) => ({ student_id: studentId, status, reason })),
-          resolutions: input.resolutions.map((resolution) => ({
-            detection_id: resolution.detectionId,
-            student_id: resolution.kind === "assigned" ? resolution.studentId : null,
-            reason: resolution.reason,
-          })),
-          ...(input.verification === "manual_no_faces" ? { no_faces_reason: input.zeroFacesReason } : {}),
-          reason: input.reason,
-        },
+        body: reviewBody(input),
         decode: (value) => readReviewReceipt(value, sessionId),
       }));
+      if (receipt.revision !== input.expectedRevision + 1) throw new DecodeError("Unexpected review revision.");
       const { expectedRevision: _expected, ...content } = input;
       const review = { ...content, reviewerId: receipt.reviewerId, reviewedAt: receipt.reviewedAt } as HumanReview;
-      reviewed.set(sessionId, review);
-      return { revision: receipt.revision, review, reviewId: receipt.reviewId };
+      const saved = { revision: receipt.revision, review, reviewId: receipt.reviewId };
+      reviewed.set(sessionId, saved);
+      return saved;
     }),
 
     /** finalizeAttendance with the recorded review_id. Served by #147. */
     finalize: (sessionId: string, input: FinalizeRequest) => guarded(async (): Promise<FinalizedAttendance> => {
-      const review = reviewed.get(sessionId);
-      if (input.reviewId === undefined || review === undefined) {
+      const saved = reviewed.get(sessionId);
+      const review = saved?.review;
+      if (!review || !input.reviewId || saved?.reviewId !== input.reviewId || saved.revision !== input.revision ||
+          input.sessionId !== sessionId || review.snapshotId !== input.snapshotId ||
+          review.rosterVersion !== input.rosterVersion || review.recognitionResultId !== input.recognitionResultId) {
         throw new CallFailure(failure("review_required", "Record the human review before finalizing."));
       }
       const finalization = unwrap(await call({
@@ -413,7 +461,7 @@ export function createRestClient(
         throw new DecodeError("Unexpected export headers.");
       }
       const body = readExportCsv(await response.text(), roster.students.map(({ id }) => id));
-      return { filename: "attendance.csv", bytes: new TextEncoder().encode(body) };
+      return { filename: exportFilename(response.headers.get("Content-Disposition")), bytes: new TextEncoder().encode(body) };
     }),
   };
 }
