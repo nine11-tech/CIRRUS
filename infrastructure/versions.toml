@@ -199,6 +199,14 @@ evidence = "S03-11"
 owner = "R5"
 status = "candidate"
 
+[images.registry]
+current = "registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
+target = "registry:3.0.0@sha256:6c5666b861f3505b116bb9aa9b25175e71210414bd010d92035ff64018f9457e"
+note = "Throwaway local registry for make release-rehearsal only; multi-arch index digest (amd64, arm64)."
+evidence = "S04-01"
+owner = "R5"
+status = "candidate"
+
 # --- Service images (S03-11). Not built yet: "tbd" until each service has a reproducible
 # image. `placeholder` is the clearly fake reference (all-zero digest) the render fixture may
 # use; `make pins` accepts it only under infrastructure/kubernetes/fixtures/ and
