@@ -15,7 +15,8 @@
     "build": "vite build",
     "preview": "vite preview --host 127.0.0.1 --port 4173 --strictPort",
     "test:unit": "vitest run",
-    "test:e2e": "npm run build && playwright test"
+    "test:e2e": "npm run build && playwright test",
+    "test:acceptance": "node scripts/run-acceptance.mjs"
   },
   "dependencies": {
     "react": "19.3.1",

@@ -11,6 +11,11 @@ export default defineConfig({
   use: {
     baseURL,
     browserName: "chromium",
+    // The acceptance runner decides whether to keep artifacts after checking the CSV.
+    ...(process.env.CIRRUS_ACCEPTANCE_FLIP_PA !== undefined && {
+      trace: "on",
+      screenshot: "on",
+    }),
     launchOptions: {
       chromiumSandbox: true,
       ...(chromiumPath ? { executablePath: chromiumPath } : {}),
