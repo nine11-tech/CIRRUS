@@ -84,9 +84,12 @@ CREATE TABLE IF NOT EXISTS dead_letters (
 """
 
 
+BUSY_TIMEOUT_SECONDS = 30  # How long one statement waits for a lock before "database is locked".
+
+
 def connect(path):
     """Open (and create) the database. `isolation_level=None`: transactions are explicit."""
-    conn = sqlite3.connect(path, isolation_level=None, timeout=30)
+    conn = sqlite3.connect(path, isolation_level=None, timeout=BUSY_TIMEOUT_SECONDS)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA foreign_keys = ON')
     conn.execute('PRAGMA journal_mode = WAL')

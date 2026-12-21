@@ -143,6 +143,22 @@ class RecognitionWorkerTests(unittest.TestCase):
         self.assertEqual([r[0] for r in broker.published], [RESULT_TOPIC])
         self.assertEqual(len(broker.committed), 1)
 
+    def test_storage_failure_replayed_before_the_fix_keeps_its_dlq_event_id(self):
+        key, value = self.record()
+        letters = []
+        for worker_ids in (ids(), ids()):  # A restart: a fresh worker and ID source.
+            worker = RecognitionWorker(FlakyAdapter(failures=None), lambda image: "completed", make_id=worker_ids)
+            broker = Broker()
+            process_message(worker, broker, Message(key, value), sleep=lambda s: None)
+            (_, _, dlq_value), = broker.published
+            letters.append(json.loads(dlq_value))
+        self.assertEqual(letters[0]["event_id"], letters[1]["event_id"])
+        self.assertFalse(letters[0]["event_id"].startswith("synthetic-id-"))
+        other = RecognitionWorker(FlakyAdapter(failures=None), lambda image: "completed", make_id=ids())
+        broker = Broker()
+        process_message(other, broker, Message(key, value, offset=8), sleep=lambda s: None)
+        self.assertNotEqual(json.loads(broker.published[0][2])["event_id"], letters[0]["event_id"])
+
     def test_storage_failure_after_every_retry_reaches_the_dlq_with_the_real_attempt_count(self):
         worker = RecognitionWorker(FlakyAdapter(failures=None), lambda image: "completed", make_id=ids())
         key, value = self.record()
@@ -195,12 +211,13 @@ class RecognitionWorkerTests(unittest.TestCase):
         changed_key, changed_value = self.record(changed)
         conflict = process_message(worker, broker, Message(changed_key, changed_value))
         self.assertEqual((duplicate.kind, conflict.kind), ("duplicate", "conflict"))
+        self.assertEqual(conflict.failure_code, "schema_invalid")  # No v1 code for a conflict.
         self.assertEqual(broker.published, [*first.records, *conflict.records])
         self.assertEqual(conflict.records[0][0], "photo.stored.recognition.dlq")
         failed = json.loads(conflict.records[0][2])
         events.contracts.validate_producer_event("delivery.failed", failed)
         self.assertEqual(failed["correlation_id"], "synthetic-correlation")
-        self.assertEqual(failed["payload"]["failure_code"], "conflict")
+        self.assertEqual(failed["payload"]["failure_code"], "schema_invalid")
 
     def test_restart_keeps_logical_job_and_result_ids(self):
         key, value = self.record()

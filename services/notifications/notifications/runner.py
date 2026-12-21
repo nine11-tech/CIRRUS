@@ -102,9 +102,19 @@ def producer(kafka, bootstrap):
     return kafka.Producer({'bootstrap.servers': bootstrap, 'acks': 'all', 'enable.idempotence': True, **QUIET})
 
 
-def consumer(kafka, bootstrap, group, *, from_beginning=False, on_assigned=None):
+def poll_interval_ms(policy):
+    """max.poll.interval.ms for one record's worst case: handling it (each attempt may wait
+    for the database lock), sending its DLQ letter (each attempt may wait for the broker),
+    recording the letter as sent (the database again), then one outbox flush and the offset
+    commit, which are not retried. Raises ValueError if the policy cannot fit."""
+    return retry.poll_interval_ms((policy, store.BUSY_TIMEOUT_SECONDS), (policy, FLUSH_SECONDS),
+                                  (policy, store.BUSY_TIMEOUT_SECONDS), fixed_seconds=2 * FLUSH_SECONDS)
+
+
+def consumer(kafka, bootstrap, group, *, from_beginning=False, on_assigned=None, policy=retry.DEFAULT):
     c = kafka.Consumer({'bootstrap.servers': bootstrap, 'group.id': group, 'enable.auto.commit': False,
-                        'auto.offset.reset': 'earliest', **QUIET})
+                        'auto.offset.reset': 'earliest', 'max.poll.interval.ms': poll_interval_ms(policy),
+                        **QUIET})
 
     def assigned(cons, partitions):
         if from_beginning:  # Replay: re-read everything this group already committed.
@@ -208,7 +218,8 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
         nonlocal last_record
         assigned.add(group)
         last_record = time.monotonic()  # The idle time counts from when reading can start.
-    consumers = {g: consumer(kafka, bootstrap, g, from_beginning=from_beginning, on_assigned=on_assigned)
+    consumers = {g: consumer(kafka, bootstrap, g, from_beginning=from_beginning, on_assigned=on_assigned,
+                             policy=policy)
                  for g in groups}
     stats = {'created': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0, 'exhausted': 0}
     try:

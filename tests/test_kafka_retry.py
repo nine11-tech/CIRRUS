@@ -1,4 +1,5 @@
 """S03-05 shared retry policy: bounded attempts, exponential backoff, jitter. Offline, no waiting."""
+import math
 from pathlib import Path
 import sys
 import unittest
@@ -40,6 +41,47 @@ class PolicyTests(unittest.TestCase):
         for settings in bad:
             with self.subTest(settings), self.assertRaises(ValueError):
                 retry.RetryPolicy(**settings)
+
+
+class BudgetTests(unittest.TestCase):
+    """The cumulative retry time, jitter and blocking operations included (S03-05 review)."""
+
+    def test_the_default_waits_at_most_37_2_s(self):
+        self.assertAlmostEqual(retry.DEFAULT.worst_case_wait(), (1 + 5 + 25) * 1.2)
+        self.assertAlmostEqual(retry.DEFAULT.worst_case_seconds(30), 4 * 30 + 37.2)
+        self.assertEqual(retry.NO_RETRY.worst_case_wait(), 0)
+
+    def test_settings_each_in_range_but_too_long_together_are_refused(self):
+        for settings in ({'max_attempts': 10, 'base_seconds': 30, 'max_seconds': 30, 'jitter': 0.5},
+                         {'max_attempts': 10, 'base_seconds': 30, 'max_seconds': 30, 'jitter': 0},
+                         {'max_attempts': 6, 'base_seconds': 30, 'max_seconds': 30, 'jitter': 0.5}):
+            with self.subTest(settings), self.assertRaisesRegex(ValueError, 'at most 120 s'):
+                retry.RetryPolicy(**settings)
+
+    def test_the_largest_accepted_policy_stays_within_the_wait_budget(self):
+        policy = retry.RetryPolicy(max_attempts=5, base_seconds=20, factor=1, max_seconds=20, jitter=0.5)
+        self.assertEqual(policy.worst_case_wait(), 120)
+
+    def test_the_jitter_bound_is_never_exceeded(self):
+        policy = retry.RetryPolicy(max_attempts=5, base_seconds=2, factor=3, max_seconds=30, jitter=0.4)
+        top = sum(policy.delay(n, lambda: 1.0) for n in range(1, policy.max_attempts))
+        self.assertAlmostEqual(top, policy.worst_case_wait())
+
+    def test_the_poll_interval_covers_every_step_with_headroom(self):
+        steps = ((retry.DEFAULT, 30), (retry.DEFAULT, 30))
+        worst = 2 * (4 * 30 + 37.2) + 10
+        self.assertEqual(retry.poll_interval_ms(*steps, fixed_seconds=10), math.ceil(worst * 1.5 * 1000))
+        self.assertEqual(retry.poll_interval_ms((retry.NO_RETRY, 1)), retry.DEFAULT_POLL_INTERVAL_MS)
+
+    def test_a_budget_past_the_ceiling_is_refused(self):
+        slow = retry.RetryPolicy(max_attempts=10, base_seconds=1, factor=2, max_seconds=12, jitter=0.2)
+        with self.assertRaisesRegex(ValueError, 'max.poll.interval.ms'):
+            retry.poll_interval_ms((slow, 60), (slow, 60), (slow, 60))
+
+    def test_bad_operation_times_are_refused(self):
+        for seconds in (-1, float('nan'), float('inf'), True, '30', 601):
+            with self.subTest(seconds=seconds), self.assertRaises(ValueError):
+                retry.DEFAULT.worst_case_seconds(seconds)
 
 
 class AttemptTests(unittest.TestCase):

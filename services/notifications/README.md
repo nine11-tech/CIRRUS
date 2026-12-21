@@ -7,7 +7,7 @@ it, however often the event is delivered. Contracts: [OpenAPI v1](../../contract
 
 Not yet: the HTTP API (it needs Keystone authorization, S02-04), the PostgreSQL schema
 and role, a container image and deployment (S03-11), and notification content (S03-15).
-Retries with backoff, alerts and the DLQ for conflicts were added by S03-05 (below).
+Retries with backoff, alerts and DLQ replay protection were added by S03-05 (below).
 
 ## Flow
 
@@ -45,9 +45,9 @@ transaction as the effect:
   stored with another finalization, recipient, channel, session or module; in dispatch, a
   second `attendance.generated` for the same finalization with another session or module.
   Nothing is written for it, not even a receipt.
-- Both kinds of conflict also go to the DLQ with failure code `conflict` (added to the
-  S01-08 `delivery.failed` schema by S03-05). The DLQ gets only the code; the detailed
-  reason stays in the `quarantine` table.
+- Neither kind of conflict goes to the DLQ: `delivery.failed` v1 has no failure code for
+  it, and adding an enum value would break older DLQ readers (contracts/README.md). The
+  `quarantine` table is the record of conflicts.
 - Content is compared by SHA-256 over sorted-key compact JSON, not RFC 8785 JCS, which is
   still an S01-08 proposal.
 - Only known fields are copied from `attendance.generated` into `notification.requested`;
@@ -68,9 +68,23 @@ S03-05. The runner uses the shared policy in
 retries, about 1 s, 5 s and 25 s apart, each moved by up to ±20 % so consumers that failed
 together do not retry together. Clock, sleep and randomness are injectable.
 
+Time budget: a consumer that is retrying does not poll, and Kafka removes one that does not
+poll within `max.poll.interval.ms` from its group. One record can run three retried steps
+(handling, the DLQ send, recording the letter as sent), each attempt blocking for up to
+30 s (the SQLite busy timeout, the producer flush), plus one flush and the commit. The
+runner sets `max.poll.interval.ms` from that worst case, every wait at the top of its jitter,
+with 50 % headroom: 797,400 ms for the default policy. A policy whose own waits can exceed
+120 s, or whose worst case needs more than 30 minutes, is refused before anything is read.
+
+A record that exhausts its retries is not recorded in `dead_letters`, so a replay before the
+cause is fixed sends another letter. Its event ID is derived from the group and the source
+coordinates, so every such letter for one record has the same ID for a DLQ reader to
+deduplicate on; `occurred_at` and `attempt` describe the latest exhaustion.
+
 | Failure | What happens | Offset |
 | --- | --- | --- |
-| Poison: malformed, invalid, unsupported version, or a conflict | No retry: it would fail the same way. One `delivery.failed` to the group's DLQ, recorded in `dead_letters` | Committed after the DLQ confirms |
+| Conflict (see above) | No retry. Quarantined only, no DLQ event | Committed after the transaction |
+| Poison: malformed, invalid or unsupported version | No retry: it would fail the same way. One `delivery.failed` to the group's DLQ, recorded in `dead_letters` | Committed after the DLQ confirms |
 | Transient: the database is locked or busy, or the handler raises `retry.Transient` | Retried with backoff. If every attempt fails: an alert, and the DLQ with `dependency_unavailable` and `attempt` set to the number of attempts made | Committed after the effect, or after the DLQ confirms |
 | The DLQ does not confirm | Retried with the same policy. Then an alert, and the service stops | Not committed: the record is read again on restart |
 | Anything else (a bug) | The service stops; no retry | Not committed |
@@ -115,8 +129,8 @@ cd services/notifications && python3 -m notifications --bootstrap localhost:9092
 `attendance.generated` example twice plus three variants, and runs the service three
 times: first, after a restart, and replaying both groups from the beginning. After each
 run there must be one request (`sent`), one inbox entry and one `notification.requested`
-record on the broker, and two DLQ records (the invalid event and the conflict), not
-resent by the replay.
+record on the broker, and one DLQ record (the invalid event), not resent by the replay.
+The conflict is quarantined only.
 
 `make kafka-reliability-check` (S03-05) adds transient failures and an operator replay
 after the cause is fixed; see [tests/integration](../../tests/integration/README.md).

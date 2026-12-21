@@ -87,17 +87,20 @@ class RecognitionWorker:
             kind = "duplicate" if self.jobs[photo_id] == digest else "conflict"
             if kind == "duplicate":
                 return WorkerDecision((), kind=kind, photo_id=photo_id)
-            failed = events.dlq_event(PHOTO_TOPIC, event, "conflict", partition=partition,
+            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
                                       offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
-                                  "conflict", kind="conflict", photo_id=photo_id)
+                                  "schema_invalid", kind="conflict", photo_id=photo_id)
         try:
             ref = self.storage.resolve(payload["object_ref"])
             image = self.storage.fetch(ref, actor=self.actor)
         except (SwiftAdapterError, OSError):
+            # A storage failure is retried (decide), so its letter may be sent for the same
+            # record after each replay: a stable event ID lets a DLQ reader deduplicate it.
+            letter_id = _stable_id("dlq-exhausted", f"{CONSUMER_GROUP}:{PHOTO_TOPIC}:{partition}:{offset}")
             failed = events.dlq_event(
                 PHOTO_TOPIC, event, "dependency_unavailable", partition=partition,
-                offset=offset, attempt=attempt, now=self.now, make_id=self.make_id,
+                offset=offset, attempt=attempt, now=self.now, make_id=lambda: letter_id,
             )
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
                                   "dependency_unavailable", kind="rejected")

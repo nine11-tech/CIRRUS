@@ -433,9 +433,7 @@ Each consumer publishes minimized failures using the shared
 [delivery.failed schema](kafka/v1/delivery.failed.schema.json) to its own DLQ above.
 `delivery.failed` is the DLQ envelope event type, **not an additional business
 topic**. Payload: source topic, consumer, nullable original event ID,
-partition/offset, attempt count and enumerated failure code (`conflict`, added in
-S03-05, is an event that contradicts what the consumer already recorded for its event ID
-or business key: quarantined with no effect). It never copies the
+partition/offset, attempt count and enumerated failure code. It never copies the
 rejected body, arbitrary exception strings or stack traces. Original invalid
 biometric payloads must not be retained in DLQ or logs. If investigation needs
 source context, use access-controlled broker coordinates under an approved
