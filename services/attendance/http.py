@@ -127,6 +127,8 @@ def parse_multipart(content_type, raw, *, max_photo_bytes):
 
 def attendance_server(address, connect, token_validator, dependencies=None, *, upload_service=None,
                       project_id, max_photo_bytes=MAX_PHOTO_BYTES, max_concurrent_uploads=4):
+    if not ID.is_valid(project_id):
+        raise ValueError('A configured Keystone project is required')
     if (not isinstance(max_photo_bytes, int) or isinstance(max_photo_bytes, bool)
             or max_photo_bytes < 1 or not isinstance(max_concurrent_uploads, int)
             or isinstance(max_concurrent_uploads, bool)
@@ -158,7 +160,8 @@ def attendance_server(address, connect, token_validator, dependencies=None, *, u
             if status == 401:
                 self.send_header("WWW-Authenticate", "Bearer")
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != 'HEAD':
+                self.wfile.write(body)
 
         def _authorize(self, session_id):
             try:

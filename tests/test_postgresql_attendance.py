@@ -34,8 +34,20 @@ class AttendanceMigrationTests(unittest.TestCase):
                 migrate.apply('attendance_upgrade', cluster.bins['psql'], migrate.MIGRATIONS[:6])
             base = Path(__file__).parent / 'fixtures/postgresql'
             cluster.sql('BEGIN;\n' + (base / 'base.sql').read_text() + (base / 'review.sql').read_text() + 'COMMIT;')
+            cluster.sql("""INSERT INTO attendance.photo_upload_requests
+                (requester_id,session_id,idempotency_key,request_digest,expected_etag,photo_id,
+                 container,object_id,module_id,snapshot_id,roster_version,content_type,correlation_id,
+                 retention_seconds,delete_at,state,stored_at)
+                VALUES ('synthetic-teacher','synthetic-session','synthetic-upload',repeat('a',64),
+                 repeat('0',32),'synthetic-photo','synthetic-private','synthetic-class-object',
+                 'synthetic-module','synthetic-roster',1,'image/png','synthetic-correlation',
+                 60,1900000000,'stored',clock_timestamp());
+                INSERT INTO attendance.outbox(event_id,photo_id,occurred_at)
+                VALUES ('synthetic-photo-event','synthetic-photo','2026-01-01T09:40:00Z');""")
             history = cluster.sql('SELECT * FROM cirrus_migrations.history ORDER BY event_id;')
             decisions = cluster.sql('SELECT * FROM attendance.review_decisions ORDER BY student_id;')
+            photo_before = cluster.sql('SELECT * FROM attendance.photo_upload_requests;')
+            outbox_before = cluster.sql('SELECT * FROM attendance.outbox;')
             original = migrate.file_sql
 
             def broken(name):
@@ -53,7 +65,13 @@ class AttendanceMigrationTests(unittest.TestCase):
                 migrate.apply('attendance_upgrade', cluster.bins['psql'])
             self.assertEqual(cluster.sql('SELECT * FROM cirrus_migrations.history ORDER BY event_id;'), applied)
             self.assertTrue(applied.startswith(history))
+            self.assertEqual(cluster.sql("SELECT migration FROM cirrus_migrations.history "
+                                         "WHERE operation='apply' ORDER BY event_id;").splitlines(),
+                             list(migrate.MIGRATIONS))
             self.assertEqual(cluster.sql('SELECT * FROM attendance.review_decisions ORDER BY student_id;'), decisions)
+            self.assertEqual(cluster.sql('SELECT * FROM attendance.photo_upload_requests;'), photo_before)
+            self.assertEqual(cluster.sql('SELECT * FROM attendance.outbox;'), outbox_before)
+            self.assertEqual(cluster.sql("SELECT to_regclass('attendance.finalization_outbox') IS NOT NULL;"), 't\n')
 
 
 class Dependencies:
@@ -220,7 +238,9 @@ class AttendancePostgresTests(unittest.TestCase):
         body = self.final_body()
         status, final = self.request('POST', self.path + '/finalizations', body, key='final')
         self.assertEqual(status, 201, final)
-        self.assertEqual(self.request('GET', self.path + '/export'), (200, (FIXTURES / 'expected-reviewed.csv').read_text()))
+        export_status, exported = self.request('GET', self.path + '/export')
+        self.assertEqual(export_status, 200)
+        self.assertEqual(exported.encode('utf-8'), (FIXTURES / 'expected-reviewed.csv').read_bytes())
         counts = self.counts()
         self.assertEqual(self.request('POST', self.path + '/finalizations', body, key='final'), (201, final))
         self.assertEqual(self.counts(), counts)
@@ -242,6 +262,15 @@ class AttendancePostgresTests(unittest.TestCase):
         self.assertEqual(self.counts(), before)
         self.assertEqual(self.reconcile()[0], 200)
 
+    def test_session_and_export_reads_do_not_request_mutation_lock(self):
+        body = self.final_body()
+        self.assertEqual(self.request('POST', self.path + '/finalizations', body, key='final')[0], 201)
+        with patch.object(store, 'session', wraps=store.session) as session_lookup:
+            self.assertEqual(self.request('GET', self.path)[0], 200)
+            self.assertEqual(self.request('GET', self.path + '/export')[0], 200)
+        self.assertGreaterEqual(session_lookup.call_count, 3)
+        self.assertTrue(all(call.kwargs.get('lock') is False for call in session_lookup.call_args_list))
+
     def test_finalized_reconciliation_has_no_side_effects(self):
         body = self.final_body()
         self.assertEqual(self.request('POST', self.path + '/finalizations', body, key='final')[0], 201)
@@ -257,6 +286,98 @@ class AttendancePostgresTests(unittest.TestCase):
             self.assertEqual(db.execute('SELECT count(*) AS n FROM attendance.mutation_receipts').fetchone()['n'], receipts)
             self.assertEqual(db.execute('SELECT * FROM attendance.sessions WHERE session_id=%s', (self.sid,)).fetchone(), session)
         self.assertEqual(self.request('GET', self.path + '/export'), export)
+
+    def test_photo_and_finalization_outboxes_publish_independently(self):
+        from services.attendance import outbox as photo_outbox
+
+        with self.connect() as db:
+            db.execute("""INSERT INTO attendance.photo_upload_requests
+                (requester_id,session_id,idempotency_key,request_digest,expected_etag,photo_id,
+                 container,object_id,module_id,snapshot_id,roster_version,content_type,correlation_id,
+                 retention_seconds,delete_at,state,stored_at)
+                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,'stored',clock_timestamp())""",
+                ('synthetic-teacher', self.sid, 'upload-key', 'a' * 64, '0' * 32, 'synthetic-photo-outbox',
+                 'synthetic-private', 'synthetic-object', MODULE, self.dependencies.roster['snapshot_id'],
+                 self.dependencies.roster['roster_version'], 'image/png', TRACE, 60, 1900000000))
+            db.execute("INSERT INTO attendance.outbox(event_id,photo_id,occurred_at) VALUES (%s,%s,%s)",
+                       ('synthetic-photo-event', 'synthetic-photo-outbox', '2026-01-01T09:40:00Z'))
+
+        body = self.final_body()
+        self.assertEqual(self.request('POST', self.path + '/finalizations', body, key='final')[0], 201)
+
+        class PhotoProducer:
+            def __init__(self):
+                self.topics = []
+
+            def produce(self, topic, *, key, value, on_delivery):
+                self.topics.append(topic)
+                on_delivery(None, None)
+
+            def flush(self, _timeout):
+                return 0
+
+        class FinalPublisher:
+            def __init__(self):
+                self.topics = []
+
+            def publish(self, topic, _key, _value):
+                self.topics.append(topic)
+                return True
+
+        photo, final = PhotoProducer(), FinalPublisher()
+        self.assertEqual(photo_outbox.publish_once(photo, self.connect), 1)
+        with self.connect() as db:
+            row = db.execute('SELECT delivered_at FROM attendance.finalization_outbox WHERE session_id=%s',
+                             (self.sid,)).fetchone()
+            self.assertIsNone(row['delivered_at'])
+        self.assertTrue(outbox.dispatch_one(self.connect, final))
+        self.assertEqual(photo.topics, ['photo.stored'])
+        self.assertEqual(final.topics, ['attendance.generated'])
+        with self.connect() as db:
+            self.assertIsNotNone(db.execute('SELECT published_at FROM attendance.outbox WHERE event_id=%s',
+                                            ('synthetic-photo-event',)).fetchone()['published_at'])
+            self.assertIsNotNone(db.execute('SELECT delivered_at FROM attendance.finalization_outbox WHERE session_id=%s',
+                                            (self.sid,)).fetchone()['delivered_at'])
+
+    def test_upload_and_session_routes_share_one_http_server(self):
+        from tests.test_attendance_upload import IMAGE, multipart
+
+        class Upload:
+            def __init__(self):
+                self.calls = []
+
+            def upload(self, identity, **kwargs):
+                self.calls.append((identity, kwargs))
+                return {'photo_id': 'synthetic-photo', 'state': 'stored',
+                        'session_id': kwargs['session_id'], 'correlation_id': kwargs['correlation_id']}
+
+        upload = Upload()
+        server = attendance_server(('127.0.0.1', 0), self.connect, self.validator, self.dependencies,
+                                   project_id=PROJECT, upload_service=upload)
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        try:
+            with closing(HTTPConnection(*server.server_address, timeout=10)) as connection:
+                connection.request('GET', '/api/v1/attendance' + self.path,
+                                   headers={'Authorization': 'Bearer teacher', 'X-Correlation-ID': TRACE})
+                response = connection.getresponse()
+                self.assertEqual(response.status, 200)
+                self.assertEqual(json.loads(response.read())['session_id'], self.sid)
+            content_type, body = multipart(('Content-Disposition: form-data; name="file"; '
+                                            'filename="synthetic.png"\r\nContent-Type: image/png', IMAGE))
+            with closing(HTTPConnection(*server.server_address, timeout=10)) as connection:
+                connection.request('POST', '/api/v1/attendance' + self.path + '/photos', body,
+                                   {'Authorization': 'Bearer teacher', 'X-Correlation-ID': TRACE,
+                                    'Idempotency-Key': 'synthetic-upload-key', 'Content-Type': content_type})
+                response = connection.getresponse()
+                payload = json.loads(response.read())
+                self.assertEqual(response.status, 201, payload)
+                self.assertEqual(payload['session_id'], self.sid)
+            self.assertEqual(len(upload.calls), 1)
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join()
 
     def test_concurrent_finalization(self):
         body = self.final_body()

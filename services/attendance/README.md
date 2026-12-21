@@ -175,7 +175,11 @@ python3 -m services.attendance --factory your_integrations:attendance_config --m
 The operator supplies a trusted local Python factory, never a request field. It
 returns `connect` (new connection per call), `validator` (shared Auth
 `TokenValidator`), `project_id`, `dependencies` and, for outbox mode, `publisher`.
-`store.postgres_connector(dsn)` uses psycopg dict rows, READ COMMITTED, connection,
+For combined HTTP operation, the factory also supplies the configured S02-19
+`upload_service`; without it, authorized photo uploads return 503. The existing
+environment-configured uploader and photo outbox remain available without CLI
+arguments. `--mode outbox` runs the independent finalization dispatcher.
+`runtime_store.postgres_connector(dsn)` uses psycopg dict rows, READ COMMITTED, connection,
 statement and lock timeouts. Obtain the Attendance-only DSN from a secret manager;
 no automatic migration or implicit database target is supplied.
 
@@ -216,6 +220,7 @@ invalid Unicode/NUL and malformed framing fail closed.
 | GET `/sessions/{session_id}/review` | Resume latest draft/complete review, including stale/current revision; `attendance.review` |
 | POST `/sessions/{session_id}/reviews` | Complete reasoned P/A and flag resolutions; human `attendance.review` |
 | POST `/sessions/{session_id}/finalizations` | Finalize current complete review atomically; human `attendance.finalize` |
+| GET `/sessions/{session_id}/finalization` | Finalization metadata after finalization; `attendance.read` |
 | GET `/sessions/{session_id}/export` | Authorized and audited CSV; `attendance.export` |
 | GET `/sessions/{session_id}/photos` | Stored photo metadata, original upload correlation; `attendance.read` |
 | POST `/sessions/{session_id}/photos` | Authorized Swift upload when an uploader is configured; `attendance.upload` |
@@ -255,9 +260,11 @@ selection are pending R1/R4 policy; V1 explicitly selects one recorded result.
 
 ## PostgreSQL, finalization and audit
 
-The outbox dispatcher exits on database errors and must run under a restarting
-supervisor. A broker flush timeout has an ambiguous outcome and may result in
-redelivery; consumers must deduplicate by event ID.
+The finalization dispatcher exits on database errors and must run under a
+restarting supervisor. The photo dispatcher retries database failures in its
+loop, and its process also requires restart after an exit. A broker flush
+timeout has an ambiguous outcome and may result in redelivery; consumers must
+deduplicate by event ID.
 
 Sprint 2 PR #160 owns attendance migration 002. S03-01 adds migration 003;
 004 is reserved for PR #149. Preserve the published migration checksums and
@@ -265,7 +272,7 @@ verify the combined migration history and upload/outbox behavior before merging.
 
 Published `attendance/001_initial.sql` is unchanged. Additive
 `attendance/003_service_runtime.sql` adds mutation/result receipts, append-only
-draft revisions with typed decisions/resolutions, audit and outbox after the five existing migrations in the
+draft revisions with typed decisions/resolutions, audit and outbox after the six existing migrations in the
 runner. Reapplying is a no-op; original migration hashes and existing evidence
 are preserved. No Students schema changes are introduced.
 No generic JSON/binary storage is added. Receipts keep typed response references;
@@ -286,17 +293,22 @@ is sent before commit/deferred constraints succeed. Errors roll back all changes
 and close the connection. Finalized sessions reject ordinary edits/late results.
 The immutable selected review supplies final P/A; CSV follows roster_position,
 exact golden header, LF/final newline, standard quoting and UTF-8 without BOM.
+Formula-like cells receive a leading apostrophe, and downloads carry
+`Content-Disposition: attachment; filename="attendance.csv"`.
 
 Audit includes verified actor, server time, correlation, action, before/after and
 reason for drafts, resolutions, decisions and finalization, plus authorized CSV
 access. Protected human reasons must not contain biometrics/secrets. Triggers
-reject evidence changes/deletion and TRUNCATE, including CASCADE. DB owners can
+reject protected runtime evidence changes/deletion and TRUNCATE, including CASCADE;
+the S02-19 photo tables retain their existing controls. DB owners can
 alter triggers: separate migrator and runtime roles in deployment. Grant the
 HTTP role SELECT/INSERT on required Attendance tables and UPDATE on sessions.
 The published roster-position trigger also needs UPDATE(row_count) on
 roster_snapshots for its SELECT FOR UPDATE; immutable triggers still reject any
-actual header change. Grant sequence usage for audit; the publisher needs SELECT and delivery-column
-UPDATE on outbox. Neither needs Students SQL privileges. Retention and correction
+actual header change. Grant sequence usage for audit; the finalization publisher
+needs SELECT and delivery-column UPDATE on `attendance.finalization_outbox`.
+The photo publisher retains its separately provisioned `attendance.outbox` access.
+Neither needs Students SQL privileges. Retention and correction
 workflow require separate approval; no automatic purge is provided.
 
 ## Kafka outbox and recovery
@@ -318,8 +330,8 @@ consumers must deduplicate event_id. This is at-least-once network delivery.
 Broker idempotence does not remove that restart window. DB outages stop the
 worker; a supervisor must restart it after dependency recovery. Never replace
 event identity, mark delivery manually without evidence, or delete project data.
-The publisher role needs SELECT on finalizations, sessions and roster_snapshots
-as well as outbox. Event ID/schema version are frozen in outbox; correlation,
+The finalization publisher role needs SELECT on finalizations, sessions,
+roster_snapshots and finalization_outbox. Event ID/schema version are frozen there; correlation,
 occurred_at and payload derive exclusively from immutable finalized evidence.
 
 ## Verification and integration dependencies

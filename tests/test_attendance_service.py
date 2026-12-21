@@ -7,6 +7,7 @@ import unittest
 from services.attendance.domain import ServiceError, reconcile, verify_roster
 from services.attendance.clients import RestClient
 from services.attendance.runtime_store import spreadsheet_cell
+from services.attendance import runtime_store
 
 FIXTURES = Path(__file__).parent / 'fixtures/attendance'
 
@@ -36,6 +37,14 @@ class AttendanceDomainTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertEqual(spreadsheet_cell(value), "'" + value)
         self.assertEqual(spreadsheet_cell('Synthetic Student'), 'Synthetic Student')
+
+    def test_persistence_rejects_keyless_mutations_before_accessing_database(self):
+        for operation in ('createAttendanceSession', 'reconcileAttendance', 'saveAttendanceReviewDraft',
+                          'reviewAttendance', 'finalizeAttendance'):
+            with self.subTest(operation=operation), self.assertRaises(ServiceError) as error:
+                runtime_store.execute(None, {'operationId': operation}, {'session_id': 'synthetic-session'},
+                                      {}, None, 'synthetic-project', None, 'synthetic-trace', None)
+            self.assertEqual(error.exception.status, 400)
 
     def test_golden_reconciliation_and_no_automatic_absences(self):
         rows, flags = reconcile(self.result, self.session, self.roster['students'])

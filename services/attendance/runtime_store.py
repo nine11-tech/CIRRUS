@@ -57,7 +57,8 @@ def roster(db, snapshot_id):
 
 
 def audit(db, sid, actor, trace, action, before, after, reason):
-    current = session(db, sid)
+    # Mutations already hold the session lock; CSV export must not acquire one.
+    current = session(db, sid, lock=False)
     before = before or {}
     db.execute('INSERT INTO attendance.audit_log '
                '(session_id,actor_id,correlation_id,action,before_revision,after_revision,before_state,after_state,'
