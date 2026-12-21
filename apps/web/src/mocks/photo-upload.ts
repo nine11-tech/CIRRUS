@@ -9,13 +9,12 @@ export function requiredId(value: string | null): string {
 }
 
 function matchesMedia(bytes: Uint8Array, media: string): boolean {
-  function startsWith(signature: readonly number[], offset = 0) {
-    return signature.every((byte, index) => bytes[offset + index] === byte);
+  function startsWith(signature: readonly number[]) {
+    return signature.every((byte, index) => bytes[index] === byte);
   }
   switch (media) {
     case "image/jpeg": return startsWith([0xff, 0xd8, 0xff]);
     case "image/png": return startsWith([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
-    case "image/webp": return startsWith([0x52, 0x49, 0x46, 0x46]) && startsWith([0x57, 0x45, 0x42, 0x50], 8);
     default: return false;
   }
 }

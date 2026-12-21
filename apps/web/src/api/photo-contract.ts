@@ -7,7 +7,8 @@ export const photosPath = (sessionId: string) =>
   `${photoSessionsPath}/${encodeURIComponent(sessionId)}/photos`;
 export const recognitionJobsPath = "/api/v1/recognition/jobs";
 
-export const photoMediaTypes = ["image/jpeg", "image/png", "image/webp"];
+export const photoMediaTypes = ["image/jpeg", "image/png"];
+export const invalidPhotoMessage = "Choose a valid JPEG or PNG image up to 10 MiB.";
 export const maxPhotoBytes = 10 * 1024 * 1024;
 
 export interface PhotoReceipt {

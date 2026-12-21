@@ -172,6 +172,30 @@ describe("S03-03 canonical photo mock", () => {
     expect(await (await request(photos, teacher, "list")).json()).toEqual({ items: [] });
   });
 
+  it.each([
+    ["image/webp", "synthetic.webp", Buffer.from("RIFF\x04\x00\x00\x00WEBP")],
+    ["image/gif", "synthetic.gif", Buffer.from("GIF89a")],
+  ] as const)("rejects %s with HTTP 422 and a teacher-facing error", async (type, name, bytes) => {
+    const state = setup();
+    const teacher = state.signIn("synthetic-reviewer").handle;
+    const file = photo(bytes, type, name);
+    const reply = await request(photos, teacher, "unsupported", multipart(file), "key");
+    expect(reply.status).toBe(422);
+    expect(await reply.json()).toEqual({ code: "validation_error", correlation_id: "unsupported" });
+
+    const api = createDemoClient((path, options) => fetch(new URL(path, origin), options));
+    value(await api.signIn("synthetic-reviewer"));
+    expect(await api.uploadPhoto(sessionId, file, "another-key", "upload", signal)).toMatchObject({
+      ok: false, error: { code: "invalid_input", message: "Choose a valid JPEG or PNG image up to 10 MiB." },
+    });
+  });
+
+  it("accepts a JPEG signature with the matching media type", async () => {
+    const teacher = setup().signIn("synthetic-reviewer").handle;
+    const jpeg = photo(Buffer.from([0xff, 0xd8, 0xff, 0xe0]), "image/jpeg", "synthetic.jpg");
+    expect((await request(photos, teacher, "jpeg", multipart(jpeg), "key")).status).toBe(201);
+  });
+
   it("rejects an oversized upload with a valid PNG signature", async () => {
     const state = setup();
     const teacher = state.signIn("synthetic-reviewer").handle;

@@ -99,9 +99,9 @@ Run from `apps/web` after installation.
 | Command | Expected result |
 | --- | --- |
 | `npm run typecheck` | Both TypeScript configurations pass. |
-| `npm run test:unit` | 60 tests pass across 4 files. |
+| `npm run test:unit` | 80 tests pass across 5 files. |
 | `npm run build` | Vite writes `dist/`. The existing JavaScript chunk-size warning is non-fatal. |
-| `npm run test:e2e` | 24 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
+| `npm run test:e2e` | 45 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
 
 ## 4. Launch and walk through the synthetic session
 
@@ -193,7 +193,7 @@ usual runtime selection.
 ## Classroom photo mock
 
 On the session roster, select **Choose a classroom photo** to upload a synthetic
-JPEG, PNG or WebP image of up to 10 MiB. The mock returns a photo receipt while
+JPEG or PNG image of up to 10 MiB. The mock returns a photo receipt while
 the browser discovers and polls the recognition job. Once recognition completes,
 open human review to continue through the existing finalization and CSV flow.
 

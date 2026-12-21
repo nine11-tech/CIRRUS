@@ -10,7 +10,7 @@ import {
   authMePath, currentRosterSuffix, isNotFoundError, readAuthorizedModules,
   readCurrentOfficialRoster, readScopedIdentity, studentsModulesPath,
 } from "./teacher-setup-contract.js";
-import { discoverPhotoJob, photosPath, readPhotoJob, readPhotoReceipt, recognitionJobsPath } from "./photo-contract.js";
+import { discoverPhotoJob, invalidPhotoMessage, photosPath, readPhotoJob, readPhotoReceipt, recognitionJobsPath } from "./photo-contract.js";
 import type { PhotoReceipt } from "./photo-contract.js";
 import type { AttendanceSession, DemoApiErrorCode, DemoApiResponse } from "./types.js";
 
@@ -140,7 +140,7 @@ export function createDemoClient(transport: Transport = (path, options) => fetch
       if (error.correlation_id === correlation) {
         if ([400, 422].includes(response.status) && error.code === "validation_error") {
           return failure("invalid_input", upload
-            ? "Choose a valid JPEG, PNG or WebP image up to 10 MiB."
+            ? invalidPhotoMessage
             : "Recognition could not validate the status request for this stored photo. Retry to check again.");
         }
         if (response.status === 409 && error.code === "conflict") {

@@ -89,6 +89,21 @@ async function requestLog(page: Page, phase: Phase) {
 
 const completed = "Completed. The result is ready for human review.";
 
+test("rejects a WebP selection without uploading it", async ({ page }) => {
+  await inject(page, {});
+  await openPhotoPicker(page);
+  const picker = page.getByLabel("Classroom photo", { exact: true });
+  await expect(picker).toHaveAttribute("accept", "image/jpeg,image/png");
+  await picker.setInputFiles({
+    name: "synthetic.webp", mimeType: "image/webp", buffer: Buffer.from("RIFF\x04\x00\x00\x00WEBP"),
+  });
+  await expect(page.getByRole("alert")).toHaveText("Choose a valid JPEG or PNG image up to 10 MiB.");
+  const upload = page.getByRole("button", { name: "Upload photo" });
+  await expect(upload).toBeDisabled();
+  await upload.evaluate((button: HTMLButtonElement) => button.form!.requestSubmit());
+  expect(await requestLog(page, "upload")).toHaveLength(0);
+});
+
 test("uploads selected bytes once, shows the receipt and asynchronous progress, and opens bound review", async ({ page }) => {
   await inject(page, { upload: ["hold"] });
   await openPhotoPicker(page);
@@ -96,7 +111,7 @@ test("uploads selected bytes once, shows the receipt and asynchronous progress, 
   await expect(upload).toBeDisabled();
   const picker = page.getByLabel("Classroom photo", { exact: true });
   await picker.setInputFiles({ ...image, mimeType: "text/plain" });
-  await expect(page.getByRole("alert")).toContainText("Choose a supported");
+  await expect(page.getByRole("alert")).toContainText("Choose a valid JPEG or PNG image");
   await expect(upload).toBeDisabled();
   await picker.setInputFiles(image);
   // Dispatch a second submit synchronously, before React removes the form.
@@ -303,7 +318,7 @@ test("an upload validation error before receipt allows a valid replacement file"
   const upload = page.getByRole("button", { name: "Upload photo" });
   await picker.setInputFiles({ ...image, buffer: Buffer.from("invalid synthetic PNG") });
   await upload.click();
-  await expect(page.getByRole("alert")).toContainText("Choose a valid JPEG, PNG or WebP image");
+  await expect(page.getByRole("alert")).toContainText("Choose a valid JPEG or PNG image");
   await expect(page.getByText(/Photo received/)).toHaveCount(0);
   await expect(page.getByRole("button", { name: "Retry", exact: true })).toHaveCount(0);
 

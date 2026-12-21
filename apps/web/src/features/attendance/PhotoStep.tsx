@@ -1,4 +1,4 @@
-import { maxPhotoBytes, photoMediaTypes } from "../../api/photo-contract.js";
+import { invalidPhotoMessage, maxPhotoBytes, photoMediaTypes } from "../../api/photo-contract.js";
 import type { PhotoJob } from "../../api/photo-contract.js";
 import type { PhotoScreen } from "./replay-state.js";
 
@@ -28,8 +28,8 @@ export function PhotoStep({ screen, busy, canReselect, onSelect, onUpload, onRev
           <label htmlFor="classroom-photo">Classroom photo</label>
           <input id="classroom-photo" type="file" accept={photoMediaTypes.join(",")}
             onChange={(event) => onSelect(event.currentTarget.files?.[0] ?? null)} />
-          <p>JPEG, PNG or WebP, up to 10 MiB.</p>
-          {file && !validFile && <p role="alert">Choose a supported, nonempty image up to 10 MiB.</p>}
+          <p>JPEG or PNG, up to 10 MiB.</p>
+          {file && !validFile && <p role="alert">{invalidPhotoMessage}</p>}
           <button type="submit" disabled={busy || !validFile}>Upload photo</button>
         </form>
       )}
