@@ -34,6 +34,10 @@ jobs:
       - name: Install PostgreSQL server tools
         run: sudo apt-get update && sudo apt-get install -y postgresql
       - run: make test-postgresql
+      - name: Verify Recognition result durability and database privileges
+        env:
+          CIRRUS_RECOGNITION_POSTGRES_TESTS: "1"
+        run: python3 -m unittest discover -s tests -p test_recognition_read_store.py
   ci-fixtures:
     runs-on: ubuntu-24.04
     timeout-minutes: 15
