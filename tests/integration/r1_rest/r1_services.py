@@ -72,19 +72,19 @@ def serve_keystone(port, config):
             try:
                 length = int(self.headers.get('Content-Length', '0'))
                 auth = json.loads(self.rfile.read(min(length, 16384)))['auth']
-                password = auth['identity']['password']['user']
+                user = auth['identity']['password']['user']
                 ok = (auth['identity']['methods'] == ['password']
-                      and password['name'] == teacher['username']
-                      and password['domain'] == {'name': 'Default'}
+                      and user['name'] == teacher['username']
+                      and user['domain'] == {'name': 'Default'}
                       and auth['scope'] == {'project': {'id': config['project_id']}}
-                      and hmac.compare_digest(password['password'].encode(), teacher['password'].encode()))
+                      and hmac.compare_digest(user['password'].encode(), teacher['password'].encode()))
             except (ValueError, KeyError, TypeError):
                 return self.reply(400, {'error': {'code': 400}})
             if not ok:
                 return self.reply(401, {'error': {'code': 401}})
-            token = {'token': {'methods': ['password'], 'user': {'id': 'synthetic-teacher'},
+            claims = {'token': {'methods': ['password'], 'user': {'id': 'synthetic-teacher'},
                                'project': {'id': config['project_id']}, 'roles': [{'name': 'teacher'}]}}
-            self.reply(201, token, [('X-Subject-Token', config['tokens']['teacher'])])
+            self.reply(201, claims, [('X-Subject-Token', config['tokens']['teacher'])])
 
         def do_DELETE(self):
             # A real Keystone revokes the token; this stand-in cannot reach the other processes.
@@ -105,7 +105,7 @@ def serve_recognition(port, config):
     detections = next(e['value']['detections'] for e in example['examples'].values()
                       if e['value']['outcome'] == 'completed')
     validator = RunValidator(config)
-    service_token = config['tokens']['recognition-service']
+    recognition_bearer = config['tokens']['recognition-service']
     attendance = urlsplit(config['origins']['attendance'])
     jobs, lock = {}, threading.Lock()
 
@@ -113,7 +113,7 @@ def serve_recognition(port, config):
         connection = http.client.HTTPConnection(attendance.hostname, attendance.port, timeout=5)
         try:
             connection.request('GET', attendance.path + path, headers={
-                'Authorization': f'Bearer {service_token}', 'X-Correlation-ID': correlation})
+                'Authorization': f'Bearer {recognition_bearer}', 'X-Correlation-ID': correlation})
             response = connection.getresponse()
             return response.status, json.loads(response.read() or b'null')
         finally:
@@ -161,7 +161,7 @@ def serve_recognition(port, config):
                         return self.reply(404, {'code': 'not_found', 'correlation_id': correlation}, headers)
                     _, session = attendance_get(f'/sessions/{session_id}', correlation)
                     stored = next((p for p in photos['items'] if p['photo_id'] == photo_id), None)
-                    operation, path, found = 'discoverPhotoRecognitionJob', '/jobs', None
+                    path, found = '/jobs', None
                     if stored:
                         with lock:
                             found = next((j for j in jobs.values() if j['photo_id'] == photo_id), None)
@@ -184,7 +184,6 @@ def serve_recognition(port, config):
                     if job is None or (kind == 'results' and job_view(job)['status'] != 'completed'):
                         return self.reply(404, {'code': 'not_found', 'correlation_id': correlation}, headers)
                     module = job['module_id']
-                    operation = 'getRecognitionJob' if kind == 'jobs' else 'getRecognitionResult'
                     path = '/jobs/{job_id}' if kind == 'jobs' else '/results/{result_id}'
                     payload = job_view(job) if kind == 'jobs' else result_view(job)
                 rule = spec['paths'][path]['get']['x-authorization']

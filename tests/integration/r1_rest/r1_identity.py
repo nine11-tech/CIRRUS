@@ -79,10 +79,10 @@ def attendance_config():
     from services.attendance.photos import PhotoUploadService
 
     config = run_config()
-    token = config['tokens']['attendance-service']
+    attendance_bearer = config['tokens']['attendance-service']
     dependencies = Dependencies(
-        RestClient(config['origins']['students'], lambda: token, synthetic_http=True),
-        RestClient(config['origins']['recognition'], lambda: token, synthetic_http=True),
+        RestClient(config['origins']['students'], lambda: attendance_bearer, synthetic_http=True),
+        RestClient(config['origins']['recognition'], lambda: attendance_bearer, synthetic_http=True),
     )
     upload_service = None
     swift = config.get('swift')

@@ -102,7 +102,7 @@ export function createRestClient(
   config: RestConfig = defaultRestConfig,
   transport: Transport = (path, options) => fetch(path, options),
 ) {
-  let token: string | null = null;
+  let bearer: string | null = null;
   // The contract has no session listing: remember sessions this tab created or opened.
   const knownSessions = new Map<string, string>();
   const snapshots = new Map<string, OfficialRosterSnapshot>();
@@ -126,7 +126,7 @@ export function createRestClient(
   const rebased: Transport = (path, options) => transport(
     path.startsWith(`${canonicalBase}/`) ? config.apiBase + path.slice(canonicalBase.length) : path, options,
   );
-  const { request, setupRead, methods } = createCanonicalCore(rebased, () => token);
+  const { request, setupRead, methods } = createCanonicalCore(rebased, () => bearer);
 
   async function call<T>(spec: Call<T>, signal?: AbortSignal): Promise<DemoApiResponse<T>> {
     const correlation = globalThis.crypto.randomUUID();
@@ -140,7 +140,7 @@ export function createRestClient(
       return failure("unavailable", "The attendance service could not be reached. Try again.");
     }
     if (response.status === 401) {
-      token = null;
+      bearer = null;
       return failure("unauthenticated", "Sign in again to continue.");
     }
     if (response.status === 403) return failure("forbidden", "You do not have access to this attendance operation.");
@@ -229,12 +229,12 @@ export function createRestClient(
     clearReviewState,
 
     clearSession() {
-      token = null;
+      bearer = null;
       clearReviewState();
     },
 
     async signInWithPassword({ username, password, projectId }: KeystonePassword): Promise<DemoApiResponse<null>> {
-      token = null;
+      bearer = null;
       let response: Response;
       try {
         response = await transport(`${config.keystoneBase}/auth/tokens`, {
@@ -256,7 +256,7 @@ export function createRestClient(
         return failure("unavailable", "Keystone is unavailable. Try again.");
       }
       try {
-        token = readKeystoneToken(response);
+        bearer = readKeystoneToken(response);
         return { ok: true, data: null };
       } catch {
         return failure("invalid_input", "Keystone did not issue a project-scoped token for these credentials.");
@@ -264,8 +264,8 @@ export function createRestClient(
     },
 
     async signOut(): Promise<DemoApiResponse<null>> {
-      const current = token;
-      token = null;
+      const current = bearer;
+      bearer = null;
       clearReviewState();
       if (current === null) return { ok: true, data: null };
       try {

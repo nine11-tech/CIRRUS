@@ -143,8 +143,8 @@ def main():
     status = 1
     try:
         project = uuid4().hex   # also the Swift account, as in the S02-19 rehearsal
-        tokens = {name: secrets.token_urlsafe(32) for name in
-                  ('teacher', 'admin', 'attendance-service', 'recognition-service')}
+        bearers = {name: secrets.token_urlsafe(32) for name in
+                   ('teacher', 'admin', 'attendance-service', 'recognition-service')}
         ports = {name: free_port() for name in
                  ('postgres', 'swift', 'auth', 'students', 'attendance', 'recognition', 'keystone', 'gateway')}
 
@@ -174,15 +174,18 @@ def main():
         }
         record['storage'] = {'image': swift.image(), 'container': container, 'tls': True}
 
-        origin = lambda port, service: f'http://127.0.0.1:{port}/api/v1/{service}'
+        def origin(port, service):
+            return f'http://127.0.0.1:{port}/api/v1/{service}'
+
+        keystone = {'origin': f'http://127.0.0.1:{ports["keystone"]}', 'username': 'synthetic-teacher'}
+        keystone['password'] = secrets.token_urlsafe(18)
         config = {
-            'project_id': project, 'module_id': MODULE, 'tokens': tokens,
+            'project_id': project, 'module_id': MODULE, 'tokens': bearers,
             'dsn': pg.dsn(address, 'postgres', db_key), 'swift': swift_config, 'ui_dist': str(args.ui_dist.resolve()),
             'origins': {'auth': origin(ports['auth'], 'auth'), 'students': origin(ports['students'], 'students'),
                         'attendance': origin(ports['attendance'], 'attendance'),
                         'recognition': origin(ports['recognition'], 'recognition')},
-            'keystone': {'origin': f'http://127.0.0.1:{ports["keystone"]}', 'username': 'synthetic-teacher',
-                         'password': secrets.token_urlsafe(18)},
+            'keystone': keystone,
         }
         env = {'PATH': os.environ['PATH'], 'HOME': str(run_dir), 'LANG': 'C.UTF-8',
                'CIRRUS_ENV': 'development', 'CIRRUS_DATA_MODE': 'synthetic',
@@ -216,14 +219,14 @@ def main():
         if args.no_recognition_standin:
             record['services']['recognition'] = 'absent (no Recognition HTTP service exists)'
 
-        roster = seed_students(config['origins']['students'], tokens['admin'])
+        roster = seed_students(config['origins']['students'], bearers['admin'])
         record['seed'] = {'snapshot_id': roster['snapshot_id'], 'roster_version': roster['roster_version'],
                           'students': len(roster['students'])}
         base = f'http://127.0.0.1:{ports["gateway"]}'
         print(json.dumps({'ready': base}), flush=True)
         if command:
-            child_env = os.environ | {'R1_BASE_URL': base, 'R1_USERNAME': config['keystone']['username'],
-                                      'R1_PASSWORD': config['keystone']['password'], 'R1_PROJECT_ID': project}
+            child_env = os.environ | {'R1_BASE_URL': base, 'R1_USERNAME': keystone['username'], 'R1_PROJECT_ID': project}
+            child_env['R1_PASSWORD'] = keystone['password']
             status = subprocess.run(command, env=child_env).returncode
             record['command_exit'] = status
         else:
