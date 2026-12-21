@@ -70,7 +70,7 @@ class PostgreSQLSchemaTests(unittest.TestCase):
 
     def test_fresh_database_tables_constraints_and_ownership(self):
         self.assertEqual(self.cluster.sql("""SELECT count(*) FROM information_schema.tables
-            WHERE table_schema IN ('students', 'attendance') AND table_type = 'BASE TABLE';""").strip(), '20')
+            WHERE table_schema IN ('students', 'attendance') AND table_type = 'BASE TABLE';""").strip(), '22')
         self.assertEqual(self.cluster.sql("""SELECT count(*) FROM pg_constraint c
             JOIN pg_class a ON a.oid=c.conrelid JOIN pg_class b ON b.oid=c.confrelid
             WHERE c.contype='f' AND a.relnamespace<>b.relnamespace

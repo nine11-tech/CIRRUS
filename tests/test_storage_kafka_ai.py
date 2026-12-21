@@ -6,6 +6,7 @@ from copy import deepcopy
 from hashlib import md5
 import importlib.util
 import json
+import base64
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -293,7 +294,9 @@ class RecognitionTests(unittest.TestCase):
         self.assertEqual((p.results(), p.seen), ([], []))
         for failed in p.dlq():
             events.contracts.validate_producer_event('delivery.failed', failed)
-            self.assertNotIn(CONTENT.decode(), json.dumps(failed))
+            serialized = json.dumps(failed)
+            self.assertNotIn(base64.b64encode(CONTENT).decode(), serialized)
+            self.assertNotIn(CONTENT.hex(), serialized)
 
     def test_reference_without_a_matching_object_goes_to_the_dlq(self):
         for change in ('etag', 'object_id', 'expired'):

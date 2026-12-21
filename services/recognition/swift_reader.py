@@ -13,6 +13,7 @@ from urllib.parse import quote, urlsplit
 from urllib.request import HTTPRedirectHandler, HTTPSHandler, ProxyHandler, Request, build_opener
 
 from infrastructure.swift.local_adapter import AccessDenied, InvalidObject, ObjectNotFound, SwiftAdapterError
+from infrastructure.swift.errors import ServiceAuthenticationRequired
 from scripts.checks.least_privilege import PolicyError, READER_ROLE, load_service_credential
 
 
@@ -44,14 +45,6 @@ class ReadRef:
     container: str
     object_id: str
     etag: str
-
-
-class ServiceAuthenticationRequired(RuntimeError):
-    """Fatal worker authentication failure: do not DLQ, publish or commit the input.
-
-    Deliberately not a SwiftAdapterError: the consumer must let this terminate
-    its loop so a supervisor can restart with freshly validated credentials.
-    """
 
 
 class SwiftReader:

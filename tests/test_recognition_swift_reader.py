@@ -57,7 +57,7 @@ class RecognitionSwiftReaderTests(unittest.TestCase):
         with patch.object(reader, "https_request", self.transport):
             return RecognitionWorker.from_service_credential(
                 self.path, lambda image: "completed", project_id=PROJECT,
-                storage_url=URL, max_photo_bytes=1024, **kwargs)
+                storage_url=URL, max_photo_bytes=1024, decoder=lambda image: image, **kwargs)
 
     def ref(self):
         return {"container": "cirrus-photos", "object_id": "synthetic-photo",
