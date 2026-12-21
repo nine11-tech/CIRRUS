@@ -142,7 +142,11 @@ def main():
     factory_spec = os.environ.get(FACTORY_NAME, "services.recognition.runtime:build")
     factory = load_factory(factory_spec)
     storage, recognize = factory(max_photo_bytes=photo_limit)
-    worker = RecognitionWorker(storage, recognize, retry_delays=(0.25, 0.5),
+    store = None
+    if os.environ.get("CIRRUS_RECOGNITION_PERSIST_RESULTS") == "1":
+        from services.recognition.__main__ import results_store
+        store = results_store()
+    worker = RecognitionWorker(storage, recognize, result_store=store, retry_delays=(0.25, 0.5),
                                isolate_inference_errors=True)
     consumer = Consumer(config)
     producer = Producer(producer_config(bootstrap))
