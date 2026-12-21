@@ -67,6 +67,18 @@ HA_CLAIM = re.compile(
     r'\b(?:is|are|be|provides?|achieves?|delivers?|guarantees?|offers?|gives?|ensures?)\s+'
     r'(?:a\s+|an\s+)?(?:highly[\s-]available|high[\s-]availability|HA)\b', re.IGNORECASE)
 NEGATION = re.compile(r"\b(?:not|no|never|cannot|can't|isn't|aren't|without|nor)\b", re.IGNORECASE)
+# Where one clause ends and the next begins: a negation after one of these belongs to another clause.
+CLAUSE_BREAK = re.compile(r"[,;:()\u2013\u2014]|\b(?:but|and|or|while|whereas|although|though|however|yet|so)\b",
+                          re.IGNORECASE)
+NEGATION_WINDOW = 3   # words before the claim's verb ("do not provide", "No single node is")
+
+
+def negated_claim(sentence, match):
+    """Whether the HA claim at match is itself negated: a negation among the few words just before
+    its verb, in the same clause. A negation elsewhere in the sentence ("... is highly available
+    but not resilient ...") does not count."""
+    clause = CLAUSE_BREAK.split(sentence[:match.start()])[-1]
+    return bool(NEGATION.search(' '.join(clause.split()[-NEGATION_WINDOW:])))
 
 
 def load_json(path):
@@ -198,7 +210,7 @@ def check_documents(texts):
             if not re.search(r'\b(?:one|single)\b[^.\n]*\b(?:physical\s+)?host\b', body, re.IGNORECASE):
                 problems.append(f'{name}: the limitations must say there is one physical host')
         for sentence in re.split(r'(?<=[.!?])\s+|\n\s*\n|\n[-*|] ', text):
-            if HA_CLAIM.search(sentence) and not NEGATION.search(sentence):
+            if any(not negated_claim(sentence, m) for m in HA_CLAIM.finditer(sentence)):
                 problems.append(f'{name}: claims HA: "{" ".join(sentence.split())[:120]}"')
     return problems
 

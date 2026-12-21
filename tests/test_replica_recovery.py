@@ -416,9 +416,21 @@ class DocumentTests(unittest.TestCase):
             with self.subTest(claim=claim):
                 self.assertTrue(any('claims HA' in p for p in self.problems(self.LIMITS + '\n' + claim + '\n')))
 
+    def test_a_negation_elsewhere_in_the_sentence_does_not_cancel_the_claim(self):
+        for claim in ('CIRRUS is highly available but not resilient against network failure.',
+                      'The cluster is highly available, although the disk is not replicated.',
+                      'Replicas do not restart instantly; the platform is highly available.',
+                      'Replicas do not provide HA, but the cluster is highly available.',
+                      'Not every pod restarts, yet the service provides high availability.',
+                      'No downtime was seen in the test because three replicas provide HA.',
+                      'Whether pods restart or not, it is highly available.'):
+            with self.subTest(claim=claim):
+                self.assertTrue(any('claims HA' in p for p in self.problems(self.LIMITS + '\n' + claim + '\n')))
+
     def test_negated_ha_statements_are_allowed(self):
         for statement in ('The setup is not highly available.', 'Replicas do not provide HA here.',
-                          'One host cannot provide high availability.'):
+                          'One host cannot provide high availability.', 'No single node is highly available.',
+                          'Three replicas on one host do not provide HA, and the disk is shared.'):
             with self.subTest(statement=statement):
                 self.assertEqual(self.problems(self.LIMITS + '\n' + statement + '\n'), [])
 
