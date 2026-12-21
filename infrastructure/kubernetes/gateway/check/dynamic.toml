@@ -1,0 +1,71 @@
+# S03-18 gateway check: routes, limits and the load-balanced pool.
+#
+# Mirrors ../ingress.yaml and ../middlewares.yaml (scripts/gateway/manifests.py checks both):
+# - one router per public API prefix from contracts/http/v1; recognition is internal-only;
+# - a prefix matches whole path segments ("/api/v1/auth" does not match "/api/v1/authx"),
+#   as Kubernetes Ingress pathType Prefix does with strictPrefixMatching;
+# - 1 MiB body limit on JSON APIs, 10 MiB on attendance (photo upload);
+# - no retry: a public write must not be replayed by the gateway; failover relies on the
+#   health check (readiness probes in Kubernetes) alone;
+# - the active health check stands in for the readiness probes Kubernetes uses.
+# Probe-only differences: every router sets X-Cirrus-Route so the probe can see which rule
+# matched; the response header timeout is 5 s instead of 30 s to keep the check short; and
+# the dial timeout is 1 s instead of 5 s, because a stopped container's name stops resolving
+# at once here, while in Kubernetes a dial goes to a pod IP that can be slow to refuse.
+
+[http.routers.auth]
+  entryPoints = ["web"]
+  rule = "Path(`/api/v1/auth`) || PathPrefix(`/api/v1/auth/`)"
+  service = "sample"
+  middlewares = ["route-auth", "api-body-limit"]
+
+[http.routers.students]
+  entryPoints = ["web"]
+  rule = "Path(`/api/v1/students`) || PathPrefix(`/api/v1/students/`)"
+  service = "sample"
+  middlewares = ["route-students", "api-body-limit"]
+
+[http.routers.attendance]
+  entryPoints = ["web"]
+  rule = "Path(`/api/v1/attendance`) || PathPrefix(`/api/v1/attendance/`)"
+  service = "sample"
+  middlewares = ["route-attendance", "photo-body-limit"]
+
+[http.routers.notifications]
+  entryPoints = ["web"]
+  rule = "Path(`/api/v1/notifications`) || PathPrefix(`/api/v1/notifications/`)"
+  service = "sample"
+  middlewares = ["route-notifications", "api-body-limit"]
+
+[http.middlewares.api-body-limit.buffering]
+  maxRequestBodyBytes = 1048576
+  memRequestBodyBytes = 1048576
+
+[http.middlewares.photo-body-limit.buffering]
+  maxRequestBodyBytes = 10485760
+  memRequestBodyBytes = 1048576
+
+[http.middlewares.route-auth.headers.customRequestHeaders]
+  X-Cirrus-Route = "auth"
+[http.middlewares.route-students.headers.customRequestHeaders]
+  X-Cirrus-Route = "students"
+[http.middlewares.route-attendance.headers.customRequestHeaders]
+  X-Cirrus-Route = "attendance"
+[http.middlewares.route-notifications.headers.customRequestHeaders]
+  X-Cirrus-Route = "notifications"
+
+[http.services.sample.loadBalancer]
+  serversTransport = "api-transport"
+  [[http.services.sample.loadBalancer.servers]]
+    url = "http://backend-a:8080"
+  [[http.services.sample.loadBalancer.servers]]
+    url = "http://backend-b:8080"
+  [http.services.sample.loadBalancer.healthCheck]
+    path = "/healthz"
+    interval = "1s"
+    timeout = "500ms"
+
+[http.serversTransports.api-transport.forwardingTimeouts]
+  dialTimeout = "1s"
+  responseHeaderTimeout = "5s"
+  idleConnTimeout = "90s"
