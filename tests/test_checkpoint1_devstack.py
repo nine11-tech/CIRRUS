@@ -30,7 +30,7 @@ CREDENTIAL_KEYS = {role: f'{role}-Secret-{index}x' * 2 for index, role in enumer
 # The synthetic teacher: a Keystone user with a password login and the module role on PROJECT.
 TEACHER_USER, TEACHER_KEY, TEACHER_ROLE = 'd' * 32, 'Teacher-Secret-9x' * 2, 'teacher'
 MODULE_SCOPE = {'teacher': {'module_id': 'synthetic-module', 'role': TEACHER_ROLE},
-                'keystone_validator': {'factory': 'services.auth.keystone:attendance_validator',
+                'keystone_validator': {'factory': 'services.auth.keystone:live_attendance_validator',
                                        'service_project_id': SERVICE_PROJECT}}
 
 
@@ -931,7 +931,7 @@ class DevstackConfigTests(unittest.TestCase):
             checkpoint.load_config(ROOT / 'tests/integration/checkpoint1.devstack.json')
         loaded = self.load(self.config())
         self.assertTrue(loaded['evidence'])
-        self.assertEqual(loaded['keystone_validator']['factory'], 'services.auth.keystone:attendance_validator')
+        self.assertEqual(loaded['keystone_validator']['factory'], 'services.auth.keystone:live_attendance_validator')
         self.assertNotIn('CIRRUS_ATTENDANCE_AUTH_FACTORY', loaded['services'][0]['env'])   # the runner sets it
 
     def test_rehearsal_settings_are_refused(self):
@@ -955,7 +955,7 @@ class DevstackConfigTests(unittest.TestCase):
                  (('teacher', 'role'), 'REPLACE_WITH_TEACHER_MODULE_ROLE', 'REPLACE_WITH placeholders'),
                  (('keystone_validator', 'factory'), 'no-colon', '"keystone_validator" must be'),
                  (('keystone_validator', 'factory'), 'example.fake:build', 'must use'),
-                 (('keystone_validator', 'factory'), 'services.auth.keystone:live_attendance_validator', 'must use'),
+                 (('keystone_validator', 'factory'), 'services.auth.keystone:attendance_validator', 'must use'),
                  (('keystone_validator', 'factory'), 'services.auth.keystone:other_validator', 'must use'),
                  (('keystone_validator', 'service_project_id'), 'E' * 32, '"keystone_validator" must be')]
         for (block, key), value, message in cases:
@@ -1024,7 +1024,7 @@ class UploaderKeystoneTests(Base):
                 Path(parent), services, {'uploader': uid, 'worker': uid}, None, self.auth_url, str(self.ca),
                 credentials={role: self.credential(role) for role in ROLES}, keystone=keystone)
             uploader, worker = prepared['uploader']['env'], prepared['worker']['env']
-            self.assertEqual(uploader['CIRRUS_ATTENDANCE_AUTH_FACTORY'], 'services.auth.keystone:attendance_validator')
+            self.assertEqual(uploader['CIRRUS_ATTENDANCE_AUTH_FACTORY'], 'services.auth.keystone:live_attendance_validator')
             self.assertEqual(uploader['CIRRUS_KEYSTONE_SERVICE_PROJECT_ID'], SERVICE_PROJECT)
             self.assertEqual(uploader['CIRRUS_KEYSTONE_CA_FILE'], uploader['CIRRUS_SWIFT_CA_FILE'])
             for name in ('CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE', 'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE'):

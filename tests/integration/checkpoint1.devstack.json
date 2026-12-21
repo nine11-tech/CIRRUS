@@ -3,7 +3,7 @@
   "evidence": true,
   "identities": "external",
   "teacher": {"module_id": "synthetic-module", "role": "teacher"},
-  "keystone_validator": {"factory": "services.auth.keystone:attendance_validator",
+  "keystone_validator": {"factory": "services.auth.keystone:live_attendance_validator",
                          "service_project_id": "REPLACE_WITH_VALIDATION_SERVICE_PROJECT_ID"},
   "storage": {"kind": "devstack", "container": "cirrus-photos", "enforcement": "access_rules",
               "roles": {"uploader": "cirrus-swift-uploader", "reader": "cirrus-swift-reader",

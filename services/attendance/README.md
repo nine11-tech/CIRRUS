@@ -81,15 +81,15 @@ Any integration supplying a resolver must explicitly pass a positive `timedelta`
 as `max_evidence_age`; no production duration is selected here. The validator
 rejects future or expired observations, revoked evidence, evidence older than
 the maximum, and evidence whose validity window exceeds it. A missing or invalid
-bound cannot grant access, including if a resolver is injected later. R1 and R2
-must approve the live maximum age and revocation mechanism. The validator checks these bindings;
+bound cannot grant access, including if a resolver is injected later. The explicit live checkpoint factory below selects a 15-second bound and
+per-request reads; the host must verify the deployed revocation behavior. The validator checks these bindings;
 the data structure itself does not verify Keystone or provide revocation events.
 `ModuleMapping` only translates a module to a project and required role. A
 matching verified membership and assignment are still required. A password and
 the token's literal `teacher` role are required; `member` is never mapped to
-`teacher`. The current RBAC contract requires `teacher`, but the live inventory
-has not found that role. R1 must approve a compatible role design before any
-live integration; do not create a role or silently change RBAC. R2 must confirm
+`teacher`. The checkpoint design selects the literal project-scoped `teacher` role through
+a dedicated synthetic teacher group. Host provisioning must still establish
+that assignment and the required API policy before a live integration. R2 must confirm
 the deployed group/assignment query policy, role and project scope, revocation
 and freshness limits and propose a reviewed implementation/rollback plan. R5
 must update the Phase C credential handoff for a password-authenticated teacher
@@ -130,3 +130,37 @@ and documents the [ERD and review design](../../docs/architecture/postgresql-sch
 The schema ties the session to a local copy of the official roster snapshot.
 Finalization requires a complete review of the current recognition evidence,
 including resolution of its review flags.
+
+### Runnable checkpoint grant resolver
+
+For the S02-19 checkpoint, explicitly select
+`services.auth.keystone:live_attendance_validator` as the auth factory. It loads
+exactly the same private credential, CA and module map as `attendance_validator`.
+The original factory remains available for deployments that have not enabled live
+lookups. The Phase C example now selects the live factory and the literal
+`teacher` role. The synthetic teacher group is assigned that role on the CIRRUS
+project; there is no domain/system/admin grant or local identity store.
+
+The live resolver authenticates the validation service, reads
+`GET /v3/users/{subject}/groups`, reads
+`GET /v3/projects/{project}/groups/{group}/roles` for each group, then rechecks
+membership. These are read-only Keystone APIs. The service credential therefore
+needs reviewed permission for these two grant reads in addition to token
+validation. Its existing token-validation-only access policy is insufficient.
+No broad admin credential or policy bypass is substituted when a read is denied.
+The host operator must configure least-privilege policy and verify those reads
+against the deployed release. User listing and Swift access must remain denied.
+
+The checkpoint evidence limit is 15 seconds, with no grant cache. Every upload
+rechecks membership and direct project role assignments; removal is detected on
+the next request. Pagination, duplicate IDs/names, more than 64 groups/roles,
+malformed responses, TLS errors or denied queries fail closed. Large deployments
+need a separately reviewed pagination design. Keystone does not provide an
+atomic snapshot of these calls: a change after the final observation remains a
+race, bounded by request execution and token validation. No instantaneous
+revocation guarantee is claimed. The module map grants nothing by itself.
+
+Local validation uses synthetic responses and the actual Attendance HTTP route:
+`python -m unittest discover -s tests -p 'test_keystone*.py'`.
+Only the live #37 run can establish host policy, certificate and credential
+compatibility; this code does not provision them or close that checkpoint.

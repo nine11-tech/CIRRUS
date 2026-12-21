@@ -437,3 +437,24 @@ run-window password; attach sanitized confirmation to #37. Local file cleanup
 alone does not revoke an issued Keystone credential. The runner cannot verify
 credential metadata with its intentionally restricted validation identity, so
 issuance and revocation evidence remain host-side requirements.
+
+
+### Final stacked factory
+
+After #169, the Phase C config requires exactly
+`services.auth.keystone:live_attendance_validator`. The baseline
+`attendance_validator` from #168 is refused for this run because it has no live
+grant resolver. The merged runner preserves #167's safe optional `/swift`
+mount, HTTP probe URL binding and distinct outcome classifications. HTTP 403
+remains `answered HTTP 403` and fails the strict no-plaintext-listener gate;
+it is never represented as a transport refusal. No route-denial exception is
+introduced here.
+
+
+For the current DevStack checkpoint, port 80 is the approved HTTP frontend.
+`plain_http` entries on other ports (including closed port 1, 5000 or 8080) are
+rejected at credential intake before probing. A refused unrelated port cannot
+satisfy the evidence gate. If a future deployment exposes another plaintext
+frontend, extend the approved policy and tests through review; do not substitute
+an unused port. This check covers the approved frontends, not arbitrary origin
+listeners; host isolation and the Swift access matrix remain separate gates.

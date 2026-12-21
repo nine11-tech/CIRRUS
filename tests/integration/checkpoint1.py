@@ -96,7 +96,7 @@ CONFIG_KEYS = {'evidence', 'description', 'ports', 'identities', 'services', 'st
 MODULE_ID = 'synthetic-module'
 FACTORY = re.compile(r'^[A-Za-z_][A-Za-z0-9_.]{0,120}:[A-Za-z_][A-Za-z0-9_]{0,60}$')
 # The validator factory the uploader must use in phase C (#168; #169 replaces it).
-FACTORY_NAME = 'services.auth.keystone:attendance_validator'
+FACTORY_NAME = 'services.auth.keystone:live_attendance_validator'
 # What the runner itself gives the uploader in a DevStack run; a config may not set these.
 RUNNER_OWNED_ENV = ('CIRRUS_ATTENDANCE_AUTH_FACTORY', 'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE',
                     'CIRRUS_KEYSTONE_CA_FILE', 'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID',

@@ -199,9 +199,9 @@ class KeystoneValidator:
                                                  urllib.request.HTTPSHandler(context=context))
         self.opener = opener
 
-    def _request(self, method, *, headers=None, payload=None):
+    def _request(self, method, *, headers=None, payload=None, path="/auth/tokens"):
         try:
-            request = urllib.request.Request(self.endpoint + "/auth/tokens", method=method,
+            request = urllib.request.Request(self.endpoint + path, method=method,
                                              headers=headers or {}, data=payload)
             try:
                 response = self.opener.open(request, timeout=10)
@@ -281,7 +281,9 @@ class KeystoneValidator:
                     or type(grants.group_ids) is not frozenset or type(grants.assignments) is not frozenset
                     or any(not isinstance(v, str) or not _ID.fullmatch(v)
                            for v in (grants.subject_id, grants.project_id, *grants.methods,
-                                     *grants.verified_roles, *grants.group_ids))
+                                     *grants.group_ids))
+                    or any(not isinstance(v, str) or not 1 <= len(v) <= 255
+                           for v in grants.verified_roles)
                     or any(type(a) is not tuple or len(a) != 3 or any(
                         not isinstance(v, str) or not _ID.fullmatch(v) for v in a)
                            for a in grants.assignments)
@@ -316,3 +318,71 @@ def attendance_validator():
     return KeystoneValidator(credential, cafile=os.environ.get("CIRRUS_KEYSTONE_CA_FILE"),
                              service_project=os.environ.get("CIRRUS_KEYSTONE_SERVICE_PROJECT_ID"),
                              module_map=module_map)
+
+
+class KeystoneGroupResolver:
+    """Read current direct group grants over the validator's verified HTTPS transport.
+
+    No grant cache or pagination following: incomplete collections fail closed.
+    The service credential requires explicitly reviewed read permissions on these APIs.
+    """
+
+    def __init__(self, validator):
+        self.validator = validator
+
+    def _collection(self, path, key, bearer):
+        status, _, body = self.validator._request(
+            "GET", path=path, headers={"X-Auth-Token": bearer})
+        if status != 200:
+            raise IdentityUnavailable("Keystone grant lookup unavailable")
+        data = _json(body)
+        if (type(data) is not dict or type(data.get(key)) is not list
+                or type(data.get("links")) is not dict
+                or data["links"].get("next") is not None
+                or len(data[key]) > 64):
+            raise ValueError("incomplete Keystone grant collection")
+        result = {}
+        for item in data[key]:
+            if (type(item) is not dict or not isinstance(item.get("id"), str)
+                    or not _ID.fullmatch(item["id"]) or item["id"] in result):
+                raise ValueError("ambiguous Keystone grant collection")
+            result[item["id"]] = item
+        return result
+
+    def __call__(self, subject, project, methods, roles):
+        if methods != frozenset({"password"}) or "teacher" not in roles:
+            return None
+        if not any(m.project_id == project for m in self.validator.module_map.values()):
+            return None
+        observed = self.validator.clock()
+        bearer = self.validator._service_token()
+        groups = self._collection(f"/users/{subject}/groups", "groups", bearer)
+        assignments = set()
+        for group in groups:
+            values = self._collection(f"/projects/{project}/groups/{group}/roles", "roles", bearer)
+            names = set()
+            for role in values.values():
+                name = role.get("name")
+                if not isinstance(name, str) or name in names:
+                    raise ValueError("ambiguous Keystone role")
+                names.add(name)
+                if name in roles and any(m.project_id == project and m.required_role == name
+                                         for m in self.validator.module_map.values()):
+                    assignments.add((group, project, name))
+        # Membership must still exist after role lookup. A changed set invalidates
+        # the observation; no atomic snapshot across Keystone endpoints is claimed.
+        if set(groups) != set(self._collection(f"/users/{subject}/groups", "groups", bearer)):
+            return None
+        return TrustedGrants(subject, project, methods, roles, frozenset(groups),
+                             frozenset(assignments), observed,
+                             observed + self.validator.max_evidence_age, False)
+
+
+def live_attendance_validator():
+    """Explicit checkpoint opt-in; re-read Keystone grants for every upload."""
+    validator = attendance_validator()
+    if not validator.module_map:
+        raise ValueError("live validator requires module scopes")
+    validator.max_evidence_age = timedelta(seconds=15)
+    validator.grant_resolver = KeystoneGroupResolver(validator)
+    return validator
