@@ -10,6 +10,7 @@ python3 -m venv .venv
 sudo make checkpoint1 PYTHON="$PWD/.venv/bin/python"          # rehearsal, stand-in object store
 sudo make checkpoint1-swift PYTHON="$PWD/.venv/bin/python"    # rehearsal, pinned Swift container
 sudo make checkpoint1-real PYTHON="$PWD/.venv/bin/python"     # rehearsal, real #160 uploader and worker (see below)
+sudo make checkpoint1-devstack PYTHON="$PWD/.venv/bin/python" CREDENTIALS=/root/s0219-delivery  # evidence run (phase C, see below)
 sudo "$PWD/.venv/bin/python" -I -S -B tests/integration/checkpoint1_launch.py --config FILE  # another configuration
 ```
 
@@ -171,10 +172,10 @@ configuration has the same keys:
 | Key | Meaning |
 | --- | --- |
 | `evidence` | `true` only for the joint run on the powerful PC |
-| `identities` | `generate`: the runner creates them for the run (rehearsals only). `external`, for the evidence run, comes in phase C: one Keystone application-credential file per role, delivered outside GitHub |
+| `identities` | `generate`: the runner creates them for the run (rehearsals only). `external` (DevStack only, and DevStack requires it): one Keystone application-credential file per role, delivered outside GitHub and given with `--credentials DIR` |
 | `ports` | names that get a free local port, used as `{port_<name>}` |
 | `services` | `name`, `command`, optional `env`, `ready_url`, and `swift_identity`: the one storage identity the service may read (`uploader` for the uploader, `reader` for the worker; `users` only for the stand-in object store, which is the auth server). The `uploader` also has `base_url` |
-| `storage` | `kind` (`standin`: the stand-in object store, which needs an `objectstore` service and `auth_url`; `saio`: the pinned Swift container), and the `container` the uploader writes to. The runner reads, checks and deletes the object through the Swift API with Swift v1 auth. Keystone auth for DevStack Swift is added in phase C |
+| `storage` | `kind` (`standin`: the stand-in object store, which needs an `objectstore` service and `auth_url`; `saio`: the pinned Swift container; `devstack`: the real DevStack Swift behind Keystone, which also needs `roles`, the Keystone role of `uploader`, `reader` and `cleanup`, and `enforcement`: `access_rules` (required for evidence) or `acl`), and the `container` the uploader writes to. The runner reads, checks and deletes the object through the Swift API: Swift v1 auth for the rehearsals, Keystone application credentials for DevStack |
 | `reference_probe` | a command; the runner appends the session ID. It prints a JSON list of rows normalized to `photo_id`, `session_id`, `container`, `object_id`, `etag` (plus any other columns) |
 | `reference_cleanup` | optional command; the runner appends the session ID |
 | `database` | optional `{"kind": "postgres"}`: the runner starts the pinned PostgreSQL image (`infrastructure/versions.toml`) on a loopback port, applies `database/migrate.py`, creates the uploader and reference roles and seeds the run's session. The uploader and the reference probe each get a DSN file (`CIRRUS_DATABASE_DSN_FILE`, mode 0400, their UID). The container is removed at cleanup |
@@ -188,9 +189,10 @@ Rehearsal and acceptance use separate providers, which are never converted into 
 
 | Role | Rehearsal (`saio`, `standin`) | Acceptance (phase C) | Used by |
 | --- | --- | --- | --- |
-| `uploader` | tempauth user; object writes through the container write ACL, reads its own write back | Keystone application credential | the uploader |
+| `uploader` | tempauth user; object writes through the container write ACL, reads its own write back | Keystone application credential with only `cirrus-swift-uploader` | the uploader |
 | `reader` | tempauth user; reads through the container read ACL | Keystone application credential with only `cirrus-swift-reader` | the worker and the runner's storage probe |
-| `cleanup` | tempauth account admin: creates the container, deletes the run's object | Keystone application credential (owner to be confirmed, #148) | the runner only |
+| `cleanup` | tempauth account admin: creates the container, deletes the run's object | Keystone application credential with only the configured cleanup role (proposed `cirrus-swift-cleanup`, owner to be confirmed, #148) | the runner only |
+| `teacher` | the run's random bearer, checked by the checkpoint-only stand-in | Keystone application credential of the synthetic teacher; its token is the upload's bearer | the runner's upload |
 
 The runner's storage probe and cleanup use their own minimal client
 (`tests/integration/checkpoint1_swift.py`), not the storage adapter the checkpoint checks.
@@ -215,7 +217,145 @@ container. Anonymous requests get 401.
 | --- | --- | --- |
 | A | done | The runner, tested with stand-in processes |
 | B | done | The pinned Swift container over HTTPS with a per-run CA, the Swift API probe, one storage identity per service, and (`checkpoint1-real`) the real #160 uploader and worker with a throwaway PostgreSQL |
-| C | open | Keystone application-credential files per role (`identities: external`), the agreed HTTPS endpoint and CA (#148), then the `"evidence": true` joint run on the powerful PC |
+| C | runner ready, run open | Keystone application-credential intake (`identities: external`), the HTTPS and access-rule preflight (#148) and `checkpoint1-devstack`, tested against a fake Keystone and Swift; the `"evidence": true` joint run waits for the HTTPS endpoint, the credentials and the uploader's Keystone token validator |
+
+## DevStack evidence run (phase C)
+
+`sudo make checkpoint1-devstack CREDENTIALS=DIR VALIDATOR=DIR`
+(`tests/integration/checkpoint1.devstack.json`) runs the real #160 uploader and worker against
+DevStack Swift behind Keystone, with the uploader's real Keystone token validator (#168). The
+committed configuration refuses to load until its placeholder holds the reviewed value:
+`keystone_validator.service_project_id`, the validation credential's project. `teacher.role`
+must be exactly `teacher`, the role the synthetic teacher group holds on the CIRRUS project
+(#37, 20 Dec decision). It also refuses
+`CIRRUS_SAIO_REHEARSAL`, the checkpoint-only bearer check, and any service setting of the
+variables the runner gives the uploader itself (`CIRRUS_ATTENDANCE_AUTH_FACTORY`,
+`CIRRUS_KEYSTONE_*`, `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE`).
+
+**Teacher identity and module scope** (#37, 19 Dec decision). The synthetic teacher is a
+Keystone user who logs in with the password method, like a human. An application-credential
+token is a service identity and is never accepted as a human teacher, by the runner or by the
+uploader's validator. The teacher's grant is Keystone group membership and a project-scoped
+role assignment; the configuration only maps the run's module (`synthetic-module`) to the role
+to require. For this checkpoint the module's project is the delivered `project_id`, because
+the uploader authorizes a session's module in the project it is configured with
+(`CIRRUS_ATTENDANCE_PROJECT_ID`). A module in a Keystone project of its own needs an uploader
+change first.
+
+**The delivered folder** (R2, outside GitHub, never committed), mode 0700, owned by root or the
+account that runs sudo, holding exactly these files, each a regular file with one link, mode
+0400 or 0600, owned like the folder:
+
+| File | Content |
+| --- | --- |
+| `endpoint.json` | `auth_url` (HTTPS, path `/v3` or `/identity/v3`), `storage_url` (HTTPS, path `/v1/AUTH_<project_id>` or, behind DevStack's Apache mount, `/swift/v1/AUTH_<project_id>`), `project_id` (32 hex), `plain_http`: 1 to 8 distinct `http://` URLs whose connection must be refused. Each is on the `auth_url` or `storage_url` host (every such host probed at least once), approved HTTP port 80 only (implicit or explicit), at the root or an API path (the `auth_url` path, the storage API root such as `/swift/v1`, or the account path) |
+| `ca.pem` | the CA certificate(s) that verify both endpoints; never a key |
+| `uploader.json`, `reader.json`, `cleanup.json` | one application credential each: exactly `auth_type: v3applicationcredential`, `auth_url` (the same as in `endpoint.json`), `application_credential_id`, `application_credential_secret`; no ID or secret is reused |
+| `teacher.json` | the synthetic teacher's password login: exactly `auth_type: v3password`, `auth_url` (the same as in `endpoint.json`), `user_id` (32 hex), `user_secret`; a run-window secret, removed after the run |
+
+**The validator folder** (also outside GitHub), checked the same way, holding exactly
+`validator.json`: the application credential of the uploader's token validator, in the same
+shape as `uploader.json`, with an ID and secret used nowhere else. It is kept out of the
+credentials folder, which holds exactly the six files above. Its credential is scoped to the
+service project in `keystone_validator.service_project_id` and carries exactly the `service`
+role, which Keystone's default policy requires to validate another identity's token with
+`GET /v3/auth/tokens` (`HEAD` is never used); where Keystone applies access rules to its own
+API, its read-only access rules cover `GET /v3/auth/tokens`,
+`GET /v3/users/{subject}/groups` and
+`GET /v3/projects/{project}/groups/{group}/roles` for the synthetic scope.
+
+The services get their own credential file and a copy of the CA. The uploader alone also gets,
+as its own 0400 files, the validation credential and the module-to-project map
+(`{"synthetic-module": {"project_id", "required_role"}}`, the shape of #168's
+`ModuleMapping`), with `CIRRUS_ATTENDANCE_AUTH_FACTORY`,
+`CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE`, `CIRRUS_KEYSTONE_CA_FILE`,
+`CIRRUS_KEYSTONE_SERVICE_PROJECT_ID` and `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE`. The map names
+the role to require; the grant itself stays in Keystone. The runner never prints or records a
+secret, a token, a host or an ID.
+
+**Prerequisites on DevStack (#148)**, for `"enforcement": "access_rules"`, which the evidence
+run requires:
+
+- **Access rules per credential.** Container ACLs alone cannot do it: a Swift write ACL
+  allows PUT and DELETE together, so the uploader could delete, and the cleanup credential
+  could not delete without also being able to write. Each application credential is created
+  with these access rules (`openstack application credential create --access-rules`), with
+  `<project_id>` and the container from `endpoint.json` and the configuration:
+
+  | Credential | `service` | `method` | `path` |
+  | --- | --- | --- | --- |
+  | `uploader` | `object-store` | `PUT`, `GET`, `HEAD` | `/v1/AUTH_<project_id>/cirrus-photos/**` |
+  | `reader` | `object-store` | `GET`, `HEAD` | `/v1/AUTH_<project_id>/cirrus-photos/**` |
+  | `cleanup` | `object-store` | `HEAD`, `DELETE` | `/v1/AUTH_<project_id>/cirrus-photos/**` |
+
+  One rule per method, for example
+  `[{"service": "object-store", "method": "PUT", "path": "/v1/AUTH_<project_id>/cirrus-photos/**"}, ...]`.
+  The rule paths are the paths Swift itself sees. Behind DevStack's Apache `/swift` mount that
+  is expected to be `/v1/AUTH_...` without the prefix; the access matrix in the preflight
+  shows on the live host whether the rules match.
+  The teacher (a password login) and the validation credential get no Swift access.
+  The `teacher` role must not appear in Swift `operator_roles` or imply an operator role.
+  Preflight verifies that the teacher token is refused at the Swift account.
+- **`service_type = object-store`** in the `[keystone_authtoken]` section of Swift's proxy
+  configuration. Without it keystonemiddleware cannot match access rules, and every request
+  made with a credential that has rules is refused.
+- **A private CA.** The certificate of both endpoints is issued by a private CIRRUS CA,
+  delivered as `ca.pem`. Keep that CA out of the system trust store on the PC; give it to the
+  `openstack` CLI with `OS_CACERT` instead. If the system store trusts it, or the certificate
+  is publicly trusted, the "refused without the delivered CA" check fails.
+
+`"enforcement": "acl"` (container ACLs only) is accepted for a trial run, not for evidence:
+the uploader DELETE and the cleanup PUT are then allowed and recorded under `known_gaps`.
+
+**Preflight**, before any service starts (any failure stops the run, after cleanup):
+
+1. every `plain_http` URL refuses the TCP connection (nothing listens there). Each outcome is
+   recorded in `plain_http_outcomes`: `refused`, `answered HTTP <status>`, `timeout`,
+   `name not resolved` or `unreachable`. Only `refused` passes. A route-level denial such as
+   `answered HTTP 403` means a plain-HTTP listener received the request, so it fails, and a
+   timeout or a DNS failure is never read as a refusal. Before the run, the host must stop
+   listening on plain HTTP at the Keystone and Swift addresses and ports in `plain_http`
+   (for example, no port 80 virtual host on that address). Accepting a 403 instead would
+   need an explicit decision recorded on #37 and a change to this check. The runner's
+   HTTP and HTTPS checks connect directly and ignore `http_proxy`, `https_proxy` and the
+   other proxy settings, so a client-side proxy can never answer or refuse in place of the
+   endpoint;
+2. Keystone `/v3` answers 200 over HTTPS verified with the delivered CA, with only `https`
+   links; for both endpoints the TLS handshake succeeds with the delivered CA and fails with
+   the system store alone and under a name outside the certificate;
+3. each role's token is scoped to `project_id`, issued for `application_credential` and
+   carries exactly its configured role; the storage URL always comes from `endpoint.json`,
+   never from the token's catalog;
+4. the access matrix on two throwaway objects in the configured container: uploader PUT 201;
+   reader GET 200 with the same bytes; anonymous GET 401; reader PUT and DELETE refused;
+   cleanup PUT refused; every role refused on another container (404 would mean account-wide
+   access and fails); uploader DELETE refused; cleanup DELETE, then both objects gone. A
+   refusal is 401 or 403, and the code alone does not say why: an expired or invalid token
+   also gets 401. So each refusal is followed by a control, an allowed HEAD of the probe
+   object with the same credential and the same token, with no new login in between (the
+   matrix never re-authenticates); if the control is not 200, the refusal is not evidence and
+   the run fails. The objects are removed and checked at cleanup;
+5. the teacher logs in with the password method: the token is issued for `password` alone (no
+   application credential), for the delivered `user_id`, scoped to the module's project, and
+   carries the literal `teacher` role (the config requires `teacher.role == "teacher"`);
+   the teacher token must receive 401/403 on HEAD of the Swift account;
+6. the validation credential: its token is scoped to `service_project_id`, issued for
+   `application_credential` and carries exactly `service`; `GET /v3/auth/tokens` with it
+   validates the teacher's token (200, the same user, `password`, the module's project), which
+   shows the deployed `identity:validate_token` policy allows it; and with that token Swift
+   (`HEAD` of the storage account) and the Keystone user list (`GET /v3/users`) both answer
+   401 or 403. The credential must also read the teacher group membership and the
+   group roles on the exact CIRRUS project, with a current `teacher` assignment.
+   Missing assignments, denied reads or incomplete collections fail preflight.
+
+The record's `preflight` holds these results (`access_matrix`, the status codes as they came;
+`controls`, each refusal's control status; `known_gaps`; `teacher`; `validator`, with
+`validates_teacher`, `swift_refused` and `user_list_refused` as status codes), without hosts or
+IDs. It does not name the cause of a refusal. The fake cloud in
+`tests/test_checkpoint1_devstack.py` applies `ACCESS_RULES`, the password login and the
+validation policy itself, so the offline tests prove the runner's logic, not Keystone's
+middleware or policy: that is shown only by the live DevStack run (#37, #148). The offline
+tests also do not start #168's validator; the uploader loads it only in the live run.
 
 ## Rehearsal with the real services
 
@@ -270,9 +410,30 @@ They exist so the runner is tested before the real pieces land. A stand-in recor
 ## Limits
 
 - The pinned Swift container is real Swift with tempauth, not DevStack Swift with Keystone.
-  `checkpoint1-real` exercises the real uploader, PostgreSQL and recognition consumer, but its
+  The DevStack path (`checkpoint1-devstack`) is tested only against a fake Keystone and Swift
+  until the live run. `checkpoint1-real` exercises the real uploader, PostgreSQL and recognition consumer, but its
   bearer check is a checkpoint-only stand-in for Keystone token validation.
   S02-19's acceptance criteria stay open until the joint run with `"evidence": true` passes
   and its record is attached to #37.
 - The runner checks one upload. Retries, duplicates and failure paths are covered by S02-14,
   S03-05 and S04-03.
+
+### Live authorization prerequisite and credential cleanup
+
+The DevStack config requires exactly `services.auth.keystone:attendance_validator`, the
+factory from #168; any other factory is refused. That factory has no grant resolver, so on its
+own it authorizes no upload: the preflight passes and the upload is refused with 403. The live
+run therefore needs #169, which adds the Keystone group resolver and changes the required
+factory to `services.auth.keystone:live_attendance_validator`. The configured teacher role is exactly
+`teacher`. The auth endpoint path must be `/v3` or `/identity/v3`, matching the
+validator. The preflight's grant checks only read. A network or TLS failure is recorded as
+status 0 and fails the preflight; no error text is recorded.
+
+For each application credential (uploader, reader, cleanup and validator), the
+host setup must record `unrestricted: false` and `expires_at` shortly after the
+approved run window. Deliver secrets only via the protected channel. After the
+run, revoke all four credentials and disable/remove the synthetic teacher's
+run-window password; attach sanitized confirmation to #37. Local file cleanup
+alone does not revoke an issued Keystone credential. The runner cannot verify
+credential metadata with its intentionally restricted validation identity, so
+issuance and revocation evidence remain host-side requirements.

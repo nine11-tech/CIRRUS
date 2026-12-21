@@ -71,6 +71,15 @@ class UploadReceipt:
     delete_at: int
 
 
+# Path prefixes a Keystone-backed Swift endpoint may sit under: the root, or DevStack's
+# Apache "/swift" mount (https://<host>/swift/v1/AUTH_<project>). Nothing else.
+SWIFT_PATH_PREFIXES = ("", "/swift")
+
+
+def _keystone_account_path(path, project_id):
+    return path.rstrip("/") in {prefix + "/v1/AUTH_" + project_id for prefix in SWIFT_PATH_PREFIXES}
+
+
 def _endpoint(value):
     parts = urllib.parse.urlsplit(value)
     if (parts.scheme != "https" or not parts.hostname or parts.username or parts.password
@@ -227,7 +236,7 @@ class KeystoneApplicationCredentialProvider(_Provider):
             raise ValueError("invalid Keystone application-credential fields")
         if not isinstance(project_id, str) or not re.fullmatch(r"[a-f0-9]{32}", project_id):
             raise ValueError("invalid Swift project scope")
-        if _endpoint(storage_url).path.rstrip("/") != "/v1/AUTH_" + project_id:
+        if not _keystone_account_path(_endpoint(storage_url).path, project_id):
             raise ValueError("Swift URL does not match the Keystone project")
         if (not isinstance(expected_role, str) or not expected_role
                 or not re.fullmatch(r"[A-Za-z0-9_-]{1,64}", expected_role)
