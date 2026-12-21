@@ -1,0 +1,65 @@
+{
+  "apiVersion": "keda.sh/v1alpha1",
+  "kind": "ScaledObject",
+  "metadata": {
+    "name": "cirrus-recognition",
+    "labels": {
+      "app.kubernetes.io/name": "recognition",
+      "app.kubernetes.io/part-of": "cirrus",
+      "app.kubernetes.io/component": "autoscaling"
+    },
+    "annotations": {
+      "autoscaling.cirrus/evidence": "S03-13",
+      "autoscaling.cirrus/pod-cpu-millicores": "1000",
+      "autoscaling.cirrus/pod-memory-mib": "1536",
+      "autoscaling.cirrus/node-reserved-cpu-millicores": "1000",
+      "autoscaling.cirrus/node-reserved-memory-mib": "3072"
+    }
+  },
+  "spec": {
+    "scaleTargetRef": {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "name": "cirrus-recognition"
+    },
+    "minReplicaCount": 1,
+    "maxReplicaCount": 3,
+    "pollingInterval": 15,
+    "cooldownPeriod": 300,
+    "advanced": {
+      "restoreToOriginalReplicaCount": false,
+      "horizontalPodAutoscalerConfig": {
+        "behavior": {
+          "scaleUp": {
+            "stabilizationWindowSeconds": 0,
+            "selectPolicy": "Max",
+            "policies": [{"type": "Pods", "value": 2, "periodSeconds": 15}]
+          },
+          "scaleDown": {
+            "stabilizationWindowSeconds": 120,
+            "selectPolicy": "Max",
+            "policies": [{"type": "Pods", "value": 1, "periodSeconds": 60}]
+          }
+        }
+      }
+    },
+    "triggers": [
+      {
+        "type": "kafka",
+        "name": "photo-stored-lag",
+        "metadata": {
+          "bootstrapServersFromEnv": "KAFKA_BOOTSTRAP_SERVERS",
+          "consumerGroup": "recognition",
+          "topic": "photo.stored",
+          "lagThreshold": "10",
+          "offsetResetPolicy": "earliest",
+          "allowIdleConsumers": "false",
+          "limitToPartitionsWithLag": "false",
+          "scaleToZeroOnInvalidOffset": "false",
+          "excludePersistentLag": "false",
+          "version": "3.9.0"
+        }
+      }
+    ]
+  }
+}

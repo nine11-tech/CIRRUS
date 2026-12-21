@@ -13,6 +13,12 @@ python3 scripts/checks/k8s_render.py --values <file> --release   # real values: 
 `make k8s-render` needs Docker and nothing else: helm runs from the digest-pinned
 `images.helm` in [versions.toml](../versions.toml), with no network and a read-only mount.
 
+Related, outside the chart: S03-12's [guest bootstrap and fixture
+validation](../../docs/operations/k3s-bootstrap.md) installs k3s on the guests; its offline
+results do not claim an installed cluster. [autoscaling/](autoscaling/) holds the S03-13
+recognition KEDA ScaledObject, checked offline by `make autoscaling-check`. The chart does not
+include it yet (see "Extension points").
+
 ## Layout
 
 | Path | What |
@@ -127,8 +133,10 @@ build the image.
 services can reach `cirrus-postgres:5432` and `cirrus-kafka:9092` without templated hostnames.
 
 **Extension points.** Each service has an `autoscaling` section for S03-13 (KEDA) and an
-`ingress` section for S03-18 (gateway). Until those templates land, setting either to
-`enabled: true` stops the render, so a value cannot silently do nothing.
+`ingress` section for S03-18 (gateway). Setting either to `enabled: true` stops the render
+until the chart renders them, so a value cannot silently do nothing. S03-13's ScaledObject is
+in [autoscaling/](autoscaling/) as a standalone manifest; it targets the chart's
+`cirrus-recognition` Deployment but is not rendered by the chart yet.
 
 ## What the render check proves
 
@@ -167,5 +175,6 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`).
 - A production identity factory for attendance (`CIRRUS_ATTENDANCE_AUTH_FACTORY`): dev has
   only the checkpoint's test factory.
 - NetworkPolicies, TLS on the Kafka listener and PodDisruptionBudgets.
-- Validation against the Kubernetes API schemas (kubeconform). It needs a pinned schema
-  bundle, because the check runs without network access.
+- Validation of the chart against the Kubernetes API schemas. kubeconform is pinned in
+  `versions.toml` (S03-13 uses it for the ScaledObject), but the chart check needs a pinned
+  Kubernetes schema bundle, because it runs without network access.
