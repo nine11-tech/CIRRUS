@@ -1,0 +1,16 @@
+# Verbatim pools section from PR #120 values.yaml at
+# 259d84b380ec3df4c222ea97ff74eae55c7218a9 (not yet merged when captured).
+pools:
+  general:
+    nodeSelector:
+      cirrus.nine11.tech/pool: general
+    tolerations: []
+  recognition:
+    nodeSelector:
+      cirrus.nine11.tech/pool: recognition
+    # Matches an optional taint that keeps other pods off the inference VM.
+    tolerations:
+      - key: cirrus.nine11.tech/pool
+        operator: Equal
+        value: recognition
+        effect: NoSchedule
