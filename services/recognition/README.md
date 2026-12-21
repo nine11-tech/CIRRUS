@@ -19,8 +19,10 @@ catalogue `photo.stored` topic, disables automatic offset storage and commits,
 fetches each private object through the injected Swift reader, validates its
 ETag and bounded JPEG/PNG decode, publishes a result or minimized DLQ record,
 and synchronously confirms the source offset only after the output acknowledgement.
-Swift authentication rejection/expiry terminates the process without publishing
-or committing that record.
+One storage HTTP 401 triggers one Keystone re-authentication and one retry; a
+second 401 or any 403 terminates the consumer (exit code 2) without publishing
+or committing that record. The consumer closes on this fatal exception, so the
+same adapter is not reused in-process.
 
 Install the hash-pinned recognition and Kafka dependencies:
 
@@ -60,9 +62,10 @@ The consumer's default runtime factory builds the shared
 `SwiftObjectAdapter.from_credential_file` with actor `recognition-worker`; this
 maps to the exact `cirrus-swift-reader` role and the configured project. Keep
 that adapter as the single reader implementation: do not introduce a parallel
-client with different failure or retry semantics. HTTP 401/403 raises the
-shared `ServiceAuthenticationRequired` and stops the consumer without publishing
-or committing the input. Transient transport failures use the worker's bounded
+client with different failure or retry semantics. A 401 causes one
+re-authentication and retry; a second 401 or any 403 raises the shared
+`ServiceAuthenticationRequired`, which exits the consumer with code 2 and no
+publish or input commit. Transient transport failures use the worker's bounded
 retry delays. See the
 [least-privilege runbook](../../docs/operations/least-privilege-swift.md) for
 credential and response-trace requirements, and the

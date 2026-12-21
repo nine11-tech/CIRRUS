@@ -53,11 +53,14 @@ The credential JSON has exactly these fields:
 | `application_credential_secret` | One-time secret delivered through the protected owner handoff; never log it |
 
 The shared adapter requires the application-credential auth method and expected
-project and role. HTTP 401/403 is fatal and escapes message processing without
-a result, DLQ publish, receipt or source-offset commit. Transient transport
-errors are retryable. The consumer/supervisor must restart with freshly
-validated credentials after fatal auth failure; automatic renewal is not
-implemented.
+project and role. A storage HTTP 401 clears the cached token, re-authenticates
+once with the same application credential, and retries the request once. A
+second 401 is fatal; any storage HTTP 403 is immediately fatal. Fatal auth
+failures escape message processing without a result, DLQ publish, receipt or
+source-offset commit. Transient transport errors are retryable. The consumer
+converts `ServiceAuthenticationRequired` to exit code 2 and closes the Kafka
+consumer, so the failed adapter is not reused in that process; the supervisor
+must restart it only after the credential/policy issue is resolved.
 
 ## Object and server-side policy
 
