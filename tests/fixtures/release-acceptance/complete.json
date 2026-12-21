@@ -1,0 +1,540 @@
+{
+  "schema_version": 1,
+  "origin": "fixture",
+  "golden_csv_sha256": "ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4",
+  "release": {
+    "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+    "host_id": "fixture-host",
+    "platform": "linux/amd64",
+    "model_checksums": {
+      "yunet-fp32": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+      "sface-fp32": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
+    },
+    "image_digests": {
+      "auth": "sha256:b47554d67d2150f4d9f9d7826dc215371813665451362ed0da753abb973a0119",
+      "students": "sha256:b8036bf903c51befd5d1aa42148679d0a5f2cfe8f2e0d20c902ceb1a8c2dec2f",
+      "recognition": "sha256:bf54a5fb6a6dd856e3c3fa9bb11fe80095016b5396dfd658f36c7d94ef85c09f",
+      "attendance": "sha256:d08266ea1721e08c4efca213519cfb2c5181b57ef223accacd97770ee9c06be4",
+      "notifications": "sha256:6b4fae3936da3bf310b35420e0bca230674a443abf38f614ee8248af380f85e2",
+      "postgresql": "sha256:3c34a47d5d3da667d2a31b44a570210bb8a8f2382ea27eaafaec2ea4243b2489",
+      "kafka": "sha256:1ff6c1d903a83b8e0b30494db91f939726b8365db3f46b421a261f2d7990d255",
+      "gateway": "sha256:8c2b2e5512be8a729e9bdc142746bb56eee876fde50fe7b2e680c9651e5ac6d0"
+    }
+  },
+  "performance_targets": {
+    "frozen_at": "2030-01-01T08:00:00Z",
+    "max_p95_ms": 750,
+    "min_photos_per_minute": 10,
+    "workload": "synthetic-photo-batch",
+    "min_sample_count": 10
+  },
+  "previous_image_digests": {
+    "auth": "sha256:1a829122f198c3a325b448da8c7d82d95811f15cb1f7815a5903be8c9140dce7",
+    "students": "sha256:337aa6b0a8a894d20fd1767ca762c686662aeb0bfbc8cd20c953ddb398858476",
+    "recognition": "sha256:c8b0428dd390b46200ea65b99b89a8ff79de7643bf6d78a596fde15da9f7f7ba",
+    "attendance": "sha256:5447b6af56c85e269ffb895b0224a18638b817c6ddec1a058b6dfac45b316065",
+    "notifications": "sha256:97898f9a4a9632924bca5d164b0b71c299a429df829895d68ab1cd0de61cee5c",
+    "postgresql": "sha256:1f0e219abc0ed56873fe96b49c8b49aebde9848f1bc0b1b54c1061dfc9ccd1a7",
+    "kafka": "sha256:fdaefa111a27393e9e020a763a71994302505272c98a34726ee2e2c88cf1fd42",
+    "gateway": "sha256:38220d0e4a627c7e212aad954eaff5b338a71f578b3d3fff6d1bf85d990267cc"
+  },
+  "issues": {
+    "S02-17": {
+      "keystone-healthy": {"status": "pass", "artifact": "S02-17", "observation": "Synthetic sample observation for keystone-healthy."},
+      "nova-healthy": {"status": "pass", "artifact": "S02-17", "observation": "Synthetic sample observation for nova-healthy."},
+      "neutron-healthy": {"status": "pass", "artifact": "S02-17", "observation": "Synthetic sample observation for neutron-healthy."},
+      "glance-healthy": {"status": "pass", "artifact": "S02-17", "observation": "Synthetic sample observation for glance-healthy."},
+      "swift-healthy": {"status": "pass", "artifact": "S02-17", "observation": "Synthetic sample observation for swift-healthy."},
+      "heat-healthy": {"status": "pass", "artifact": "S02-17", "observation": "Synthetic sample observation for heat-healthy."},
+      "tenant-vm-booted": {"status": "pass", "artifact": "S02-17", "observation": "Synthetic sample observation for tenant-vm-booted."},
+      "approved-bootstrap-rebuilt-clean-host": {"status": "pass", "artifact": "S02-17", "observation": "Synthetic sample observation for approved-bootstrap-rebuilt-clean-host."},
+      "rebuild-documented-and-timed": {"status": "pass", "artifact": "S02-17", "observation": "Synthetic sample observation for rebuild-documented-and-timed."}
+    },
+    "S02-18": {
+      "swift-containers-private": {"status": "pass", "artifact": "S02-18", "observation": "Synthetic sample observation for swift-containers-private."},
+      "anonymous-get-denied": {"status": "pass", "artifact": "S02-18", "observation": "Synthetic sample observation for anonymous-get-denied."},
+      "second-apply-no-changes": {"status": "pass", "artifact": "S02-18", "observation": "Synthetic sample observation for second-apply-no-changes."},
+      "network-security-groups-and-glance-observed": {"status": "pass", "artifact": "S02-18", "observation": "Synthetic sample observation for network-security-groups-and-glance-observed."},
+      "actual-prompts-archived": {"status": "pass", "artifact": "S02-18", "observation": "Synthetic sample observation for actual-prompts-archived."}
+    },
+    "S02-19": {
+      "photo-bytes-only-in-real-swift": {"status": "pass", "artifact": "S02-19", "observation": "Synthetic sample observation for photo-bytes-only-in-real-swift."},
+      "postgresql-object-reference": {"status": "pass", "artifact": "S02-19", "observation": "Synthetic sample observation for postgresql-object-reference."},
+      "correlated-photo-stored-and-recognition-completed": {"status": "pass", "artifact": "S02-19", "observation": "Synthetic sample observation for correlated-photo-stored-and-recognition-completed."},
+      "worker-read-real-swift-object": {"status": "pass", "artifact": "S02-19", "observation": "Synthetic sample observation for worker-read-real-swift-object."}
+    },
+    "S03-20": {
+      "heat-nova-boot-from-glance-on-terraform-network": {"status": "pass", "artifact": "S03-20", "observation": "Synthetic sample observation for heat-nova-boot-from-glance-on-terraform-network."},
+      "all-kubernetes-nodes-ready": {"status": "pass", "artifact": "S03-20", "observation": "Synthetic sample observation for all-kubernetes-nodes-ready."},
+      "observed-guest-ram-within-s01-18-budget": {"status": "pass", "artifact": "S03-20", "observation": "Synthetic sample observation for observed-guest-ram-within-s01-18-budget."},
+      "teardown-and-redeploy-passed": {"status": "pass", "artifact": "S03-20", "observation": "Synthetic sample observation for teardown-and-redeploy-passed."}
+    },
+    "S03-21": {
+      "running-images-match-approved-release-digests": {"status": "pass", "artifact": "S03-21", "observation": "Synthetic sample observation for running-images-match-approved-release-digests."},
+      "tracked-secrets-scan-passed": {"status": "pass", "artifact": "S03-21", "observation": "Synthetic sample observation for tracked-secrets-scan-passed."},
+      "auth-healthy-in-gateway-deployment": {"status": "pass", "artifact": "S03-21", "observation": "Synthetic sample observation for auth-healthy-in-gateway-deployment."},
+      "students-healthy-in-gateway-deployment": {"status": "pass", "artifact": "S03-21", "observation": "Synthetic sample observation for students-healthy-in-gateway-deployment."},
+      "recognition-healthy-in-gateway-deployment": {"status": "pass", "artifact": "S03-21", "observation": "Synthetic sample observation for recognition-healthy-in-gateway-deployment."},
+      "attendance-healthy-in-gateway-deployment": {"status": "pass", "artifact": "S03-21", "observation": "Synthetic sample observation for attendance-healthy-in-gateway-deployment."},
+      "notifications-healthy-in-gateway-deployment": {"status": "pass", "artifact": "S03-21", "observation": "Synthetic sample observation for notifications-healthy-in-gateway-deployment."},
+      "postgresql-healthy-in-gateway-deployment": {"status": "pass", "artifact": "S03-21", "observation": "Synthetic sample observation for postgresql-healthy-in-gateway-deployment."},
+      "kafka-healthy-in-gateway-deployment": {"status": "pass", "artifact": "S03-21", "observation": "Synthetic sample observation for kafka-healthy-in-gateway-deployment."},
+      "gateway-routing-healthy": {"status": "pass", "artifact": "S03-21", "observation": "Synthetic sample observation for gateway-routing-healthy."}
+    },
+    "S03-22": {
+      "swift-disk-ciphertext-and-api-plaintext": {"status": "pass", "artifact": "S03-22", "observation": "Synthetic sample observation for swift-disk-ciphertext-and-api-plaintext."},
+      "postgresql-volume-encryption-enabled": {"status": "pass", "artifact": "S03-22", "observation": "Synthetic sample observation for postgresql-volume-encryption-enabled."},
+      "gateway-refuses-non-tls": {"status": "pass", "artifact": "S03-22", "observation": "Synthetic sample observation for gateway-refuses-non-tls."},
+      "postgresql-refuses-non-tls": {"status": "pass", "artifact": "S03-22", "observation": "Synthetic sample observation for postgresql-refuses-non-tls."},
+      "kafka-refuses-non-tls": {"status": "pass", "artifact": "S03-22", "observation": "Synthetic sample observation for kafka-refuses-non-tls."}
+    },
+    "S03-23": {
+      "postgresql-primary-failure-no-committed-loss": {"status": "pass", "artifact": "S03-23", "observation": "Synthetic sample observation for postgresql-primary-failure-no-committed-loss."},
+      "kafka-broker-failure-no-committed-loss": {"status": "pass", "artifact": "S03-23", "observation": "Synthetic sample observation for kafka-broker-failure-no-committed-loss."},
+      "both-recovery-times-recorded": {"status": "pass", "artifact": "S03-23", "observation": "Synthetic sample observation for both-recovery-times-recorded."},
+      "single-host-limits-documented": {"status": "pass", "artifact": "S03-23", "observation": "Synthetic sample observation for single-host-limits-documented."}
+    },
+    "S03-24": {
+      "live-workflow-human-reviewed-and-export-matches-golden": {"status": "pass", "artifact": "S03-24", "observation": "Synthetic sample observation for live-workflow-human-reviewed-and-export-matches-golden."},
+      "live-burst-absorbed-and-scaled-without-job-loss": {"status": "pass", "artifact": "S03-24", "observation": "Synthetic sample observation for live-burst-absorbed-and-scaled-without-job-loss."}
+    },
+    "S04-18": {
+      "two-clean-devstack-deployments": {"status": "pass", "artifact": "S04-18", "observation": "Synthetic sample observation for two-clean-devstack-deployments."},
+      "all-mandatory-tests-and-frozen-targets-passed": {"status": "pass", "artifact": "S04-18", "observation": "Synthetic sample observation for all-mandatory-tests-and-frozen-targets-passed."},
+      "two-brief-to-observation-maps": {"status": "pass", "artifact": "S04-18", "observation": "Synthetic sample observation for two-brief-to-observation-maps."},
+      "commit-model-and-image-provenance": {"status": "pass", "artifact": "S04-18", "observation": "Synthetic sample observation for commit-model-and-image-provenance."},
+      "independent-runbook-and-guide-walkthrough": {"status": "pass", "artifact": "S04-18", "observation": "Synthetic sample observation for independent-runbook-and-guide-walkthrough."},
+      "final-screenshots-and-limitations": {"status": "pass", "artifact": "S04-18", "observation": "Synthetic sample observation for final-screenshots-and-limitations."}
+    },
+    "S04-19": {
+      "backup-snapshot-restored-working-demo": {"status": "pass", "artifact": "S04-19", "observation": "Synthetic sample observation for backup-snapshot-restored-working-demo."},
+      "recording-stored-with-report": {"status": "pass", "artifact": "S04-19", "observation": "Synthetic sample observation for recording-stored-with-report."},
+      "timed-live-recording-covers-photo-upload": {"status": "pass", "artifact": "S04-19", "observation": "Synthetic sample observation for timed-live-recording-covers-photo-upload."},
+      "timed-live-recording-covers-swift": {"status": "pass", "artifact": "S04-19", "observation": "Synthetic sample observation for timed-live-recording-covers-swift."},
+      "timed-live-recording-covers-recognition": {"status": "pass", "artifact": "S04-19", "observation": "Synthetic sample observation for timed-live-recording-covers-recognition."},
+      "timed-live-recording-covers-kafka": {"status": "pass", "artifact": "S04-19", "observation": "Synthetic sample observation for timed-live-recording-covers-kafka."},
+      "timed-live-recording-covers-postgresql": {"status": "pass", "artifact": "S04-19", "observation": "Synthetic sample observation for timed-live-recording-covers-postgresql."},
+      "timed-live-recording-covers-official-roster-comparison": {"status": "pass", "artifact": "S04-19", "observation": "Synthetic sample observation for timed-live-recording-covers-official-roster-comparison."},
+      "timed-live-recording-covers-pa-export": {"status": "pass", "artifact": "S04-19", "observation": "Synthetic sample observation for timed-live-recording-covers-pa-export."}
+    },
+    "S04-20": {
+      "tests-gated-live-deploy": {"status": "pass", "artifact": "S04-20", "observation": "Synthetic sample observation for tests-gated-live-deploy."},
+      "candidate-deployed-by-digest": {"status": "pass", "artifact": "S04-20", "observation": "Synthetic sample observation for candidate-deployed-by-digest."},
+      "previous-digests-restored": {"status": "pass", "artifact": "S04-20", "observation": "Synthetic sample observation for previous-digests-restored."},
+      "post-rollback-flow-passed": {"status": "pass", "artifact": "S04-20", "observation": "Synthetic sample observation for post-rollback-flow-passed."}
+    }
+  },
+  "artifacts": {
+    "S02-17": {
+      "issue": "S02-17",
+      "scope": "issue",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "9686a334866c49ac37c5d404e82df7a805cac5f9969a00d38726b966a76a05fd",
+      "sample": "Synthetic sample excerpt for S02-17."
+    },
+    "S02-18": {
+      "issue": "S02-18",
+      "scope": "issue",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "5edcb518df15834a40bc46ec0d4a1d027f392a0d42851b4eee0ca8a1caf39027",
+      "sample": "Synthetic sample excerpt for S02-18."
+    },
+    "S02-19": {
+      "issue": "S02-19",
+      "scope": "issue",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "adf49d916be3e3a9b9b4d424bf0df9c812c16bb19dadbd2650001c8af2acbddc",
+      "sample": "Synthetic sample excerpt for S02-19."
+    },
+    "S03-20": {
+      "issue": "S03-20",
+      "scope": "issue",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "8056b234eb8e0dce7edad9c09c139211ffc972d35a02b4621c5e551ffaf5a70a",
+      "sample": "Synthetic sample excerpt for S03-20."
+    },
+    "S03-21": {
+      "issue": "S03-21",
+      "scope": "issue",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "85270f8ee20d18ae018cae304a9894a9777f3641c538916f233447bbb94fdf3f",
+      "sample": "Synthetic sample excerpt for S03-21."
+    },
+    "S03-22": {
+      "issue": "S03-22",
+      "scope": "issue",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "d085607b03abfee4e1cad0a65b160a5b5b2d1f3051541b1d29bc87f85e48bc56",
+      "sample": "Synthetic sample excerpt for S03-22."
+    },
+    "S03-23": {
+      "issue": "S03-23",
+      "scope": "issue",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "26f6ee28b38217104b072ce889179718baf8f17354b360b20c3f3c43e872b7af",
+      "sample": "Synthetic sample excerpt for S03-23."
+    },
+    "S03-24": {
+      "issue": "S03-24",
+      "scope": "issue",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "e7f068addbe99aef530b91f30be5162e5a483c08c7ba5ff7122c3ea36017cf57",
+      "sample": "Synthetic sample excerpt for S03-24."
+    },
+    "S04-18": {
+      "issue": "S04-18",
+      "scope": "issue",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "35920ed6d2e91c5b04292066d493ef000374a1a24c1a6ee64c98441d6a1070a7",
+      "sample": "Synthetic sample excerpt for S04-18."
+    },
+    "S04-19": {
+      "issue": "S04-19",
+      "scope": "issue",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "ba3f60ecf8b77505c47f7ef81f858d00dce767efa7fe9478594a6a6427cbe43f",
+      "sample": "Synthetic sample excerpt for S04-19."
+    },
+    "S04-20": {
+      "issue": "S04-20",
+      "scope": "issue",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "10a49d5d6d67b993dcf6b8d3603d53f91dabcda1e8b3d7132a258fa005dcb913",
+      "sample": "Synthetic sample excerpt for S04-20."
+    },
+    "fixture-run-1-clean": {
+      "issue": "S04-18",
+      "scope": "fixture-run-1",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "376674fe266cc3c140aa09ba31e418c1f7ba069f0daed2e538110a59203888d3",
+      "sample": "Synthetic sample excerpt for fixture-run-1-clean."
+    },
+    "fixture-run-1-runner": {
+      "issue": "S04-18",
+      "scope": "fixture-run-1",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "e3303e374f93cd51ca9c48ae20e030422c6eb62181bef5886b025206fb694b94",
+      "sample": "Synthetic sample excerpt for fixture-run-1-runner."
+    },
+    "fixture-run-1-collector": {
+      "issue": "S04-18",
+      "scope": "fixture-run-1",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "51ced2d375b5e5d39760c243be1258c5bdc382ff6566190ce8b40da440489c54",
+      "sample": "Synthetic sample excerpt for fixture-run-1-collector."
+    },
+    "fixture-run-2-clean": {
+      "issue": "S04-18",
+      "scope": "fixture-run-2",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "e203d83910a8ad41c597e99b584217595afad1b80c5e2723c35b96e2830c3697",
+      "sample": "Synthetic sample excerpt for fixture-run-2-clean."
+    },
+    "fixture-run-2-runner": {
+      "issue": "S04-18",
+      "scope": "fixture-run-2",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "2d932e608865e87c972fbf00823f81e4ce03c0f0d5cc0fe013de77017fe34747",
+      "sample": "Synthetic sample excerpt for fixture-run-2-runner."
+    },
+    "fixture-run-2-collector": {
+      "issue": "S04-18",
+      "scope": "fixture-run-2",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "0ed2de82a022f253e4a2e4e989293d35e44bc8153d89ba21a7abfc359dc219fa",
+      "sample": "Synthetic sample excerpt for fixture-run-2-collector."
+    },
+    "fixture-walkthrough": {
+      "issue": "S04-18",
+      "scope": "fixture-run-2",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "65af7bca333a8d271882344daf4cfdb0905c6d388f70d6229d6d5c467589c5ac",
+      "sample": "Synthetic sample excerpt for fixture-walkthrough."
+    },
+    "fixture-final-screens": {
+      "issue": "S04-18",
+      "scope": "fixture-run-2",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "09a24137ee96a717202dfa50f5e2ba164fbccc740cb7e1878ee06d63e36b5c7b",
+      "sample": "Synthetic sample excerpt for fixture-final-screens."
+    },
+    "fixture-video": {
+      "issue": "S04-19",
+      "scope": "fixture-run-2",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "cc84aca5464d0e78d5df6edbe1c7a95d1cf6e320d298234d1d977fadb66106e9",
+      "sample": "Synthetic sample excerpt for fixture-video."
+    },
+    "fixture-restore": {
+      "issue": "S04-19",
+      "scope": "fixture-run-2",
+      "origin": "fixture",
+      "host_id": "fixture-host",
+      "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+      "sha256": "d02c087086900c1bc4780bb9910f6d528df44930bdff69dfa4ecfb973c5818a0",
+      "sample": "Synthetic sample excerpt for fixture-restore."
+    }
+  },
+  "helm": {
+    "approved_image_digests": {
+      "auth": "sha256:b47554d67d2150f4d9f9d7826dc215371813665451362ed0da753abb973a0119",
+      "students": "sha256:b8036bf903c51befd5d1aa42148679d0a5f2cfe8f2e0d20c902ceb1a8c2dec2f",
+      "recognition": "sha256:bf54a5fb6a6dd856e3c3fa9bb11fe80095016b5396dfd658f36c7d94ef85c09f",
+      "attendance": "sha256:d08266ea1721e08c4efca213519cfb2c5181b57ef223accacd97770ee9c06be4",
+      "notifications": "sha256:6b4fae3936da3bf310b35420e0bca230674a443abf38f614ee8248af380f85e2",
+      "postgresql": "sha256:3c34a47d5d3da667d2a31b44a570210bb8a8f2382ea27eaafaec2ea4243b2489",
+      "kafka": "sha256:1ff6c1d903a83b8e0b30494db91f939726b8365db3f46b421a261f2d7990d255",
+      "gateway": "sha256:8c2b2e5512be8a729e9bdc142746bb56eee876fde50fe7b2e680c9651e5ac6d0"
+    },
+    "observed_image_digests": {
+      "auth": "sha256:b47554d67d2150f4d9f9d7826dc215371813665451362ed0da753abb973a0119",
+      "students": "sha256:b8036bf903c51befd5d1aa42148679d0a5f2cfe8f2e0d20c902ceb1a8c2dec2f",
+      "recognition": "sha256:bf54a5fb6a6dd856e3c3fa9bb11fe80095016b5396dfd658f36c7d94ef85c09f",
+      "attendance": "sha256:d08266ea1721e08c4efca213519cfb2c5181b57ef223accacd97770ee9c06be4",
+      "notifications": "sha256:6b4fae3936da3bf310b35420e0bca230674a443abf38f614ee8248af380f85e2",
+      "postgresql": "sha256:3c34a47d5d3da667d2a31b44a570210bb8a8f2382ea27eaafaec2ea4243b2489",
+      "kafka": "sha256:1ff6c1d903a83b8e0b30494db91f939726b8365db3f46b421a261f2d7990d255",
+      "gateway": "sha256:8c2b2e5512be8a729e9bdc142746bb56eee876fde50fe7b2e680c9651e5ac6d0"
+    }
+  },
+  "burst": {
+    "export_sha256": "ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4",
+    "replica_cap": 3,
+    "submitted_jobs": 18,
+    "completed_jobs": 18,
+    "lost_jobs": 0,
+    "samples": [
+      {"lag": 0, "replicas": 1},
+      {"lag": 9, "replicas": 1},
+      {"lag": 12, "replicas": 2},
+      {"lag": 0, "replicas": 2}
+    ]
+  },
+  "deployments": [
+    {
+      "run_id": "fixture-run-1",
+      "installation_id": "fixture-devstack-1",
+      "started_at": "2030-01-02T08:00:00Z",
+      "finished_at": "2030-01-02T09:00:00Z",
+      "operator_id": "fixture-operator-1",
+      "clean_start_artifact": "fixture-run-1-clean",
+      "runner_artifact": "fixture-run-1-runner",
+      "collector_artifact": "fixture-run-1-collector",
+      "runtime": {
+        "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "host_id": "fixture-host",
+        "platform": "linux/amd64",
+        "model_checksums": {
+          "yunet-fp32": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+          "sface-fp32": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
+        },
+        "image_digests": {
+          "auth": "sha256:b47554d67d2150f4d9f9d7826dc215371813665451362ed0da753abb973a0119",
+          "students": "sha256:b8036bf903c51befd5d1aa42148679d0a5f2cfe8f2e0d20c902ceb1a8c2dec2f",
+          "recognition": "sha256:bf54a5fb6a6dd856e3c3fa9bb11fe80095016b5396dfd658f36c7d94ef85c09f",
+          "attendance": "sha256:d08266ea1721e08c4efca213519cfb2c5181b57ef223accacd97770ee9c06be4",
+          "notifications": "sha256:6b4fae3936da3bf310b35420e0bca230674a443abf38f614ee8248af380f85e2",
+          "postgresql": "sha256:3c34a47d5d3da667d2a31b44a570210bb8a8f2382ea27eaafaec2ea4243b2489",
+          "kafka": "sha256:1ff6c1d903a83b8e0b30494db91f939726b8365db3f46b421a261f2d7990d255",
+          "gateway": "sha256:8c2b2e5512be8a729e9bdc142746bb56eee876fde50fe7b2e680c9651e5ac6d0"
+        }
+      },
+      "functional_tests": {
+        "keystone-and-module-access": "pass",
+        "teacher-photo-upload": "pass",
+        "swift-private-storage-and-retention": "pass",
+        "recognition-from-swift": "pass",
+        "kafka-correlated-events": "pass",
+        "postgresql-structured-data-and-object-references": "pass",
+        "official-roster-comparison": "pass",
+        "human-review-before-finalization": "pass",
+        "golden-pa-export": "pass",
+        "notification": "pass",
+        "deny-unauthorized-or-invalid-workflow": "pass"
+      },
+      "export_sha256": "ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4",
+      "performance": {
+        "workload": "synthetic-photo-batch",
+        "sample_count": 12,
+        "p95_ms": 500,
+        "photos_per_minute": 16,
+        "peak_ram_mib": 2048,
+        "errors": 0
+      },
+      "brief_observations": {
+        "attendance-workflow": {"status": "observed", "observation": "Synthetic sample mapping for attendance-workflow."},
+        "five-services": {"status": "observed", "observation": "Synthetic sample mapping for five-services."},
+        "openstack-services": {"status": "observed", "observation": "Synthetic sample mapping for openstack-services."},
+        "containers-orchestration": {"status": "observed", "observation": "Synthetic sample mapping for containers-orchestration."},
+        "service-models": {"status": "observed", "observation": "Synthetic sample mapping for service-models."},
+        "swift-privacy-retention": {"status": "observed", "observation": "Synthetic sample mapping for swift-privacy-retention."},
+        "postgresql-structured-data": {"status": "observed", "observation": "Synthetic sample mapping for postgresql-structured-data."},
+        "kafka-event-flow": {"status": "observed", "observation": "Synthetic sample mapping for kafka-event-flow."},
+        "autoscaling": {"status": "observed", "observation": "Synthetic sample mapping for autoscaling."},
+        "replication-and-single-host-limits": {"status": "observed", "observation": "Synthetic sample mapping for replication-and-single-host-limits."},
+        "cloud-security-and-biometric-privacy": {"status": "observed", "observation": "Synthetic sample mapping for cloud-security-and-biometric-privacy."},
+        "observability": {"status": "observed", "observation": "Synthetic sample mapping for observability."},
+        "cicd": {"status": "observed", "observation": "Synthetic sample mapping for cicd."},
+        "sizing-cost-and-retention": {"status": "observed", "observation": "Synthetic sample mapping for sizing-cost-and-retention."},
+        "deployed-application": {"status": "observed", "observation": "Synthetic sample mapping for deployed-application."},
+        "architecture-diagram": {"status": "observed", "observation": "Synthetic sample mapping for architecture-diagram."},
+        "technical-documentation": {"status": "observed", "observation": "Synthetic sample mapping for technical-documentation."},
+        "teacher-guide-and-demo-flow": {"status": "observed", "observation": "Synthetic sample mapping for teacher-guide-and-demo-flow."},
+        "team-and-defense-deliverables": {"status": "observed", "observation": "Synthetic sample mapping for team-and-defense-deliverables."},
+        "actual-ai-prompt-appendix": {"status": "observed", "observation": "Synthetic sample mapping for actual-ai-prompt-appendix."}
+      }
+    },
+    {
+      "run_id": "fixture-run-2",
+      "installation_id": "fixture-devstack-2",
+      "started_at": "2030-01-03T08:00:00Z",
+      "finished_at": "2030-01-03T09:00:00Z",
+      "operator_id": "fixture-operator-2",
+      "clean_start_artifact": "fixture-run-2-clean",
+      "runner_artifact": "fixture-run-2-runner",
+      "collector_artifact": "fixture-run-2-collector",
+      "runtime": {
+        "commit": "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee",
+        "host_id": "fixture-host",
+        "platform": "linux/amd64",
+        "model_checksums": {
+          "yunet-fp32": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+          "sface-fp32": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79"
+        },
+        "image_digests": {
+          "auth": "sha256:b47554d67d2150f4d9f9d7826dc215371813665451362ed0da753abb973a0119",
+          "students": "sha256:b8036bf903c51befd5d1aa42148679d0a5f2cfe8f2e0d20c902ceb1a8c2dec2f",
+          "recognition": "sha256:bf54a5fb6a6dd856e3c3fa9bb11fe80095016b5396dfd658f36c7d94ef85c09f",
+          "attendance": "sha256:d08266ea1721e08c4efca213519cfb2c5181b57ef223accacd97770ee9c06be4",
+          "notifications": "sha256:6b4fae3936da3bf310b35420e0bca230674a443abf38f614ee8248af380f85e2",
+          "postgresql": "sha256:3c34a47d5d3da667d2a31b44a570210bb8a8f2382ea27eaafaec2ea4243b2489",
+          "kafka": "sha256:1ff6c1d903a83b8e0b30494db91f939726b8365db3f46b421a261f2d7990d255",
+          "gateway": "sha256:8c2b2e5512be8a729e9bdc142746bb56eee876fde50fe7b2e680c9651e5ac6d0"
+        }
+      },
+      "functional_tests": {
+        "keystone-and-module-access": "pass",
+        "teacher-photo-upload": "pass",
+        "swift-private-storage-and-retention": "pass",
+        "recognition-from-swift": "pass",
+        "kafka-correlated-events": "pass",
+        "postgresql-structured-data-and-object-references": "pass",
+        "official-roster-comparison": "pass",
+        "human-review-before-finalization": "pass",
+        "golden-pa-export": "pass",
+        "notification": "pass",
+        "deny-unauthorized-or-invalid-workflow": "pass"
+      },
+      "export_sha256": "ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4",
+      "performance": {
+        "workload": "synthetic-photo-batch",
+        "sample_count": 12,
+        "p95_ms": 500,
+        "photos_per_minute": 16,
+        "peak_ram_mib": 2048,
+        "errors": 0
+      },
+      "brief_observations": {
+        "attendance-workflow": {"status": "observed", "observation": "Synthetic sample mapping for attendance-workflow."},
+        "five-services": {"status": "observed", "observation": "Synthetic sample mapping for five-services."},
+        "openstack-services": {"status": "observed", "observation": "Synthetic sample mapping for openstack-services."},
+        "containers-orchestration": {"status": "observed", "observation": "Synthetic sample mapping for containers-orchestration."},
+        "service-models": {"status": "observed", "observation": "Synthetic sample mapping for service-models."},
+        "swift-privacy-retention": {"status": "observed", "observation": "Synthetic sample mapping for swift-privacy-retention."},
+        "postgresql-structured-data": {"status": "observed", "observation": "Synthetic sample mapping for postgresql-structured-data."},
+        "kafka-event-flow": {"status": "observed", "observation": "Synthetic sample mapping for kafka-event-flow."},
+        "autoscaling": {"status": "observed", "observation": "Synthetic sample mapping for autoscaling."},
+        "replication-and-single-host-limits": {"status": "observed", "observation": "Synthetic sample mapping for replication-and-single-host-limits."},
+        "cloud-security-and-biometric-privacy": {"status": "observed", "observation": "Synthetic sample mapping for cloud-security-and-biometric-privacy."},
+        "observability": {"status": "observed", "observation": "Synthetic sample mapping for observability."},
+        "cicd": {"status": "observed", "observation": "Synthetic sample mapping for cicd."},
+        "sizing-cost-and-retention": {"status": "observed", "observation": "Synthetic sample mapping for sizing-cost-and-retention."},
+        "deployed-application": {"status": "observed", "observation": "Synthetic sample mapping for deployed-application."},
+        "architecture-diagram": {"status": "observed", "observation": "Synthetic sample mapping for architecture-diagram."},
+        "technical-documentation": {"status": "observed", "observation": "Synthetic sample mapping for technical-documentation."},
+        "teacher-guide-and-demo-flow": {"status": "observed", "observation": "Synthetic sample mapping for teacher-guide-and-demo-flow."},
+        "team-and-defense-deliverables": {"status": "observed", "observation": "Synthetic sample mapping for team-and-defense-deliverables."},
+        "actual-ai-prompt-appendix": {"status": "observed", "observation": "Synthetic sample mapping for actual-ai-prompt-appendix."}
+      }
+    }
+  ],
+  "walkthrough": {
+    "run_id": "fixture-run-2",
+    "tester_id": "fixture-independent-tester",
+    "record_artifact": "fixture-walkthrough",
+    "screenshot_artifact": "fixture-final-screens",
+    "limitations": "Synthetic walkthrough demonstration."
+  },
+  "demo": {
+    "run_id": "fixture-run-2",
+    "duration_seconds": 600,
+    "recording_artifact": "fixture-video",
+    "restore_artifact": "fixture-restore"
+  },
+  "rollback": {
+    "tests_passed_at": "2030-01-04T08:00:00Z",
+    "deployed_at": "2030-01-04T08:10:00Z",
+    "restored_at": "2030-01-04T08:30:00Z",
+    "post_rollback_passed_at": "2030-01-04T08:40:00Z",
+    "deployed_image_digests": {
+      "auth": "sha256:b47554d67d2150f4d9f9d7826dc215371813665451362ed0da753abb973a0119",
+      "students": "sha256:b8036bf903c51befd5d1aa42148679d0a5f2cfe8f2e0d20c902ceb1a8c2dec2f",
+      "recognition": "sha256:bf54a5fb6a6dd856e3c3fa9bb11fe80095016b5396dfd658f36c7d94ef85c09f",
+      "attendance": "sha256:d08266ea1721e08c4efca213519cfb2c5181b57ef223accacd97770ee9c06be4",
+      "notifications": "sha256:6b4fae3936da3bf310b35420e0bca230674a443abf38f614ee8248af380f85e2",
+      "postgresql": "sha256:3c34a47d5d3da667d2a31b44a570210bb8a8f2382ea27eaafaec2ea4243b2489",
+      "kafka": "sha256:1ff6c1d903a83b8e0b30494db91f939726b8365db3f46b421a261f2d7990d255",
+      "gateway": "sha256:8c2b2e5512be8a729e9bdc142746bb56eee876fde50fe7b2e680c9651e5ac6d0"
+    },
+    "restored_image_digests": {
+      "auth": "sha256:1a829122f198c3a325b448da8c7d82d95811f15cb1f7815a5903be8c9140dce7",
+      "students": "sha256:337aa6b0a8a894d20fd1767ca762c686662aeb0bfbc8cd20c953ddb398858476",
+      "recognition": "sha256:c8b0428dd390b46200ea65b99b89a8ff79de7643bf6d78a596fde15da9f7f7ba",
+      "attendance": "sha256:5447b6af56c85e269ffb895b0224a18638b817c6ddec1a058b6dfac45b316065",
+      "notifications": "sha256:97898f9a4a9632924bca5d164b0b71c299a429df829895d68ab1cd0de61cee5c",
+      "postgresql": "sha256:1f0e219abc0ed56873fe96b49c8b49aebde9848f1bc0b1b54c1061dfc9ccd1a7",
+      "kafka": "sha256:fdaefa111a27393e9e020a763a71994302505272c98a34726ee2e2c88cf1fd42",
+      "gateway": "sha256:38220d0e4a627c7e212aad954eaff5b338a71f578b3d3fff6d1bf85d990267cc"
+    }
+  }
+}
