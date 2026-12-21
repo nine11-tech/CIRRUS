@@ -77,11 +77,18 @@ Attendance for session synthetic-session (module synthetic-module) was finalized
 - **No counts or names.** The terminal event has no attendance totals, student names or
   module titles, and S01-08 keeps rosters out of Kafka. Showing "N present, M absent"
   needs an agreed, privacy-reviewed field first.
-- **Suspicious identifiers are not shown.** IDs are opaque strings someone chose. One that
-  breaks the contract pattern or mentions a biometric, recognition, storage or credential
-  term (face, embedding, crop, landmark, similarity, ETag, object, Swift, token...) makes
-  the notification fall back to "Attendance for one of your sessions was finalized.", with
-  no identifier at all. A malformed time is left out. The guard never blocks a delivery.
+- **Identifiers are trusted as contract IDs.** `module_id`, `session_id`, `finalization_id`
+  and `recipient_id` are opaque IDs issued by CIRRUS services. An event whose IDs break the
+  contract `Id` pattern is refused at intake (DLQ, no effect). A contract-valid ID is kept,
+  returned in the structured inbox item and forwarded in `notification.requested` as given:
+  those are the IDs the contracts carry. Keeping personal or biometric data out of IDs is
+  the issuing service's duty; this service cannot detect it, since an encoded value matches
+  the pattern too.
+- **Display hygiene for the text only.** An ID that mentions a biometric, recognition,
+  storage or credential term (face, embedding, crop, landmark, similarity, ETag, object,
+  Swift, token...) is left out of the sentence, which falls back to "Attendance for one of
+  your sessions was finalized.". This is not a privacy control and changes nothing else. A
+  malformed time is left out. It never blocks a delivery.
 - **Rendered on read, never stored.** `store.inbox_for` renders the text from the request
   row each time, so the database holds only IDs and times, and a redelivery, restart or
   replay always shows byte-identical content. The first event for a finalization fixes

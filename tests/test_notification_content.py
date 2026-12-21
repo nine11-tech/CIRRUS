@@ -206,6 +206,138 @@ class ContentMigrationTests(unittest.TestCase):
                 conn.close()
 
 
+def load_broker_check():
+    """services/notifications/broker_check.py under its own name (scripts/kafka has one too)."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        'notifications_broker_check', ROOT / 'services/notifications/broker_check.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class FakeMessage:
+    def __init__(self, value=None, error=None):
+        self._value, self._error = value, error
+
+    def value(self):
+        return self._value
+
+    def error(self):
+        return self._error
+
+
+class FakeKafka:
+    """Just enough of confluent_kafka for read_all: a topic whose watermarks say `held`
+    records exist, of which the consumer delivers `messages` (FakeMessage or None)."""
+
+    def __init__(self, held, messages):
+        self.held, self.messages = held, list(messages)
+        fake = self
+
+        class Consumer:
+            def __init__(self, config):
+                pass
+
+            def list_topics(self, topic, timeout=None):
+                return type('Metadata', (), {'topics': {topic: type('Topic', (), {'partitions': {0: None}})()}})()
+
+            def get_watermark_offsets(self, partition, timeout=None):
+                return 0, fake.held
+
+            def subscribe(self, topics):
+                pass
+
+            def poll(self, timeout):
+                return fake.messages.pop(0) if fake.messages else None
+
+            def close(self):
+                pass
+
+        self.Consumer = Consumer
+        self.TopicPartition = lambda topic, partition: (topic, partition)
+
+
+class ReadAllTests(unittest.TestCase):
+    """The real-broker privacy check reads every record or fails (S03-15 review)."""
+
+    def setUp(self):
+        self.check = load_broker_check()
+
+    def test_every_record_is_returned(self):
+        kafka = FakeKafka(2, [FakeMessage(b'one'), None, FakeMessage(b'two')])
+        self.assertEqual(self.check.read_all(kafka, 'unused', 'notification.requested', timeout=5), ['one', 'two'])
+
+    def test_a_partial_read_fails_instead_of_passing(self):
+        kafka = FakeKafka(3, [FakeMessage(b'one')])
+        with self.assertRaisesRegex(self.check.IncompleteRead, r'read 1 of 3 records'):
+            self.check.read_all(kafka, 'unused', 'notification.requested', timeout=1)
+
+    def test_a_consumer_error_fails(self):
+        kafka = FakeKafka(2, [FakeMessage(b'one'), FakeMessage(error='synthetic broker error')])
+        with self.assertRaisesRegex(self.check.IncompleteRead, r'consumer error after 1 of 2'):
+            self.check.read_all(kafka, 'unused', 'notification.requested', timeout=5)
+
+    def test_an_empty_topic_reads_as_empty(self):
+        self.assertEqual(self.check.read_all(FakeKafka(0, []), 'unused', 'notification.requested', timeout=1), [])
+
+
+class IdentifierBoundaryTests(base.StoreCase):
+    """Which identifiers leave the service, and where (S03-15 review): exactly the contract IDs,
+    as given; an ID outside the contract pattern never gets in."""
+
+    INBOX_FIELDS = {'notification_id', 'recipient_id', 'session_id', 'module_id', 'finalization_id',
+                    'created_at', 'title', 'body'}
+
+    def finalize(self, **payload):
+        """Dispatch and deliver a terminal event with payload overrides. The record is encoded
+        without the producer-side check, as a broken or hostile producer could send it."""
+        event = base.terminal_event()
+        event['payload'].update(payload)
+        key = str(event['payload']['session_id']).encode()   # the record key is the session ID
+        outcome = self.handle(handlers.DISPATCH, key, events.compact(event))
+        self.deliver_outbox()
+        return event, outcome
+
+    def requested_payloads(self):
+        return [json.loads(bytes(row['value']))['payload']
+                for row in self.conn.execute("SELECT value FROM outbox WHERE topic = 'notification.requested'")]
+
+    def test_the_complete_inbox_item_holds_only_allowlisted_ids_and_text(self):
+        event, _ = self.finalize()
+        (item,) = store.inbox_for(self.conn, RECIPIENT)
+        self.assertEqual(set(item), self.INBOX_FIELDS)
+        payload = event['payload']
+        for field in ('session_id', 'module_id', 'finalization_id'):
+            self.assertEqual(item[field], payload[field])
+        self.assertEqual(item['recipient_id'], RECIPIENT)
+        self.assertEqual({k: item[k] for k in ('title', 'body')}, EXPECTED)
+
+    def test_notification_requested_carries_exactly_the_contract_fields(self):
+        event, _ = self.finalize()
+        schema = json.loads((ROOT / 'contracts/kafka/v1/notification.requested.schema.json').read_text())
+        (payload,) = self.requested_payloads()
+        self.assertEqual(set(payload), set(schema['properties']['payload']['properties']))
+        for field in ('session_id', 'module_id', 'finalization_id'):
+            self.assertEqual(payload[field], event['payload'][field])
+
+    def test_a_contract_valid_id_is_trusted_as_given_and_only_hidden_from_the_text(self):
+        generic = 'Attendance for one of your sessions was finalized.'
+        self.finalize(session_id='session-face-01')
+        (item,) = store.inbox_for(self.conn, RECIPIENT)
+        self.assertEqual(item['body'], generic)
+        self.assertEqual(item['session_id'], 'session-face-01')
+        self.assertEqual([p['session_id'] for p in self.requested_payloads()], ['session-face-01'])
+
+    def test_an_id_outside_the_contract_pattern_is_refused_before_anything_is_kept(self):
+        for value in ('not an id', 'x' * 65, '-leading-dash', 'a/b'):
+            with self.subTest(value=value):
+                _, outcome = self.finalize(session_id=value)
+                self.assertEqual((outcome.kind, outcome.dlq.failure_code), ('rejected', 'schema_invalid'))
+                self.assertEqual(set(self.counts().values()), {0})
+                self.assertNotIn(value, '\n'.join(self.conn.iterdump()))
+
+
 class PrivacyTests(base.StoreCase):
     def assert_nowhere(self, *texts):
         dump = '\n'.join(self.conn.iterdump())

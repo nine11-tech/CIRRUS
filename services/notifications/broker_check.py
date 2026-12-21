@@ -81,18 +81,30 @@ def count_records(kafka, bootstrap, topic):
         c.close()
 
 
-def read_all(kafka, bootstrap, topic):
-    """Every record value the topic holds, read by a throwaway group."""
+class IncompleteRead(RuntimeError):
+    """The topic could not be read in full, so a check over its records would prove nothing."""
+
+
+def read_all(kafka, bootstrap, topic, timeout=30):
+    """Every record value the topic holds, read by a throwaway group. Raises IncompleteRead
+    when a consumer error occurs or fewer records than the watermarks count arrive in time:
+    a privacy check over part of a topic must fail, not pass."""
     c = kafka.Consumer({'bootstrap.servers': bootstrap, 'group.id': f'cirrus-read-{uuid.uuid4().hex}',
                         'auto.offset.reset': 'earliest', 'enable.auto.commit': False, **runner.QUIET})
     values, wanted = [], count_records(kafka, bootstrap, topic)
     try:
         c.subscribe([topic])
-        deadline = time.monotonic() + 30
+        deadline = time.monotonic() + timeout
         while len(values) < wanted and time.monotonic() < deadline:
             message = c.poll(0.5)
-            if message is not None and not message.error():
-                values.append(message.value().decode())
+            if message is None:
+                continue
+            if message.error():
+                raise IncompleteRead(f'{topic}: consumer error after {len(values)} of {wanted} records: '
+                                     f'{message.error()}')
+            values.append(message.value().decode())
+        if len(values) < wanted:
+            raise IncompleteRead(f'{topic}: read {len(values)} of {wanted} records in {timeout} s')
         return values
     finally:
         c.close()
@@ -150,7 +162,11 @@ def check(kafka, bootstrap):
                     'notification.requested': 1, 'dlq': expected_dlq[name]}
             if now != want:
                 failures.append(f'{name}: state {now}, expected {want}')
-            found = leaks(kafka, bootstrap, conn, lines)
+            try:
+                found = leaks(kafka, bootstrap, conn, lines)
+            except IncompleteRead as error:
+                failures.append(f'{name}: privacy check incomplete: {error}')
+                continue
             if found:
                 failures.append(f'{name}: recognition data leaked: {", ".join(found)}')
         conn.close()

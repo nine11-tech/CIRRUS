@@ -10,11 +10,18 @@ mapping holds, so unknown 1.x metadata, recognition results and biometric data h
 path into a notification. The same fields always give the same bytes, so a redelivery,
 restart or replay shows the teacher exactly the same notification.
 
-Privacy guard: identifiers are opaque, contract-valid IDs, but an ID is still a string
-someone chose. One that does not match the contract pattern, or that mentions a
-biometric, recognition, storage or credential term, is not shown: the notification falls
-back to the generic text that carries no identifier at all. A timestamp that is not the
-contract's UTC format is dropped the same way. The guard never fails a delivery.
+Identifier trust boundary: `module_id`, `session_id`, `finalization_id` and `recipient_id`
+are opaque identifiers issued by CIRRUS services under the S01-08 contract. The consumer
+check refuses any event whose IDs break the contract `Id` pattern, before anything is
+stored. A contract-valid ID is trusted as given: it is stored, returned in the structured
+inbox item and forwarded in `notification.requested` unchanged, because those IDs are what
+the contracts carry. Keeping personal or biometric data out of an ID is the issuing
+service's duty; this service cannot detect it (an encoded value matches the pattern too).
+
+Display hygiene, not a privacy control: an ID that mentions a biometric, recognition,
+storage or credential term is left out of the human-readable text, which falls back to a
+generic sentence with no identifier. It changes nothing else. A timestamp that is not the
+contract's UTC format is dropped from the text the same way. This never fails a delivery.
 """
 import re
 
