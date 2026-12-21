@@ -58,6 +58,8 @@ interface Call<T> {
   readonly decode: Decoder<T>;
   readonly body?: object;
   readonly mutation?: boolean;
+  /** Caller-owned key for one logical action whose body may legitimately repeat (createSession). */
+  readonly idempotencyKey?: string;
   /** Pass the raw Response to decode (non-JSON success bodies such as text/csv). */
   readonly raw?: boolean;
   /** Error code reported for 409/412 (stale revision or state). */
@@ -88,6 +90,21 @@ export function createRestClient(
   const knownSessions = new Map<string, string>();
   const snapshots = new Map<string, OfficialRosterSnapshot>();
   const reviewed = new Map<string, HumanReview>();
+  // One Idempotency-Key per logical mutation: a retry or re-click with the same operation and
+  // body reuses it, so a lost response is replayed by the service instead of rejected as stale.
+  const mutationKeys = new Map<string, string>();
+
+  function keyFor(spec: Call<unknown>): string | undefined {
+    if (!spec.mutation) return undefined;
+    if (spec.idempotencyKey !== undefined) return spec.idempotencyKey;
+    const action = `${spec.method} ${spec.path} ${JSON.stringify(spec.body ?? null)}`;
+    let key = mutationKeys.get(action);
+    if (key === undefined) {
+      key = globalThis.crypto.randomUUID();
+      mutationKeys.set(action, key);
+    }
+    return key;
+  }
 
   const rebased: Transport = (path, options) => transport(
     path.startsWith(`${canonicalBase}/`) ? config.apiBase + path.slice(canonicalBase.length) : path, options,
@@ -100,7 +117,7 @@ export function createRestClient(
     try {
       response = await request(spec.method, spec.path, {
         body: spec.body, correlation, signal,
-        idempotencyKey: spec.mutation ? globalThis.crypto.randomUUID() : undefined,
+        idempotencyKey: keyFor(spec),
       });
     } catch {
       return failure("unavailable", "The attendance service could not be reached. Try again.");
@@ -188,6 +205,7 @@ export function createRestClient(
     clearSession() {
       token = null;
       knownSessions.clear();
+      mutationKeys.clear();
       snapshots.clear();
       reviewed.clear();
     },
@@ -226,6 +244,7 @@ export function createRestClient(
       const current = token;
       token = null;
       knownSessions.clear();
+      mutationKeys.clear();
       if (current === null) return { ok: true, data: null };
       try {
         // Keystone v3 revocation; failure only leaves the token to expire.
@@ -247,10 +266,10 @@ export function createRestClient(
     readPhotoJob: methods.readPhotoJob,
 
     /** createAttendanceSession bound to the module's current official roster. Served by #147. */
-    createSession: (moduleId: string) => guarded(async () => {
+    createSession: (moduleId: string, idempotencyKey: string = globalThis.crypto.randomUUID()) => guarded(async () => {
       const roster = unwrap(await methods.currentOfficialRoster(moduleId));
       const created = unwrap(await call({
-        method: "POST", path: attendanceSessionsPath, status: 201, mutation: true,
+        method: "POST", path: attendanceSessionsPath, status: 201, mutation: true, idempotencyKey,
         body: { module_id: moduleId, snapshot_id: roster.id, roster_version: roster.version },
         decode: (value) => readAttendanceSession(value, {
           moduleId, snapshotId: roster.id, rosterVersion: roster.version,

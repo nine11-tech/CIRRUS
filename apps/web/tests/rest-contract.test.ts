@@ -216,6 +216,67 @@ describe("REST client contract (OpenAPI v1 examples)", () => {
     expect(new TextDecoder().decode(csv.bytes)).toBe(example("exportAttendance").value);
   });
 
+  it("retries one logical finalization with the same Idempotency-Key after a lost response", async () => {
+    const { api, server } = await signedIn();
+    const { saved } = await reviewedSession(api);
+    let calls = 0;
+    server.overrides.set("finalizeAttendance", (_sent, fallback) =>
+      ++calls === 1 ? { status: 503, body: { code: "dependency_unavailable", correlation_id: _sent.headers.get("X-Correlation-ID") } } : fallback());
+    const input = {
+      sessionId: "synthetic-session", snapshotId: "synthetic-roster", rosterVersion: 1,
+      recognitionResultId: "synthetic-result", revision: saved.revision, reason: "Synthetic finalization",
+      reviewId: saved.reviewId,
+    };
+    const lost = await api.finalize("synthetic-session", input);
+    expect(lost.ok || lost.error.code).toBe("unavailable");
+    data(await api.finalize("synthetic-session", input));
+    const keys = server.sent.filter(({ operationId }) => operationId === "finalizeAttendance")
+      .map(({ headers }) => headers.get("Idempotency-Key"));
+    expect(keys).toHaveLength(2);
+    expect(keys[1]).toBe(keys[0]);
+
+    // A different action (another reason) is a new key; sign-out forgets every key.
+    await api.finalize("synthetic-session", { ...input, reason: "Another synthetic reason" });
+    data(await api.signOut());
+    data(await api.signInWithPassword({ username: "u", password: "p", projectId: "synthetic-project" }));
+    data(await api.roster("synthetic-session"));
+    data(await api.review("synthetic-session", "synthetic-result"));
+    data(await api.saveReview("synthetic-session", review()));
+    await api.finalize("synthetic-session", input);
+    const all = server.sent.filter(({ operationId }) => operationId === "finalizeAttendance")
+      .map(({ headers }) => headers.get("Idempotency-Key"));
+    expect(new Set(all).size).toBe(3);
+  });
+
+  it("reuses the review key on retry and issues a new one when the review changes", async () => {
+    const { api, server } = await signedIn();
+    data(await api.roster("synthetic-session"));
+    data(await api.review("synthetic-session", "synthetic-result"));
+    let calls = 0;
+    server.overrides.set("reviewAttendance", (sent, fallback) =>
+      ++calls === 1 ? { status: 503, body: { code: "dependency_unavailable", correlation_id: sent.headers.get("X-Correlation-ID") } } : fallback());
+    expect((await api.saveReview("synthetic-session", review())).ok).toBe(false);
+    data(await api.saveReview("synthetic-session", review()));
+    data(await api.saveReview("synthetic-session", { ...review(), reason: "Synthetic revised review" }));
+    const [first, retry, changed] = server.sent.filter(({ operationId }) => operationId === "reviewAttendance")
+      .map(({ headers }) => headers.get("Idempotency-Key"));
+    expect(retry).toBe(first);
+    expect(changed).not.toBe(first);
+  });
+
+  it("uses the caller's key for session creation so only a retry can replay it", async () => {
+    const { api, server } = await signedIn();
+    data(await api.createSession("synthetic-module", "synthetic-attempt"));
+    data(await api.createSession("synthetic-module", "synthetic-attempt"));
+    data(await api.createSession("synthetic-module"));
+    data(await api.createSession("synthetic-module"));
+    const keys = server.sent.filter(({ operationId }) => operationId === "createAttendanceSession")
+      .map(({ headers }) => headers.get("Idempotency-Key"));
+    expect(keys.slice(0, 2)).toEqual(["synthetic-attempt", "synthetic-attempt"]);
+    expect(new Set(keys.slice(2)).size).toBe(2);
+    expect(keys[2]).not.toBe("synthetic-attempt");
+  });
+
   it("maps a stale review revision to stale_review", async () => {
     const { api, server } = await signedIn();
     data(await api.roster("synthetic-session"));

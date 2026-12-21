@@ -185,13 +185,14 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
     if (signedIn) await verifyIdentity();
   }
 
-  function createSession(moduleId: string, listing: ModuleScreen["listing"]) {
+  function createSession(moduleId: string, listing: ModuleScreen["listing"], key = crypto.randomUUID()) {
     if (backend.mode !== "rest") return;
+    // Retry reuses the key: a session created before a lost response is returned, not duplicated.
     void run("Creating an attendance session…", async () => {
-      const created = responseData(await backend.client.createSession(moduleId));
+      const created = responseData(await backend.client.createSession(moduleId, key));
       const context = responseData(await api.roster(created.sessionId));
       setScreen({ step: "roster", context });
-    }, true, () => createSession(moduleId, listing));
+    }, true, () => createSession(moduleId, listing, key));
   }
 
   function openCurrentRoster(moduleId: string, listing: ModuleScreen["listing"]) {
