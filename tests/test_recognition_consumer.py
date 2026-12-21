@@ -1,14 +1,18 @@
 import unittest
 from hashlib import md5
 import struct
+import sys
 from types import SimpleNamespace
+from unittest.mock import Mock, patch
 import zlib
 
+from infrastructure.swift.errors import ServiceAuthenticationRequired
 from services.recognition.consumer import (
     KafkaDelivery,
     consumer_config,
     configured_photo_limit,
     load_factory,
+    main,
     producer_config,
     run_consumer,
 )
@@ -198,6 +202,28 @@ class ConsumerTests(unittest.TestCase):
         for spec in ("", "tests.test_recognition_consumer", "bad-name:factory"):
             with self.subTest(spec=spec), self.assertRaises(ValueError):
                 load_factory(spec)
+
+    def test_fatal_service_authentication_exits_two_and_closes_consumer(self):
+        consumer = Mock()
+        producer = Mock()
+        kafka = SimpleNamespace(Consumer=Mock(return_value=consumer),
+                                Producer=Mock(return_value=producer))
+
+        with (patch.dict(sys.modules, {"confluent_kafka": kafka}),
+              patch.dict("os.environ", {
+                  "KAFKA_BOOTSTRAP_SERVERS": "127.0.0.1:9092",
+                  "CIRRUS_MAX_PHOTO_BYTES": str(10 * 1024 * 1024),
+              }),
+              patch("services.recognition.consumer.load_factory",
+                    return_value=lambda **_kwargs: (object(), lambda _image: "completed")),
+              patch("services.recognition.consumer.run_consumer",
+                    side_effect=ServiceAuthenticationRequired("synthetic auth failure"))):
+            with self.assertRaises(SystemExit) as raised:
+                main()
+
+        self.assertEqual(raised.exception.code, 2)
+        consumer.close.assert_called_once_with()
+        producer.flush.assert_called_once_with(10.0)
 
 
 if __name__ == "__main__":
