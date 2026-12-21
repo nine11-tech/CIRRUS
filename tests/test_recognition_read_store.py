@@ -36,7 +36,9 @@ class RecognitionPostgresTests(unittest.TestCase):
                 with psycopg.connect(cls.dsn) as db:
                     db.execute((ROOT / 'database/migrations/recognition/001_results.sql').read_text())
                     db.execute('CREATE ROLE recognition_reader; GRANT USAGE ON SCHEMA recognition TO recognition_reader; '
-                               'GRANT SELECT ON recognition.results TO recognition_reader')
+                               'GRANT SELECT ON recognition.results TO recognition_reader; '
+                               'CREATE ROLE recognition_writer; GRANT USAGE ON SCHEMA recognition TO recognition_writer; '
+                               'GRANT SELECT, INSERT ON recognition.results TO recognition_writer')
                 break
             except psycopg.OperationalError:
                 time.sleep(0.25)
@@ -82,3 +84,14 @@ class RecognitionPostgresTests(unittest.TestCase):
         with self.assertRaises(APIError) as error:
             reader.save(self.source, self.output)
         self.assertEqual(error.exception.status, 503)
+
+    def test_worker_requires_only_select_and_insert(self):
+        import psycopg
+        writer = PostgresResults(lambda: psycopg.connect(self.dsn, options='-c role=recognition_writer'))
+        writer.save(self.source, self.output)
+        writer.save(self.source, self.output)
+        self.assertEqual(writer.discover('synthetic-session', 'synthetic-photo')['status'], 'incomplete')
+        with self.connect() as db:
+            db.execute('SET ROLE recognition_writer')
+            with self.assertRaises(psycopg.errors.InsufficientPrivilege):
+                db.execute('UPDATE recognition.results SET session_id=session_id')

@@ -43,7 +43,7 @@ class PostgresResults:
                            'VALUES (%s,%s,%s,%s,%s::jsonb,%s::jsonb) ON CONFLICT (photo_id) DO NOTHING',
                            (payload['photo_id'], payload['session_id'], job_id, result_id,
                             json.dumps(job), json.dumps(result)))
-                row = db.execute('SELECT job,result FROM recognition.results WHERE photo_id=%s FOR UPDATE',
+                row = db.execute('SELECT job,result FROM recognition.results WHERE photo_id=%s',
                                  (payload['photo_id'],)).fetchone()
                 if row is None or row[0] != job or row[1] != result:
                     raise APIError(409)
