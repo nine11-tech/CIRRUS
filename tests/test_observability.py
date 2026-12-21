@@ -145,6 +145,16 @@ class SignalsTests(unittest.TestCase):
             with self.subTest(key=key), self.assertRaises(InvalidTelemetry):
                 settings(dict(env, **{key: value}))
 
+    def test_collector_only_limits_do_not_configure_adapters(self):
+        env = {'CIRRUS_DATA_MODE': 'synthetic', 'CIRRUS_ENV': 'test',
+               'CIRRUS_OBSERVABILITY_ENABLED': 'true',
+               'CIRRUS_TELEMETRY_CAPACITY': 'invalid', 'CIRRUS_ALERT_WINDOW_SECONDS': 'invalid'}
+        self.assertIsNotNone(from_environment('auth', env))
+        with self.assertRaises(InvalidTelemetry):
+            settings(env)
+        self.assertEqual(settings({**env, 'CIRRUS_TELEMETRY_CAPACITY': '1',
+                                   'CIRRUS_ALERT_WINDOW_SECONDS': '5'})['window_seconds'], 5)
+
     def test_prometheus_template_uses_validated_loopback_environment(self):
         config = prometheus_config({'CIRRUS_DATA_MODE': 'synthetic', 'CIRRUS_METRICS_TARGET': '127.0.0.1:9465'})
         self.assertEqual(config['scrape_configs'][0]['static_configs'][0]['targets'], ['127.0.0.1:9465'])

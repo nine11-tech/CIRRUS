@@ -77,7 +77,11 @@ behavior when telemetry is not injected. The old sanitized Students SQLSTATE
 logger remains enabled for instrumented callers; valid SQLSTATE is logged without
 query text, while the closed JSON signal uses the finite `database` category.
 `CIRRUS_TELEMETRY_CAPACITY` and `CIRRUS_ALERT_WINDOW_SECONDS` configure the
-offline collector/alert CLI only, not adapter sinks or queues.
+offline collector/alert CLI only, not adapter sinks or queues; adapter and
+Prometheus initialization do not validate or consume those two settings.
+Recognition records authentication/permission failures as `authorization`,
+storage availability as `dependency`, and isolated model failures as
+`processing`, while retaining the existing DLQ and offset behavior.
 
 Example local wiring, using only an owner-provided connection/validator:
 

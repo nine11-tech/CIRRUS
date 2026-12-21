@@ -19,13 +19,18 @@ def integer(env, name, default, maximum):
     return parsed
 
 
-def settings(env):
+def adapter_settings(env):
     if env.get('CIRRUS_DATA_MODE') != 'synthetic':
         raise InvalidTelemetry('synthetic_telemetry_only')
     environment = env.get('CIRRUS_ENV', 'development')
     if environment not in ('development', 'test', 'integration'):
         raise InvalidTelemetry('invalid_configuration')
-    return {'environment': environment,
+    return {'environment': environment}
+
+
+def settings(env):
+    config = adapter_settings(env)
+    return {**config,
             'capacity': integer(env, 'CIRRUS_TELEMETRY_CAPACITY', 10000, 10000),
             'window_seconds': integer(env, 'CIRRUS_ALERT_WINDOW_SECONDS', 60, 3600)}
 
@@ -36,12 +41,12 @@ def from_environment(service, env):
         raise InvalidTelemetry('invalid_configuration')
     if enabled == 'false':
         return None
-    config = settings(env)
+    config = adapter_settings(env)
     return Telemetry(service, environment=config['environment'], data_mode=env['CIRRUS_DATA_MODE'])
 
 
 def prometheus_config(env):
-    settings(env)
+    adapter_settings(env)
     target = env.get('CIRRUS_METRICS_TARGET', '127.0.0.1:9464')
     match = re.fullmatch(r'127\.0\.0\.1:([0-9]{1,5})', target) if type(target) is str else None
     if match is None or not 1 <= int(match[1]) <= 65535:

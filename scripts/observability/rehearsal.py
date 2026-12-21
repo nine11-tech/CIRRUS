@@ -88,7 +88,7 @@ class SyntheticProof:
 
         self.worker = RecognitionWorker(StorageAccess(), lambda _: 'completed',
                                         now=lambda: utc(self.clock()), make_id=self.clock.make_id,
-                                        telemetry=self.recognition)
+                                        decoder=lambda content: content, telemetry=self.recognition)
 
         class Broker(FakeBroker):
             def publish(_self, records):

@@ -56,6 +56,7 @@ class WorkerDecision:
     photo_id: str | None = None
     digest: str | None = None
     telemetry_context: object | None = None
+    telemetry_category: str | None = None
 
 
 class RecognitionWorker:
@@ -96,22 +97,25 @@ class RecognitionWorker:
         with bind(context):
             try:
                 decision = self._handle(key, value, partition=partition, offset=offset, attempt=attempt)
-            except Exception:
+            except Exception as error:
                 safe_record(self.telemetry, 'service.error', 'recognition.process', 'failure',
-                                           context=context, error_category='processing', attributes=attributes,
+                                           context=context, error_category='authorization' if isinstance(error, (ServiceAuthenticationRequired, PermissionError)) else 'processing', attributes=attributes,
                                            duration_ns=elapsed(self.telemetry, started))
                 raise
         outcome, category = 'success', 'none'
         if decision.kind == 'duplicate':
             outcome = 'duplicate'
         elif decision.kind in ('rejected', 'conflict'):
-            outcome, category = 'failure', 'dependency' if decision.failure_code == 'dependency_unavailable' else 'validation'
+            outcome, category = 'failure', decision.telemetry_category or ('dependency' if decision.failure_code == 'dependency_unavailable' else 'validation')
         elif decision.records:
             # Output is produced by our existing strict result builder, not untrusted JSON.
-            result = json.loads(decision.records[0][2])
-            result_outcome = result['payload'].get('outcome')
-            if result_outcome in ('failed', 'incomplete'):
-                outcome, category = ('failure' if result_outcome == 'failed' else 'incomplete'), 'processing'
+            try:
+                result = json.loads(decision.records[0][2])
+                result_outcome = result['payload'].get('outcome')
+                if result_outcome in ('failed', 'incomplete'):
+                    outcome, category = ('failure' if result_outcome == 'failed' else 'incomplete'), 'processing'
+            except Exception:
+                safe_drop(self.telemetry, 'recognition')
         duration = elapsed(self.telemetry, started)
         safe_record(self.telemetry, 'recognition.processed', 'recognition.process', outcome,
                                   context=context, error_category=category, duration_ns=duration, attributes=attributes)
@@ -146,13 +150,14 @@ class RecognitionWorker:
             # Authentication loss is not a photo-specific failure. Stop the
             # consumer for supervised credential recovery; do not DLQ or commit.
             raise
-        except (SwiftAdapterError, OSError, ValueError):
+        except (SwiftAdapterError, OSError, ValueError) as error:
             failed = events.dlq_event(
                 PHOTO_TOPIC, event, "dependency_unavailable", partition=partition,
                 offset=offset, attempt=attempt, now=self.now, make_id=self.make_id,
             )
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
-                                  "dependency_unavailable", kind="rejected")
+                                  "dependency_unavailable", kind="rejected",
+                                  telemetry_category='authorization' if isinstance(error, PermissionError) else 'dependency')
         if not isinstance(image, bytes) or not image:
             failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
                                       offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
@@ -177,7 +182,7 @@ class RecognitionWorker:
                 offset=offset, attempt=attempt, now=self.now, make_id=self.make_id,
             )
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
-                                  "dependency_unavailable", kind="rejected")
+                                  "dependency_unavailable", kind="rejected", telemetry_category='processing')
         if outcome not in OUTCOMES:
             raise ValueError("recognizer returned an unsupported outcome")
         result = self._result(event, outcome)
@@ -239,10 +244,18 @@ def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: 
         except Exception:
             safe_drop(worker.telemetry, 'recognition')
     if decision.records:
+        publish_headers, headers = None, None
+        if publication_context is not None:
+            try:
+                publish_headers = getattr(broker, 'publish_with_headers', None)
+                if callable(publish_headers):
+                    headers = publication_context.kafka_headers()
+            except Exception:
+                safe_drop(worker.telemetry, 'recognition')
+                publish_headers = None
         try:
-            publish_headers = getattr(broker, 'publish_with_headers', None) if publication_context is not None else None
-            if publication_context is not None and callable(publish_headers):
-                confirmed = publish_headers(list(decision.records), publication_context.kafka_headers())
+            if callable(publish_headers):
+                confirmed = publish_headers(list(decision.records), headers)
             else:
                 confirmed = broker.publish(list(decision.records))
         except Exception:

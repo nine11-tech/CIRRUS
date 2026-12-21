@@ -311,8 +311,10 @@ def students_server(address, connect, token_validator: TokenValidator, *, projec
                     payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
                 except Exception as error:
                     sqlstate = getattr(error, 'sqlstate', None)
+                    # Driver errors can have no SQLSTATE (for example a lost connection).
+                    # Keep unknown values out of diagnostics while classifying them.
+                    self._telemetry_database_error = hasattr(error, 'sqlstate')
                     if isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate):
-                        self._telemetry_database_error = True
                         # Preserve the existing sanitized logger for uninstrumented callers.
                         LOGGER.error('Students database failure (SQLSTATE %s)', sqlstate)
                     status = 503

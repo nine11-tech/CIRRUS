@@ -131,6 +131,17 @@ class HTTPInstrumentationTests(unittest.TestCase):
         self.assertIsNone(record['parent_span_id'])
         self.assertNotIn('a' * 32, headers['traceparent'])
 
+    def test_missing_and_invalid_public_traceparents_start_new_traces(self):
+        for extra in ({}, {'traceparent': 'invalid-private-header'}):
+            with self.subTest(extra=extra):
+                self.collector = Collector()
+                self.observed.clear()
+                status, headers, _ = self.request(extra=extra)
+                self.assertEqual(status, 200)
+                record = self.collector.records()[0]
+                self.assertIsNone(record['parent_span_id'])
+                self.assertNotIn('invalid-private-header', headers['traceparent'])
+
     def test_database_sqlstate_remains_sanitized_with_telemetry(self):
         error = RuntimeError('synthetic-secret-sql')
         error.sqlstate = '40P01'
@@ -145,6 +156,70 @@ class HTTPInstrumentationTests(unittest.TestCase):
             self.assertEqual(student['error_category'], 'database')
         finally:
             self.db.execute.side_effect = None
+
+    def test_database_diagnostics_and_dependency_are_sanitized(self):
+        for state, category in (('23505', 'database'), ('invalid private detail', 'database'),
+                                (None, 'database'), ('unrelated', 'dependency')):
+            with self.subTest(state=state):
+                self.collector = Collector()
+                self.observed.clear()
+                error = RuntimeError('private exception body')
+                if state != 'unrelated':
+                    error.sqlstate = state
+                self.db.execute.side_effect = error
+                try:
+                    status, _, _ = self.request('/api/v1/students/modules')
+                    self.assertEqual(status, 503)
+                    record = next(r for r in self.collector.records() if r['service'] == 'students')
+                    self.assertEqual(record['error_category'], category)
+                    self.assertNotIn('private', json.dumps(self.collector.records()))
+                finally:
+                    self.db.execute.side_effect = None
+
+    def test_duplicate_public_trace_headers_are_not_trusted(self):
+        parent = '00-' + 'a' * 32 + '-' + 'b' * 16 + '-01'
+        with closing(HTTPConnection(*self.auth.server_address, timeout=3)) as client:
+            client.putrequest('GET', '/api/v1/auth/me')
+            client.putheader('Authorization', 'Bearer ' + demo_credential('teacher'))
+            client.putheader('X-Correlation-ID', CORRELATION)
+            client.putheader('traceparent', parent)
+            client.putheader('traceparent', parent)
+            client.endheaders()
+            response = client.getresponse()
+            self.assertEqual(response.status, 200)
+            response.read()
+        self.assertTrue(self.observed.wait(timeout=2))
+        record = self.collector.records()[0]
+        self.assertNotEqual(record['trace_id'], 'a' * 32)
+        self.assertIsNone(record['parent_span_id'])
+
+    def test_database_failures_preserve_status_without_telemetry(self):
+        @contextmanager
+        def connect():
+            yield self.db
+        server = students_server(('127.0.0.1', 0), connect, self.validator, project_id=PROJECT)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            for state in ('40P01', '23505', 'invalid private detail', None, 'unrelated'):
+                with self.subTest(state=state):
+                    error = RuntimeError('private exception body')
+                    if state != 'unrelated':
+                        error.sqlstate = state
+                    self.db.execute.side_effect = error
+                    with closing(HTTPConnection(*server.server_address, timeout=3)) as client:
+                        client.request('GET', '/api/v1/students/modules', headers={
+                            'Authorization': 'Bearer ' + demo_credential('teacher'),
+                            'X-Correlation-ID': CORRELATION})
+                        response = client.getresponse()
+                        body = response.read().decode()
+                        self.assertEqual(response.status, 503)
+                        self.assertNotIn('private', body)
+        finally:
+            self.db.execute.side_effect = None
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=3)
 
     def test_http_clock_and_drop_failure_does_not_change_authorization(self):
         from unittest.mock import patch
@@ -192,6 +267,65 @@ class HTTPInstrumentationTests(unittest.TestCase):
 
 
 class WorkerInstrumentationTests(unittest.TestCase):
+    def test_safe_record_survives_unavailable_service_and_drop_accounting(self):
+        from services.observability.telemetry import safe_record
+        class Broken:
+            @property
+            def service(self):
+                raise RuntimeError('service metadata unavailable')
+            def safe_record(self, *args, **kwargs):
+                raise RuntimeError('telemetry unavailable')
+        self.assertFalse(safe_record(Broken(), 'ignored'))
+
+    def test_header_serialization_failure_does_not_block_publication(self):
+        from unittest.mock import patch
+        from services.observability.context import Context
+        scenario = SyntheticProof()
+        message = next(scenario.broker.consume('photo.stored', 'recognition'))
+        broker = Mock(spec=['publish', 'publish_with_headers', 'commit'])
+        broker.publish.return_value = True
+        with patch.object(Context, 'kafka_headers', side_effect=RuntimeError('telemetry failure')):
+            decision = process_message(scenario.worker, broker, message)
+        self.assertTrue(decision.records)
+        broker.publish.assert_called_once()
+        broker.publish_with_headers.assert_not_called()
+        broker.commit.assert_called_once_with(message)
+
+    def test_storage_authentication_error_is_authorization_and_never_committed(self):
+        from infrastructure.swift.errors import ServiceAuthenticationRequired
+        scenario = SyntheticProof()
+        scenario.worker.storage.fetch = Mock(side_effect=ServiceAuthenticationRequired('private detail'))
+        message = next(scenario.broker.consume('photo.stored', 'recognition'))
+        broker = Mock(spec=['publish', 'commit'])
+        with self.assertRaises(ServiceAuthenticationRequired):
+            process_message(scenario.worker, broker, message)
+        broker.publish.assert_not_called()
+        broker.commit.assert_not_called()
+        self.assertEqual(scenario.collector.records()[-1]['error_category'], 'authorization')
+        self.assertNotIn('private detail', json.dumps(scenario.collector.records()))
+
+    def test_rejected_storage_and_isolated_model_failures_keep_distinct_categories(self):
+        for kind, category in (('authorization', 'authorization'), ('storage', 'dependency'),
+                               ('model', 'processing')):
+            with self.subTest(kind=kind):
+                scenario = SyntheticProof()
+                if kind == 'authorization':
+                    scenario.worker.storage.fetch = Mock(side_effect=PermissionError('private detail'))
+                elif kind == 'storage':
+                    scenario.worker.storage.fetch = Mock(side_effect=OSError('private detail'))
+                else:
+                    scenario.worker.isolate_inference_errors = True
+                    scenario.worker.recognize = Mock(side_effect=RuntimeError('private detail'))
+                message = next(scenario.broker.consume('photo.stored', 'recognition'))
+                broker = Mock(spec=['publish', 'commit'])
+                broker.publish.return_value = True
+                decision = process_message(scenario.worker, broker, message)
+                self.assertEqual(decision.failure_code, 'dependency_unavailable')
+                self.assertEqual(scenario.collector.records()[-1]['error_category'], category)
+                self.assertNotIn('private detail', json.dumps(scenario.collector.records()))
+                broker.publish.assert_called_once()
+                broker.commit.assert_called_once_with(message)
+
     def test_failed_telemetry_and_drop_counter_cannot_block_publish_or_commit(self):
         scenario = SyntheticProof()
         broken = Mock()
@@ -220,7 +354,8 @@ class WorkerInstrumentationTests(unittest.TestCase):
     def test_telemetry_preserves_business_event_bytes(self):
         scenario = SyntheticProof()
         key, value = events.encode('photo.stored', scenario.photo)
-        options = {'make_id': lambda: 'synthetic-independent-event', 'now': lambda: '2027-01-15T08:00:00Z'}
+        options = {'make_id': lambda: 'synthetic-independent-event', 'now': lambda: '2027-01-15T08:00:00Z',
+                   'decoder': lambda content: content}
         plain = RecognitionWorker(scenario.worker.storage, lambda _: 'completed', **options)
         observed = RecognitionWorker(scenario.worker.storage, lambda _: 'completed',
                                       telemetry=scenario.recognition, **options)

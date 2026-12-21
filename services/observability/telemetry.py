@@ -138,7 +138,10 @@ def safe_record(telemetry, *args, **kwargs):
     try:
         return telemetry.safe_record(*args, **kwargs)
     except Exception:
-        safe_drop(telemetry, telemetry.service)
+        try:
+            safe_drop(telemetry, telemetry.service)
+        except Exception:
+            pass
         return False
 
 
