@@ -1,7 +1,7 @@
 .PHONY: setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
-	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check clean up-data up-events up-full down smoke-data \
-	smoke-events smoke-full check-kafka-host
+	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
+	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check tls-check
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -44,6 +44,25 @@ notifications-check:
 	python3 services/notifications/broker_check.py
 storage-kafka-ai-check:
 	python3 tests/integration/storage_kafka_ai.py
+autoscaling-check:
+	python3 -B scripts/checks/recognition_autoscaling.py --schema
+keda-live-check:
+	bash scripts/kubernetes/keda_live_check.sh
+# Run as root (sudo). PYTHON names the interpreter with the Kafka client (e.g. .venv/bin/python);
+# -I -S: no PYTHONPATH, user site or .pth files; the launcher checks every file before root runs it.
+PYTHON ?= python3
+checkpoint1:
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py
+checkpoint1-swift:
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.saio.json
+checkpoint1-real:
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.saio-real.json
+checkpoint1-devstack:
+	$(if $(CREDENTIALS),,$(error CREDENTIALS=<delivered credentials folder> is required))
+	$(if $(VALIDATOR),,$(error VALIDATOR=<folder holding only validator.json> is required))
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.devstack.json --credentials "$(CREDENTIALS)" --validator "$(VALIDATOR)"
+tls-check:
+	python3 -B scripts/tls/tls_check.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 up-data up-events up-full:
