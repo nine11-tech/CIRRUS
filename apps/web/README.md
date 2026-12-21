@@ -94,7 +94,10 @@ startup commands.
 
 ## 3. Verify the frontend
 
-Run from `apps/web` after installation.
+Run from `apps/web` after installation. On 2026-12-21 at `8c59717`, all
+80 Vitest tests across 5 files and all 45 Playwright tests passed.
+[`make validate` also passed](../../docs/evidence/sprint-3/S03-03.md#verification)
+from the repository root.
 
 | Command | Expected result |
 | --- | --- |
