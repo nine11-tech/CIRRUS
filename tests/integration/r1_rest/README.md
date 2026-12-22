@@ -49,8 +49,9 @@ cannot establish production credential isolation or live role grants.
 ## S04-07 deployment runner against this stack
 
 `acceptance_standin.mjs` runs `npm run test:acceptance -- --mode deployment`
-through a loopback TLS front with a throwaway CA. It checks five cases: pass,
-CSV mismatch, missing provenance, unreachable service and refused login.
+through a loopback TLS front with a throwaway CA. It checks six cases: pass,
+CSV mismatch, missing provenance, unreachable service, refused login, and a
+roster failure after sign-in that must still sign out.
 Its provenance file is synthetic. The model checksums repeat the lock and the
 image digests describe no image. Every report is labelled `stand_in` with
 `deploymentEvidence: false`. Reports go to `.local/acceptance/standin/`.

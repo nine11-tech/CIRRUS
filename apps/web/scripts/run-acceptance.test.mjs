@@ -735,3 +735,35 @@ test("redaction: an error after Playwright leaves no unredacted report and no se
     }
   });
 });
+
+test("sign-out: a later failure keeps the first failure and still reports the sign-out result", () => {
+  const stages = (failed, signOut) => stageNames.map((stage) => ({ stage,
+    status: stage === "sign_out" ? signOut : stageNames.indexOf(stage) < stageNames.indexOf(failed) ? "pass"
+      : stage === failed ? "fail" : "blocked",
+    ...(stage === failed && failed === "review" ? { reason: "review_plan_incomplete" } : {}) }));
+  const revoked = summarizeDeployment(deploymentRun({ exitCode: 1, bytes: null, stages: stages("upload", "pass") }));
+  assert.deepEqual([revoked.result.status, revoked.result.reason, revoked.result.failedStage, revoked.result.signOut],
+    ["failed", "teacher_path_failed", "upload", "pass"]);
+  assert.deepEqual(revoked.checks.at(-1), { stage: "sign_out", status: "pass" });
+  const notRevoked = summarizeDeployment(deploymentRun({ exitCode: 1, bytes: null, stages: stages("review", "fail") }));
+  assert.deepEqual([notRevoked.result.reason, notRevoked.result.failedStage, notRevoked.result.signOut],
+    ["review_plan_incomplete", "review", "fail"]);
+  const refused = summarizeDeployment(deploymentRun({ exitCode: 1, bytes: null, loginStatus: 401,
+    stages: stageNames.map((stage, index) => ({ stage, status: index === 0 ? "fail" : "blocked" })) }));
+  assert.deepEqual([refused.result.reason, refused.result.failedStage, refused.result.signOut],
+    ["login_refused", "sign_in", "blocked"]);
+  assert.equal(summarizeDeployment(deploymentRun()).result.signOut, "pass");
+});
+
+test("timeouts: every stage has a budget and the test timeout exceeds their sum", async () => {
+  const budgets = JSON.parse(await readFile(new URL("../e2e/deployment/stage-budgets.json", import.meta.url), "utf8"));
+  assert.deepEqual(Object.keys(budgets.stages), stageNames);
+  const sum = Object.values(budgets.stages).reduce((total, value) => {
+    assert.ok(Number.isInteger(value) && value > 0);
+    return total + value;
+  }, 0);
+  assert.ok(budgets.testTimeoutMs > sum, `${budgets.testTimeoutMs} <= ${sum}`);
+  const spec = await readFile(new URL("../e2e/deployment/teacher-path.spec.ts", import.meta.url), "utf8");
+  assert.match(spec, /test\.setTimeout\(budgets\.testTimeoutMs\)/);
+  assert.match(spec, /\{ timeout: budgets\.stages\[name\] \}/);
+});

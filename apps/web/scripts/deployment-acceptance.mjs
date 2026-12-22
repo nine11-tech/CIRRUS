@@ -121,9 +121,10 @@ export function summarizeDeployment({ exitCode, report, outcome, downloaded, exp
   const exactMatch = downloaded ? Buffer.compare(downloaded, expected) === 0 : null;
   const passed = exitCode === 0 && onePass && complete && exactMatch === true;
 
+  const failure = checks.find(({ status }) => status === "fail");
+  const signOut = checks.find(({ stage }) => stage === "sign_out")?.status ?? "blocked";
   let reason = null;
   if (!passed) {
-    const failure = checks.find(({ status }) => status === "fail");
     if (exactMatch === false) reason = "csv_mismatch";
     else if (failure?.reason) reason = failure.reason;
     else if ([401, 403].includes(outcome?.loginStatus)) reason = "login_refused";
@@ -133,7 +134,8 @@ export function summarizeDeployment({ exitCode, report, outcome, downloaded, exp
     downloadedSha256,
     exactMatch,
     checks,
-    result: { status: passed ? "passed" : "failed", reason, playwrightExitCode: exitCode, counts },
+    result: { status: passed ? "passed" : "failed", reason, failedStage: failure?.stage ?? null, signOut,
+      playwrightExitCode: exitCode, counts },
   };
 }
 

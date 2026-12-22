@@ -5,7 +5,7 @@
 //
 // The stack supplies R1_BASE_URL (loopback HTTP), R1_USERNAME, R1_PASSWORD and R1_PROJECT_ID. This driver
 // puts a throwaway-CA TLS front on loopback, writes owner-only synthetic inputs to a private temporary
-// directory and checks five cases. The provenance file is synthetic test data: its model checksums repeat
+// directory and checks six cases. The provenance file is synthetic test data: its model checksums repeat
 // the configured lock so the comparison runs, and its image digests describe no image. Every report is
 // labelled stand_in with deploymentEvidence false and never counts as S04-18 evidence.
 import { spawn, spawnSync } from "node:child_process";
@@ -114,6 +114,9 @@ try {
     module_id: "synthetic-module", reason: review.reason, decisions: review.decisions, resolutions: review.resolutions,
     finalization_reason: "Synthetic teacher authorizes the reviewed roster for export",
   });
+  // A module the teacher is not authorized for: the roster stage fails after sign-in.
+  const wrongModule = await privateJson(join(directory, "wrong-module.json"), {
+    ...JSON.parse(await readFile(roster, "utf8")), module_id: "synthetic-module-not-assigned" });
   const photo = join(directory, "photo.png");
   await writeFile(photo, syntheticPng(), { mode: 0o600 });
   const expected = join(directory, "expected.csv");
@@ -155,6 +158,8 @@ try {
     { name: "refused-login", args: common({ credentials: refused }), exit: 1, status: "failed", reason: "login_refused" },
     { name: "pass", args: common(), exit: 0, status: "passed", reason: null },
     { name: "csv-mismatch", args: common({ "expected-csv": altered }), exit: 1, status: "failed", reason: "csv_mismatch" },
+    { name: "sign-out-after-failure", args: common({ roster: wrongModule }), exit: 1, status: "failed",
+      reason: "teacher_path_failed", failedStage: "roster", signOut: "pass" },
   ];
   for (const scenario of cases) {
     const report = join(out, `${scenario.name}.json`);
@@ -164,9 +169,12 @@ try {
     const leaked = [process.env.R1_PASSWORD, process.env.R1_PROJECT_ID].some((value) => text.includes(value));
     const ok = exit === scenario.exit && written.result.status === scenario.status
       && written.result.reason === scenario.reason && written.target.kind === "stand_in"
-      && written.target.deploymentEvidence === false && !leaked;
+      && written.target.deploymentEvidence === false && !leaked
+      && (scenario.failedStage === undefined || written.result.failedStage === scenario.failedStage)
+      && (scenario.signOut === undefined || written.result.signOut === scenario.signOut);
     results.push({ case: scenario.name, ok, exit, status: written.result.status, reason: written.result.reason,
-      target: written.target.kind, deploymentEvidence: written.target.deploymentEvidence,
+      failedStage: written.result.failedStage, signOut: written.result.signOut,
+    target: written.target.kind, deploymentEvidence: written.target.deploymentEvidence,
       exactMatch: written.csv.exactMatch, checks: written.checks.map(({ stage, status }) => `${stage}:${status}`).join(" ") });
   }
 } finally {
@@ -176,4 +184,4 @@ try {
 const summary = { kind: "S04-07 deployment runner against the R1 stand-in stack (not deployment evidence)", results };
 await writeFile(join(out, "summary.json"), JSON.stringify(summary, null, 1) + "\n");
 console.log(JSON.stringify(summary, null, 1));
-process.exitCode = results.length === 5 && results.every(({ ok }) => ok) ? 0 : 1;
+process.exitCode = results.length === 6 && results.every(({ ok }) => ok) ? 0 : 1;

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "@playwright/test";
 
 // S04-07 deployment mode. Started only by scripts/run-acceptance.mjs --mode deployment, which first
@@ -17,7 +18,8 @@ export default defineConfig({
   tsconfig: "./tsconfig.node.json",
   workers: 1,
   retries: 0,
-  timeout: 300_000,
+  // Larger than the sum of the stage budgets in the spec.
+  timeout: JSON.parse(readFileSync(new URL("./e2e/deployment/stage-budgets.json", import.meta.url), "utf8")).testTimeoutMs,
   use: {
     baseURL,
     browserName: "chromium",
