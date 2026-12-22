@@ -377,10 +377,16 @@ export async function runDeployment({ values, report, root, web, artifacts, gold
       reason: reachable.reason };
     return;
   }
+  // Deployment evidence must name one commit: a dirty checkout only drives a stand-in.
+  const clean = report.source.workingTree === "clean";
+  if (!clean && !standIn) {
+    report.result = { status: "blocked", reason: "working_tree_dirty" };
+    return;
+  }
   const outcome = await browser({ web, artifacts, inputs, spki: reachable.spki, address: reachable.address });
   report.csv.downloadedSha256 = outcome.downloadedSha256;
   report.csv.exactMatch = outcome.exactMatch;
   report.checks = outcome.checks;
   report.result = outcome.result;
-  report.target.deploymentEvidence = !standIn && outcome.result.status === "passed";
+  report.target.deploymentEvidence = !standIn && clean && outcome.result.status === "passed";
 }

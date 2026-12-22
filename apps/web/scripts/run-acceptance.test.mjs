@@ -675,3 +675,16 @@ test("stand-in: preflight reports the address it actually connected to", async (
     }
   });
 });
+
+test("dirty tree: a deployment target blocks before the browser and never yields deployment evidence", async () => {
+  const blocked = await drive({ workingTree: "dirty", address: "192.0.2.10" });
+  assert.deepEqual([blocked.report.result.status, blocked.report.result.reason], ["blocked", "working_tree_dirty"]);
+  assert.deepEqual(blocked.calls, ["probe"]);
+  assert.equal(blocked.report.target.deploymentEvidence, false);
+  for (const options of [{ address: "127.0.0.1" }, { address: "192.0.2.10", standIn: true }]) {
+    const standIn = await drive({ workingTree: "dirty", ...options });
+    assert.deepEqual([standIn.report.result.status, standIn.report.target.kind], ["passed", "stand_in"]);
+    assert.deepEqual(standIn.calls, ["probe", "browser"]);
+    assert.equal(standIn.report.target.deploymentEvidence, false);
+  }
+});
