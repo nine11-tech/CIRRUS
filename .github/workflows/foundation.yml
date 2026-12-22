@@ -95,6 +95,8 @@ jobs:
       - run: make storage-kafka-ai-check
       # S03-05: duplicates, poison records and transient failures replayed; one effect each, no DLQ resend on replay.
       - run: make kafka-reliability-check
+      # S04-03: broker paused and restarted, consumer SIGKILLed, Swift reads failing; retries, DLQ, alerts, one effect.
+      - run: make failure-injection-check
       # S02-19: the checkpoint runner runs each service under its own UID, which needs root.
       # The service UIDs must reach the checkout and .venv, so the home folders get o+x
       # (traverse only; nothing becomes listable or readable).
