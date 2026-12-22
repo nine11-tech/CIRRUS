@@ -1,5 +1,15 @@
 # S01-09 — Migrations et tests PostgreSQL locaux
 
+## S03-19 — répétition isolée de reprise
+
+`make ha-postgresql` crée un primaire et un standby temporaires, avec réplication
+physique, identifiant SCRAM généré et socket privé. Le script interrompt le
+standby, attend son rattrapage, arrête le primaire et promeut manuellement le
+standby. Il affiche les lignes récupérées, les LSN et le temps mesuré. Il ne
+touche aucun cluster existant. Voir [les preuves S03-19](../evidence/sprint-3/S03-19.md)
+pour les résultats et les limites de la réplication asynchrone. S03-23 reste
+responsable de l’intégration et de l’acceptation sur l’hôte désigné.
+
 ## S02-06 — runner, fixtures et audit (base isolée)
 
 `database/migrate.py` applique dans cet ordre fixe : `students/001_initial.sql`,
@@ -7,7 +17,8 @@
 `students/003_enrollment_identity_truncate.sql`, puis
 `students/004_mutation_receipts.sql`, puis
 `attendance/002_photo_upload_outbox.sql` pour les réservations d'upload et
-l'outbox `photo.stored` de S02-19, puis `attendance/003_service_runtime.sql`.
+l'outbox `photo.stored` de S02-19, puis `recognition/001_results.sql` et
+`attendance/003_service_runtime.sql`.
 La dernière migration ajoute brouillons, reçus, audit et outbox Attendance,
 sans modifier les migrations publiées ni les tables Students. Le runner
 exige `--database` explicite et utilise `psql -X -1 -v ON_ERROR_STOP=1` : chaque

@@ -31,7 +31,9 @@ class AttendanceMigrationTests(unittest.TestCase):
             cluster.sql('CREATE DATABASE attendance_upgrade;')
             cluster.env['PGDATABASE'] = 'attendance_upgrade'
             with patch.dict(os.environ, cluster.env, clear=True):
-                migrate.apply('attendance_upgrade', cluster.bins['psql'], migrate.MIGRATIONS[:6])
+                self.assertEqual(migrate.MIGRATIONS[-2:],
+                                 ('recognition/001_results.sql', 'attendance/003_service_runtime.sql'))
+                migrate.apply('attendance_upgrade', cluster.bins['psql'], migrate.MIGRATIONS[:-1])
             base = Path(__file__).parent / 'fixtures/postgresql'
             cluster.sql('BEGIN;\n' + (base / 'base.sql').read_text() + (base / 'review.sql').read_text() + 'COMMIT;')
             cluster.sql("""INSERT INTO attendance.photo_upload_requests
