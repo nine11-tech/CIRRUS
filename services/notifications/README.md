@@ -2,12 +2,13 @@
 
 S02-13 MVP: the event-driven part of the notifications service. It turns a finalized
 attendance session into exactly one in-app notification for the teacher who finalized
-it, however often the event is delivered. Contracts: [OpenAPI v1](../../contracts/http/v1/notifications.openapi.json),
+it, however often the event is delivered. S03-15 adds the notification's content and the
+guard that keeps biometric and recognition data out of it. Contracts: [OpenAPI v1](../../contracts/http/v1/notifications.openapi.json),
 [events, consumer groups and DLQs](../../contracts/README.md#kafka-producers-consumers-and-dlq).
 
 Not yet: the HTTP API (it needs Keystone authorization, S02-04), the PostgreSQL schema
-and role, a container image and deployment (S03-11), retries with backoff and alerts
-(S03-05), and notification content (S03-15).
+and role, and a container image and deployment (S03-11). Notification content was added by
+S03-15, and retries with backoff, alerts and DLQ replay protection by S03-05 (below).
 
 ## Flow
 
@@ -20,7 +21,8 @@ Dispatch and delivery are two consumer groups in this one service, not two servi
 
 Every record first goes through the S02-11 consumer-side check
 ([scripts/kafka/events.py](../../scripts/kafka/events.py)): a record that fails it has no
-effect and goes to the group's DLQ as a minimized `delivery.failed` event.
+effect and goes to the group's DLQ as a minimized `delivery.failed` event, once (see
+[Retries, alerts and the DLQ](#retries-alerts-and-the-dlq)).
 
 ## Why a duplicate never makes a second notification
 
@@ -43,8 +45,10 @@ transaction as the effect:
   with reason `binding_mismatch`: in delivery, a `notification.requested` whose ID is
   stored with another finalization, recipient, channel, session or module; in dispatch, a
   second `attendance.generated` for the same finalization with another session or module.
-  Nothing is written for it, not even a receipt. S01-08's DLQ failure
-  codes have no value for this yet; the team should add one (S03-05).
+  Nothing is written for it, not even a receipt.
+- Neither kind of conflict goes to the DLQ: `delivery.failed` v1 has no failure code for
+  it, and adding an enum value would break older DLQ readers (contracts/README.md). The
+  `quarantine` table is the record of conflicts.
 - Content is compared by SHA-256 over sorted-key compact JSON, not RFC 8785 JCS, which is
   still an S01-08 proposal.
 - Only known fields are copied from `attendance.generated` into `notification.requested`;
@@ -58,6 +62,105 @@ publish is not confirmed stays and is sent again with the same bytes: after the 
 record, and every 5 seconds while no record arrives, so a notification goes out once the
 broker is back even if nothing else comes in.
 
+## Notification content (S03-15)
+
+An inbox item is the stored IDs plus a title and a body:
+
+```text
+Attendance finalized
+Attendance for session synthetic-session (module synthetic-module) was finalized on 2026-01-01 at 10:01 UTC.
+```
+
+- **Only allowlisted fields.** [content.py](notifications/content.py) reads exactly
+  `module_id`, `session_id` and `finalized_at`, the fields `attendance.generated` carries
+  for this, whatever else the event or row holds. Dispatch stores `finalized_at` on the
+  request; nothing else from the event is kept. So unknown 1.x metadata, recognition
+  results and biometric data have no path into a notification, its storage or the
+  `notification.requested` event, and no contract changes.
+- **No counts or names.** The terminal event has no attendance totals, student names or
+  module titles, and S01-08 keeps rosters out of Kafka. Showing "N present, M absent"
+  needs an agreed, privacy-reviewed field first.
+- **Identifiers are trusted as contract IDs.** `module_id`, `session_id`, `finalization_id`
+  and `recipient_id` are opaque IDs issued by CIRRUS services. An event whose IDs break the
+  contract `Id` pattern is refused at intake (DLQ, no effect). A contract-valid ID is kept,
+  returned in the structured inbox item and forwarded in `notification.requested` as given:
+  those are the IDs the contracts carry. Keeping personal or biometric data out of IDs is
+  the issuing service's duty; this service cannot detect it, since an encoded value matches
+  the pattern too.
+- **Display hygiene for the text only.** An ID that mentions a biometric, recognition,
+  storage or credential term (face, embedding, crop, landmark, similarity, ETag, object,
+  Swift, token...) is left out of the sentence, which falls back to "Attendance for one of
+  your sessions was finalized.". This is not a privacy control and changes nothing else. A
+  malformed time is left out. It never blocks a delivery.
+- **Rendered on read, never stored.** `store.inbox_for` renders the text from the request
+  row each time, so the database holds only IDs and times, and a redelivery, restart or
+  replay always shows byte-identical content. The first event for a finalization fixes
+  its time, like its teacher, session and module; a later event with another time is a
+  duplicate (new event ID) or quarantined (same event ID).
+- Requests made before S03-15 have no `finalized_at` (the column is added empty), and
+  their notifications leave the time out.
+
+The guard is proven, not assumed: [the tests](../../tests/test_notification_content.py)
+feed 1.1.0 events carrying recognition fields. Those the consumer profile admits as
+metadata (`similarity`, `landmark_count`, `crop_count`, `match_distance`, `object_etag`,
+`swift_container`) are ignored; those it refuses (`face_embedding`, `photo_bytes`,
+`face_crop`, `similarity_score`, `landmarks`, `object_ref`) go to the DLQ with no effect.
+Neither their names nor their values may appear in the database dump, the outbox, the
+produced records, the DLQ events or the runner's logs.
+
+## Retries, alerts and the DLQ
+
+S03-05. The runner uses the shared policy in
+[scripts/kafka/retry.py](../../scripts/kafka/retry.py): the first delivery plus up to three
+retries, about 1 s, 5 s and 25 s apart, each moved by up to ±20 % so consumers that failed
+together do not retry together. Clock, sleep and randomness are injectable.
+
+Time budget: a consumer that is retrying does not poll, and Kafka removes one that does not
+poll within `max.poll.interval.ms` from its group. One record can run three retried steps
+(handling, the DLQ send, recording the letter as sent), each attempt blocking for up to
+30 s (the SQLite busy timeout, the producer flush), plus one flush and the commit. The
+runner polls the dispatch and delivery groups in turn in one loop, so a consumer's next
+poll can wait for a worst-case record in each group. It sets `max.poll.interval.ms` from
+that whole pass, every wait at the top of its jitter, with 50 % headroom: 1,594,800 ms for
+the default policy and both groups (797,400 ms when it runs one group). A policy whose own
+waits can exceed 120 s, or whose worst case needs more than 30 minutes, is refused before
+anything is read.
+
+A record that exhausts its retries is not recorded in `dead_letters`, so a replay before the
+cause is fixed sends another letter. Its event ID is derived from the group and the source
+coordinates, so every such letter for one record has the same ID for a DLQ reader to
+deduplicate on; `occurred_at` and `attempt` describe the latest exhaustion.
+
+| Failure | What happens | Offset |
+| --- | --- | --- |
+| Conflict (see above) | No retry. Quarantined only, no DLQ event | Committed after the transaction |
+| Poison: malformed, invalid or unsupported version | No retry: it would fail the same way. One `delivery.failed` to the group's DLQ, recorded in `dead_letters` | Committed after the DLQ confirms |
+| Transient: the database is locked or busy, or the handler raises `retry.Transient` | Retried with backoff. If every attempt fails: an alert, and the DLQ with `dependency_unavailable` and `attempt` set to the number of attempts made | Committed after the effect, or after the DLQ confirms |
+| The DLQ does not confirm | Retried with the same policy. Then an alert, and the service stops | Not committed: the record is read again on restart |
+| Anything else (a bug) | The service stops; no retry | Not committed |
+
+Why a replay does not send poison to the DLQ again: `dead_letters` keys each one by its
+source coordinates (topic, partition, offset), which Kafka never reuses for another record.
+The DLQ event's exact bytes are stored with it, in the same transaction as the quarantine
+row. Once the broker confirms the letter, `sent_at` is recorded (retried if the database
+is busy), and a replay that finds it does not send the letter again.
+
+The guarantee is **at least once, with a stable deduplication key**, not exactly once.
+Between the broker's confirmation and `sent_at`, a crash (or a database that stays busy
+through every retry, which raises an alert) leaves the row unsent, and the next read of
+the record sends the same bytes again. The DLQ topic then holds two copies with the same
+`delivery.failed` event ID; a DLQ reader deduplicates on that ID. A letter the broker never
+confirmed (a DLQ outage) is sent again in the same way.
+
+Why an exhausted record is not recorded there: once the cause is fixed, an operator
+replay must handle it, not skip it. Its effect is still protected by the receipt and
+business keys above.
+
+The DLQ record is the trace: source topic, partition, offset, event ID when valid, and the
+correlation ID (a new one when the source had none valid), never the body. The runner's log
+line for it has the same fields. Alerts go to stderr with the prefix `ALERT`; routing them
+to the team's alerting is deployment work (S03-11).
+
 SQLite is the local adapter for this MVP. The deployed service will use its own
 PostgreSQL schema and role (S01-09 pattern) with the same constraints.
 
@@ -67,13 +170,20 @@ Needs the contract tools and Kafka client locks (see
 [infrastructure/kafka/README.md](../../infrastructure/kafka/README.md#broker-check)).
 
 ```sh
-python3 -m unittest tests.test_notifications   # offline, fake Kafka
+python3 -m unittest tests.test_notifications tests.test_notification_content   # offline, fake Kafka
 make notifications-check                      # real broker, throwaway
 cd services/notifications && python3 -m notifications --bootstrap localhost:9092 --db notifications.db
 ```
 
 `make notifications-check` starts a throwaway broker from the pinned image, produces the
-`attendance.generated` example twice plus three variants, and runs the service three
-times: first, after a restart, and replaying both groups from the beginning. After each
-run there must be one request (`sent`), one inbox entry and one `notification.requested`
-record on the broker.
+`attendance.generated` example twice plus five variants (two of them 1.1.0 events with
+recognition fields), and runs the service three times: first, after a restart, and
+replaying both groups from the beginning. After each run there must be one request
+(`sent`), one inbox entry with the expected title and body, one `notification.requested`
+record on the broker, and no recognition field or value in the database, the logs, that
+record or the DLQ.
+Two DLQ records (the invalid event and the face embedding) stay after every run: since
+S03-05 the replay does not send them again. The conflict is quarantined only.
+
+`make kafka-reliability-check` (S03-05) adds transient failures and an operator replay
+after the cause is fixed; see [tests/integration](../../tests/integration/README.md).
