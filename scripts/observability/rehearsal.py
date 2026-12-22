@@ -114,7 +114,6 @@ class SyntheticProof:
                                attributes=dict(self.binding, event_id=self.photo['event_id']))
         self.domain = AttendanceAdapter(fixture('attendance/official-roster.json'))
         self.result = None
-        self.processing_attempt = 0
 
     def process(self, *, fail=False):
         def recognize(_content):
@@ -128,8 +127,7 @@ class SyntheticProof:
                                   partition=message.partition, offset=message.offset, error=message.error,
                                   headers=self.context.kafka_headers)
         self.clock.tick()
-        self.processing_attempt += 1
-        decision = process_message(self.worker, self.broker, carrier, attempt=self.processing_attempt)
+        decision = process_message(self.worker, self.broker, carrier)
         self.result = json.loads(decision.records[0][2])
         events.contracts.validate_consumer_event('recognition.completed', self.result)
         self.context = kafka_context(self.result, self.broker.last_headers, make_id=self.clock.make_id)

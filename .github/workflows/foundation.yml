@@ -112,6 +112,8 @@ jobs:
       - run: make notifications-check
       # S02-14: a synthetic upload from stub storage through the broker to a stub recognizer.
       - run: make storage-kafka-ai-check
+      # S03-05: duplicates, poison records and transient failures replayed; one effect each, no DLQ resend on replay.
+      - run: make kafka-reliability-check
       # S02-19: the checkpoint runner runs each service under its own UID, which needs root.
       # The service UIDs must reach the checkout and .venv, so the home folders get o+x
       # (traverse only; nothing becomes listable or readable).
@@ -123,6 +125,16 @@ jobs:
       - run: sudo make checkpoint1 PYTHON="$GITHUB_WORKSPACE/.venv/bin/python"
       # S02-19 phase B: the same run against the pinned Swift all-in-one container.
       - run: sudo make checkpoint1-swift PYTHON="$GITHUB_WORKSPACE/.venv/bin/python"
+  gateway:
+    # S03-18: the pinned Traefik in front of two sample backends: routing, limits,
+    # load distribution, failover after a backend stops, and rejoin.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - run: make gateway-check
   compose-smoke:
     # S01-14: start each Compose profile from the pinned images and compare the smoke
     # output with tests/fixtures/compose; then check Kafka's host listener.

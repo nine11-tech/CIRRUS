@@ -1,18 +1,34 @@
-"""S02-12 asynchronous recognition worker boundary."""
+"""S02-12 asynchronous recognition worker boundary.
+
+S03-05: `process_message` retries a storage failure with the shared policy
+(scripts/kafka/retry.py) before the DLQ, so the DLQ record carries the real attempt count
+and an event ID derived from the source coordinates. Only a storage failure is retried
+this way: an isolated inference error goes to the DLQ at once, as before. A same-photo
+conflict goes to the DLQ as `schema_invalid`.
+"""
 
 from dataclasses import dataclass, replace
 from hashlib import md5, sha256
 import json
+import random
+import time
 from typing import Callable, Protocol
 from time import sleep
 
-from infrastructure.swift.local_adapter import SwiftAdapterError
+from infrastructure.swift.local_adapter import AccessDenied, InvalidObject, RetentionExpired, SwiftAdapterError
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from infrastructure.swift.http_adapter import SwiftObjectMissing, SwiftObjectTooLarge
 from services.recognition.image_policy import InvalidPhoto, decode_photo
-from scripts.kafka import events
+from scripts.kafka import events, retry
 from services.observability.context import bind, carrier_headers, kafka_context, reference
 from services.observability.telemetry import safe_drop, safe_record
+
+# Storage failures another attempt cannot fix: the object is over the limit, the reference
+# or object is invalid, its retention expired, or access is refused. They go to the DLQ without retries. A missing
+# object stays retryable: Swift is eventually consistent, so a read soon after the upload can
+# briefly return 404.
+PERMANENT_STORAGE_ERRORS = (SwiftObjectTooLarge, InvalidObject, RetentionExpired, AccessDenied, PermissionError,
+                            ValueError)
 
 
 PHOTO_TOPIC = "photo.stored"
@@ -57,6 +73,7 @@ class WorkerDecision:
     digest: str | None = None
     telemetry_context: object | None = None
     telemetry_category: str | None = None
+    transient: bool = False  # Storage was not readable: decide() may try again.
 
 
 class RecognitionWorker:
@@ -151,13 +168,17 @@ class RecognitionWorker:
             # consumer for supervised credential recovery; do not DLQ or commit.
             raise
         except (SwiftAdapterError, OSError, ValueError) as error:
+            # A transient storage failure is retried (decide), and any letter may be sent again
+            # for the same record after a replay: a stable event ID lets a DLQ reader deduplicate it.
+            letter_id = _stable_id("dlq-exhausted", f"{CONSUMER_GROUP}:{PHOTO_TOPIC}:{partition}:{offset}")
             failed = events.dlq_event(
                 PHOTO_TOPIC, event, "dependency_unavailable", partition=partition,
-                offset=offset, attempt=attempt, now=self.now, make_id=self.make_id,
+                offset=offset, attempt=attempt, now=self.now, make_id=lambda: letter_id,
             )
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
                                   "dependency_unavailable", kind="rejected",
-                                  telemetry_category='authorization' if isinstance(error, PermissionError) else 'dependency')
+                                  telemetry_category='authorization' if isinstance(error, PermissionError) else 'dependency',
+                                  transient=not isinstance(error, PERMANENT_STORAGE_ERRORS))
         if not isinstance(image, bytes) or not image:
             failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
                                       offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
@@ -224,7 +245,19 @@ class RecognitionWorker:
         }
 
 
-def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: object, *, attempt=1) -> WorkerDecision:
+def decide(worker: RecognitionWorker, message: object, *, policy=retry.DEFAULT, sleep=time.sleep,
+           rand=random.random, trace_headers=()) -> WorkerDecision:
+    for attempt in range(1, policy.max_attempts + 1):
+        decision = worker.handle(message.key(), message.value(), partition=message.partition(),
+                                 offset=message.offset(), attempt=attempt, trace_headers=trace_headers)
+        if not decision.transient or attempt == policy.max_attempts:
+            return decision
+        sleep(policy.delay(attempt, rand))
+    raise AssertionError("unreachable")
+
+
+def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: object, *,
+                    policy=retry.DEFAULT, sleep=time.sleep, rand=random.random) -> WorkerDecision:
     """Publish the decision before committing the source offset."""
     if hasattr(message, "error") and message.error():
         raise RuntimeError("broker delivered an error record")
@@ -233,10 +266,7 @@ def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: 
     except Exception:
         safe_drop(worker.telemetry, 'recognition')
         trace_headers = ()
-    decision = worker.handle(
-        message.key(), message.value(), partition=message.partition(), offset=message.offset(), attempt=attempt,
-        trace_headers=trace_headers,
-    )
+    decision = decide(worker, message, policy=policy, sleep=sleep, rand=rand, trace_headers=trace_headers)
     publication_context = None
     if worker.telemetry is not None and decision.telemetry_context is not None:
         try:
