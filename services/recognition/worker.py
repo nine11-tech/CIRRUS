@@ -1,8 +1,10 @@
 """S02-12 asynchronous recognition worker boundary.
 
 S03-05: `process_message` retries a storage failure with the shared policy
-(scripts/kafka/retry.py) before the DLQ, so the DLQ record carries the real attempt count,
-and a same-photo conflict goes to the DLQ as `conflict`.
+(scripts/kafka/retry.py) before the DLQ, so the DLQ record carries the real attempt count
+and an event ID derived from the source coordinates. Only a storage failure is retried
+this way: an isolated inference error goes to the DLQ at once, as before. A same-photo
+conflict goes to the DLQ as `schema_invalid`.
 
 S04-03: every retry is logged with its wait, and every injected failure raises an alert
 (`ALERT ...` on stderr by default, as in the notifications runner), with the correlation ID
@@ -22,9 +24,20 @@ import random
 import sys
 import time
 from typing import Callable, Protocol
+from time import sleep
 
-from infrastructure.swift.local_adapter import SwiftAdapterError
+from infrastructure.swift.local_adapter import AccessDenied, InvalidObject, RetentionExpired, SwiftAdapterError
+from infrastructure.swift.errors import ServiceAuthenticationRequired
+from infrastructure.swift.http_adapter import SwiftObjectMissing, SwiftObjectTooLarge
+from services.recognition.image_policy import InvalidPhoto, decode_photo
 from scripts.kafka import events, retry
+
+# Storage failures another attempt cannot fix: the object is over the limit, the reference
+# or object is invalid, its retention expired, or access is refused. They go to the DLQ without retries. A missing
+# object stays retryable: Swift is eventually consistent, so a read soon after the upload can
+# briefly return 404.
+PERMANENT_STORAGE_ERRORS = (SwiftObjectTooLarge, InvalidObject, RetentionExpired, AccessDenied, PermissionError,
+                            ValueError)
 
 
 PHOTO_TOPIC = "photo.stored"
@@ -68,18 +81,23 @@ class WorkerDecision:
     kind: str = "completed"
     photo_id: str | None = None
     digest: str | None = None
+    transient: bool = False  # Storage was not readable: decide() may try again.
 
 
 class RecognitionWorker:
     """Validate, fetch and recognize one stored-photo event."""
 
-    def __init__(self, storage: ImageAdapter, recognize: Callable[[bytes], str], *,
-                 now=events.utc_now, make_id=events.new_id, actor=WORKER_ACTOR):
+    def __init__(self, storage: ImageAdapter, recognize: Callable[[object], str], *,
+                 now=events.utc_now, make_id=events.new_id, actor=WORKER_ACTOR,
+                 decoder=decode_photo, retry_delays=(), isolate_inference_errors=False):
         self.storage = storage
         self.recognize = recognize
         self.now = now
         self.make_id = make_id
         self.actor = actor
+        self.decode = decoder
+        self.retry_delays = retry_delays
+        self.isolate_inference_errors = isolate_inference_errors
         self.jobs = {}  # Local receipt adapter; a durable shared store is required for multi-replica use.
 
     def handle(self, key, value, *, partition: int, offset: int, attempt: int = 1) -> WorkerDecision:
@@ -100,32 +118,70 @@ class RecognitionWorker:
             kind = "duplicate" if self.jobs[photo_id] == digest else "conflict"
             if kind == "duplicate":
                 return WorkerDecision((), kind=kind, photo_id=photo_id)
-            failed = events.dlq_event(PHOTO_TOPIC, event, "conflict", partition=partition,
+            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
                                       offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
-                                  "conflict", kind="conflict", photo_id=photo_id)
+                                  "schema_invalid", kind="conflict", photo_id=photo_id)
         try:
             ref = self.storage.resolve(payload["object_ref"])
-            image = self.storage.fetch(ref, actor=self.actor)
-        except (SwiftAdapterError, OSError):
+            image = self.fetch_with_retry(ref)
+        except ServiceAuthenticationRequired:
+            # Authentication loss is not a photo-specific failure. Stop the
+            # consumer for supervised credential recovery; do not DLQ or commit.
+            raise
+        except (SwiftAdapterError, OSError, ValueError) as error:
+            # A transient storage failure is retried (decide), and any letter may be sent again
+            # for the same record after a replay: a stable event ID lets a DLQ reader deduplicate it.
+            letter_id = _stable_id("dlq-exhausted", f"{CONSUMER_GROUP}:{PHOTO_TOPIC}:{partition}:{offset}")
+            failed = events.dlq_event(
+                PHOTO_TOPIC, event, "dependency_unavailable", partition=partition,
+                offset=offset, attempt=attempt, now=self.now, make_id=lambda: letter_id,
+            )
+            return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
+                                  "dependency_unavailable", kind="rejected",
+                                  transient=not isinstance(error, PERMANENT_STORAGE_ERRORS))
+        if not isinstance(image, bytes) or not image:
+            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+                                      offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
+            return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),), "schema_invalid", "rejected")
+        if md5(image, usedforsecurity=False).hexdigest() != payload["object_ref"]["etag"]:
+            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+                                      offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
+            return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),), "schema_invalid", "rejected")
+        try:
+            frame = self.decode(image)
+        except InvalidPhoto:
+            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+                                      offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
+            return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),), "schema_invalid", "rejected")
+        try:
+            outcome = self.recognize(frame)
+        except Exception:
+            if not self.isolate_inference_errors:
+                raise
             failed = events.dlq_event(
                 PHOTO_TOPIC, event, "dependency_unavailable", partition=partition,
                 offset=offset, attempt=attempt, now=self.now, make_id=self.make_id,
             )
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
                                   "dependency_unavailable", kind="rejected")
-        if (not isinstance(image, bytes) or not image or
-                md5(image, usedforsecurity=False).hexdigest() != payload["object_ref"]["etag"]):
-            failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
-                                      offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
-            return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),), "schema_invalid", "rejected")
-        outcome = self.recognize(image)
         if outcome not in OUTCOMES:
             raise ValueError("recognizer returned an unsupported outcome")
         result = self._result(event, outcome)
         result_key, result_value = events.encode(RESULT_TOPIC, result)
         return WorkerDecision(((RESULT_TOPIC, result_key, result_value),),
                               photo_id=photo_id, digest=digest)
+
+    def fetch_with_retry(self, ref):
+        for delay in self.retry_delays:
+            try:
+                return self.storage.fetch(ref, actor=self.actor)
+            except (ServiceAuthenticationRequired, SwiftObjectMissing, SwiftObjectTooLarge,
+                    PermissionError):
+                raise
+            except OSError:
+                sleep(delay)
+        return self.storage.fetch(ref, actor=self.actor)
 
     def remember(self, decision: WorkerDecision) -> None:
         if decision.kind == "completed":
@@ -184,8 +240,9 @@ def decide(worker: RecognitionWorker, message: object, *, policy=retry.DEFAULT, 
     for attempt in range(1, policy.max_attempts + 1):
         decision = worker.handle(message.key(), message.value(), partition=message.partition(),
                                  offset=message.offset(), attempt=attempt)
-        if decision.failure_code != TRANSIENT:
-            if attempt > 1:
+        if not decision.transient:
+            # A permanent storage failure is not retried; "recovered" means storage answered.
+            if attempt > 1 and decision.failure_code != TRANSIENT:
                 alert(f"{_where(message)}: storage recovered after {attempt} attempts "
                       f"({attempt - 1} failed, {TRANSIENT}){_correlation(decision)}")
             return decision

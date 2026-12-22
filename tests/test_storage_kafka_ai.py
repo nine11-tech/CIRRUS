@@ -6,6 +6,7 @@ from copy import deepcopy
 from hashlib import md5
 import importlib.util
 import json
+import base64
 from pathlib import Path
 import unittest
 from unittest import mock
@@ -277,7 +278,7 @@ class RecognitionTests(unittest.TestCase):
         self.assertEqual(p.recognize(), stats(completed=1, conflict=1))
         self.assertEqual(len(p.results()), 1)
         self.assertEqual(len(p.dlq()), 1)
-        self.assertEqual(p.dlq()[0]['payload']['failure_code'], 'conflict')
+        self.assertEqual(p.dlq()[0]['payload']['failure_code'], 'schema_invalid')
 
     def test_invalid_records_go_to_the_dlq_without_recognition(self):
         p, key, value = self.stored_record()
@@ -294,7 +295,9 @@ class RecognitionTests(unittest.TestCase):
         self.assertEqual((p.results(), p.seen), ([], []))
         for failed in p.dlq():
             events.contracts.validate_producer_event('delivery.failed', failed)
-            self.assertNotIn(CONTENT.decode(), json.dumps(failed))
+            serialized = json.dumps(failed)
+            self.assertNotIn(base64.b64encode(CONTENT).decode(), serialized)
+            self.assertNotIn(CONTENT.hex(), serialized)
 
     def test_reference_without_a_matching_object_goes_to_the_dlq(self):
         for change in ('etag', 'object_id', 'expired'):
@@ -310,9 +313,12 @@ class RecognitionTests(unittest.TestCase):
                 p.broker.send([(PHOTO, key, events.compact(event))])
                 self.assertEqual(p.recognize(), stats(rejected=1))
                 [failed] = p.dlq()
-                # S03-05: retried with backoff first; the DLQ record carries the real attempt count.
+                # S03-05: a reference no object matches yet is retried with backoff first (Swift is
+                # eventually consistent); an expired object never comes back, so it is not retried.
+                # The DLQ record carries the real attempt count.
                 self.assertEqual(failed['payload']['failure_code'], 'dependency_unavailable')
-                self.assertEqual((failed['payload']['attempt'], p.waits), (4, [1.0, 5.0, 25.0]))
+                expected = (1, []) if change == 'expired' else (4, [1.0, 5.0, 25.0])
+                self.assertEqual((failed['payload']['attempt'], p.waits), expected)
                 self.assertEqual(failed['correlation_id'], 'synthetic-correlation')
                 self.assertEqual((p.results(), p.seen), ([], []))
 

@@ -53,4 +53,22 @@ groups and the recognition stand-in on a throwaway broker; it also has an offlin
 `make failure-injection-check` (S04-03) pauses and restarts a throwaway broker, SIGKILLs the notifications consumer and
 fails Swift reads under the consumers, and checks retries, DLQ records, alerts and single effects; offline twin in `make test`.
 
+## API gateway check (S03-18)
+[infrastructure/kubernetes/gateway/README.md](../../infrastructure/kubernetes/gateway/README.md) records the exposure decision
+(floating IP + the k3s Traefik ingress, not Octavia) and the routes. `make gateway-check` runs the pinned Traefik in front of two
+sample backends in containers: routing, body limits, timeouts, load distribution, failover and rejoin. It needs only Docker.
+
+## TLS in transit (S03-17)
+`make tls-check` starts an HTTPS sample service, Kafka and PostgreSQL with TLS only, using a throwaway test CA. It then proves
+that verified clients connect, while untrusted certificates, wrong hostnames and plaintext are refused. It needs only Docker;
+see [scripts/tls/README.md](../../scripts/tls/README.md) for the design and the settings services should reuse.
+
 make clean removes Python caches only. .env and local credentials remain ignored. Inspect git diff before every commit.
+
+## Students and official roster import (S02-05)
+
+The [Students service guide](../../services/students/README.md) documents the
+synthetic JSON import, the Students-only PostgreSQL configuration and the
+trusted token validator boundary. Install its locked dependencies before
+running `make test-postgresql`. The acceptance tests exercise the existing
+Students routes over loopback HTTP and use a disposable PostgreSQL cluster.

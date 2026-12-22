@@ -10,9 +10,10 @@ Each record first goes through the S02-11 consumer-side check. A rejected record
 effect and goes to the DLQ (the runner sends it). An accepted record is handled in one
 transaction with its receipt, so handling the same event again changes nothing.
 
-S03-05: a poison record (rejected by the check, or a conflict) is recorded in `dead_letters`
-with its DLQ event, keyed by its source coordinates, in the same transaction as its
-quarantine row. Replaying it returns the stored letter; once it is marked sent, it is not
+S03-05: a poison record (rejected by the check) is recorded in `dead_letters` with its DLQ
+event, keyed by its source coordinates, in one transaction. A conflict is quarantined only,
+with no DLQ event: `delivery.failed` v1 has no code for it, and a new enum value would break
+older DLQ readers (contracts/README.md, consumer compatibility). Replaying it returns the stored letter; once it is marked sent, it is not
 sent again (at least once overall: see the runner). A transient failure (a busy database) is raised to the runner, which retries.
 """
 from dataclasses import dataclass
@@ -93,22 +94,30 @@ def handle(conn, consumer, key, value, *, partition, offset, attempt=1, now=even
 
 
 def conflict(conn, consumer, event, digest, topic, partition, offset, attempt, reason, now):
-    """Quarantine the event and record its DLQ letter (failure code `conflict`), in the caller's
-    transaction. The detailed reason stays in the quarantine table; the DLQ has only the code."""
+    """Quarantine the event, in the caller's transaction: coordinates, content hash and reason,
+    never the body. No DLQ event (see the module docstring), no effect and no receipt."""
     quarantine(conn, consumer, event, digest, topic, partition, offset, reason, now())
-    failed = events.dlq_event(topic, event, 'conflict', partition=partition, offset=offset, attempt=attempt, now=now)
-    stored = store.dead_letter(conn, consumer, letter(topic, failed, partition=partition, offset=offset), now())
-    return Outcome('conflict', dlq=stored)
+    return Outcome('conflict')
+
+
+def exhausted_letter_id(consumer, topic, partition, offset):
+    """The delivery.failed event ID for a record that exhausted its retries: derived from the
+    consumer and the source coordinates, which Kafka never reuses for another record."""
+    return stable_id('dlq-exhausted', consumer, topic, str(partition), str(offset))
 
 
 def exhausted(consumer, key, value, *, partition, offset, attempts, failure_code, now=events.utc_now):
     """The DLQ letter for a record whose every attempt failed transiently. It is not recorded
-    in dead_letters: once the cause is fixed, a replay must handle the record, not skip it."""
+    in dead_letters: once the cause is fixed, a replay must handle the record, not skip it.
+    If the cause is not fixed, a replay exhausts the retries again and sends another letter
+    for the same source record. It carries the same event ID (exhausted_letter_id), so a DLQ
+    reader deduplicates it; its occurred_at and attempt describe the latest exhaustion."""
     topic = TOPICS[consumer]
     checked = events.check_record(topic, key, value, partition=partition, offset=offset, now=now)
     event = checked.event if isinstance(checked, events.Accepted) else None
+    letter_id = exhausted_letter_id(consumer, topic, partition, offset)
     failed = events.dlq_event(topic, event, failure_code, partition=partition, offset=offset, attempt=attempts,
-                              now=now)
+                              now=now, make_id=lambda: letter_id)
     return Outcome('exhausted', dlq=letter(topic, failed, partition=partition, offset=offset))
 
 
@@ -135,10 +144,13 @@ def dispatch(conn, event, now):
         # (another teacher, session or module).
         kind = 'duplicate' if matches(existing, recipient, payload) else 'conflict'
         return kind, existing[0]['notification_id']
+    # finalized_at is kept for the notification text (S03-15, content.py); the first event
+    # for a finalization fixes it, like the teacher, session and module.
     conn.execute('INSERT INTO requests (notification_id, finalization_id, recipient_id, channel, session_id, '
-                 "module_id, correlation_id, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
+                 "module_id, correlation_id, finalized_at, status, created_at) "
+                 "VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)",
                  (notification_id, payload['finalization_id'], recipient, CHANNEL, payload['session_id'],
-                  payload['module_id'], event['correlation_id'], now))
+                  payload['module_id'], event['correlation_id'], payload['finalized_at'], now))
     # Only known fields are copied: unknown 1.x metadata never travels on (S01-08).
     requested = {
         'event_id': stable_id('nreq', notification_id),

@@ -237,7 +237,6 @@ def notification_records():
 
 # Poison and exhausted records: offset -> (failure code, attempt, correlation or None if generated).
 NOTIFICATION_DLQ = {
-    3: ('conflict', 1, 'synthetic-correlation'),
     4: ('schema_invalid', 1, None),
     5: ('malformed', 1, None),
     7: ('dependency_unavailable', 4, 'synthetic-correlation-down'),
@@ -322,7 +321,7 @@ def replay_notifications(kafka, bootstrap, reader, *, policy, sleep, rand, idle_
                 if stats != expected:
                     problems.append(f'notifications {name}: outcomes {stats}, expected {expected}')
                 want = {'requests': notifications, 'statuses': ['sent'], 'inbox': notifications,
-                        'receipts per event': 1, 'quarantined': 1, 'dead letters': 3,
+                        'receipts per event': 1, 'quarantined': 1, 'dead letters': 2,
                         REQUESTED: notifications, DELIVERY_DLQ: 0}
                 if state != want:
                     problems.append(f'notifications {name}: state {state}, expected {want}')
@@ -350,8 +349,9 @@ def replay_recognition(broker, *, policy, sleep, rand, log=print):
     coordinator = pipeline.UploadCoordinator(storage, outbox)
     seen, waits, alerts = [], [], []
     from services.recognition.worker import RecognitionWorker, process_message
+    # The stand-in bytes are not a real photo: skip decoding, as storage_kafka_ai.py does.
     worker = RecognitionWorker(storage, lambda content: seen.append(content) or 'completed',
-                               actor=pipeline.RECOGNIZER)
+                               actor=pipeline.RECOGNIZER, decoder=lambda image: image)
     problems = []
     for name, photo_id in PHOTOS.items():
         result = coordinator.upload(pipeline.BINDING, photo_id, pipeline.CONTENT,
@@ -407,7 +407,7 @@ def replay_recognition(broker, *, policy, sleep, rand, log=print):
     # Keyed by source event ID: photo.stored has six partitions, so offsets are not fixed.
     ok_event = json.loads(originals[PHOTOS['ok']][2])['event_id']
     down_event = json.loads(originals[PHOTOS['down']][2])['event_id']
-    by_event = {other['event_id']: ('conflict', 1, 'synthetic-correlation-ok'),
+    by_event = {other['event_id']: ('schema_invalid', 1, 'synthetic-correlation-ok'),
                 invalid_id: ('schema_invalid', 1, None),
                 down_event: ('dependency_unavailable', 4, 'synthetic-correlation-down')}
     dlq = broker.records(PHOTO_DLQ)
@@ -484,7 +484,7 @@ def main(argv=None):
     if problems:
         print('FAIL:\n  ' + '\n  '.join(problems), file=sys.stderr)
         return 1
-    print('status=ok notifications=3 recognition.completed=3 dlq.notifications=4 dlq.recognition=4')
+    print('status=ok notifications=3 recognition.completed=3 dlq.notifications=3 dlq.recognition=4')
     return 0
 
 

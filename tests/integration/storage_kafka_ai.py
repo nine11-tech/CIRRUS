@@ -30,6 +30,7 @@ from dataclasses import dataclass, replace
 from hashlib import md5, sha256
 from pathlib import Path
 import random
+import struct
 import sys
 import time
 import uuid
@@ -273,15 +274,21 @@ class RecognitionStub:
             # One logical job per photo (S01-08). The same photo with other content is not reprocessed.
             if known == digest:
                 return Outcome('duplicate', photo_id=payload['photo_id'])
-            failed = events.dlq_event(PHOTO, event, 'conflict', now=self.now,
+            failed = events.dlq_event(PHOTO, event, 'schema_invalid', now=self.now,
                                       make_id=self.make_id, **position)
-            dead_letter = self._dead_letter(failed, 'conflict')
+            dead_letter = self._dead_letter(failed, 'schema_invalid')
             return Outcome('conflict', dead_letter.records, photo_id=payload['photo_id'],
-                           failure_code='conflict')
+                           failure_code='schema_invalid')
         try:
             ref = self.storage.resolve(payload['object_ref'])
             content = self.storage.fetch(ref, actor=RECOGNIZER)
-        except (swift.SwiftAdapterError, OSError) as error:
+        except (swift.SwiftAdapterError, OSError, ValueError) as error:
+            if isinstance(error, (swift.InvalidObject, swift.RetentionExpired, swift.AccessDenied,
+                                  PermissionError, ValueError)):
+                # Another attempt cannot fix it: the DLQ now, as the worker does.
+                failed = events.dlq_event(PHOTO, event, 'dependency_unavailable', now=self.now,
+                                          make_id=self.make_id, **position)
+                return self._dead_letter(failed, 'dependency_unavailable')
             # Swift is eventually consistent and can be briefly down: retried, then the DLQ.
             raise retry.Transient('photo not readable from storage') from error
         completed = {
@@ -527,7 +534,17 @@ class ConfluentBroker:
 
 BINDING = {'session_id': 'synthetic-session', 'module_id': 'synthetic-module',
            'snapshot_id': 'synthetic-roster', 'roster_version': 1}
-CONTENT = b'synthetic photo bytes for S02-14; not an image'
+def _png_chunk(kind, data):
+    return (struct.pack('>I', len(data)) + kind + data
+            + struct.pack('>I', zlib.crc32(kind + data) & 0xFFFFFFFF))
+
+
+# The worker now rejects non-image payloads before calling its recognizer. This
+# deterministic 1x1 PNG remains a synthetic stand-in, not a person photograph.
+CONTENT = (b'\x89PNG\r\n\x1a\n'
+           + _png_chunk(b'IHDR', struct.pack('>IIBBBBB', 1, 1, 8, 2, 0, 0, 0))
+           + _png_chunk(b'IDAT', zlib.compress(b'\0\x22\x66\xaa'))
+           + _png_chunk(b'IEND', b''))
 STORED = 'synthetic-photo-ok'
 
 
@@ -649,7 +666,8 @@ def check_broker(kafka, bootstrap):
 
 def recognition_worker_factory(storage, recognize, now, make_id):
     from services.recognition.worker import RecognitionWorker
-    return RecognitionWorker(storage, recognize, now=now, make_id=make_id, actor=RECOGNIZER)
+    return RecognitionWorker(storage, recognize, now=now, make_id=make_id, actor=RECOGNIZER,
+                             decoder=lambda image: image)
 
 
 def run_worker(broker, worker, *, log=lambda line: None):

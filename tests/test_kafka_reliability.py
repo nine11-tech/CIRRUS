@@ -31,13 +31,16 @@ class ReliabilityCheckTests(unittest.TestCase):
 
     def test_each_poison_record_is_in_its_dlq_once_with_a_trace(self):
         kafka, _, _ = replay()
-        for topic in (check.DISPATCH_DLQ, check.PHOTO_DLQ):
+        # A notifications conflict stays in quarantine (no v1 DLQ code); the recognition worker
+        # reports a same-photo conflict as schema_invalid, as before S03-05.
+        expected = {check.DISPATCH_DLQ: ['dependency_unavailable', 'malformed', 'schema_invalid'],
+                    check.PHOTO_DLQ: ['dependency_unavailable', 'malformed', 'schema_invalid', 'schema_invalid']}
+        for topic, codes in expected.items():
             with self.subTest(topic=topic):
                 failed = [json.loads(value) for _, value in kafka.records(topic)]
-                self.assertEqual(sorted(f['payload']['failure_code'] for f in failed),
-                                 ['conflict', 'dependency_unavailable', 'malformed', 'schema_invalid'])
+                self.assertEqual(sorted(f['payload']['failure_code'] for f in failed), codes)
                 coordinates = [(f['payload']['source_partition'], f['payload']['source_offset']) for f in failed]
-                self.assertEqual(len(set(coordinates)), 4)
+                self.assertEqual(len(set(coordinates)), len(codes))
                 for f in failed:
                     events.contracts.validate_producer_event('delivery.failed', f)
                     expected = 4 if f['payload']['failure_code'] == 'dependency_unavailable' else 1

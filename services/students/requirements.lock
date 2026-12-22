@@ -1,0 +1,5 @@
+# Linux runtime: system libpq and the pure Python driver.
+# Install alongside tests/contracts/requirements.lock for the contract validator
+# and the Python 3.12 typing-extensions dependency.
+psycopg==3.2.13 \
+    --hash=sha256:a481374514f2da627157f767a9336705ebefe93ea7a0522a6cbacba165da179a

@@ -75,8 +75,14 @@ def free_port():
         return sock.getsockname()[1]
 
 
-def start_broker():
-    name = f'cirrus-kafka-check-{uuid.uuid4().hex[:12]}'
+def broker_name():
+    return f'cirrus-kafka-check-{uuid.uuid4().hex[:12]}'
+
+
+def start_broker(name=None):
+    """Start the throwaway broker. A caller that passes `name` can register its removal before
+    the container exists."""
+    name = name or broker_name()
     port = free_port()
     settings = {
         'KAFKA_NODE_ID': '1',

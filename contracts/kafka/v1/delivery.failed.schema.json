@@ -68,8 +68,7 @@
             "schema_invalid",
             "unsupported_version",
             "dependency_unavailable",
-            "retry_exhausted",
-            "conflict"
+            "retry_exhausted"
           ]
         }
       },

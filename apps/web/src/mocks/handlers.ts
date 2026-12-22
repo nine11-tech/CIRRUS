@@ -1,11 +1,38 @@
 import { http } from "msw";
 import { DecodeError, demoApiPrefix, object, text } from "../api/demo-contract.js";
 import type { DemoApiErrorCode } from "../api/types.js";
+import { authMePath, currentRosterSuffix, isContractId, studentsModulesPath } from "../api/teacher-setup-contract.js";
 import { DemoFailure } from "./attendance-rules.js";
 import type { AttendanceState } from "./attendance-state.js";
 
 export function isDemoPath(path: string): boolean {
-  return path === demoApiPrefix || path.startsWith(`${demoApiPrefix}/`);
+  return isSetupPath(path) || path === demoApiPrefix || path.startsWith(`${demoApiPrefix}/`);
+}
+
+function isSetupPath(path: string): boolean {
+  return ["/api/v1/auth", "/api/v1/students"].some((prefix) => path === prefix || path.startsWith(prefix + "/"));
+}
+
+function setupReply(request: Request, operation: () => object): Response {
+  const correlation = request.headers.get("X-Correlation-ID") ?? "";
+  const validCorrelation = isContractId(correlation);
+  const responseId = validCorrelation ? correlation : globalThis.crypto.randomUUID();
+  const headers = new Headers({ "X-Correlation-ID": responseId, "Cache-Control": "no-store" });
+  function fail(status: number, code: string) {
+    if (status === 401) headers.set("WWW-Authenticate", "Bearer");
+    return Response.json({ code, correlation_id: responseId }, { status, headers });
+  }
+
+  if (!validCorrelation) return fail(400, "validation_error");
+  try {
+    return Response.json(operation(), { headers });
+  } catch (reason) {
+    if (reason instanceof DemoFailure && [401, 403, 404].includes(reason.status)) {
+      return fail(reason.status, reason.code);
+    }
+    if (reason instanceof DecodeError) return fail(400, "validation_error");
+    return fail(503, "dependency_unavailable");
+  }
 }
 
 function error(code: DemoApiErrorCode, message: string, status: number): Response {
@@ -60,7 +87,22 @@ export function createDemoHandlers(state: AttendanceState, origin: string) {
   const sessionId = (params: DemoRequest["params"]) => text(params.sessionId, "sessionId");
   const jobId = (params: DemoRequest["params"]) => text(params.jobId, "jobId");
 
+  const setupPath = (suffix: string) => new URL(suffix, origin).href;
+
   return [
+    http.get(setupPath(authMePath), ({ request }) =>
+      setupReply(request, () => state.scopedIdentity(handle(request))),
+    ),
+    http.get(setupPath(studentsModulesPath), ({ request }) =>
+      setupReply(request, () => state.authorizedModules(handle(request))),
+    ),
+    http.get(setupPath(studentsModulesPath + "/:moduleId" + currentRosterSuffix), ({ request, params }) =>
+      setupReply(request, () => {
+        const moduleId = text(params.moduleId, "moduleId");
+        if (!isContractId(moduleId)) throw new DecodeError("Invalid module ID.");
+        return state.currentOfficialRoster(handle(request), moduleId);
+      }),
+    ),
     http.get(path("/identities"), respond(() => state.identities())),
     http.post(path("/auth/sign-in"), respond(async ({ request }) => {
       const input = object(await body(request), "sign-in");
@@ -109,7 +151,9 @@ export function createDemoHandlers(state: AttendanceState, origin: string) {
     http.post(path("/reset"), respond(({ request }) => state.reset(handle(request)))),
     http.all(
       ({ request }) => isDemoPath(new URL(request.url).pathname),
-      () => error("unavailable", "No synthetic handler matches this demo request.", 404),
+      ({ request }) => isSetupPath(new URL(request.url).pathname)
+        ? setupReply(request, () => { throw new DemoFailure("not_found", "Resource unavailable.", 404); })
+        : error("unavailable", "No synthetic handler matches this demo request.", 404),
     ),
   ];
 }

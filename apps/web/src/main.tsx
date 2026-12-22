@@ -12,15 +12,20 @@ if (!root) {
 
 const app = createRoot(root);
 
-function render(workerUnavailable: boolean) {
+function render(startup: "loading" | "ready" | "failed") {
   app.render(
     <StrictMode>
-      <App workerUnavailable={workerUnavailable} />
+      <App startup={startup} onRetry={start} />
     </StrictMode>,
   );
 }
 
-void startDemoWorker().then(
-  () => render(false),
-  () => render(true),
-);
+function start() {
+  render("loading");
+  void startDemoWorker().then(
+    () => render("ready"),
+    () => render("failed"),
+  );
+}
+
+start();
