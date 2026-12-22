@@ -31,6 +31,13 @@ jobs:
       - run: make setup validate
       # S01-11 gate: locks, lint, secrets (working tree and history) and tests.
       - run: make ci
+      - name: Install PostgreSQL server tools
+        run: sudo apt-get update && sudo apt-get install -y postgresql
+      - run: make test-postgresql
+      - name: Verify Recognition result durability and database privileges
+        env:
+          CIRRUS_RECOGNITION_POSTGRES_TESTS: "1"
+        run: python3 -m unittest discover -s tests -p test_recognition_read_store.py
   observability-postgresql:
     # S03-14: verify telemetry preserves actual Students commits and rollbacks.
     runs-on: ubuntu-24.04

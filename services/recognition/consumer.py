@@ -158,9 +158,13 @@ def main():
     factory_spec = os.environ.get(FACTORY_NAME, "services.recognition.runtime:build")
     factory = load_factory(factory_spec)
     storage, recognize = factory(max_photo_bytes=photo_limit)
+    store = None
+    if os.environ.get("CIRRUS_RECOGNITION_PERSIST_RESULTS") == "1":
+        from services.recognition.__main__ import results_store
+        store = results_store()
     # No inner storage retries: process_message's shared policy is the one retry budget, and
     # poll_interval_ms() sizes the consumer for it.
-    worker = RecognitionWorker(storage, recognize, isolate_inference_errors=True)
+    worker = RecognitionWorker(storage, recognize, result_store=store, isolate_inference_errors=True)
     consumer = Consumer(config)
     producer = Producer(producer_config(bootstrap))
     delivery = KafkaDelivery(producer, consumer)
