@@ -9,6 +9,12 @@ from services.recognition.evaluate import choose_threshold, cosine_similarity, m
 
 class EvaluationTests(unittest.TestCase):
     def test_run_keeps_unknown_out_of_calibration_and_gallery(self):
+        variant_names = ('original', 'bright', 'dark', 'blur')
+        embeddings = {
+            name: [tuple(1.0 if position == identity else 0.0 for position in range(4))
+                   + (0.02 * (2 ** variant),) for identity in range(4)]
+            for variant, name in enumerate(variant_names)
+        }
         class Frame:
             def __init__(self, name): self.name = name
             def tobytes(self): return self.name.encode()
@@ -26,7 +32,7 @@ class EvaluationTests(unittest.TestCase):
                 self.np, self.cv2, self.provenance = NP(), CV2(), {'test': 'synthetic'}
             def infer(self, frame):
                 return SimpleNamespace(faces=[SimpleNamespace(box=(i, 0), embedding=tuple(
-                    1.0 if j == i else 0.0 for j in range(4))) for i in range(4)])
+                    embeddings[frame.name][i])) for i in range(4)])
         observed = {}
         actual_choose, actual_match = choose_threshold, match_gallery
         def record_choose(genuine, impostor):
@@ -46,8 +52,16 @@ class EvaluationTests(unittest.TestCase):
         self.assertEqual(matching['evaluation_variants'], ['dark', 'blur'])
         self.assertEqual(len(observed['calibration'][0]), 3)
         self.assertEqual(len(observed['calibration'][1]), 6)
-        self.assertEqual(len(observed['gallery']), 3)
+        self.assertEqual(observed['calibration'][0], [
+            cosine_similarity(embeddings['original'][i], embeddings['bright'][i])
+            for i in range(3)])
+        self.assertEqual(observed['calibration'][1], [
+            cosine_similarity(embeddings['original'][i], embeddings['bright'][j])
+            for i in range(3) for j in range(3) if i != j])
+        self.assertEqual(observed['gallery'], embeddings['original'][:3])
         self.assertEqual([identity for identity, _ in observed['queries']], [0, 1, 2, None] * 2)
+        self.assertEqual([vector for _, vector in observed['queries']],
+                         embeddings['dark'] + embeddings['blur'])
         self.assertEqual(matching['unknown_queries'], 2)
         self.assertEqual(matching['correct_unknown_rejections'], 2)
         self.assertEqual(matching['false_matches'], 0)
