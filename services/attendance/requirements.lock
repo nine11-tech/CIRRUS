@@ -1,4 +1,4 @@
-# Hash-pinned dependencies for the Attendance uploader on Python 3.12 Linux.
+# Hash-pinned dependencies for Attendance on Linux; the PostgreSQL CI job uses Python 3.13.
 psycopg==3.2.13 \
     --hash=sha256:a481374514f2da627157f767a9336705ebefe93ea7a0522a6cbacba165da179a
 
@@ -216,11 +216,13 @@ confluent-kafka==2.16.1 \
     --hash=sha256:fbe7f8e946f7b557ea4ce545f5702c30b1d72aae041747ed83dc8b010f7f7d3e \
     --hash=sha256:fdb2c4d53e84e10f4e567f4e74bba45d0ce90276b81259c3fc58df6960caabf5
 
-# S01-04 only: CPython 3.12 Linux x86_64/aarch64 binary wheels.
+# S01-04 image dependencies: CPython 3.12/3.13 Linux x86_64/aarch64 binary wheels.
 # No application framework or deployment runtime is selected by this lock.
 opencv-python-headless==4.12.0.88 \
     --hash=sha256:aeb4b13ecb8b4a0beb2668ea07928160ea7c2cd2d9b5ef571bbee6bafe9cc8d0 \
     --hash=sha256:236c8df54a90f4d02076e6f9c1cc763d794542e886c576a6fee46ec8ff75a7a9
 numpy==2.2.6 \
     --hash=sha256:f2618db89be1b4e05f7a1a847a9c1c0abd63e63a1607d892dd54668dd92faf87 \
-    --hash=sha256:fd83c01228a688733f1ded5201c678f0c53ecc1006ffbc404db9f7a899ac6249
+    --hash=sha256:fd83c01228a688733f1ded5201c678f0c53ecc1006ffbc404db9f7a899ac6249 \
+    --hash=sha256:f92729c95468a2f4f15e9bb94c432a9229d0d50de67304399627a943201baa2f \
+    --hash=sha256:1bc23a79bfabc5d056d106f9befb8d50c31ced2fbc70eedb8155aec74a45798f
