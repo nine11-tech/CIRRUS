@@ -175,6 +175,9 @@ services:
       CIRRUS_SWIFT_PROJECT_ID: ""
       CIRRUS_SWIFT_STORAGE_URL: ""
       CIRRUS_SWIFT_CONTAINER: ""
+      # CIRRUS_RECOGNITION_PERSIST_RESULTS stays unset, so results are not persisted (the
+      # S02-19 consumer mode). Setting it to "1" also needs CIRRUS_RECOGNITION_DSN_FILE, a
+      # recognition-writer DSN, which the chart does not wire yet (README, "Not yet").
     credentialFiles:
       # Keystone application credential with the reader role (S03-06).
       CIRRUS_SWIFT_CREDENTIAL_FILE:

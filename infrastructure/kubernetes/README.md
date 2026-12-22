@@ -129,7 +129,12 @@ kubectl -n cirrus create secret generic cirrus-postgres --from-file=password=<fi
 entry points read (`services/attendance/__main__.py`, `services/recognition/consumer.py` and
 `runtime.py`). The render check requires each of them (`SERVICE_SETTINGS`), and
 `tests/test_k8s_render.py` fails if an entry point starts reading a name the chart does not
-set. Values with no safe default (project IDs, the Swift endpoint and container, retention,
+set. `CIRRUS_RECOGNITION_PERSIST_RESULTS` is the one recognition name the chart leaves
+unset on purpose: the test lists it as optional, and unset keeps the S02-19 consumer
+mode, in which results are published to Kafka but not persisted. Setting it to `1`
+makes the consumer also read `CIRRUS_RECOGNITION_DSN_FILE` (see
+[HTTP.md](../../services/recognition/HTTP.md)), which this chart does not provide yet.
+Values with no safe default (project IDs, the Swift endpoint and container, retention,
 the attendance identity factory, the similarity threshold) are empty in `values.yaml`, and an
 empty value stops the render, so each environment must set them. Recognition does not listen
 on a port, so it has no `port` and no Service. The auth, students and notifications settings
@@ -185,6 +190,10 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`).
 - Probes for the services: no health endpoint is in the contracts yet (`probes` takes them).
 - The recognition model: the cache is an empty `emptyDir`; nothing in the chart places and
   verifies the pinned model in it yet.
+- Recognition result persistence and the Recognition read API (`python -m
+  services.recognition`, S03-24). Enabling `CIRRUS_RECOGNITION_PERSIST_RESULTS` needs a
+  recognition-writer DSN Secret copied as `CIRRUS_RECOGNITION_DSN_FILE`, and the API needs
+  its own Deployment, Service, reader DSN and Attendance client settings.
 - A production identity factory for attendance (`CIRRUS_ATTENDANCE_AUTH_FACTORY`): dev has
   only the checkpoint's test factory.
 - NetworkPolicies, TLS on the Kafka listener and PodDisruptionBudgets.

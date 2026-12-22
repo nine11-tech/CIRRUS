@@ -292,7 +292,10 @@ class RenderCheckTests(unittest.TestCase):
         # Every CIRRUS_* or KAFKA_* name in the entry points, except the optional ones, must be
         # in SERVICE_SETTINGS, so a new required setting cannot slip past the chart.
         import re
-        optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY'}
+        # CIRRUS_RECOGNITION_PERSIST_RESULTS is an opt-in the chart leaves unset (see
+        # infrastructure/kubernetes/README.md, "Settings follow the code").
+        optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY',
+                    'CIRRUS_RECOGNITION_PERSIST_RESULTS'}
         sources = {'cirrus-attendance': ['services/attendance/__main__.py'],
                    'cirrus-recognition': ['services/recognition/consumer.py', 'services/recognition/runtime.py']}
         for name, files in sources.items():
