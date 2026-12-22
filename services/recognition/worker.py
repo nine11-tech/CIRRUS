@@ -1,15 +1,32 @@
-"""S02-12 asynchronous recognition worker boundary."""
+"""S02-12 asynchronous recognition worker boundary.
+
+S03-05: `process_message` retries a storage failure with the shared policy
+(scripts/kafka/retry.py) before the DLQ, so the DLQ record carries the real attempt count
+and an event ID derived from the source coordinates. Only a storage failure is retried
+this way: an isolated inference error goes to the DLQ at once, as before. A same-photo
+conflict goes to the DLQ as `schema_invalid`.
+"""
 
 from dataclasses import dataclass
 from hashlib import md5, sha256
+import random
+import time
 from typing import Callable, Protocol
 from time import sleep
 
-from infrastructure.swift.local_adapter import SwiftAdapterError
+from infrastructure.swift.local_adapter import AccessDenied, InvalidObject, RetentionExpired, SwiftAdapterError
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from infrastructure.swift.http_adapter import SwiftObjectMissing, SwiftObjectTooLarge
 from services.recognition.image_policy import InvalidPhoto, decode_photo
-from scripts.kafka import events
+from services.recognition.api import APIError
+from scripts.kafka import events, retry
+
+# Storage failures another attempt cannot fix: the object is over the limit, the reference
+# or object is invalid, its retention expired, or access is refused. They go to the DLQ without retries. A missing
+# object stays retryable: Swift is eventually consistent, so a read soon after the upload can
+# briefly return 404.
+PERMANENT_STORAGE_ERRORS = (SwiftObjectTooLarge, InvalidObject, RetentionExpired, AccessDenied, PermissionError,
+                            ValueError)
 
 
 PHOTO_TOPIC = "photo.stored"
@@ -46,12 +63,20 @@ class DeliveryNotConfirmed(RuntimeError):
 
 
 @dataclass(frozen=True)
+class RecognitionOutput:
+    outcome: str
+    detections: list
+    error_code: str | None = None
+
+
+@dataclass(frozen=True)
 class WorkerDecision:
     records: tuple[tuple[str, bytes | None, bytes], ...]
     failure_code: str | None = None
     kind: str = "completed"
     photo_id: str | None = None
     digest: str | None = None
+    transient: bool = False  # Storage was not readable: decide() may try again.
 
 
 class RecognitionWorker:
@@ -59,7 +84,8 @@ class RecognitionWorker:
 
     def __init__(self, storage: ImageAdapter, recognize: Callable[[object], str], *,
                  now=events.utc_now, make_id=events.new_id, actor=WORKER_ACTOR,
-                 decoder=decode_photo, retry_delays=(), isolate_inference_errors=False):
+                 decoder=decode_photo, retry_delays=(), isolate_inference_errors=False, result_store=None):
+        self.result_store = result_store
         self.storage = storage
         self.recognize = recognize
         self.now = now
@@ -99,13 +125,17 @@ class RecognitionWorker:
             # Authentication loss is not a photo-specific failure. Stop the
             # consumer for supervised credential recovery; do not DLQ or commit.
             raise
-        except (SwiftAdapterError, OSError, ValueError):
+        except (SwiftAdapterError, OSError, ValueError) as error:
+            # A transient storage failure is retried (decide), and any letter may be sent again
+            # for the same record after a replay: a stable event ID lets a DLQ reader deduplicate it.
+            letter_id = _stable_id("dlq-exhausted", f"{CONSUMER_GROUP}:{PHOTO_TOPIC}:{partition}:{offset}")
             failed = events.dlq_event(
                 PHOTO_TOPIC, event, "dependency_unavailable", partition=partition,
-                offset=offset, attempt=attempt, now=self.now, make_id=self.make_id,
+                offset=offset, attempt=attempt, now=self.now, make_id=lambda: letter_id,
             )
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
-                                  "dependency_unavailable", kind="rejected")
+                                  "dependency_unavailable", kind="rejected",
+                                  transient=not isinstance(error, PERMANENT_STORAGE_ERRORS))
         if not isinstance(image, bytes) or not image:
             failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
                                       offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
@@ -131,8 +161,30 @@ class RecognitionWorker:
             )
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
                                   "dependency_unavailable", kind="rejected")
+        output = outcome if isinstance(outcome, RecognitionOutput) else None
+        if output is not None:
+            outcome = output.outcome
         if outcome not in OUTCOMES:
             raise ValueError("recognizer returned an unsupported outcome")
+        if self.result_store is not None:
+            if output is None:
+                raise ValueError("Persisted results require structured recognition output")
+            # Persist before announcing terminal state or committing the source.
+            try:
+                saved = self.result_store.save(event, output)
+            except APIError as error:
+                if error.status != 409:
+                    raise
+                failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+                                          offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
+                return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
+                                      "schema_invalid", kind="conflict", photo_id=photo_id)
+            if isinstance(saved, tuple):
+                # A prior write may have reached PostgreSQL before Kafka failed.
+                # Republish its immutable result; downstream uses stable result_id.
+                _inserted, document = saved
+                event = dict(event, correlation_id=document['correlation_id'])
+                outcome = document['outcome']
         result = self._result(event, outcome)
         result_key, result_value = events.encode(RESULT_TOPIC, result)
         return WorkerDecision(((RESULT_TOPIC, result_key, result_value),),
@@ -172,13 +224,25 @@ class RecognitionWorker:
         }
 
 
-def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: object) -> WorkerDecision:
+def decide(worker: RecognitionWorker, message: object, *, policy=retry.DEFAULT, sleep=time.sleep,
+           rand=random.random) -> WorkerDecision:
+    """worker.handle, tried again after a storage failure with the shared backoff. The last
+    attempt's decision (its DLQ record says attempt=N) is returned if storage never answers."""
+    for attempt in range(1, policy.max_attempts + 1):
+        decision = worker.handle(message.key(), message.value(), partition=message.partition(),
+                                 offset=message.offset(), attempt=attempt)
+        if not decision.transient or attempt == policy.max_attempts:
+            return decision
+        sleep(policy.delay(attempt, rand))
+    raise AssertionError("unreachable")  # pragma: no cover
+
+
+def process_message(worker: RecognitionWorker, broker: BrokerDelivery, message: object, *,
+                    policy=retry.DEFAULT, sleep=time.sleep, rand=random.random) -> WorkerDecision:
     """Publish the decision before committing the source offset."""
     if hasattr(message, "error") and message.error():
         raise RuntimeError("broker delivered an error record")
-    decision = worker.handle(
-        message.key(), message.value(), partition=message.partition(), offset=message.offset(),
-    )
+    decision = decide(worker, message, policy=policy, sleep=sleep, rand=rand)
     if decision.records and not broker.publish(list(decision.records)):
         raise DeliveryNotConfirmed("worker output was not confirmed; source remains uncommitted")
     worker.remember(decision)

@@ -386,3 +386,24 @@ def live_attendance_validator():
     validator.max_evidence_age = timedelta(seconds=15)
     validator.grant_resolver = KeystoneGroupResolver(validator)
     return validator
+
+
+def recognition_validator():
+    """Recognition-only action mapping for the verified teacher/module assignment.
+
+    Reuses live group/project evidence; role labels without that evidence grant nothing.
+    """
+    from dataclasses import replace
+    validator = live_attendance_validator()
+
+    class RecognitionReadValidator:
+        def validate(self, credential):
+            identity = validator.validate(credential)
+            if identity is None:
+                return None
+            permissions = {module: frozenset({'recognition.read'})
+                           for module, actions in identity.module_permissions.items()
+                           if 'attendance.upload' in actions}
+            return replace(identity, module_permissions=permissions)
+
+    return RecognitionReadValidator()
