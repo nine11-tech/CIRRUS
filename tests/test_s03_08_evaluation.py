@@ -1,10 +1,57 @@
 import math
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
+from services.recognition import evaluate
 from services.recognition.evaluate import choose_threshold, cosine_similarity, match_gallery
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_run_keeps_unknown_out_of_calibration_and_gallery(self):
+        class Frame:
+            def __init__(self, name): self.name = name
+            def tobytes(self): return self.name.encode()
+        class CV2:
+            IMREAD_COLOR = 1
+            def imdecode(self, *_): return Frame('original')
+            def convertScaleAbs(self, _frame, *, alpha, beta):
+                return Frame('bright' if beta > 0 else 'dark')
+            def GaussianBlur(self, *_): return Frame('blur')
+        class NP:
+            uint8 = object()
+            def frombuffer(self, data, *, dtype): return data
+        class Runner:
+            def __init__(self, *_args, **_kwargs):
+                self.np, self.cv2, self.provenance = NP(), CV2(), {'test': 'synthetic'}
+            def infer(self, frame):
+                return SimpleNamespace(faces=[SimpleNamespace(box=(i, 0), embedding=tuple(
+                    1.0 if j == i else 0.0 for j in range(4))) for i in range(4)])
+        observed = {}
+        actual_choose, actual_match = choose_threshold, match_gallery
+        def record_choose(genuine, impostor):
+            observed['calibration'] = (list(genuine), list(impostor))
+            return actual_choose(genuine, impostor)
+        def record_match(gallery, queries, threshold):
+            observed['gallery'] = list(gallery)
+            observed['queries'] = list(queries)
+            return actual_match(gallery, queries, threshold)
+        with patch.object(evaluate, 'CPUBaseline', Runner), patch.object(
+                evaluate, 'read_synthetic_png', return_value=b'synthetic'), patch.object(
+                evaluate, 'choose_threshold', side_effect=record_choose), patch.object(
+                evaluate, 'match_gallery', side_effect=record_match):
+            report = evaluate.run('unused', 'unused', 'unused', expected_faces=4)
+        matching = report['matching']
+        self.assertEqual(matching['calibration_variants'], ['original', 'bright'])
+        self.assertEqual(matching['evaluation_variants'], ['dark', 'blur'])
+        self.assertEqual(len(observed['calibration'][0]), 3)
+        self.assertEqual(len(observed['calibration'][1]), 6)
+        self.assertEqual(len(observed['gallery']), 3)
+        self.assertEqual([identity for identity, _ in observed['queries']], [0, 1, 2, None] * 2)
+        self.assertEqual(matching['unknown_queries'], 2)
+        self.assertEqual(matching['correct_unknown_rejections'], 2)
+        self.assertEqual(matching['false_matches'], 0)
+
     def test_selects_measured_tradeoff_with_false_match_priority(self):
         result = choose_threshold([0.8, 0.9], [0.2, 0.4])
         self.assertEqual(result["selected"], {"threshold": 0.6000000000000001,
