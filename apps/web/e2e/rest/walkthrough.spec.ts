@@ -345,8 +345,13 @@ test("a late result for a replaced photo is refused and the teacher continues wi
   const refused = page.waitForResponse((r) => r.url().endsWith("/reconciliations"));
   await page.getByRole("button", { name: "Open human review" }).click();
   expect((await refused).status()).toBe(409);
-  await expect(page.getByRole("alert")).toContainText("A newer photo was uploaded for this session");
+  await expect(page.getByRole("alert")).toContainText("This photo result can no longer be used. If a newer photo " +
+    "was uploaded, continue with that one where it was uploaded, or choose another photo here. Otherwise, reopen " +
+    "the session from the module list.");
   await expect(page.getByRole("heading", { name: "Human attendance review" })).toHaveCount(0);
+  // The actions the message names exist on this screen.
+  await expect(page.getByRole("button", { name: "Choose another photo" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Back to roster" })).toBeEnabled();
 
   await second.getByRole("alert").getByRole("button", { name: "Retry" }).click();
   await expect(second.getByRole("button", { name: "Open human review" })).toBeVisible({ timeout: 30_000 });
@@ -358,5 +363,14 @@ test("a late result for a replaced photo is refused and the teacher continues wi
   await second.getByRole("button", { name: "Save draft" }).click();
   await expect(second.getByText("Draft saved.", { exact: true })).toBeVisible();
   await second.getByRole("button", { name: "Sign out" }).click();
+
+  // The first tab reopens the session from the module list and reaches B's saved review.
+  await page.getByRole("button", { name: "Back to roster" }).click();
+  await page.getByRole("button", { name: "Back to modules" }).click();
+  await page.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
+  await page.getByLabel("Existing session ID").fill(sessionId);
+  await page.getByRole("button", { name: "Open session", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Human attendance review" })).toBeVisible();
+  await expect(page.locator("#decision-SYN-006-confirm")).toBeChecked();
   await page.getByRole("button", { name: "Sign out" }).click();
 });

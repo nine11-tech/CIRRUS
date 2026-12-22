@@ -341,9 +341,11 @@ export function createRestClient(
           method: "POST", path: `${sessionPath(sessionId)}/reconciliations`, status: 200, mutation: true,
           body: { recognition_result_id: resultId, expected_revision: current.revision },
           conflict: "stale_review",
-          // #147 refuses a result whose photo is no longer the session's selected photo.
-          conflictMessage: "This photo result is no longer current. A newer photo was uploaded for this session; " +
-            "continue with the newest photo.",
+          // #147 returns 409 when the result's photo is no longer selected, and for other conflicts.
+          // This tab cannot select a photo stored elsewhere; it can choose another or reopen the session.
+          conflictMessage: "This photo result can no longer be used. If a newer photo was uploaded, continue " +
+            "with that one where it was uploaded, or choose another photo here. Otherwise, reopen the session " +
+            "from the module list.",
           decode: (value) => readAttendanceSession(value, current),
         }));
       }
