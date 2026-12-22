@@ -187,3 +187,11 @@ S03-05 the replay does not send them again. The conflict is quarantined only.
 
 `make kafka-reliability-check` (S03-05) adds transient failures and an operator replay
 after the cause is fixed; see [tests/integration](../../tests/integration/README.md).
+
+## S03-14 instrumentation
+
+Handlers/runner accept optional Telemetry and the CLI supports synthetic-only
+CIRRUS_OBSERVABILITY_ENABLED=true. Existing receipt/outbox/domain transactions and
+correlation are preserved; telemetry does not replace the local persistence
+adapter or add external delivery. See the
+[runbook](../../docs/operations/observability.md).

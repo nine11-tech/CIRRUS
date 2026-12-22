@@ -209,6 +209,29 @@ class RecognitionWorkerTests(unittest.TestCase):
                                    Broker(), Message(key, value), sleep=waits.append)
         self.assertEqual(replayed.kind, "completed")
 
+    def test_broken_telemetry_does_not_change_exhaustion_or_commit(self):
+        class BrokenTelemetry:
+            def __getattr__(self, name):
+                raise RuntimeError('synthetic telemetry failure')
+
+        key, value = self.record()
+        letters = []
+        for confirmed in (False, True):
+            adapter = FlakyAdapter(failures=None)
+            worker = self.worker(adapter, lambda image: 'completed', make_id=ids(), telemetry=BrokenTelemetry())
+            broker, waits = Broker(confirmed=confirmed), []
+            if confirmed:
+                process_message(worker, broker, Message(key, value), sleep=waits.append, rand=lambda: 0.5)
+            else:
+                with self.assertRaises(DeliveryNotConfirmed):
+                    process_message(worker, broker, Message(key, value), sleep=waits.append, rand=lambda: 0.5)
+            letter = json.loads(broker.published[0][2])
+            letters.append(letter['event_id'])
+            self.assertEqual(letter['payload']['attempt'], 4)
+            self.assertEqual((len(adapter.calls), waits), (4, [1.0, 5.0, 25.0]))
+            self.assertEqual(len(broker.committed), int(confirmed))
+        self.assertEqual(letters[0], letters[1])
+
     def test_permanent_storage_failures_go_to_the_dlq_without_retries(self):
         for error in (SwiftObjectTooLarge('synthetic'), InvalidObject('synthetic'), RetentionExpired('synthetic'),
                       AccessDenied('synthetic'), PermissionError('synthetic'), ValueError('synthetic')):
