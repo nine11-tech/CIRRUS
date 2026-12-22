@@ -2,7 +2,7 @@
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
 	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check gateway-check gateway-config \
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
-	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check tls-check
+	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check tls-check observability-check
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -75,6 +75,8 @@ checkpoint1-devstack:
 	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.devstack.json --credentials "$(CREDENTIALS)" --validator "$(VALIDATOR)"
 tls-check:
 	python3 -B scripts/tls/tls_check.py
+observability-check:
+	python3 -B -m scripts.observability.rehearsal
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 up-data up-events up-full:

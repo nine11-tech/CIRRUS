@@ -1,0 +1,53 @@
+{
+  "mode": "synthetic",
+  "correlation_proof": {
+    "correlation_id": "corr-s03-14-001",
+    "trace_id": "f272effab9c67745ab67eff3af8a242b",
+    "photo_ref": "54431099bb8cdd7cb914b1f9d85b2aba0b47eabe453c7aa31e950f739dac57b4",
+    "session_ref": "aeeff945d356d8c8c66edd73e0c950ca4fe3b6154584e47a981d54a0ae15e45b",
+    "stages": [
+      "photo.stored",
+      "photo.published",
+      "recognition.processed",
+      "recognition.published",
+      "attendance.reconciled",
+      "attendance.reviewed",
+      "attendance.finalized"
+    ],
+    "present_count": 4,
+    "absent_count": 2,
+    "verified": true
+  },
+  "injected_error": "recognition.processing",
+  "firing": [
+    {
+      "rule": "OperationFailure",
+      "state": "firing",
+      "severity": "critical",
+      "service": "recognition",
+      "operation": "recognition.process",
+      "error_category": "processing",
+      "correlation_id": "corr-s03-14-001",
+      "fired_at": "2027-01-15T08:00:00.040000Z",
+      "updated_at": "2027-01-15T08:00:00.040000Z",
+      "reason": "error_log_and_metric",
+      "fingerprint": "a4d65fb52b03025783bf22625f8bf93a769f032e00ecee01e350571707443803"
+    }
+  ],
+  "repeat_evaluation_changes": [],
+  "recovery": [
+    {
+      "rule": "OperationFailure",
+      "state": "resolved",
+      "severity": "critical",
+      "service": "recognition",
+      "operation": "recognition.process",
+      "error_category": "processing",
+      "correlation_id": "corr-s03-14-001",
+      "fired_at": "2027-01-15T08:00:00.040000Z",
+      "updated_at": "2027-01-15T08:00:00.060000Z",
+      "reason": "healthy_attempt",
+      "fingerprint": "a4d65fb52b03025783bf22625f8bf93a769f032e00ecee01e350571707443803"
+    }
+  ]
+}
