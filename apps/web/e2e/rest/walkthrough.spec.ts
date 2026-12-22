@@ -308,3 +308,55 @@ test("a token whose identity carries a privileged role is revoked before any tea
   await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeVisible();
   expect(reads).toEqual([]);
 });
+
+test("a late result for a replaced photo is refused and the teacher continues with the newer photo", async ({ page, context, request }) => {
+  test.setTimeout(180_000);
+  // Broker stand-in control (r1_worker): hold delivery so photo A's result arrives after photo B is stored.
+  const broker = env("R1_BROKER_URL");
+  const control = async (action: "hold" | "release") =>
+    expect((await request.post(`${broker}/control/${action}`)).status()).toBe(204);
+  const pending = (tab: Page) =>
+    expect(tab.getByRole("alert")).toContainText("Recognition is still pending", { timeout: 30_000 });
+  await signIn(page);
+  const sessionId = await createSession(page);
+  const second = await context.newPage();
+  await control("hold");
+  try {
+    await upload(page);
+    const photoA = (await page.getByText(/^Photo received: /).textContent())!.replace("Photo received: ", "");
+    await pending(page);
+
+    await signIn(second);
+    await second.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
+    await second.getByLabel("Existing session ID").fill(sessionId);
+    await second.getByRole("button", { name: "Open session", exact: true }).click();
+    await expect(second.getByRole("heading", { name: "Session and official roster" })).toBeVisible();
+    await upload(second);
+    const photoB = (await second.getByText(/^Photo received: /).textContent())!.replace("Photo received: ", "");
+    expect(photoB).not.toBe(photoA);
+    await pending(second);
+  } finally {
+    await control("release");
+  }
+
+  // Photo A's result is now late: A is no longer the session's selected photo.
+  await page.getByRole("alert").getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByRole("button", { name: "Open human review" })).toBeVisible({ timeout: 30_000 });
+  const refused = page.waitForResponse((r) => r.url().endsWith("/reconciliations"));
+  await page.getByRole("button", { name: "Open human review" }).click();
+  expect((await refused).status()).toBe(409);
+  await expect(page.getByRole("alert")).toContainText("A newer photo was uploaded for this session");
+  await expect(page.getByRole("heading", { name: "Human attendance review" })).toHaveCount(0);
+
+  await second.getByRole("alert").getByRole("button", { name: "Retry" }).click();
+  await expect(second.getByRole("button", { name: "Open human review" })).toBeVisible({ timeout: 30_000 });
+  const accepted = second.waitForResponse((r) => r.url().endsWith("/reconciliations"));
+  await second.getByRole("button", { name: "Open human review" }).click();
+  expect((await accepted).status()).toBe(200);
+  await expect(second.getByRole("heading", { name: "Human attendance review" })).toBeVisible();
+  await fillScriptedReview(second);
+  await second.getByRole("button", { name: "Save draft" }).click();
+  await expect(second.getByText("Draft saved.", { exact: true })).toBeVisible();
+  await second.getByRole("button", { name: "Sign out" }).click();
+  await page.getByRole("button", { name: "Sign out" }).click();
+});

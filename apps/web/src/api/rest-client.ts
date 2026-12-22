@@ -73,6 +73,8 @@ interface Call<T> {
   readonly raw?: boolean;
   /** Error code reported for 409/412 (stale revision or state). */
   readonly conflict?: DemoApiErrorCode;
+  /** Message for a 409 conflict when the generic stale-revision text would mislead. */
+  readonly conflictMessage?: string;
 }
 
 function reviewBody(input: ReviewSubmission) {
@@ -181,7 +183,7 @@ export function createRestClient(
       }
       if ((response.status === 409 && code === "conflict") ||
           (response.status === 412 && code === "precondition_failed")) {
-        return failure(spec.conflict ?? "invalid_input",
+        return failure(spec.conflict ?? "invalid_input", (response.status === 409 && spec.conflictMessage) ||
           "The session changed since it was loaded. Open the current review to continue.");
       }
       if ((response.status === 400 || response.status === 422) && code === "validation_error") {
@@ -339,6 +341,9 @@ export function createRestClient(
           method: "POST", path: `${sessionPath(sessionId)}/reconciliations`, status: 200, mutation: true,
           body: { recognition_result_id: resultId, expected_revision: current.revision },
           conflict: "stale_review",
+          // #147 refuses a result whose photo is no longer the session's selected photo.
+          conflictMessage: "This photo result is no longer current. A newer photo was uploaded for this session; " +
+            "continue with the newest photo.",
           decode: (value) => readAttendanceSession(value, current),
         }));
       }

@@ -7,7 +7,7 @@ database/migrate.py) and checkpoint1_swift.py (pinned Swift all-in-one, TLS, Tem
     python -B tests/integration/r1_rest/r1_stack.py --tree PATH_TO_PR147_CHECKOUT \
         --ui-dist apps/web/dist-rest -- CMD...
 
-CMD runs with R1_BASE_URL, R1_USERNAME, R1_PASSWORD and R1_PROJECT_ID set. Synthetic
+CMD runs with R1_BASE_URL, R1_USERNAME, R1_PASSWORD, R1_PROJECT_ID and R1_BROKER_URL set. Synthetic
 data only. Not S03 evidence and not a DevStack deployment: Keystone, Kafka delivery
 and inference are simulated. Only Attendance comes from the separate checkout.
 """
@@ -33,8 +33,8 @@ ROSTER = [('SYN-003', 'Synthetic Student Gamma'), ('SYN-001', 'Synthetic Student
           ('SYN-005', 'Synthetic Student Epsilon'), ('SYN-004', 'Synthetic Student Delta')]
 
 
-# Only the stack owner migrates or inspects all schemas. The relay can read
-# committed upload intents but cannot mark a Kafka delivery it did not make.
+# Only the stack owner migrates or inspects all schemas. Attendance marks its own
+# photo outbox rows published after the stand-in broker acknowledges them.
 GRANTS = {
     'students_api': """
         GRANT USAGE ON SCHEMA students TO students_api;
@@ -53,10 +53,8 @@ GRANTS = {
         GRANT UPDATE(revision, current_result_id) ON attendance.sessions TO attendance_api;
         GRANT UPDATE(row_count) ON attendance.roster_snapshots TO attendance_api;
         GRANT UPDATE(state, stored_at) ON attendance.photo_upload_requests TO attendance_api;
-    """,
-    'photo_relay': """
-        GRANT USAGE ON SCHEMA attendance TO photo_relay;
-        GRANT SELECT ON attendance.outbox, attendance.photo_upload_requests TO photo_relay;
+        GRANT UPDATE(photo_id) ON attendance.selected_photos TO attendance_api;
+        GRANT UPDATE(published_at) ON attendance.outbox TO attendance_api;
     """,
     'recognition_api': """
         GRANT USAGE ON SCHEMA recognition TO recognition_api;
@@ -73,7 +71,7 @@ def connections(process, roles):
     if process in ('students', 'attendance'):
         return {'dsn': roles[process + '_api']}
     if process == 'worker':
-        return {'dsn': roles['photo_relay'], 'worker_dsn': roles['recognition_worker']}
+        return {'worker_dsn': roles['recognition_worker']}
     return {}  # Recognition API reads its own private DSN file.
 
 
@@ -190,7 +188,8 @@ def main():
         bearers = {name: secrets.token_urlsafe(32) for name in
                    ('teacher', 'admin', 'attendance-service', 'recognition-service')}
         ports = {name: free_port() for name in
-                 ('postgres', 'swift', 'auth', 'students', 'attendance', 'recognition', 'attendance-tls', 'keystone', 'gateway')}
+                 ('postgres', 'swift', 'auth', 'students', 'attendance', 'recognition', 'attendance-tls', 'keystone', 'gateway',
+                  'worker')}
 
         db_key = secrets.token_urlsafe(24)
         db_name = pg.container_name()
@@ -244,6 +243,7 @@ def main():
                         'attendance': origin(ports['attendance'], 'attendance'),
                         'recognition': origin(ports['recognition'], 'recognition')},
             'keystone': keystone,
+            'broker': f'http://127.0.0.1:{ports["worker"]}',
         }
         env = {'PATH': os.environ['PATH'], 'HOME': str(run_dir), 'LANG': 'C.UTF-8',
                'CIRRUS_ENV': 'development', 'CIRRUS_DATA_MODE': 'synthetic',
@@ -293,7 +293,7 @@ def main():
         record['services'].update({
             'attendance': 'unmerged #147 runtime',
             'worker': 'real worker, STAND-IN inference',
-            'photo.stored': 'STAND-IN local relay, no Kafka',
+            'photo.stored': '#147 dispatcher, STAND-IN producer and broker (local HTTP hand-off, no Kafka)',
             'keystone': 'STAND-IN /identity/v3, token validation and grants',
             'gateway': 'local harness including Attendance TLS proxy',
         })
@@ -304,7 +304,8 @@ def main():
         base = f'http://127.0.0.1:{ports["gateway"]}'
         print(json.dumps({'ready': base}), flush=True)
         if command:
-            child_env = os.environ | {'R1_BASE_URL': base, 'R1_USERNAME': keystone['username'], 'R1_PROJECT_ID': project}
+            child_env = os.environ | {'R1_BASE_URL': base, 'R1_USERNAME': keystone['username'], 'R1_PROJECT_ID': project,
+                                      'R1_BROKER_URL': config['broker']}
             child_env['R1_PASSWORD'] = keystone['password']
             status = subprocess.run(command, env=child_env).returncode
             record['command_exit'] = status
@@ -329,6 +330,8 @@ def main():
         after = record['database']['after'] = json.loads(counts.stdout)
         if after['recognition_results'] != after['photo_objects']:
             raise RuntimeError('Recognition row count does not match stored photos')
+        if after['photo_outbox_unpublished']:
+            raise RuntimeError('The photo dispatcher left photo.stored rows unpublished')
     except Exception as error:
         record['error'] = type(error).__name__
     finally:
