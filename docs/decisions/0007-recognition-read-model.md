@@ -5,8 +5,13 @@ Status: proposed implementation for the S03-24 application interface gap (#61).
 Recognition owns a PostgreSQL read model of immutable terminal jobs and results.
 The worker persists the validated result before announcing recognition.completed
 and committing the source offset. A failed write stops processing and leaves the
-source uncommitted. Redelivery of identical documents is idempotent; changed
-photo/session/snapshot/result bindings conflict. It does not write Attendance or
+source uncommitted. The table stores a digest of the complete photo.stored payload,
+excluding the transport envelope correlation. A changed payload for the same photo
+goes to the minimized DLQ and its source offset advances; a database outage leaves
+the offset open. Redelivery of the same payload after a process restart republishes
+the stored terminal result with its original correlation and stable result ID, since
+the prior database write may have succeeded before Kafka confirmation. Downstream
+consumers must deduplicate by result ID. It does not write Attendance or
 Students tables, and stores no photo bytes or embeddings. Identity proposals are
 sensitive service data and require deployment retention/access policy.
 

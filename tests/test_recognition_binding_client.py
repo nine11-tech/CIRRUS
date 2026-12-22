@@ -25,6 +25,18 @@ class BindingTLSClientTests(unittest.TestCase):
         owner = cls
         cls.mode = 'ok'
         cls.requests = []
+        cls.redirect_hits = []
+        class RedirectHandler(BaseHTTPRequestHandler):
+            def log_message(self, *_): pass
+            def do_GET(self):
+                owner.redirect_hits.append(self.headers.get('Authorization'))
+                self.send_response(200)
+                self.end_headers()
+        cls.redirect_server = ThreadingHTTPServer(('127.0.0.1', 0), RedirectHandler)
+        cls.redirect_thread = threading.Thread(target=cls.redirect_server.serve_forever, daemon=True)
+        cls.redirect_thread.start()
+        cls.addClassCleanup(cls.redirect_server.server_close)
+        cls.addClassCleanup(cls.redirect_server.shutdown)
         class Handler(BaseHTTPRequestHandler):
             def log_message(self, *_):
                 pass
@@ -32,7 +44,7 @@ class BindingTLSClientTests(unittest.TestCase):
                 owner.requests.append(self.path)
                 if owner.mode == 'redirect':
                     self.send_response(302)
-                    self.send_header('Location', 'http://localhost:1/steal')
+                    self.send_header('Location', f'http://127.0.0.1:{owner.redirect_server.server_address[1]}/steal')
                     self.end_headers()
                     return
                 if owner.mode == 'denied':
@@ -62,6 +74,7 @@ class BindingTLSClientTests(unittest.TestCase):
     def setUp(self):
         type(self).mode = 'ok'
         type(self).requests = []
+        type(self).redirect_hits = []
 
     def client(self, url=None, ca=None):
         return AttendanceBindings(url or self.url, cafile=str(ca or self.ca), bearer_source=lambda: 'synthetic-service')
@@ -77,6 +90,7 @@ class BindingTLSClientTests(unittest.TestCase):
             with self.subTest(mode=mode), self.assertRaises(APIError) as error:
                 self.client().resolve('session', 'photo', 'poll')
             self.assertEqual(error.exception.status, status)
+        self.assertEqual(type(self).redirect_hits, [])
 
     def test_wrong_certificate_hostname_and_plaintext_rejected(self):
         resolve = socket.getaddrinfo

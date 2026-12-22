@@ -12,7 +12,9 @@ from uuid import uuid4
 from services.recognition.api import APIError
 from services.recognition.read_store import PostgresResults
 from services.recognition.worker import RecognitionOutput
-from test_recognition_worker import photo_event
+from services.recognition.worker import RecognitionWorker, process_message, DLQ_TOPIC, DeliveryNotConfirmed
+from scripts.kafka import events
+from test_recognition_worker import Adapter, Broker, Message, photo_event
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -55,16 +57,23 @@ class RecognitionPostgresTests(unittest.TestCase):
         self.output = RecognitionOutput('incomplete', [{'detection_id': 'face-0', 'assessment': 'unknown', 'candidates': []}])
 
     def test_restart_idempotency_and_immutable_binding(self):
-        self.store.save(self.source, self.output)
+        self.assertTrue(self.store.save(self.source, self.output)[0])
         restarted = PostgresResults(self.connect)
         job = restarted.discover('synthetic-session', 'synthetic-photo')
         self.assertEqual(job['status'], 'incomplete')
         self.assertEqual(restarted.get('/results/{result_id}', job['result_id'])['detections'], self.output.detections)
-        restarted.save(self.source, self.output)
+        self.assertFalse(restarted.save(self.source, self.output)[0])
+        changed_correlation = deepcopy(self.source)
+        changed_correlation['correlation_id'] = 'new-synthetic-correlation'
+        self.assertFalse(restarted.save(changed_correlation, self.output)[0])
         forged = deepcopy(self.source)
         forged['payload']['snapshot_id'] = 'different-snapshot'
         with self.assertRaises(APIError):
             restarted.save(forged, self.output)
+        changed_object = deepcopy(self.source)
+        changed_object['payload']['object_ref']['object_id'] = 'different-object'
+        with self.assertRaises(APIError):
+            restarted.save(changed_object, self.output)
         self.assertEqual(restarted.discover('synthetic-session', 'synthetic-photo'), job)
         with self.connect() as db:
             self.assertEqual(db.execute('SELECT count(*) FROM recognition.results').fetchone()[0], 1)
@@ -95,3 +104,44 @@ class RecognitionPostgresTests(unittest.TestCase):
             db.execute('SET ROLE recognition_writer')
             with self.assertRaises(psycopg.errors.InsufficientPrivilege):
                 db.execute('UPDATE recognition.results SET session_id=session_id')
+
+    def test_restarted_worker_republishes_saved_result_and_dlqs_changed_payload(self):
+        def worker():
+            return RecognitionWorker(Adapter(), lambda _: self.output,
+                                     result_store=PostgresResults(self.connect), decoder=lambda image: image)
+        def deliver(source):
+            key, value = events.encode('photo.stored', source)
+            broker = Broker()
+            decision = process_message(worker(), broker, Message(key, value))
+            return decision, broker
+        first, first_broker = deliver(self.source)
+        self.assertEqual(first.kind, 'completed')
+        self.assertEqual(len(first_broker.committed), 1)
+        repeated = deepcopy(self.source)
+        repeated['correlation_id'] = 'different-correlation'
+        duplicate, duplicate_broker = deliver(repeated)
+        self.assertEqual(duplicate.kind, 'completed')
+        self.assertEqual(duplicate_broker.published[0][0], 'recognition.completed')
+        self.assertEqual(json.loads(duplicate_broker.published[0][2])['correlation_id'], self.source['correlation_id'])
+        self.assertEqual(len(duplicate_broker.committed), 1)
+        changed = deepcopy(self.source)
+        changed['payload']['snapshot_id'] = 'different-snapshot'
+        conflict, conflict_broker = deliver(changed)
+        self.assertEqual(conflict.kind, 'conflict')
+        self.assertEqual(conflict_broker.published[0][0], DLQ_TOPIC)
+        self.assertEqual(len(conflict_broker.committed), 1)
+
+    def test_restart_after_unconfirmed_publish_replays_persisted_result(self):
+        def worker():
+            return RecognitionWorker(Adapter(), lambda _: self.output,
+                                     result_store=PostgresResults(self.connect), decoder=lambda image: image)
+        key, value = events.encode('photo.stored', self.source)
+        first_broker = Broker(confirmed=False)
+        with self.assertRaises(DeliveryNotConfirmed):
+            process_message(worker(), first_broker, Message(key, value))
+        self.assertEqual(first_broker.committed, [])
+        self.assertIsNotNone(self.store.discover('synthetic-session', 'synthetic-photo'))
+        retry_broker = Broker()
+        process_message(worker(), retry_broker, Message(key, value))
+        self.assertEqual(retry_broker.published[0][0], 'recognition.completed')
+        self.assertEqual(len(retry_broker.committed), 1)

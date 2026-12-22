@@ -1,7 +1,9 @@
 """Recognition-owned PostgreSQL terminal jobs; no access to another service schema."""
 import json
+from hashlib import sha256
 from .api import APIError, validate_document
 from .worker import _stable_id
+from scripts.kafka import events
 
 
 class PostgresResults:
@@ -27,6 +29,7 @@ class PostgresResults:
 
     def save(self, source, output):
         payload = source['payload']
+        payload_digest = sha256(events.compact(payload)).hexdigest()
         binding = {k: payload[k] for k in ('session_id', 'photo_id', 'snapshot_id', 'roster_version')}
         binding['correlation_id'] = source['correlation_id']
         job_id, result_id = (_stable_id(k, payload['photo_id']) for k in ('job', 'result'))
@@ -39,14 +42,16 @@ class PostgresResults:
         validate_document('/results/{result_id}', result)
         try:
             with self.connect() as db:
-                db.execute('INSERT INTO recognition.results(photo_id,session_id,job_id,result_id,job,result) '
-                           'VALUES (%s,%s,%s,%s,%s::jsonb,%s::jsonb) ON CONFLICT (photo_id) DO NOTHING',
-                           (payload['photo_id'], payload['session_id'], job_id, result_id,
+                inserted = db.execute('INSERT INTO recognition.results(photo_id,payload_digest,session_id,job_id,result_id,job,result) '
+                           'VALUES (%s,%s,%s,%s,%s,%s::jsonb,%s::jsonb) ON CONFLICT (photo_id) DO NOTHING RETURNING photo_id',
+                           (payload['photo_id'], payload_digest, payload['session_id'], job_id, result_id,
                             json.dumps(job), json.dumps(result)))
-                row = db.execute('SELECT job,result FROM recognition.results WHERE photo_id=%s',
+                was_inserted = inserted.fetchone() is not None
+                row = db.execute('SELECT payload_digest,result FROM recognition.results WHERE photo_id=%s',
                                  (payload['photo_id'],)).fetchone()
-                if row is None or row[0] != job or row[1] != result:
+                if row is None or row[0] != payload_digest:
                     raise APIError(409)
+                return was_inserted, row[1]
         except APIError:
             raise
         except Exception:

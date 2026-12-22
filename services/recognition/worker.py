@@ -10,6 +10,7 @@ from infrastructure.swift.errors import ServiceAuthenticationRequired
 from infrastructure.swift.http_adapter import SwiftObjectMissing, SwiftObjectTooLarge
 from services.recognition.image_policy import InvalidPhoto, decode_photo
 from scripts.kafka import events
+from services.recognition.api import APIError
 
 
 PHOTO_TOPIC = "photo.stored"
@@ -148,7 +149,21 @@ class RecognitionWorker:
             if output is None:
                 raise ValueError("Persisted results require structured recognition output")
             # Persist before announcing terminal state or committing the source.
-            self.result_store.save(event, output)
+            try:
+                saved = self.result_store.save(event, output)
+            except APIError as error:
+                if error.status != 409:
+                    raise
+                failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+                                          offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
+                return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
+                                      "schema_invalid", kind="conflict", photo_id=photo_id)
+            if isinstance(saved, tuple):
+                # A prior write may have reached PostgreSQL before Kafka failed.
+                # Republish its immutable result; downstream uses stable result_id.
+                _inserted, document = saved
+                event = dict(event, correlation_id=document['correlation_id'])
+                outcome = document['outcome']
         result = self._result(event, outcome)
         result_key, result_value = events.encode(RESULT_TOPIC, result)
         return WorkerDecision(((RESULT_TOPIC, result_key, result_value),),
