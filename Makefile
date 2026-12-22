@@ -1,6 +1,7 @@
 .PHONY: setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
-	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
+	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check gateway-check gateway-config \
+	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
 	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check tls-check
 setup:
 	bash scripts/bootstrap/setup.sh
@@ -26,7 +27,10 @@ devstack-bootstrap-check:
 	python3 scripts/bootstrap/devstack.py --check
 devstack-bootstrap:
 	python3 scripts/bootstrap/devstack.py
-validate: lint pins heat-template architecture-plan swift-contract devstack-config network-image-plan swift-container-plan
+gateway-config:
+	python3 -B scripts/gateway/manifests.py
+validate: lint pins heat-template architecture-plan swift-contract devstack-config network-image-plan swift-container-plan \
+	gateway-config
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 	python3 scripts/kafka/events.py
@@ -44,6 +48,10 @@ notifications-check:
 	python3 services/notifications/broker_check.py
 storage-kafka-ai-check:
 	python3 tests/integration/storage_kafka_ai.py
+kafka-reliability-check:
+	python3 tests/integration/kafka_reliability.py
+gateway-check:
+	python3 scripts/gateway/gateway_check.py
 autoscaling-check:
 	python3 -B scripts/checks/recognition_autoscaling.py --schema
 keda-live-check:

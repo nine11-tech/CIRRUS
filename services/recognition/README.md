@@ -8,7 +8,15 @@ synthetic detection, alignment, embedding extraction and provenance reports.
 Both are runnable local components for synthetic tests. The [S02-12 worker](worker.py)
 consumes validated stored-photo records through an injected image adapter; the
 [S02-14 replay](../../tests/integration/storage_kafka_ai.py) runs it with local
-Swift storage and the pinned broker. Durable shared job receipts and final model
+Swift storage and the pinned broker. Since S03-05, `process_message` retries a transient
+storage failure with the shared backoff (scripts/kafka/retry.py) before the DLQ, with an event ID
+derived from the source coordinates so a replayed letter can be deduplicated. A missing object
+counts as transient, because Swift is eventually consistent. Permanent failures (an object over
+the limit, an invalid reference, an expired retention, access refused) go to the DLQ after one
+attempt. The consumer has no inner storage retries, and `consumer_config` sizes
+`max.poll.interval.ms` for the shared policy. A same-photo
+conflict still goes to the DLQ as `schema_invalid`. The job receipts are still in memory, one per worker
+process: durable shared receipts (needed before running several replicas) and final model
 selection remain planned; YuNet and SFace are
 provisional CPU baseline candidates.
 

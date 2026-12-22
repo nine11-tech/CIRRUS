@@ -12,6 +12,7 @@ import re
 
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from services.recognition.image_policy import MAX_PHOTO_BYTES
+from scripts.kafka import retry
 from services.recognition.worker import (
     CONSUMER_GROUP,
     PHOTO_TOPIC,
@@ -27,6 +28,20 @@ PHOTO_LIMIT_NAME = "CIRRUS_MAX_PHOTO_BYTES"
 _FACTORY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$")
 
 
+# One photo's worst case for max.poll.interval.ms. Each attempt of the retry policy may block
+# on one Swift read: authentication, then the GET, and the same again after a 401, each
+# request with the adapter's 10 s socket timeout. After the last attempt come the confirmed
+# publish (KafkaDelivery's 10 s) and an inference allowance; inference itself has no timeout.
+SWIFT_READ_SECONDS = 40
+PUBLISH_SECONDS = 10
+INFERENCE_ALLOWANCE_SECONDS = 30
+
+
+def poll_interval_ms(policy=retry.DEFAULT):
+    return retry.poll_interval_ms((policy, SWIFT_READ_SECONDS),
+                                  fixed_seconds=PUBLISH_SECONDS + INFERENCE_ALLOWANCE_SECONDS)
+
+
 def consumer_config(bootstrap_servers):
     if (not isinstance(bootstrap_servers, str) or not bootstrap_servers.strip()
             or bootstrap_servers != bootstrap_servers.strip()):
@@ -37,6 +52,7 @@ def consumer_config(bootstrap_servers):
         "auto.offset.reset": "earliest",
         "enable.auto.commit": False,
         "enable.auto.offset.store": False,
+        "max.poll.interval.ms": poll_interval_ms(),
     }
 
 
@@ -146,8 +162,9 @@ def main():
     if os.environ.get("CIRRUS_RECOGNITION_PERSIST_RESULTS") == "1":
         from services.recognition.__main__ import results_store
         store = results_store()
-    worker = RecognitionWorker(storage, recognize, result_store=store, retry_delays=(0.25, 0.5),
-                               isolate_inference_errors=True)
+    # No inner storage retries: process_message's shared policy is the one retry budget, and
+    # poll_interval_ms() sizes the consumer for it.
+    worker = RecognitionWorker(storage, recognize, result_store=store, isolate_inference_errors=True)
     consumer = Consumer(config)
     producer = Producer(producer_config(bootstrap))
     delivery = KafkaDelivery(producer, consumer)
