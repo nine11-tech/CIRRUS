@@ -283,3 +283,28 @@ test("review and finalize timeouts free the UI and Retry reuses the Idempotency-
   }
   await page.getByRole("button", { name: "Sign out" }).click();
 });
+
+test("a token whose identity carries a privileged role is revoked before any teacher read", async ({ page }) => {
+  const reads: string[] = [];
+  page.on("request", (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path.startsWith("/api/v1/students/") || path.startsWith("/api/v1/attendance/")) reads.push(path);
+  });
+  await page.route("**/api/v1/auth/me", async (route) => {
+    const correlation = await route.request().headerValue("x-correlation-id");
+    await route.fulfill({ status: 200, headers: { "X-Correlation-ID": correlation! }, json: {
+      subject_id: "synthetic-teacher", project_id: env("R1_PROJECT_ID"), roles: ["teacher", "admin"], module_ids: ["synthetic-module"],
+    } });
+  });
+  await page.goto("/");
+  await page.getByLabel("Username").fill(env("R1_USERNAME"));
+  await page.getByLabel("Password").fill(env("R1_PASSWORD"));
+  await page.getByLabel("Project ID").fill(env("R1_PROJECT_ID"));
+  const revoked = page.waitForRequest((request) =>
+    request.method() === "DELETE" && new URL(request.url()).pathname === "/identity/v3/auth/tokens");
+  await page.getByRole("button", { name: "Sign in", exact: true }).click();
+  await revoked;
+  await expect(page.getByRole("alert")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeVisible();
+  expect(reads).toEqual([]);
+});

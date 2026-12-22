@@ -3,6 +3,7 @@ import type { ReviewSubmission } from "../../api/demo-contract.js";
 import type { KeystonePassword } from "../../api/rest-client.js";
 import type { TeacherApi, TeacherBackend } from "../../api/teacher-api.js";
 import type { PhotoJob } from "../../api/photo-contract.js";
+import { isTeacherOnly } from "../../api/teacher-setup-contract.js";
 import type { ScopedIdentity } from "../../api/teacher-setup-contract.js";
 import type { DemoApiError, FinalizedAttendance } from "../../api/types.js";
 import { ExportStep } from "./ExportStep.js";
@@ -163,8 +164,11 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
   async function verifyIdentity() {
     const verifiedIdentity = await run("Verifying teacher identity…", async (signal) => {
       const current = responseData(await api.me(signal));
-      if (!current.roles.includes("teacher")) {
-        throw new ReplayRequestError({ code: "forbidden", message: "This identity is not a teacher." });
+      if (!isTeacherOnly(current)) {
+        // Discard and revoke the token before any teacher read can use it.
+        suspended.current = null;
+        await api.signOut();
+        throw new ReplayRequestError({ code: "forbidden", message: "This identity is not a teacher-only account." });
       }
       setIdentity(current);
       return current;

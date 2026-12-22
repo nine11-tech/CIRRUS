@@ -5,6 +5,11 @@ export const authMePath = "/api/v1/auth/me";
 export const studentsModulesPath = "/api/v1/students/modules";
 export const currentRosterSuffix = "/rosters/current";
 
+/** Teacher screens run only for a teacher-only identity: any other role means a privileged token reached the page. */
+export function isTeacherOnly(identity: Pick<ScopedIdentity, "roles">): boolean {
+  return identity.roles.length > 0 && identity.roles.every((role) => role === "teacher");
+}
+
 export interface ScopedIdentity {
   readonly subjectId: string;
   readonly projectId: string;
