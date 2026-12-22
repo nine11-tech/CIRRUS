@@ -636,3 +636,42 @@ describe("R1 audit upload deadline", () => {
     }
   });
 });
+
+describe("R1 audit CSV parsing", () => {
+  const students = [{ id: "S1", name: 'O"Neil, Pat' }, { id: "S2", name: "=Example" }, { id: "S3", name: "Line\rBreak" }];
+  const decisions = [
+    { studentId: "S1", status: "P" as const, reason: "Checked" },
+    { studentId: "S2", status: "A" as const, reason: "Checked", confirmedIndividually: true as const },
+    { studentId: "S3", status: "P" as const, reason: "Checked" },
+  ];
+  const header = "student_id,student_name,status\n";
+  const minimal = header + 'S1,"O""Neil, Pat",P\nS2,\'=Example,A\n"S3","Line\rBreak","P"\n';
+
+  it("accepts the server encoding and any standard escaping of the same rows, unchanged", () => {
+    expect(readExportCsv(minimal, students, decisions)).toBe(minimal);
+    const quoted = header + '"S1","O""Neil, Pat","P"\n"S2","\'=Example","A"\n"S3","Line\rBreak","P"\n';
+    expect(readExportCsv(quoted, students, decisions)).toBe(quoted);
+  });
+
+  it.each([
+    ["an extra field", minimal.replace("S1,\"O\"\"Neil, Pat\",P", "S1,\"O\"\"Neil, Pat\",P,x")],
+    ["a missing field", minimal.replace("S2,'=Example,A", "S2,A")],
+    ["an extra student", minimal + "S4,Extra,P\n"],
+    ["a missing student", minimal.replace("S2,'=Example,A\n", "")],
+    ["a duplicate student", minimal.replace("S2,'=Example,A\n", "S2,'=Example,A\nS2,'=Example,A\n")],
+    ["a reordered roster", header + "S2,'=Example,A\nS1,\"O\"\"Neil, Pat\",P\n\"S3\",\"Line\rBreak\",\"P\"\n"],
+    ["a changed decision", minimal.replace("'=Example,A", "'=Example,P")],
+    ["a changed name", minimal.replace("'=Example", "Other")],
+    ["an unescaped formula", minimal.replace("'=Example", "=Example")],
+    ["an unterminated quote", minimal.replace('"S3","Line', '"S3,"Line')],
+    ["a changed header", minimal.replace("student_name", "name")],
+    ["a missing final newline", minimal.slice(0, -1)],
+  ])("rejects %s", (_case, body) => {
+    expect(() => readExportCsv(body, students, decisions)).toThrow();
+  });
+
+  it("rejects decisions that do not cover the roster exactly once", () => {
+    expect(() => readExportCsv(minimal, students, decisions.slice(1))).toThrow();
+    expect(() => readExportCsv(minimal, students, [...decisions, { ...decisions[0], status: "A", confirmedIndividually: true }])).toThrow();
+  });
+});

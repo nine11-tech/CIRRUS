@@ -208,24 +208,70 @@ export function readFinalization(
   };
 }
 
-// Mirror #147's spreadsheet_cell and csv.writer rules, including quoted CR rows.
-// Comparing the complete encoding avoids accepting extra columns or embedded rows.
-function exportCell(value: string, quoteAll: boolean): string {
-  const safe = /^[\t\r\n]/.test(value) || /^[=+@＝＋－＠-]/.test(value.trimStart()) ? "'" + value : value;
-  return quoteAll || /[",\n]/.test(safe) ? '"' + safe.replaceAll('"', '""') + '"' : safe;
+const exportHeader = ["student_id", "student_name", "status"];
+
+/** RFC 4180 records with LF line ends; a CR is data and only appears inside quotes. */
+function parseCsv(body: string): string[][] {
+  if (!body.endsWith("\n")) throw new DecodeError("Attendance export must end with a newline.");
+  const records: string[][] = [];
+  let record: string[] = [];
+  let index = 0;
+  while (index < body.length) {
+    let cell = "";
+    if (body[index] === '"') {
+      index++;
+      for (;;) {
+        const quote = body.indexOf('"', index);
+        if (quote < 0) throw new DecodeError("Unterminated quoted CSV field.");
+        cell += body.slice(index, quote);
+        index = quote + 1;
+        if (body[index] !== '"') break;
+        cell += '"';
+        index++;
+      }
+    } else {
+      const stop = body.slice(index).search(/[,\n]/);
+      cell = body.slice(index, index + stop);
+      if (/["\r]/.test(cell)) throw new DecodeError("Unquoted CSV field contains a quote or CR.");
+      index += stop;
+    }
+    record.push(cell);
+    if (body[index] === "\n") {
+      records.push(record);
+      record = [];
+    } else if (body[index] !== ",") {
+      throw new DecodeError("Unexpected text after a quoted CSV field.");
+    }
+    index++;
+  }
+  return records;
 }
 
+// #147 prefixes ' to cells a spreadsheet would run as a formula; any other change is rejected.
+const formulaLike = (value: string) => /^[\t\r\n]/.test(value) || /^[=+\-@＝＋－＠]/.test(value.trimStart());
+
+/** Parse the export and require exactly the finalized rows: every official student once, in snapshot order. */
 export function readExportCsv(body: string, students: readonly Student[], decisions: readonly HumanReviewDecision[]): string {
   const marks = new Map(decisions.map(({ studentId, status }) => [studentId, status]));
-  const rows = students.map(({ id, name }) => {
-    const status = marks.get(id);
-    if (!status) throw new DecodeError("Missing final decision.");
-    return [id, name, status].map((value) => exportCell(value, name.includes("\r"))).join(",");
-  });
-  const expected = ["student_id,student_name,status", ...rows].join("\n") + "\n";
-  if (marks.size !== students.length || body !== expected) {
-    throw new DecodeError("Attendance export differs from the official roster or final decisions.");
+  if (marks.size !== decisions.length || marks.size !== students.length || students.some(({ id }) => !marks.has(id))) {
+    throw new DecodeError("Final decisions do not cover the official roster exactly once.");
   }
+  const [header, ...rows] = parseCsv(body);
+  if (header?.join("\n") !== exportHeader.join("\n")) throw new DecodeError("Unexpected attendance export header.");
+  if (rows.length !== students.length) throw new DecodeError("Attendance export has extra or missing students.");
+  const seen = new Set<string>();
+  rows.forEach((row, position) => {
+    const [id, name, status] = row;
+    const student = students[position];
+    if (row.length !== exportHeader.length) throw new DecodeError("Attendance export row has extra or missing fields.");
+    if (seen.has(id)) throw new DecodeError("Attendance export repeats a student.");
+    seen.add(id);
+    if (id !== student.id) throw new DecodeError("Attendance export differs from the official roster order.");
+    if (name !== (formulaLike(student.name) ? "'" + student.name : student.name)) {
+      throw new DecodeError("Attendance export changes an official name.");
+    }
+    if (status !== marks.get(id)) throw new DecodeError("Attendance export changes a final decision.");
+  });
   return body;
 }
 
