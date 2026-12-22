@@ -45,52 +45,48 @@ The [golden CSV](../../../tests/fixtures/attendance/expected-reviewed.csv) at
 Recheck it at the release SHA. A passing burst shows rising lag, more Ready
 replicas within the configured cap, lag returning to zero and no lost jobs.
 
-## Local REST rehearsal · 21 December 2026
+## Local REST rehearsal · 22 December 2026
 
-The earlier #133 Compose-only check stopped before sign-in. The new local
-[walkthrough](../../../apps/web/e2e/rest/walkthrough.spec.ts) used the
-[rehearsal gateway](../../../tests/integration/r1_rest/README.md) and the
-#173 REST build with MSW off. Attendance ran from #147 at `6e5c084`.
-The host ran Chromium, Node 24.22.2 and Python 3.14. Attendance ran in
-the local Python 3.12 image. Only synthetic inputs were used.
+From 15:12:12 to 15:13:04 UTC the [REST walkthrough](../../../apps/web/e2e/rest/walkthrough.spec.ts)
+passed 10/10 stages and the separate recovery test. The [local harness](../../../tests/integration/r1_rest/README.md)
+ran the REST build with MSW off, merged dev `29390c8` including #175 and
+the separate #147 checkout `6e5c084`. Only synthetic data was used.
+This supersedes the 21 December run that simulated the Recognition API.
+**No designated-host or burst acceptance is claimed.**
 
-The run from 19:44:30 to 19:45:13 UTC completed 10/10 walkthrough stages.
-REAL describes the local component exercised. All service authorization
-used STAND-IN validation and fixed grants. Recognition input was a STAND-IN
-even when the receiving service was real. No live criterion receives credit.
+| Component | Local observation and limits |
+| --- | --- |
+| REAL Auth and Students | Auth returned the synthetic scope. Students supplied six rows in official order. All identity and permission checks depended on fixed grants. |
+| STAND-IN Keystone teacher role and validation · Khalid | Fixed teacher and service permissions replaced live Keystone grants and validation. |
+| STAND-IN /identity/v3 · Khalid | Local password sign-in and DELETE acknowledgement. No revocation enforcement. The browser used a local gateway. |
+| SUBSTITUTE for dev Attendance · Hamza | Unmerged #147 CLI and runtime migration. Actual session creation, roster binding, upload, reconciliation, review, finalization and export ran against this checkout. |
+| REAL Swift and PostgreSQL | Local SAIO with TLS and TempAuth stored generated PNGs. PostgreSQL ran seven merged migrations plus #147 SQL. Students, Attendance and the local relay used the administrator. |
+| STAND-IN photo.stored delivery · Hamza | Local relay read actual Attendance outbox envelopes. No Kafka publish, acknowledgement, offset or lag measurement. Both photo events stayed unpublished. |
+| REAL Recognition worker and persistence | Worker fetched, verified and decoded the Swift objects. PostgresResults wrote two terminal results for two photos. **STAND-IN inference** used contract detections. No model accuracy evidence. |
+| REAL Recognition HTTP · #175 | API read PostgreSQL with SELECT and verified the Attendance binding over local HTTPS. Discovery and result reads passed. A direct job-by-ID probe returned 200 and matched the reopened result. |
+| Human review with #147 | Saved a partial draft, recovered it by ID after reload, submitted the complete review and reopened it. An authenticated export probe returned 409 before finalization. Separate confirmation finalized 4 P and 2 A. HTTP 200 download matched the six-row golden file byte for byte. |
+| STAND-IN draft failures | Playwright intercepted network loss, 403, 404, 412 and 401. Edits survived cancellation and reauthentication before a successful #147 save. |
 
-| Stage | Kind | Local observation |
-| --- | --- | --- |
-| 1. Keystone sign-in and token validation | STAND-IN | Synthetic project-scoped sign-in. |
-| 1. Auth identity | REAL | Auth returned the teacher scope. |
-| 2. Modules and current roster | REAL | Students returned six ordered rows. |
-| 3. Session and snapshot | REAL | Attendance bound the Students snapshot. PostgreSQL ran seven migrations. |
-| 4. Upload | REAL | Attendance stored a generated PNG in local Swift SAIO with TLS and TempAuth. |
-| 5. Job discovery, polling and result | STAND-IN | Recognition served contract detections bound to a stored photo. |
-| 6. Reconciliation and partial draft | REAL | Attendance returned no previous review, then accepted a reasoned draft with one student undecided. |
-| 7. Reload and submit | REAL | After signing in again and entering the ID, the teacher recovered the draft, finished the missing decision and submitted a complete review. |
-| 8. Reload and finalize | REAL | Reopening the reviewed session showed 4 P and 2 A. Explicit confirmation created one finalization. |
-| 9. Export | REAL | Same-origin response included the attachment filename. Download matched the six-row golden CSV byte for byte. |
-| 10. Sign-out | STAND-IN | Keystone stand-in returned 204 for revocation. |
-| Event delivery, worker inference and burst | BLOCKED | Kafka and workers were absent. Neither outbox was dispatched. |
-| Designated-host acceptance, including premature export denial | BLOCKED | No live cluster run or #61 acceptance. |
+Across both tests the runner counted two sessions, one finalization, one
+finalization outbox row and nine audit rows. It stopped the processes and
+removed the four containers and run directory. No recognition.completed
+or attendance.generated delivery was tested.
 
-A separate STAND-IN fault test intercepted draft writes for network failure,
-403, 404, 412 and 401. The browser retained the edits through cancellation
-and same-teacher reauthentication, then saved to real Attendance. Across
-both tests PostgreSQL recorded two sessions, two stored photos, two
-unpublished photo events, one finalization outbox row and nine audit rows.
-The runner stopped its processes and removed its containers and run folder.
-The harness uses a database superuser and a local Attendance image.
+### Contract review
+
+No UI wire mismatch found. The V1 contracts were unchanged from `00846f2`.
+[Discovery](../../../services/recognition/api.py#L103) can return an empty
+list before [terminal persistence](../../../services/recognition/read_store.py#L40).
+The old harness fabricated queued and running states. The [job decoder](../../../apps/web/src/api/photo-contract.ts#L46)
+already handles terminal jobs and [empty lists](../../../apps/web/src/api/photo-contract.ts#L67).
+The [result decoder](../../../apps/web/src/api/rest-contract.ts#L130) accepted the stored result.
+The [HTTPS requirement](../../../services/recognition/bindings.py#L21) affects
+the harness only. A local TLS proxy fronts the loopback Attendance service.
 
 ## Outstanding integration work
 
-- **Attendance (mizolah123)** owns #147 integration and photo outbox delivery.
-  The v1 contract has no session list or flag reason enum. Reopen by ID.
-  The browser derives display labels only for detections Attendance flags.
-- **Recognition (nine11-tech)** owes the HTTP discovery, job and result
-  routes backed by the worker and the Kafka path.
-- **Keystone and Auth (khalidfaqir)** need an approved same-origin browser
-  sign-in route and live teacher grants beyond upload.
-- **Anass with R1 and Ismail** still need the #61 designated-host run,
-  event correlation, export refusal and bounded burst evidence above.
+- **Hamza (mizolah123)** owns #147 integration and photo.stored dispatch.
+- **Khalid (khalidfaqir)** owns the same-origin /identity/v3 route and live
+  teacher permissions across Auth, Students and Attendance.
+- **Anass with R1 and Ismail** still need designated-host #61 evidence with
+  model inference, broker delivery, event correlation, export refusal and the bounded burst.
