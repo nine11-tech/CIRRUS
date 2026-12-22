@@ -27,11 +27,15 @@ Do not remove a review request merely to make a PR mergeable. Privacy/cloud chan
 require a reviewer familiar with that area. Use a merge commit; never self-merge
 a failing check. Request named people, since the gate cannot enumerate team review
 requests; bot reviews do not satisfy the human-review requirement.
+For a mistaken request or unavailable reviewer, record the reason and proposed
+replacement on the PR and obtain agreement from the author and an independent
+maintainer. Until the gate supports recorded replacements, use a replacement PR
+with the corrected reviewer list and obtain fresh approvals there.
 Definition of Done: acceptance criteria and failure cases pass, evidence is linked, CI passes, peer review completes,
 contracts/runbooks reflect the change, secrets and biometric data are absent. Cloud work includes rerun and cleanup proof.
 Claim release acceptance only after two clean deployments on the designated powerful PC pass every mandatory functional test and the frozen performance targets. R1 Abderrahman, R2 Khalid, R3 Hamza, R4 Anass and R5 Ismail own their roadmap issues.
 No forced pushes to main or dev. Protect both branches with stale-approval
 dismissal, required conversation resolution, the Foundation validate check and
-the reviewer-approval-gate check. GitHub's fixed approval count cannot enforce
+the reviewer-approval-gate check after its workflow has landed and been verified on each branch. GitHub's fixed approval count cannot enforce
 the varying requested set; the status checks each requested human reviewer against
 the current PR head. The PR author and merger should verify the review list too.
