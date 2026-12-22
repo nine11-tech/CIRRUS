@@ -151,10 +151,26 @@ def runtime_main():
                 if not dispatch_finalization(config['connect'], config['publisher']):
                     time.sleep(1)
         else:
-            with attendance_server((args.bind, args.port), config['connect'], config['validator'],
-                                   config['dependencies'], project_id=config['project_id'],
-                                   upload_service=config.get('upload_service')) as server:
-                server.serve_forever()
+            upload = config.get('upload_service')
+            producer = config.get('photo_producer') if upload is not None else None
+            if upload is not None and (producer is None or not callable(getattr(producer, 'produce', None))
+                                       or not callable(getattr(producer, 'flush', None))):
+                raise ValueError('photo producer is required when uploads are enabled')
+            stop, dispatcher = Event(), None
+            try:
+                with attendance_server((args.bind, args.port), config['connect'], config['validator'],
+                                       config['dependencies'], project_id=config['project_id'],
+                                       upload_service=upload) as server:
+                    if producer is not None:
+                        dispatcher = Thread(target=run_outbox, args=(producer, config['connect'], stop), daemon=True)
+                        dispatcher.start()
+                    server.serve_forever()
+            finally:
+                stop.set()
+                if dispatcher is not None:
+                    dispatcher.join()
+                if producer is not None:
+                    producer.flush(10)
     except KeyboardInterrupt:
         return
     except Exception:

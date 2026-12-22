@@ -2,7 +2,10 @@
 from copy import deepcopy
 import json
 from pathlib import Path
+import sys
 import unittest
+from types import SimpleNamespace
+from unittest.mock import patch
 
 from services.attendance.domain import ServiceError, reconcile, verify_roster
 from services.attendance.clients import RestClient
@@ -31,6 +34,17 @@ class AttendanceDomainTests(unittest.TestCase):
     def setUp(self):
         self.roster, self.result, self.review = fixtures()
         self.session = {k: self.result[k] for k in ('session_id', 'snapshot_id', 'roster_version')}
+
+    def test_factory_rejects_upload_service_without_photo_producer(self):
+        from services.attendance import __main__ as cli
+        config = {'upload_service': object()}
+        with patch.object(cli, 'import_module', return_value=SimpleNamespace(config=lambda: config)), \
+                patch.object(sys, 'argv', ['attendance', '--factory', 'synthetic:config']), \
+                patch.object(cli, 'attendance_server') as server:
+            with self.assertRaises(SystemExit) as error:
+                cli.runtime_main()
+        self.assertEqual(error.exception.code, 1)
+        server.assert_not_called()
 
     def test_csv_formula_cells_are_neutralized(self):
         for value in ('=1+1', ' +SUM(A1)', '@x', '\ttext', '＝1', '\rtext'):

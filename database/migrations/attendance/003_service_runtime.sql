@@ -1,4 +1,12 @@
 -- S03-01. Additive runtime state; published S01-09 evidence stays unchanged.
+-- Existing photos have no reliable selection history. Leave them unbound until a new upload.
+ALTER TABLE attendance.photo_objects ADD CONSTRAINT photo_session_binding_unique UNIQUE (session_id, photo_id);
+CREATE TABLE attendance.selected_photos (
+    session_id attendance.identifier PRIMARY KEY REFERENCES attendance.sessions,
+    photo_id attendance.identifier NOT NULL,
+    FOREIGN KEY (session_id, photo_id) REFERENCES attendance.photo_objects (session_id, photo_id)
+        ON DELETE CASCADE
+);
 CREATE TABLE attendance.mutation_receipts (
     subject_id attendance.identifier NOT NULL,
     operation attendance.identifier NOT NULL,

@@ -44,6 +44,8 @@ def session(db, sid, *, lock=True):
                                    (row['snapshot_id'],)).fetchone())
     row.update(module_id=snapshot['module_id'], roster_version=snapshot['roster_version'])
     row['state'] = db.execute('SELECT state FROM attendance.session_states WHERE session_id=%s', (sid,)).fetchone()['state']
+    selected = db.execute('SELECT photo_id FROM attendance.selected_photos WHERE session_id=%s FOR UPDATE', (sid,)).fetchone()
+    row['current_photo_id'] = selected['photo_id'] if selected else None
     return row
 
 
@@ -151,6 +153,8 @@ def create(db, body, actor, trace, dependencies):
 def reconciliation(db, s, body, actor, trace, result):
     mutable(s, body)
     if result.get('result_id') != body['recognition_result_id']:
+        raise ServiceError(409)
+    if not s['current_photo_id'] or result.get('photo_id') != s['current_photo_id']:
         raise ServiceError(409)
     rows, flags = reconcile(result, s, roster(db, s['snapshot_id']))
     receipt = db.execute('SELECT request_digest FROM attendance.result_receipts WHERE result_id=%s',
@@ -376,6 +380,9 @@ def execute(db, operation, params, body, identity, project, key, trace, dependen
                          '(subject_id,operation,resource,idempotency_key)=(%s,%s,%s,%s)', scope).fetchone()
     if receipt:
         if receipt['request_digest'] != digest(body):
+            raise ServiceError(409)
+        if op == 'reconcileAttendance' and (not s['current_photo_id']
+                or s['current_result_id'] != body['recognition_result_id']):
             raise ServiceError(409)
         return replay(db, op, receipt)
     actor = identity.subject_id

@@ -76,12 +76,12 @@ class PostgreSQLSchemaTests(unittest.TestCase):
 
     def test_fresh_database_tables_constraints_and_ownership(self):
         self.assertEqual(self.cluster.sql("""SELECT count(*) FROM information_schema.tables
-            WHERE table_schema IN ('students', 'attendance') AND table_type = 'BASE TABLE';""").strip(), '29')
+            WHERE table_schema IN ('students', 'attendance') AND table_type = 'BASE TABLE';""").strip(), '30')
         # S03-01 adds seven normalized runtime tables; the no-JSON policy below stays intact.
         self.assertEqual(self.cluster.sql("""SELECT count(*) FROM information_schema.tables
             WHERE table_schema='attendance' AND table_name IN
             ('mutation_receipts','result_receipts','review_drafts','draft_decisions',
-             'draft_resolutions','audit_log','finalization_outbox');""").strip(), '7')
+             'draft_resolutions','audit_log','finalization_outbox','selected_photos');""").strip(), '8')
         self.assertEqual(self.cluster.sql("""SELECT count(*) FROM pg_constraint c
             JOIN pg_class a ON a.oid=c.conrelid JOIN pg_class b ON b.oid=c.confrelid
             WHERE c.contype='f' AND a.relnamespace<>b.relnamespace

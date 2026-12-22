@@ -175,10 +175,16 @@ python3 -m services.attendance --factory your_integrations:attendance_config --m
 The operator supplies a trusted local Python factory, never a request field. It
 returns `connect` (new connection per call), `validator` (shared Auth
 `TokenValidator`), `project_id`, `dependencies` and, for outbox mode, `publisher`.
-For combined HTTP operation, the factory also supplies the configured S02-19
-`upload_service`; without it, authorized photo uploads return 503. The existing
+For combined HTTP operation, the factory supplies the configured S02-19
+`upload_service` and a dedicated Kafka `photo_producer` with `produce` and `flush`.
+Factory HTTP startup refuses uploads without that producer. It starts the photo
+dispatcher automatically, stops it and flushes the producer on shutdown. Without
+an upload service, authorized photo uploads return 503. The existing
 environment-configured uploader and photo outbox remain available without CLI
 arguments. `--mode outbox` runs the independent finalization dispatcher.
+Photo selection changes only after a successful Swift write and committed upload;
+reconciliation checks the trusted Recognition result's photo against that selection.
+Pre-upgrade sessions have no selected photo until a new upload completes.
 `runtime_store.postgres_connector(dsn)` uses psycopg dict rows, READ COMMITTED, connection,
 statement and lock timeouts. Obtain the Attendance-only DSN from a secret manager;
 no automatic migration or implicit database target is supplied.
@@ -302,7 +308,10 @@ access. Protected human reasons must not contain biometrics/secrets. Triggers
 reject protected runtime evidence changes/deletion and TRUNCATE, including CASCADE;
 the S02-19 photo tables retain their existing controls. DB owners can
 alter triggers: separate migrator and runtime roles in deployment. Grant the
-HTTP role SELECT/INSERT on required Attendance tables and UPDATE on sessions.
+HTTP role SELECT/INSERT on required Attendance tables and UPDATE on sessions and
+`attendance.selected_photos` for photo replacement. The selection references a
+photo in the same session and cascades away if that photo is deleted; existing
+photo evidence protections and retention policy remain in force.
 The published roster-position trigger also needs UPDATE(row_count) on
 roster_snapshots for its SELECT FOR UPDATE; immutable triggers still reject any
 actual header change. Grant sequence usage for audit; the finalization publisher

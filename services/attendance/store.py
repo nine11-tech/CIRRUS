@@ -157,11 +157,11 @@ def complete_upload(connect, reservation, ref, *, now=events.utc_now, make_id=ev
             "INSERT INTO attendance.outbox (event_id, photo_id, occurred_at) VALUES (%s, %s, %s)",
             (event_id, photo_id, occurred_at),
         )
-        db.execute(
-            "UPDATE attendance.sessions SET revision = revision + 1, current_result_id = NULL "
-            "WHERE session_id = %s",
-            (reservation.session_id,),
-        )
+        db.execute("INSERT INTO attendance.selected_photos (session_id, photo_id) VALUES (%s, %s) "
+                   "ON CONFLICT (session_id) DO UPDATE SET photo_id = EXCLUDED.photo_id",
+                   (reservation.session_id, photo_id))
+        db.execute("UPDATE attendance.sessions SET revision = revision + 1, current_result_id = NULL "
+                   "WHERE session_id = %s", (reservation.session_id,))
         db.execute(
             "UPDATE attendance.photo_upload_requests SET state = 'stored', stored_at = clock_timestamp() "
             "WHERE requester_id = %s AND session_id = %s AND idempotency_key = %s",

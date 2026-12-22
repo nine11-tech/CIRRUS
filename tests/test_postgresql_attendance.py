@@ -6,8 +6,11 @@ from dataclasses import replace
 from http.client import HTTPConnection
 import json
 import os
+import sys
 import threading
+import time
 import unittest
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from scripts.checks.postgresql import TemporaryPostgres
@@ -74,6 +77,7 @@ class AttendanceMigrationTests(unittest.TestCase):
             self.assertEqual(cluster.sql('SELECT * FROM attendance.photo_upload_requests;'), photo_before)
             self.assertEqual(cluster.sql('SELECT * FROM attendance.outbox;'), outbox_before)
             self.assertEqual(cluster.sql("SELECT to_regclass('attendance.finalization_outbox') IS NOT NULL;"), 't\n')
+            self.assertEqual(cluster.sql('SELECT count(*) FROM attendance.selected_photos;').strip(), '0')
 
 
 class Dependencies:
@@ -142,6 +146,17 @@ class AttendancePostgresTests(unittest.TestCase):
         self.sid = payload['session_id']
         self.path = '/sessions/' + self.sid
         self.dependencies.record['session_id'] = self.sid
+        self.seed_selected_photo()
+
+    def seed_selected_photo(self):
+        photo_id = 'fixture-' + self.sid
+        with self.connect() as db:
+            db.execute('INSERT INTO attendance.photo_objects '
+                       '(photo_id,session_id,container,object_id,etag,stored_at,stored_by,correlation_id) '
+                       "VALUES (%s,%s,'synthetic-private',%s,%s,clock_timestamp(),'synthetic-teacher',%s)",
+                       (photo_id, self.sid, photo_id, '0' * 32, TRACE))
+            db.execute('INSERT INTO attendance.selected_photos VALUES (%s,%s)', (self.sid, photo_id))
+        self.dependencies.record['photo_id'] = photo_id
 
     def request(self, method, path, body=None, *, actor='teacher', key='synthetic-key', headers=None):
         selected = {'X-Correlation-ID': TRACE}
@@ -165,6 +180,214 @@ class AttendancePostgresTests(unittest.TestCase):
     def reconcile(self, revision=1, key='reconcile'):
         return self.request('POST', self.path + '/reconciliations',
                             {'recognition_result_id': self.dependencies.record['result_id'], 'expected_revision': revision}, key=key)
+
+    def upload_photo(self, key):
+        from hashlib import md5
+        from services.attendance.photos import PhotoUploadService
+        from infrastructure.swift.http_adapter import WireObjectRef
+        from tests.test_attendance_upload import IMAGE
+
+        class Writer:
+            def upload(self, **kwargs):
+                return SimpleNamespace(ref=WireObjectRef(kwargs['container'], kwargs['object_id'],
+                                                        md5(kwargs['content'], usedforsecurity=False).hexdigest()),
+                                       delete_at=kwargs['delete_at'])
+        service = PhotoUploadService(connect=self.connect, writer=Writer(), project_id=PROJECT,
+                                     container='synthetic-private', max_photo_bytes=1024 * 1024,
+                                     retention_seconds=3600)
+        return service.upload(self.validator.identities['teacher'], session_id=self.sid, idempotency_key=key,
+                              correlation_id=TRACE, content=IMAGE, declared_type='image/png')
+
+    def test_replaced_photo_rejects_first_result_and_old_upload_replay(self):
+        a = self.upload_photo('photo-a')
+        b = self.upload_photo('photo-b')
+        self.dependencies.record['photo_id'] = a['photo_id']
+        with self.connect() as db:
+            def snapshot():
+                return [db.execute('SELECT count(*) AS n FROM attendance.' + table).fetchone()['n']
+                        for table in ('recognition_results', 'result_receipts', 'mutation_receipts',
+                                      'audit_log', 'proposals', 'review_flags', 'finalization_outbox', 'outbox')]
+            before = snapshot()
+        self.assertEqual(self.reconcile(3, key='stale-a')[0], 409)
+        with self.connect() as db:
+            self.assertEqual([db.execute('SELECT count(*) AS n FROM attendance.' + table).fetchone()['n']
+                              for table in ('recognition_results', 'result_receipts', 'mutation_receipts',
+                                            'audit_log', 'proposals', 'review_flags', 'finalization_outbox', 'outbox')], before)
+            self.assertEqual(db.execute('SELECT revision FROM attendance.sessions WHERE session_id=%s',
+                                        (self.sid,)).fetchone()['revision'], 3)
+        self.dependencies.record['photo_id'] = b['photo_id']
+        self.assertEqual(self.reconcile(3, key='current-b')[0], 200)
+        self.assertEqual(self.upload_photo('photo-a')['photo_id'], a['photo_id'])
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT photo_id FROM attendance.selected_photos WHERE session_id=%s',
+                                        (self.sid,)).fetchone()['photo_id'], b['photo_id'])
+            self.assertEqual(db.execute('SELECT revision FROM attendance.sessions WHERE session_id=%s',
+                                        (self.sid,)).fetchone()['revision'], 4)
+        self.assertEqual(self.reconcile(3, key='current-b')[0], 200)
+
+    def test_replayed_reconciliation_cannot_restore_replaced_photo(self):
+        self.assertEqual(self.reconcile(1, key='old-reconcile')[0], 200)
+        self.upload_photo('replacement')
+        self.assertEqual(self.reconcile(1, key='old-reconcile')[0], 409)
+        with self.connect() as db:
+            self.assertIsNone(db.execute('SELECT current_result_id FROM attendance.sessions WHERE session_id=%s',
+                                         (self.sid,)).fetchone()['current_result_id'])
+
+    def test_failed_upload_does_not_select_reserved_photo(self):
+        from services.attendance.photos import PhotoUploadService
+        from services.attendance.store import ServiceError
+        from tests.test_attendance_upload import IMAGE
+        class Writer:
+            def upload(self, **_kwargs):
+                raise OSError('synthetic failure')
+            def inspect(self, **_kwargs):
+                return None
+        service = PhotoUploadService(connect=self.connect, writer=Writer(), project_id=PROJECT,
+                                     container='synthetic-private', max_photo_bytes=1024 * 1024,
+                                     retention_seconds=3600)
+        with self.assertRaises(ServiceError) as error:
+            service.upload(self.validator.identities['teacher'], session_id=self.sid,
+                           idempotency_key='failed-photo', correlation_id=TRACE,
+                           content=IMAGE, declared_type='image/png')
+        self.assertEqual(error.exception.status, 503)
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT photo_id FROM attendance.selected_photos WHERE session_id=%s',
+                                        (self.sid,)).fetchone()['photo_id'], self.dependencies.record['photo_id'])
+            self.assertEqual(db.execute('SELECT revision FROM attendance.sessions WHERE session_id=%s',
+                                        (self.sid,)).fetchone()['revision'], 1)
+
+    def test_missing_and_cross_session_photo_binding_are_rejected(self):
+        from psycopg import errors
+        with self.connect() as db:
+            db.execute('DELETE FROM attendance.selected_photos WHERE session_id=%s', (self.sid,))
+            other = 'other-' + self.sid
+            db.execute('INSERT INTO attendance.sessions (session_id,snapshot_id,created_by,correlation_id) '
+                       'VALUES (%s,%s,%s,%s)', (other, self.dependencies.roster['snapshot_id'], 'synthetic-teacher', TRACE))
+            db.execute('INSERT INTO attendance.photo_objects '
+                       '(photo_id,session_id,container,object_id,etag,stored_at,stored_by,correlation_id) '
+                       "VALUES (%s,%s,'synthetic-private',%s,%s,clock_timestamp(),'synthetic-teacher',%s)",
+                       (other, other, other, '0' * 32, TRACE))
+        self.assertEqual(self.reconcile(1, key='unbound')[0], 409)
+        with self.assertRaises(errors.ForeignKeyViolation), self.connect() as db:
+            db.execute('INSERT INTO attendance.selected_photos VALUES (%s,%s)', (self.sid, other))
+        with self.connect() as db:
+            self.assertEqual(db.execute("SELECT confdeltype FROM pg_constraint WHERE conrelid="
+                                        "'attendance.selected_photos'::regclass AND contype='f' "
+                                        "AND confrelid='attendance.photo_objects'::regclass").fetchone()['confdeltype'], 'c')
+
+    def test_photo_replaced_while_result_fetch_is_in_flight(self):
+        a = self.upload_photo('race-a')
+        self.dependencies.record['photo_id'] = a['photo_id']
+        entered, release = threading.Event(), threading.Event()
+        result = deepcopy(self.dependencies.record)
+        def slow(*_args):
+            entered.set()
+            self.assertTrue(release.wait(10))
+            return result
+        with patch.object(self.dependencies, 'result', side_effect=slow):
+            with ThreadPoolExecutor(2) as pool:
+                pending = pool.submit(self.reconcile, 2, 'race-result')
+                try:
+                    self.assertTrue(entered.wait(5))
+                    self.upload_photo('race-b')
+                finally:
+                    release.set()
+                self.assertIn(pending.result(timeout=10)[0], (409, 412))
+        with self.connect() as db:
+            self.assertIsNone(db.execute('SELECT current_result_id FROM attendance.sessions WHERE session_id=%s',
+                                         (self.sid,)).fetchone()['current_result_id'])
+            self.assertIsNone(db.execute('SELECT result_id FROM attendance.result_receipts WHERE result_id=%s',
+                                         (result['result_id'],)).fetchone())
+
+    def test_factory_http_automatically_dispatches_photo_and_retries_unconfirmed(self):
+        from hashlib import md5
+        from infrastructure.swift.http_adapter import WireObjectRef
+        from services.attendance import __main__ as cli
+        from services.attendance.photos import PhotoUploadService
+        from tests.test_attendance_upload import IMAGE, multipart
+
+        class Writer:
+            def upload(self, **kwargs):
+                return SimpleNamespace(ref=WireObjectRef(kwargs['container'], kwargs['object_id'],
+                                                        md5(kwargs['content'], usedforsecurity=False).hexdigest()),
+                                       delete_at=kwargs['delete_at'])
+        class Producer:
+            def __init__(self):
+                self.confirm = False
+                self.records = []
+                self.pending = []
+                self.flushes = 0
+            def produce(self, topic, key, value, on_delivery):
+                self.pending.append((topic, key, value, on_delivery))
+            def flush(self, _timeout):
+                self.flushes += 1
+                for topic, key, value, callback in self.pending:
+                    self.records.append((topic, key, json.loads(value)))
+                    callback(None if self.confirm else 'unconfirmed', None)
+                self.pending.clear()
+                return 0
+
+        producer = Producer()
+        upload = PhotoUploadService(connect=self.connect, writer=Writer(), project_id=PROJECT,
+                                    container='synthetic-private', max_photo_bytes=1024 * 1024,
+                                    retention_seconds=3600)
+        config = dict(connect=self.connect, validator=self.validator, dependencies=self.dependencies,
+                      project_id=PROJECT, upload_service=upload, photo_producer=producer)
+        ready, servers = threading.Event(), []
+        def server_factory(*args, **kwargs):
+            server = attendance_server(*args, **kwargs)
+            servers.append(server)
+            ready.set()
+            return server
+        with patch.object(cli, 'import_module', return_value=SimpleNamespace(config=lambda: config)), \
+                patch.object(cli, 'attendance_server', side_effect=server_factory), \
+                patch.object(sys, 'argv', ['attendance', '--factory', 'synthetic:config', '--port', '0']):
+            thread = threading.Thread(target=cli.runtime_main)
+            thread.start()
+            try:
+                self.assertTrue(ready.wait(5))
+                content_type, body = multipart(('Content-Disposition: form-data; name="file"; filename="photo.png"\r\n'
+                                                'Content-Type: image/png', IMAGE))
+                with closing(HTTPConnection('127.0.0.1', servers[0].server_port, timeout=10)) as connection:
+                    connection.request('POST', '/api/v1/attendance' + self.path + '/photos', body,
+                                       {'Authorization': 'Bearer teacher', 'X-Correlation-ID': TRACE,
+                                        'Idempotency-Key': 'factory-photo', 'Content-Type': content_type})
+                    response = connection.getresponse()
+                    payload = json.loads(response.read())
+                    self.assertEqual(response.status, 201, payload)
+                deadline = time.monotonic() + 10
+                while not any(event['payload']['photo_id'] == payload['photo_id']
+                              for _, _, event in producer.records) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertTrue(any(event['payload']['photo_id'] == payload['photo_id']
+                                    for _, _, event in producer.records))
+                with self.connect() as db:
+                    row = db.execute('SELECT event_id,published_at FROM attendance.outbox WHERE photo_id=%s',
+                                     (payload['photo_id'],)).fetchone()
+                    self.assertIsNone(row['published_at'])
+                producer.confirm = True
+                deadline = time.monotonic() + 10
+                while time.monotonic() < deadline:
+                    with self.connect() as db:
+                        published = db.execute('SELECT published_at FROM attendance.outbox WHERE event_id=%s',
+                                               (row['event_id'],)).fetchone()['published_at']
+                    if published is not None:
+                        break
+                    time.sleep(0.05)
+                self.assertIsNotNone(published)
+                records = [(topic, key, event) for topic, key, event in producer.records
+                           if event['payload']['photo_id'] == payload['photo_id']]
+                self.assertTrue(records)
+                self.assertTrue(all(topic == 'photo.stored' and event['event_id'] == row['event_id']
+                                    and event['payload']['photo_id'] == payload['photo_id']
+                                    and key == payload['photo_id'].encode() for topic, key, event in records))
+            finally:
+                flushes_before_shutdown = producer.flushes
+                if servers:
+                    servers[0].shutdown()
+                thread.join(timeout=15)
+                self.assertFalse(thread.is_alive())
+                self.assertGreater(producer.flushes, flushes_before_shutdown)
 
     def test_slow_recognition_does_not_block_session_read(self):
         entered, release = threading.Event(), threading.Event()
@@ -521,7 +744,9 @@ class AttendancePostgresTests(unittest.TestCase):
         self.assertEqual(self.request('GET', self.path, headers={'X-Correlation-ID': 'bad trace'})[0], 400)
         self.assertEqual(self.request('POST', self.path + '/reconciliations',
                                       {'recognition_result_id': 'x', 'expected_revision': 1, 'correlation_id': 'other'})[0], 400)
-        self.assertEqual(self.request('GET', self.path + '/photos'), (200, {'items': []}))
+        status, photos = self.request('GET', self.path + '/photos')
+        self.assertEqual(status, 200)
+        self.assertEqual([photo['photo_id'] for photo in photos['items']], [self.dependencies.record['photo_id']])
         self.assertEqual(self.request('POST', self.path + '/photos')[0], 503)
 
     def test_reviewed_evidence_and_audit_are_immutable(self):
@@ -655,6 +880,7 @@ dispatch_one(postgres_connector(make_conninfo()), Publisher())
             db.execute(sql.SQL('GRANT USAGE ON SCHEMA attendance TO {}').format(sql.Identifier(role)))
             db.execute(sql.SQL('GRANT SELECT,INSERT ON ALL TABLES IN SCHEMA attendance TO {}').format(sql.Identifier(role)))
             db.execute(sql.SQL('GRANT UPDATE ON attendance.sessions TO {}').format(sql.Identifier(role)))
+            db.execute(sql.SQL('GRANT UPDATE ON attendance.selected_photos TO {}').format(sql.Identifier(role)))
             db.execute(sql.SQL('GRANT UPDATE(row_count) ON attendance.roster_snapshots TO {}').format(sql.Identifier(role)))
             db.execute(sql.SQL('GRANT USAGE ON ALL SEQUENCES IN SCHEMA attendance TO {}').format(sql.Identifier(role)))
         owner_connect = self.connect
@@ -684,6 +910,7 @@ dispatch_one(postgres_connector(make_conninfo()), Publisher())
         self.assertEqual(status, 201, response)
         self.sid, self.path = response['session_id'], '/sessions/' + response['session_id']
         self.dependencies.record.update(snapshot_id=snapshot, session_id=self.sid)
+        self.seed_selected_photo()
         self.dependencies.review['snapshot_id'] = snapshot
         self.assertEqual(self.request('POST', self.path + '/finalizations', self.final_body())[0], 201)
         self.assertEqual(self.request('GET', self.path + '/export'), (200, (FIXTURES / 'expected-reviewed.csv').read_text()))
