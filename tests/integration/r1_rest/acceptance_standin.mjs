@@ -156,8 +156,9 @@ try {
     { name: "unreachable", args: common({ "base-url": `https://127.0.0.1:${await closedPort()}` }), exit: 2,
       status: "blocked", reason: "service_unreachable" },
     { name: "refused-login", args: common({ credentials: refused }), exit: 1, status: "failed", reason: "login_refused" },
-    // The synthetic photo has no face, so the CSV can match while recognition stays not proven.
-    { name: "pass", args: common(), exit: 0, status: "passed", reason: null, recognition: "not_proven:no_detections" },
+    // The stand-in inference returns the recognition contract's example detections whatever the photo shows,
+    // so "proven" here only shows the counting works; the report is still stand_in and not evidence.
+    { name: "pass", args: common(), exit: 0, status: "passed", reason: null, recognition: "proven:null" },
     { name: "csv-mismatch", args: common({ "expected-csv": altered }), exit: 1, status: "failed", reason: "csv_mismatch" },
     { name: "sign-out-after-failure", args: common({ roster: wrongModule }), exit: 1, status: "failed",
       reason: "teacher_path_failed", failedStage: "roster", signOut: "pass" },
