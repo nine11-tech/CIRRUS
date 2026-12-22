@@ -217,7 +217,7 @@ function provenanceDocument(overrides = {}) {
   return {
     schemaVersion: 1,
     kind: "cirrus.runtime-provenance",
-    collectedAt: "2026-12-22T10:00:00Z",
+    collectedAt: new Date(Date.now() - 60_000).toISOString(),
     runId: "synthetic-run-a",
     installationId: "synthetic-install-a",
     commitSha: headSha,
@@ -257,6 +257,20 @@ test("provenance: every workload of the release checklist is required and extra 
   assert.deepEqual(outcome.observed.images.find(({ workload }) => workload === "teacher-web"),
     { ...extra, required: false });
   assert.ok(outcome.observed.images.filter(({ required }) => required).length === workloads.length);
+});
+
+test("provenance: collectedAt in the future or older than 24 hours blocks", () => {
+  const now = Date.parse("2027-01-04T18:00:00Z");
+  const at = (collectedAt) => validateProvenance(provenanceDocument({ collectedAt }), configured, headSha,
+    { ...context, now });
+  assert.equal(at("2027-01-04T18:00:00Z").status, "ok");
+  assert.equal(at("2027-01-03T18:00:00Z").status, "ok");
+  for (const [collectedAt, problem] of [["2027-01-04T18:00:01Z", "provenance.collectedAt:future"],
+    ["2027-01-03T17:59:59Z", "provenance.collectedAt:stale"], ["2026-12-01T00:00:00Z", "provenance.collectedAt:stale"]]) {
+    const outcome = at(collectedAt);
+    assert.equal(outcome.status, "invalid", collectedAt);
+    assert.deepEqual(outcome.problems, [problem]);
+  }
 });
 
 test("provenance: missing or malformed fields block instead of passing", () => {

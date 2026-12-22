@@ -16,6 +16,7 @@ export const INPUTS = ["base-url", "ca", "credentials", "roster", "photo", "expe
 export const RELEASE_CHECKLIST = "config/release-checklist.json";
 const SPEC_REASONS = new Set(["demo_build_detected", "service_worker_active", "login_refused", "review_plan_incomplete"]);
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+const MAX_PROVENANCE_AGE_MS = 24 * 60 * 60 * 1000;
 const UNREACHABLE = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH",
   "EHOSTDOWN", "ENETDOWN", "ECONNABORTED"]);
 const sha256 = (bytes) => createHash("sha256").update(bytes).digest("hex");
@@ -25,7 +26,7 @@ const identifier = { test: (value) => typeof value === "string" && identifierPat
 const nonEmpty = (value) => typeof value === "string" && value.trim().length > 0;
 
 /** Validate an S04-10 runtime provenance document. Never fills a gap from configured pins. */
-export function validateProvenance(document, configured, commitSha, { requiredWorkloads }) {
+export function validateProvenance(document, configured, commitSha, { requiredWorkloads, now = Date.now() }) {
   if (!Array.isArray(requiredWorkloads) || requiredWorkloads.length === 0) throw new Error("required workloads");
   const problems = [];
   const object = document !== null && typeof document === "object" && !Array.isArray(document);
@@ -35,6 +36,8 @@ export function validateProvenance(document, configured, commitSha, { requiredWo
   if (!hex(40).test(document.commitSha ?? "")) problems.push("provenance.commitSha");
   if (typeof document.collectedAt !== "string" || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?Z$/.test(document.collectedAt)
     || Number.isNaN(Date.parse(document.collectedAt))) problems.push("provenance.collectedAt");
+  else if (Date.parse(document.collectedAt) > now) problems.push("provenance.collectedAt:future");
+  else if (now - Date.parse(document.collectedAt) > MAX_PROVENANCE_AGE_MS) problems.push("provenance.collectedAt:stale");
   for (const field of ["runId", "installationId"]) {
     if (!identifier.test(document[field] ?? "")) problems.push(`provenance.${field}`);
   }
