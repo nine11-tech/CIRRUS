@@ -10,6 +10,7 @@ import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { summarizeDeployment, summarizeFixture, validateProvenance, validateReviewPlan } from "./run-acceptance.mjs";
+import { preflight, runDeployment } from "./deployment-acceptance.mjs";
 
 const cli = fileURLToPath(new URL("./run-acceptance.mjs", import.meta.url));
 const golden = fileURLToPath(new URL("../../../tests/fixtures/attendance/expected-reviewed.csv", import.meta.url));
@@ -392,13 +393,13 @@ function openssl(args, cwd) {
   if (run.status !== 0) throw new Error(`openssl ${args[0]} failed: ${run.stderr}`);
 }
 
-// A throwaway CA and a 127.0.0.1 leaf for local TLS tests only.
-function makeCa(directory, name) {
+// A throwaway CA and a 127.0.0.1 leaf for local TLS tests only. dnsName adds a synthetic host name to the leaf.
+function makeCa(directory, name, dnsName) {
   openssl(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1",
     "-subj", `/CN=${name}`, "-keyout", `${name}.key`, "-out", `${name}.pem`], directory);
   openssl(["req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=127.0.0.1",
     "-keyout", `${name}-leaf.key`, "-out", `${name}-leaf.csr`], directory);
-  writeFileSync(join(directory, `${name}-ext.cnf`), "subjectAltName=IP:127.0.0.1\n");
+  writeFileSync(join(directory, `${name}-ext.cnf`), `subjectAltName=IP:127.0.0.1${dnsName ? `,DNS:${dnsName}` : ""}\n`);
   openssl(["x509", "-req", "-in", `${name}-leaf.csr`, "-CA", `${name}.pem`, "-CAkey", `${name}.key`, "-CAcreateserial",
     "-days", "1", "-extfile", `${name}-ext.cnf`, "-out", `${name}-leaf.pem`], directory);
   return { ca: join(directory, `${name}.pem`), cert: join(directory, `${name}-leaf.pem`), key: join(directory, `${name}-leaf.key`) };
@@ -558,7 +559,8 @@ test("deployment: an unreachable service blocks, is labelled stand-in on loopbac
     const text = await readFile(path, "utf8");
     const report = JSON.parse(text);
     assert.deepEqual([report.result.status, report.result.reason], ["blocked", "service_unreachable"]);
-    assert.deepEqual(report.target, { kind: "stand_in", deploymentEvidence: false, origin: report.target.origin });
+    assert.deepEqual(report.target, { kind: "stand_in", deploymentEvidence: false, origin: report.target.origin,
+      address: null });
     assert.equal(report.provenance.observed.model.status, "stand_in");
     assert.deepEqual(report.checks, []);
     for (const output of [text, run.stdout, run.stderr]) {
@@ -584,6 +586,90 @@ test("deployment: a server certificate from another CA fails TLS verification", 
       const report = await readReport(path);
       assert.deepEqual([report.result.status, report.result.reason], ["failed", "tls_verification_failed"]);
       assert.deepEqual(report.checks, []);
+    } finally {
+      server.close();
+    }
+  });
+});
+
+// runDeployment with injected preflight and browser steps. No test below opens a browser or a non-loopback socket.
+function deploymentReport(workingTree = "clean") {
+  return {
+    schemaVersion: 1, mode: "deployment", fault: null,
+    source: { commitSha: headSha, workingTree },
+    csv: { fixture: "tests/fixtures/attendance/expected-reviewed.csv", expectedSha256: null, downloadedSha256: null,
+      exactMatch: null },
+    provenance: { configured, observed: { model: { status: "unavailable", sha256: null },
+      images: { status: "unavailable", digests: [] } } },
+    result: { status: "blocked", reason: null },
+  };
+}
+
+function passedBrowser(calls) {
+  return async () => {
+    calls.push("browser");
+    return { downloadedSha256: null, exactMatch: true, checks: stageNames.map((stage) => ({ stage, status: "pass" })),
+      result: { status: "passed", reason: null, playwrightExitCode: 0, counts: {} } };
+  };
+}
+
+async function deploymentValues(directory, baseUrl, extra = {}) {
+  const args = await deploymentInputs(directory);
+  const values = { "base-url": baseUrl, "stand-in": false, ...extra };
+  for (let index = 0; index < args.length; index += 2) values[args[index].slice(2)] = args[index + 1];
+  return values;
+}
+
+async function drive({ workingTree = "clean", address, hostname = "cirrus.example.invalid", standIn = false }) {
+  return withDirectoryResult(async (directory) => {
+    const report = deploymentReport(workingTree);
+    const calls = [];
+    await runDeployment({ values: await deploymentValues(directory, `https://${hostname}`, { "stand-in": standIn }),
+      report, root: repository, web: dirname(cli), artifacts: directory, goldenSha256: "0".repeat(64),
+      probe: async () => {
+        calls.push("probe");
+        return { spki: "c3ludGhldGlj", address };
+      },
+      browser: passedBrowser(calls) });
+    return { report, calls };
+  });
+}
+
+async function withDirectoryResult(action) {
+  let result;
+  await withDirectory(async (directory) => { result = await action(directory); });
+  return result;
+}
+
+test("stand-in: a host name whose connected address is loopback is labelled stand_in", async () => {
+  for (const address of ["127.0.0.1", "127.8.9.10", "::1", "::ffff:127.0.0.1"]) {
+    const { report } = await drive({ address });
+    assert.deepEqual([report.target.kind, report.target.deploymentEvidence], ["stand_in", false], address);
+    assert.equal(report.target.address, address);
+    assert.equal(report.provenance.observed.model.status, "stand_in");
+  }
+  const { report } = await drive({ address: "192.0.2.10" });
+  assert.deepEqual([report.target.kind, report.target.deploymentEvidence, report.result.status],
+    ["deployment", true, "passed"]);
+  assert.equal(report.provenance.observed.model.status, "observed");
+});
+
+test("stand-in: preflight reports the address it actually connected to", async () => {
+  await withDirectory(async (directory) => {
+    const host = "cirrus-standin.test";
+    const certificate = makeCa(directory, "named-ca", host);
+    const server = createHttpsServer({ cert: await readFile(certificate.cert), key: await readFile(certificate.key) },
+      (_request, response) => response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html>"));
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    try {
+      // Resolve the synthetic name to loopback, as a split-horizon or hosts entry would.
+      const lookup = (_name, options, callback) => (options?.all
+        ? callback(null, [{ address: "127.0.0.1", family: 4 }]) : callback(null, "127.0.0.1", 4));
+      const outcome = await preflight(new URL(`https://${host}:${server.address().port}`),
+        await readFile(certificate.ca, "utf8"), { lookup });
+      assert.equal(outcome.reason, undefined, JSON.stringify(outcome));
+      assert.equal(outcome.address, "127.0.0.1");
+      assert.match(outcome.spki, /^[A-Za-z0-9+/]+=*$/);
     } finally {
       server.close();
     }

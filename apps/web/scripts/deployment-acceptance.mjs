@@ -138,8 +138,9 @@ export function summarizeDeployment({ exitCode, report, outcome, downloaded, exp
 }
 
 function loopback(hostname) {
-  const host = hostname.replace(/^\[|\]$/g, "");
-  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || /^127\./.test(host);
+  const host = hostname.replace(/^\[|\]$/g, "").replace(/^::ffff:/i, "");
+  return host === "localhost" || host.endsWith(".localhost") || host === "::1" || host === "::" || host === "0.0.0.0"
+    || /^127\./.test(host);
 }
 
 function insideGit(path, root) {
@@ -227,25 +228,30 @@ function connectError(error) {
   return UNREACHABLE.has(error?.code) ? "service_unreachable" : "tls_verification_failed";
 }
 
-/** Verify the TLS chain and host name with the supplied CA, then fetch the UI entry page. */
-export async function preflight(url, ca) {
+/** Verify the TLS chain and host name with the supplied CA, then fetch the UI entry page from the same address.
+ * Returns the verified key and the address actually connected to. `lookup` is for tests only. */
+export async function preflight(url, ca, { lookup } = {}) {
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const port = Number(url.port || 443);
   const servername = isIP(host) ? undefined : host;
   const handshake = await new Promise((done) => {
-    const socket = connect({ host, port, servername, ca, rejectUnauthorized: true, ALPNProtocols: ["http/1.1"] });
+    const socket = connect({ host, port, servername, ca, rejectUnauthorized: true, ALPNProtocols: ["http/1.1"],
+      ...(lookup ? { lookup } : {}) });
     socket.setTimeout(15_000, () => socket.destroy(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })));
     socket.once("secureConnect", () => {
       const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
+      const address = socket.remoteAddress;
       socket.end();
-      done({ spki: createHash("sha256").update(key).digest("base64") });
+      done({ spki: createHash("sha256").update(key).digest("base64"), address });
     });
     socket.once("error", (error) => done({ reason: connectError(error) }));
   });
   if (handshake.reason) return handshake;
+  if (!handshake.address) return { reason: "service_unreachable" };
   const entry = await new Promise((done) => {
-    const call = request({ host, port, servername, ca, path: "/", method: "GET", agent: false, timeout: 15_000,
-      headers: { accept: "text/html" } }, (response) => {
+    // Connect to the verified address; the certificate is still checked against the host name.
+    const call = request({ host: handshake.address, port, servername: servername ?? host, ca, path: "/", method: "GET", agent: false, timeout: 15_000,
+      headers: { accept: "text/html", host: url.host } }, (response) => {
       response.resume();
       done(response.statusCode === 200 && /^text\/html\b/.test(response.headers["content-type"] ?? "")
         ? {} : { reason: "ui_unavailable" });
@@ -263,7 +269,7 @@ function redact(text, secrets) {
 }
 
 /** Run the deployment spec with only the verified server key accepted. Keeps download and outcome. */
-async function runBrowser({ web, artifacts, inputs, spki }) {
+async function runBrowser({ web, artifacts, inputs, spki, address }) {
   const scratch = await mkdtemp(join(artifacts, "deployment-"));
   await chmod(scratch, 0o700);
   const planPath = join(scratch, "plan.json");
@@ -271,7 +277,9 @@ async function runBrowser({ web, artifacts, inputs, spki }) {
     photo: inputs.photo.path, photoType: inputs.photo.type, output: scratch }), { mode: 0o600, flag: "wx" });
   const rawReport = join(scratch, "playwright.json");
   const env = { ...process.env, CIRRUS_DEPLOY_BASE_URL: inputs.url.origin, CIRRUS_DEPLOY_SPKI: spki,
-    CIRRUS_DEPLOY_PLAN: planPath, PLAYWRIGHT_JSON_OUTPUT_FILE: rawReport };
+    CIRRUS_DEPLOY_PLAN: planPath, PLAYWRIGHT_JSON_OUTPUT_FILE: rawReport,
+    // Chromium connects to the address preflight verified, so the stand-in label describes its target too.
+    ...(isIP(inputs.url.hostname.replace(/^\[|\]$/g, "")) ? {} : { CIRRUS_DEPLOY_RESOLVE: address }) };
   delete env.CIRRUS_ACCEPTANCE_FLIP_PA;
   const cliPath = createRequire(join(web, "package.json")).resolve("@playwright/test/cli");
   const child = spawn(process.execPath, [cliPath, "test", "-c", "playwright.deployment.config.ts",
@@ -307,12 +315,14 @@ async function runBrowser({ web, artifacts, inputs, spki }) {
 }
 
 /** Fill the deployment fields of a v1 report. Returns the status that decides the exit code. */
-export async function runDeployment({ values, report, root, web, artifacts, goldenSha256 }) {
+export async function runDeployment({ values, report, root, web, artifacts, goldenSha256, probe = preflight,
+  browser = runBrowser }) {
   const standInFlag = values["stand-in"] === true;
   const observed = report.provenance.observed;
   Object.assign(observed, { commitSha: null, runId: null, installationId: null, collectedAt: null });
   observed.model.files = [];
-  report.target = { kind: standInFlag ? "stand_in" : "deployment", deploymentEvidence: false, origin: null };
+  report.target = { kind: standInFlag ? "stand_in" : "deployment", deploymentEvidence: false, origin: null,
+    address: null };
   report.inputs = { photo: null, expectedCsv: null, provenance: null };
   report.csv.expectedSha256 = null;
   report.csv.expectedSource = "input";
@@ -329,8 +339,9 @@ export async function runDeployment({ values, report, root, web, artifacts, gold
     return;
   }
   const { inputs } = loaded;
-  const standIn = standInFlag || loopback(inputs.url.hostname);
-  report.target = { kind: standIn ? "stand_in" : "deployment", deploymentEvidence: false, origin: inputs.url.origin };
+  let standIn = standInFlag || loopback(inputs.url.hostname);
+  report.target = { kind: standIn ? "stand_in" : "deployment", deploymentEvidence: false, origin: inputs.url.origin,
+    address: null };
   report.inputs = {
     photo: { sha256: inputs.photo.sha256, bytes: inputs.photo.bytes, type: inputs.photo.type },
     expectedCsv: { sha256: sha256(inputs.expected) },
@@ -339,23 +350,34 @@ export async function runDeployment({ values, report, root, web, artifacts, gold
   report.csv.expectedSha256 = sha256(inputs.expected);
   report.csv.expectedMatchesFixture = report.csv.expectedSha256 === goldenSha256;
   const provenance = inputs.provenance.observed;
-  const status = standIn ? "stand_in" : "observed";
+  const label = () => {
+    const status = standIn ? "stand_in" : "observed";
+    report.target.kind = standIn ? "stand_in" : "deployment";
+    observed.model.status = status;
+    observed.images.status = status;
+  };
   Object.assign(observed, { commitSha: provenance.commitSha, runId: provenance.runId,
     installationId: provenance.installationId, collectedAt: provenance.collectedAt });
-  observed.model = { status, sha256: null, files: provenance.models };
-  observed.images = { status, digests: provenance.images };
+  observed.model = { status: null, sha256: null, files: provenance.models };
+  observed.images = { status: null, digests: provenance.images };
+  label();
   if (inputs.provenance.status === "failed") {
     report.result = { status: "failed", reason: inputs.provenance.reason };
     return;
   }
 
-  const reachable = await preflight(inputs.url, inputs.ca);
+  const reachable = await probe(inputs.url, inputs.ca);
+  if (reachable.address) {
+    report.target.address = reachable.address;
+    standIn ||= loopback(reachable.address);
+    label();
+  }
   if (reachable.reason) {
     report.result = { status: reachable.reason === "tls_verification_failed" ? "failed" : "blocked",
       reason: reachable.reason };
     return;
   }
-  const outcome = await runBrowser({ web, artifacts, inputs, spki: reachable.spki });
+  const outcome = await browser({ web, artifacts, inputs, spki: reachable.spki, address: reachable.address });
   report.csv.downloadedSha256 = outcome.downloadedSha256;
   report.csv.exactMatch = outcome.exactMatch;
   report.checks = outcome.checks;

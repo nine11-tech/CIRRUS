@@ -8,6 +8,9 @@ if (!baseURL?.startsWith("https://") || !spki || !process.env.CIRRUS_DEPLOY_PLAN
   throw new Error("Start deployment acceptance with npm run test:acceptance -- --mode deployment");
 }
 const chromiumPath = process.env.CIRRUS_CHROMIUM_PATH;
+// The address the runner connected to and verified; Chromium must not resolve the host name again.
+const resolved = process.env.CIRRUS_DEPLOY_RESOLVE;
+const host = new URL(baseURL).hostname;
 
 export default defineConfig({
   testDir: "./e2e/deployment",
@@ -27,7 +30,8 @@ export default defineConfig({
     launchOptions: {
       chromiumSandbox: true,
       // Accept only the key the runner verified against the CA, and connect directly.
-      args: [`--ignore-certificate-errors-spki-list=${spki}`, "--no-proxy-server"],
+      args: [`--ignore-certificate-errors-spki-list=${spki}`, "--no-proxy-server",
+        ...(resolved ? [`--host-resolver-rules=MAP ${host} ${resolved.includes(":") ? `[${resolved}]` : resolved}`] : [])],
       ...(chromiumPath ? { executablePath: chromiumPath } : {}),
     },
   },
