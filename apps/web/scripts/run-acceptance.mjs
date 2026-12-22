@@ -4,6 +4,9 @@ import { link, lstat, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile 
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { runDeployment } from "./deployment-acceptance.mjs";
+
+export { summarizeDeployment, validateProvenance, validateReviewPlan } from "./deployment-acceptance.mjs";
 
 const web = fileURLToPath(new URL("../", import.meta.url));
 const root = resolve(web, "../..");
@@ -178,11 +181,24 @@ async function main() {
     mode: { type: "string", default: "fixture" },
     report: { type: "string", default: join(artifacts, "report.json") },
     "flip-pa": { type: "boolean", default: false },
+    // Deployment inputs. Each one is required in deployment mode.
+    "base-url": { type: "string" },
+    ca: { type: "string" },
+    credentials: { type: "string" },
+    roster: { type: "string" },
+    photo: { type: "string" },
+    "expected-csv": { type: "string" },
+    provenance: { type: "string" },
+    "stand-in": { type: "boolean", default: false },
   } });
   const { mode, report: output, "flip-pa": flipPa } = values;
   const path = await prepareReportPath(output);
   if (!["fixture", "deployment"].includes(mode) || (mode === "deployment" && flipPa)) {
     throw new Error("Use --mode fixture or --mode deployment. --flip-pa is available only in fixture mode.");
+  }
+  const deploymentOnly = ["base-url", "ca", "credentials", "roster", "photo", "expected-csv", "provenance", "stand-in"];
+  if (mode === "fixture" && deploymentOnly.some((name) => values[name])) {
+    throw new Error("Deployment inputs are accepted only with --mode deployment.");
   }
 
   const start = new Date().toISOString();
@@ -220,10 +236,20 @@ async function main() {
     }
   }
 
+  if (!fixture) {
+    try {
+      await runDeployment({ values, report, root, web, artifacts, goldenSha256: expectedSha256 });
+    } catch (error) {
+      console.error(error.message);
+      report.result = { status: "failed", reason: "runner_error" };
+    }
+  }
+
   await writeReport(path, report);
-  console.log(`Acceptance ${report.result.status}: ${path}`);
+  const label = report.target?.kind === "stand_in" ? " (STAND-IN, not deployment evidence)" : "";
+  console.log(`Acceptance ${report.result.status}${label}: ${path}`);
   if (report.result.reason) console.error(report.result.reason);
-  process.exitCode = report.result.status === "passed" ? 0 : fixture ? 1 : 2;
+  process.exitCode = { passed: 0, failed: 1 }[report.result.status] ?? (fixture ? 1 : 2);
 }
 
 if (import.meta.main) {

@@ -1,0 +1,34 @@
+import { defineConfig } from "@playwright/test";
+
+// S04-07 deployment mode. Started only by scripts/run-acceptance.mjs --mode deployment, which first
+// verifies the server's TLS chain and host name with the supplied CA and passes the verified key here.
+const baseURL = process.env.CIRRUS_DEPLOY_BASE_URL;
+const spki = process.env.CIRRUS_DEPLOY_SPKI;
+if (!baseURL?.startsWith("https://") || !spki || !process.env.CIRRUS_DEPLOY_PLAN) {
+  throw new Error("Start deployment acceptance with npm run test:acceptance -- --mode deployment");
+}
+const chromiumPath = process.env.CIRRUS_CHROMIUM_PATH;
+
+export default defineConfig({
+  testDir: "./e2e/deployment",
+  tsconfig: "./tsconfig.node.json",
+  workers: 1,
+  retries: 0,
+  timeout: 300_000,
+  use: {
+    baseURL,
+    browserName: "chromium",
+    acceptDownloads: true,
+    // Traces, screenshots and videos would capture typed credentials and roster pages.
+    trace: "off",
+    screenshot: "off",
+    video: "off",
+    ignoreHTTPSErrors: false,
+    launchOptions: {
+      chromiumSandbox: true,
+      // Accept only the key the runner verified against the CA, and connect directly.
+      args: [`--ignore-certificate-errors-spki-list=${spki}`, "--no-proxy-server"],
+      ...(chromiumPath ? { executablePath: chromiumPath } : {}),
+    },
+  },
+});
