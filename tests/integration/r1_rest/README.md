@@ -42,6 +42,6 @@ the complete review. The second test intercepts draft writes to simulate faults.
 
 Students and Attendance use separate schema-scoped logins. The relay has
 read-only access to the two upload tables. The administrator performs setup
-and final checks only. Browser reports retain service names instead of IDs.
+and final checks only. Browser reports keep route templates with IDs replaced by {id}.
 Processes still share a private run directory and OS user. This rehearsal
 cannot establish production credential isolation or live role grants.
