@@ -7,7 +7,7 @@ import { DecodeError } from "./demo-contract.js";
 import type {
   CsvDownload, Decoder, FinalizeRequest, FlagReason, ReviewSubmission, ReviewView, SavedReview, SessionRoster,
 } from "./demo-contract.js";
-import { contentType, createCanonicalCore, failure } from "./canonical-client.js";
+import { contentType, createCanonicalCore, failure, requestDeadlineMs, uploadDeadlineMs } from "./canonical-client.js";
 import type { Transport } from "./canonical-client.js";
 import {
   attendanceSessionsPath, exportFilename, readCurrentReview, readAttendanceSession, readExportCsv, readFinalization, readKeystoneToken,
@@ -39,6 +39,15 @@ export const defaultRestConfig: RestConfig = {
 };
 
 const canonicalBase = "/api/v1";
+
+const timedOut = (error: unknown) =>
+  error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name);
+
+function lost(error: unknown): DemoApiResponse<never> {
+  return failure("unavailable", timedOut(error)
+    ? "The attendance request timed out. Try again."
+    : "The attendance service could not be reached. Try again.");
+}
 
 class CallFailure extends Error {
   constructor(readonly response: DemoApiResponse<never>) {
@@ -103,9 +112,9 @@ export function createRestClient(
   send: Transport = (path, options) => fetch(path, options),
 ) {
   // Bound every REST fetch, including Keystone and response body reads. Preserve
-  // caller cancellation and the shorter photo/job deadline.
+  // caller cancellation; the photo upload gets the longer deadline, job polls a shorter one.
   const transport: Transport = (path, options) => {
-    const deadline = AbortSignal.timeout(15_000);
+    const deadline = AbortSignal.timeout(options.body instanceof FormData ? uploadDeadlineMs : requestDeadlineMs);
     const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
     return send(path, { ...options, signal });
   };
@@ -143,8 +152,8 @@ export function createRestClient(
         body: spec.body, correlation, signal,
         idempotencyKey: keyFor(spec),
       });
-    } catch {
-      return failure("unavailable", "The attendance service could not be reached. Try again.");
+    } catch (error) {
+      return lost(error);
     }
     if (response.status === 401) {
       bearer = null;
@@ -179,9 +188,7 @@ export function createRestClient(
         return failure("invalid_input", "The attendance service rejected this request.");
       }
     } catch (error) {
-      if (error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name)) {
-        return failure("unavailable", "The attendance request timed out. Try again.");
-      }
+      if (timedOut(error)) return lost(error);
       return failure("invalid_response", "The attendance service returned an invalid response.");
     }
     return failure("invalid_response", "The attendance service returned an unexpected response.");

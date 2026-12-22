@@ -243,3 +243,43 @@ test("logout warns when the server cannot confirm revocation", async ({ page }) 
   await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeVisible();
   await expect(page.getByRole("alert")).toContainText("Signed out locally. Server token revocation could not be confirmed.");
 });
+
+test("review and finalize timeouts free the UI and Retry reuses the Idempotency-Key", async ({ page }) => {
+  test.setTimeout(180_000);
+  const keys = new Map<string, string[]>();
+  page.on("request", async (request) => {
+    const action = /\/(reviews|finalizations)$/.exec(new URL(request.url()).pathname)?.[1];
+    if (request.method() !== "POST" || !action) return;
+    keys.set(action, [...keys.get(action) ?? [], (await request.headerValue("idempotency-key")) ?? ""]);
+  });
+  // Hold one request without answering so the client deadline, not the stub, ends it.
+  const stall = (glob: string) => page.route(glob, () => undefined, { times: 1 });
+  await signIn(page);
+  await createSession(page);
+  await upload(page);
+  await page.getByRole("button", { name: "Open human review" }).click({ timeout: 30_000 });
+  await fillScriptedReview(page);
+  await stall("**/reviews");
+  await page.getByRole("button", { name: "Review final decisions" }).click();
+  const alert = page.getByRole("alert");
+  await expect(alert).toContainText("timed out", { timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Review final decisions" })).toBeEnabled();
+  await alert.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByText("4 Present (P) · 2 Absent (A)")).toBeVisible();
+
+  await stall("**/finalizations");
+  await page.getByRole("button", { name: "Finalize attendance", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "Confirm attendance finalization" });
+  await dialog.getByLabel("Finalization reason").fill("Synthetic teacher authorizes the reviewed roster for export");
+  await dialog.getByRole("button", { name: "Confirm finalization" }).click();
+  await expect(alert).toContainText("timed out", { timeout: 30_000 });
+  await alert.getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByRole("heading", { name: "Authorized CSV export" })).toBeVisible();
+  for (const action of ["reviews", "finalizations"]) {
+    const sent = keys.get(action) ?? [];
+    expect(sent).toHaveLength(2);
+    expect(sent[0]).toMatch(/^[0-9a-f-]{36}$/);
+    expect(sent[1]).toBe(sent[0]);
+  }
+  await page.getByRole("button", { name: "Sign out" }).click();
+});

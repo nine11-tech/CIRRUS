@@ -610,3 +610,29 @@ it("preserves quoted names and the server's formula escaping byte for byte", () 
   expect(readExportCsv(csv, students, decisions)).toBe(csv);
   expect(() => readExportCsv(csv.replace("'=", "="), students, decisions)).toThrow();
 });
+
+describe("R1 audit upload deadline", () => {
+  it("gives photo upload a longer deadline than other requests and job polls", async () => {
+    const { api } = await signedIn();
+    const { session } = data(await api.roster("synthetic-session"));
+    const timeout = vi.spyOn(AbortSignal, "timeout");
+    const effective = async (send: () => Promise<unknown>) => {
+      timeout.mockClear();
+      await send();
+      return Math.min(...timeout.mock.calls.map(([ms]) => ms));
+    };
+    try {
+      const signal = new AbortController().signal;
+      const file = new File(["synthetic"], "sample.jpg", { type: "image/jpeg" });
+      const read = await effective(() => api.me());
+      const upload = await effective(() => api.uploadPhoto("synthetic-session", file, "synthetic-key", "synthetic-correlation", signal));
+      const photo = data(await api.uploadPhoto("synthetic-session", file, "synthetic-key", "synthetic-correlation", signal));
+      const poll = await effective(() => api.discoverPhotoJob(photo, session, signal));
+      expect(read).toBe(15_000);
+      expect(upload).toBe(60_000);
+      expect(poll).toBe(5_000);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+});

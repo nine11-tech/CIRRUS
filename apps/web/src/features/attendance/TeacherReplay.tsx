@@ -331,7 +331,22 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
         draft: current.draft,
         saved,
       });
-    });
+    }, false, () => saveReview(input, current));
+  }
+
+  function finalize(current: Extract<ReplayScreen, { step: "finalization" }>, reason: string) {
+    // Retry resends the same body, so the client reuses its Idempotency-Key.
+    void run("Finalizing reviewed attendance…", async () => {
+      const { review, revision, reviewId } = current.saved;
+      const { sessionId, snapshotId, rosterVersion, recognitionResultId } = review;
+      const attendance = responseData(await api.finalize(sessionId, {
+        sessionId, snapshotId, rosterVersion, recognitionResultId, revision, reason,
+        ...(reviewId === undefined ? {} : { reviewId }),
+      }));
+      setCompleted(attendance);
+      setDownloadStarted(false);
+      setScreen({ step: "export", attendance });
+    }, false, () => finalize(current, reason));
   }
 
   function download(sessionId: string) {
@@ -464,17 +479,7 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
       {screen.step === "finalization" && (
         <FinalizationStep saved={screen.saved} busy={isBusy}
           onBack={() => navigate({ step: "review", view: screen.view, draft: screen.draft })}
-          onConfirm={(reason) => void run("Finalizing reviewed attendance…", async () => {
-            const { review, revision, reviewId } = screen.saved;
-            const { sessionId, snapshotId, rosterVersion, recognitionResultId } = review;
-            const attendance = responseData(await api.finalize(sessionId, {
-              sessionId, snapshotId, rosterVersion, recognitionResultId, revision, reason,
-              ...(reviewId === undefined ? {} : { reviewId }),
-            }));
-            setCompleted(attendance);
-            setDownloadStarted(false);
-            setScreen({ step: "export", attendance });
-          })} />
+          onConfirm={(reason) => finalize(screen, reason)} />
       )}
       {screen.step === "export" && (
         <ExportStep attendance={screen.attendance} busy={isBusy} downloadStarted={downloadStarted}

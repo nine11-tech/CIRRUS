@@ -12,6 +12,11 @@ import type { AttendanceSession, DemoApiErrorCode, DemoApiResponse } from "./typ
 
 export type Transport = (path: string, options: RequestInit) => Promise<Response>;
 
+/** Client deadlines (ms). The upload carries the photo body; job reads are short polls. */
+export const requestDeadlineMs = 15_000;
+export const uploadDeadlineMs = 60_000;
+const jobReadDeadlineMs = 5_000;
+
 export function failure(code: DemoApiErrorCode, message: string): DemoApiResponse<never> {
   return { ok: false, error: { code, message } };
 }
@@ -92,7 +97,7 @@ export function createCanonicalCore(transport: Transport, bearer: () => string |
     upload?: { form: FormData; key: string; correlation: string },
   ): Promise<DemoApiResponse<T>> {
     const correlation = upload?.correlation ?? globalThis.crypto.randomUUID();
-    const deadline = AbortSignal.any([signal, AbortSignal.timeout(5000)]);
+    const deadline = AbortSignal.any([signal, AbortSignal.timeout(upload ? uploadDeadlineMs : jobReadDeadlineMs)]);
     try {
       const response = await request(upload ? "POST" : "GET", path, {
         body: upload?.form, correlation, signal: deadline, idempotencyKey: upload?.key,
