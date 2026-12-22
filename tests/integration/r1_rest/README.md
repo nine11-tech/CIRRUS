@@ -40,6 +40,8 @@ The API can return an empty discovery list until the terminal result commits.
 The walkthrough separately probes job-by-ID and premature export after reopening
 the complete review. The second test intercepts draft writes to simulate faults.
 
-Students, Attendance and the local outbox relay use the temporary database
-administrator. Processes share a private run directory. This setup does not
-demonstrate credential isolation or production privileges.
+Students and Attendance use separate schema-scoped logins. The relay has
+read-only access to the two upload tables. The administrator performs setup
+and final checks only. Browser reports retain service names instead of IDs.
+Processes still share a private run directory and OS user. This rehearsal
+cannot establish production credential isolation or live role grants.

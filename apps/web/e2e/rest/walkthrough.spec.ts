@@ -6,6 +6,7 @@ import { writeFile } from "node:fs/promises";
 import { crc32, deflateSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
+import { evidenceRoute } from "./evidence.js";
 import { expectGoldenDownload, fillScriptedReview } from "../teacher-helpers.js";
 
 const env = (name: string) => {
@@ -75,7 +76,7 @@ test("R1 REST walkthrough", async ({ page }) => {
   page.on("response", (response) => {
     const url = new URL(response.url());
     if (url.pathname.startsWith("/api/") || url.pathname.startsWith("/identity/")) {
-      requests.push(`${response.request().method()} ${url.pathname} ${response.status()}`);
+      requests.push(`${response.request().method()} ${evidenceRoute(url.pathname)} ${response.status()}`);
     }
   });
   let failed = false;
@@ -163,7 +164,7 @@ test("R1 REST walkthrough", async ({ page }) => {
       const reply = await page.request.get(path, {
         headers: { authorization, "X-Correlation-ID": crypto.randomUUID() }, maxRedirects: 0,
       });
-      requests.push(`PROBE GET ${path} ${reply.status()}`);
+      requests.push(`PROBE GET ${evidenceRoute(path)} ${reply.status()}`);
       return reply;
     };
     const job = await probe(`/api/v1/recognition/jobs/${encodeURIComponent(result.job_id)}`);

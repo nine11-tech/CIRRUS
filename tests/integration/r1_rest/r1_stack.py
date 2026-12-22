@@ -33,6 +33,50 @@ ROSTER = [('SYN-003', 'Synthetic Student Gamma'), ('SYN-001', 'Synthetic Student
           ('SYN-005', 'Synthetic Student Epsilon'), ('SYN-004', 'Synthetic Student Delta')]
 
 
+# Only the stack owner migrates or inspects all schemas. The relay can read
+# committed upload intents but cannot mark a Kafka delivery it did not make.
+GRANTS = {
+    'students_api': """
+        GRANT USAGE ON SCHEMA students TO students_api;
+        GRANT SELECT, INSERT ON students.students, students.modules, students.enrollments,
+            students.roster_snapshots, students.roster_rows, students.mutation_receipts TO students_api;
+        GRANT UPDATE(module_name) ON students.modules TO students_api;
+        GRANT UPDATE(row_count) ON students.roster_snapshots TO students_api;
+        GRANT UPDATE(state, updated_at) ON students.enrollments TO students_api;
+        GRANT EXECUTE ON FUNCTION students.bind_verified_actor(students.identifier, students.identifier)
+            TO students_api;
+    """,
+    'attendance_api': """
+        GRANT USAGE ON SCHEMA attendance TO attendance_api;
+        GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA attendance TO attendance_api;
+        GRANT USAGE ON ALL SEQUENCES IN SCHEMA attendance TO attendance_api;
+        GRANT UPDATE(revision, current_result_id) ON attendance.sessions TO attendance_api;
+        GRANT UPDATE(row_count) ON attendance.roster_snapshots TO attendance_api;
+        GRANT UPDATE(state, stored_at) ON attendance.photo_upload_requests TO attendance_api;
+    """,
+    'photo_relay': """
+        GRANT USAGE ON SCHEMA attendance TO photo_relay;
+        GRANT SELECT ON attendance.outbox, attendance.photo_upload_requests TO photo_relay;
+    """,
+    'recognition_api': """
+        GRANT USAGE ON SCHEMA recognition TO recognition_api;
+        GRANT SELECT ON recognition.results TO recognition_api;
+    """,
+    'recognition_worker': """
+        GRANT USAGE ON SCHEMA recognition TO recognition_worker;
+        GRANT SELECT, INSERT ON recognition.results TO recognition_worker;
+    """,
+}
+
+
+def connections(process, roles):
+    if process in ('students', 'attendance'):
+        return {'dsn': roles[process + '_api']}
+    if process == 'worker':
+        return {'dsn': roles['photo_relay'], 'worker_dsn': roles['recognition_worker']}
+    return {}  # Recognition API reads its own private DSN file.
+
+
 def free_port():
     with socket.socket() as sock:
         sock.bind(('127.0.0.1', 0))
@@ -73,7 +117,7 @@ def api(origin, method, path, token, body=None, expect=(200, 201)):
     except urllib.error.HTTPError as error:
         status, payload = error.code, json.loads(error.read() or b'null')
     if status not in expect:
-        raise RuntimeError(f'{method} {path}: HTTP {status} {payload}')
+        raise RuntimeError(f'Students seed {method} returned HTTP {status}')
     return payload
 
 
@@ -160,15 +204,12 @@ def main():
         migrate.run(pg.DATABASE, (tree / 'database/migrations' / extra).read_text(), psql)
         record['database'] = {'image': pg.image(), 'migrations': [*migrate.MIGRATIONS, extra]}
 
-        def recognition_role(role, privileges):
+        roles = {}
+        for role, grants in GRANTS.items():
             key = secrets.token_hex(24)
-            migrate.run(pg.DATABASE, f"CREATE ROLE {role} LOGIN PASSWORD '{key}';"
-                        f"GRANT USAGE ON SCHEMA recognition TO {role};"
-                        f"GRANT {privileges} ON recognition.results TO {role};", psql)
-            return pg.dsn(address, role, key)
-
-        reader_dsn = recognition_role('recognition_api', 'SELECT')
-        worker_dsn = recognition_role('recognition_worker', 'SELECT, INSERT')
+            migrate.run(pg.DATABASE, f"CREATE ROLE {role} LOGIN PASSWORD '{key}';" + grants, psql)
+            roles[role] = pg.dsn(address, role, key)
+        reader_dsn = roles['recognition_api']
         tls = run_dir / 'attendance-tls'
         tls.mkdir()
         ca, server = swift.make_tls(tls)
@@ -196,9 +237,9 @@ def main():
         keystone = {'origin': f'http://127.0.0.1:{ports["keystone"]}', 'username': 'synthetic-teacher'}
         keystone['password'] = secrets.token_urlsafe(18)
         config = {
-            'tls_server': str(server), 'worker_dsn': worker_dsn,
+            'tls_server': str(server),
             'project_id': project, 'module_id': MODULE, 'tokens': bearers,
-            'dsn': pg.dsn(address, 'postgres', db_key), 'swift': swift_config, 'ui_dist': str(args.ui_dist.resolve()),
+            'swift': swift_config, 'ui_dist': str(args.ui_dist.resolve()),
             'origins': {'auth': origin(ports['auth'], 'auth'), 'students': origin(ports['students'], 'students'),
                         'attendance': origin(ports['attendance'], 'attendance'),
                         'recognition': origin(ports['recognition'], 'recognition')},
@@ -206,7 +247,6 @@ def main():
         }
         env = {'PATH': os.environ['PATH'], 'HOME': str(run_dir), 'LANG': 'C.UTF-8',
                'CIRRUS_ENV': 'development', 'CIRRUS_DATA_MODE': 'synthetic',
-               'CIRRUS_R1_RUN_FILE': private_file(run_dir / 'run.json', json.dumps(config)),
                'PYTHONPATH': os.pathsep.join([str(root), str(HERE)])}
         services = {
             'auth': ['-m', 'r1_services', 'auth'], 'students': ['-m', 'r1_services', 'students'],
@@ -221,6 +261,8 @@ def main():
         for name, argv in services.items():
             port = ports.get('keystone' if name == 'keystone-standin' else name)
             process_env = env.copy()
+            process_env['CIRRUS_R1_RUN_FILE'] = private_file(
+                run_dir / f'{name}.json', json.dumps(config | connections(name, roles)))
             cwd = tree if name == 'attendance' else root
             if name == 'attendance':
                 process_env['PYTHONPATH'] = os.pathsep.join([str(tree), str(HERE)])
@@ -257,7 +299,7 @@ def main():
         })
 
         roster = seed_students(config['origins']['students'], bearers['admin'])
-        record['seed'] = {'snapshot_id': roster['snapshot_id'], 'roster_version': roster['roster_version'],
+        record['seed'] = {'roster_version': roster['roster_version'],
                           'students': len(roster['students'])}
         base = f'http://127.0.0.1:{ports["gateway"]}'
         print(json.dumps({'ready': base}), flush=True)
@@ -288,7 +330,7 @@ def main():
         if after['recognition_results'] != after['photo_objects']:
             raise RuntimeError('Recognition row count does not match stored photos')
     except Exception as error:
-        record['error'] = f'{type(error).__name__}: {error}'
+        record['error'] = type(error).__name__
     finally:
         for name, process in stack.processes.items():
             if process.poll() is not None:
