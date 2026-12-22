@@ -43,7 +43,7 @@ the replication and failover proof.
 | A09 P1 | R3 | Actual uploader-generated synthetic ID passes scoped cleanup. Show expiry, object absence, audit and handling of receipts and pending jobs. | BLOCKED · naming |
 | A10 P1 | R2 / R3 / R4 | Record co-teacher delegation policy and two-teacher allow/deny results for job, review, finalize and CSV across and within modules. | PENDING · policy |
 | A11 P1 | R5 / R2 | Verified Kafka TLS on all producers and consumers. Demonstrate wrong CA, wrong host and plaintext rejection. | BLOCKED · transport |
-| A12 P1 | R1 / R2 | Capture bounded timeout retries with unchanged upload and finalize keys, local clear and warning on DELETE failure, 204 then denied token reuse on real Keystone. | PENDING · local regressions added, live revocation unverified |
+| A12 P1 | R1 / R2 | On the integrated host, time out an upload (60 s deadline) and a review and finalize (15 s), show the UI freed and Retry resending the same Idempotency-Key. Show local clear with an unconfirmed-revocation warning on DELETE failure, then 204 and denied token reuse on real Keystone. | PENDING · local unit and REST regressions only. Live timeout, revocation and rejected reuse unverified |
 | A13 P1 | R4 / R5 | Stop after durable save before ACK, expire source, restart and prove one logical completion with confirmed offset and no lost result. | PENDING · crash replay |
 | A14 P1 | R2 / R5 / R1 | Timed reboot, isolated restore and rollback preserve previous rows, allow a new reviewed golden export and leave cleanup evidence. | PENDING · designated host |
 | A23 P1 | R5 / R1 | Through ingress upload a valid 10 MiB image plus framing, reject one byte over the file limit and verify no rejected upload event. | BLOCKED · proxy limit |
@@ -77,6 +77,8 @@ passed 10/10 stages and the separate recovery test. The [local harness](../../..
 ran the REST build with MSW off, merged dev `29390c8` including #175 and
 the separate #147 checkout `6e5c084`. Only synthetic data was used.
 This supersedes the 21 December run that simulated the Recognition API.
+That run used `06fe916`. The later `fix/S03-24-audit-r1` commits change client deadlines, CSV checks,
+identity screening, harness roles and report redaction. Record a new run before citing them.
 **No designated-host or burst acceptance is claimed.**
 
 | Component | Local observation and limits |
