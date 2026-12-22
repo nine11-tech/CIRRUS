@@ -263,49 +263,61 @@ export async function preflight(url, ca, { lookup } = {}) {
   return entry.reason ? entry : handshake;
 }
 
-function redact(text, secrets) {
-  return secrets.filter((value) => value.length >= 4)
+/** Each secret as written raw, JSON-escaped, and JSON-escaped with non-ASCII as \\u escapes. */
+function secretForms(value) {
+  const escaped = JSON.stringify(value).slice(1, -1);
+  const ascii = escaped.replace(/[\u0080-\uffff]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`);
+  return [...new Set([value, escaped, ascii])];
+}
+
+export function redact(text, secrets) {
+  return secrets.filter((value) => value.length >= 4).flatMap(secretForms).sort((a, b) => b.length - a.length)
     .reduce((current, value) => current.split(value).join("[redacted]"), text);
 }
 
 /** Run the deployment spec with only the verified server key accepted. Keeps download and outcome. */
-async function runBrowser({ web, artifacts, inputs, spki, address }) {
+export async function runBrowser({ web, artifacts, inputs, spki, address, cli }) {
   const scratch = await mkdtemp(join(artifacts, "deployment-"));
   await chmod(scratch, 0o700);
   const planPath = join(scratch, "plan.json");
   await writeFile(planPath, JSON.stringify({ credentials: inputs.credentialsPath, review: inputs.plan,
     photo: inputs.photo.path, photoType: inputs.photo.type, output: scratch }), { mode: 0o600, flag: "wx" });
-  const rawReport = join(scratch, "playwright.json");
+  // Playwright writes its raw report here; it can quote typed values, so it never outlives this function.
+  const rawReport = join(scratch, "playwright.raw.json");
   const env = { ...process.env, CIRRUS_DEPLOY_BASE_URL: inputs.url.origin, CIRRUS_DEPLOY_SPKI: spki,
     CIRRUS_DEPLOY_PLAN: planPath, PLAYWRIGHT_JSON_OUTPUT_FILE: rawReport,
     // Chromium connects to the address preflight verified, so the stand-in label describes its target too.
     ...(isIP(inputs.url.hostname.replace(/^\[|\]$/g, "")) ? {} : { CIRRUS_DEPLOY_RESOLVE: address }) };
   delete env.CIRRUS_ACCEPTANCE_FLIP_PA;
-  const cliPath = createRequire(join(web, "package.json")).resolve("@playwright/test/cli");
-  const child = spawn(process.execPath, [cliPath, "test", "-c", "playwright.deployment.config.ts",
-    "--reporter=line,json", "--output", join(scratch, "results")], { cwd: web, env, stdio: ["ignore", "pipe", "pipe"] });
-  let output = "";
-  child.stdout.on("data", (chunk) => { output += chunk; });
-  child.stderr.on("data", (chunk) => { output += chunk; });
-  const exitCode = await new Promise((done, fail) => {
-    child.once("error", fail);
-    child.once("close", done);
-  });
-  process.stderr.write(redact(output, inputs.secrets));
-
   const optional = (path) => readFile(path).catch((error) => {
     if (error.code === "ENOENT") return null;
     throw error;
   });
-  const raw = await optional(rawReport);
-  // Keep only the outcome, the downloaded bytes and the redacted Playwright summary.
-  await rm(join(scratch, "results"), { recursive: true, force: true });
-  await rm(planPath, { force: true });
+  let exitCode;
   let report = null;
-  if (raw !== null) {
-    const text = redact(raw.toString("utf8"), inputs.secrets);
-    await writeFile(rawReport, text);
-    report = JSON.parse(text);
+  try {
+    const cliPath = cli ?? createRequire(join(web, "package.json")).resolve("@playwright/test/cli");
+    const child = spawn(process.execPath, [cliPath, "test", "-c", "playwright.deployment.config.ts",
+      "--reporter=line,json", "--output", join(scratch, "results")], { cwd: web, env, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (chunk) => { output += chunk; });
+    child.stderr.on("data", (chunk) => { output += chunk; });
+    exitCode = await new Promise((done, fail) => {
+      child.once("error", fail);
+      child.once("close", done);
+    });
+    process.stderr.write(redact(output, inputs.secrets));
+    const raw = await optional(rawReport);
+    if (raw !== null) {
+      const text = redact(raw.toString("utf8"), inputs.secrets);
+      await writeFile(join(scratch, "playwright.json"), text, { mode: 0o600 });
+      report = JSON.parse(text);
+    }
+  } finally {
+    // Keep only the outcome, the downloaded bytes and the redacted Playwright summary, also after an error.
+    await rm(rawReport, { force: true });
+    await rm(join(scratch, "results"), { recursive: true, force: true });
+    await rm(planPath, { force: true });
   }
   const outcome = await optional(join(scratch, "outcome.json"));
   const downloaded = await optional(join(scratch, "downloaded.csv"));

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
 import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,7 +10,7 @@ import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { summarizeDeployment, summarizeFixture, validateProvenance, validateReviewPlan } from "./run-acceptance.mjs";
-import { preflight, runDeployment } from "./deployment-acceptance.mjs";
+import { preflight, redact, runBrowser, runDeployment } from "./deployment-acceptance.mjs";
 
 const cli = fileURLToPath(new URL("./run-acceptance.mjs", import.meta.url));
 const golden = fileURLToPath(new URL("../../../tests/fixtures/attendance/expected-reviewed.csv", import.meta.url));
@@ -687,4 +687,51 @@ test("dirty tree: a deployment target blocks before the browser and never yields
     assert.deepEqual(standIn.calls, ["probe", "browser"]);
     assert.equal(standIn.report.target.deploymentEvidence, false);
   }
+});
+
+// Synthetic secrets with characters JSON escapes: a quote, a backslash, a tab and a non-ASCII letter.
+const awkwardSecret = 'syn"the\\tic\tpass-\u00e9-7d1e';
+const secretForms = [awkwardSecret, JSON.stringify(awkwardSecret).slice(1, -1),
+  JSON.stringify(awkwardSecret).slice(1, -1).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, "0")}`)];
+
+test("redaction: covers the raw and JSON-escaped forms of each secret", () => {
+  const text = secretForms.map((form) => `value=${form};`).join("\n");
+  const redacted = redact(text, [awkwardSecret]);
+  for (const form of secretForms) assert.ok(!redacted.includes(form), form);
+  assert.equal(redacted.split("[redacted]").length - 1, secretForms.length);
+});
+
+test("redaction: an error after Playwright leaves no unredacted report and no secret on disk", async () => {
+  await withDirectory(async (directory) => {
+    const cliStub = join(directory, "playwright-stub.mjs");
+    // Writes a report that quotes the secret in escaped form and then breaks the JSON.
+    await writeFile(cliStub, `import { writeFileSync } from "node:fs";
+      writeFileSync(process.env.PLAYWRIGHT_JSON_OUTPUT_FILE, ${JSON.stringify(`{"errors":["${secretForms[1]}" `)});
+      process.stderr.write(${JSON.stringify(`failed with ${secretForms[1]} and ${awkwardSecret}\n`)});
+      process.exitCode = 1;`);
+    const artifacts = join(directory, "artifacts");
+    await rm(artifacts, { recursive: true, force: true });
+    await (await import("node:fs/promises")).mkdir(artifacts);
+    const printed = [];
+    const write = process.stderr.write;
+    process.stderr.write = (chunk, ...rest) => {
+      printed.push(String(chunk));
+      return true;
+    };
+    try {
+      await assert.rejects(runBrowser({ web: dirname(cli), artifacts, spki: "c3ludGhldGlj", address: "127.0.0.1",
+        cli: cliStub, inputs: { url: new URL("https://127.0.0.1"), credentialsPath: join(directory, "c.json"),
+          plan: {}, photo: { path: cliStub, type: "image/png" }, secrets: [awkwardSecret], expected: Buffer.alloc(0) } }));
+    } finally {
+      process.stderr.write = write;
+    }
+    for (const form of secretForms) assert.ok(!printed.join("").includes(form), `stderr: ${form}`);
+    const files = await readdir(artifacts, { recursive: true, withFileTypes: true });
+    assert.ok(files.length > 0);
+    for (const file of files.filter((entry) => entry.isFile())) {
+      assert.notEqual(file.name, "playwright.raw.json");
+      const text = await readFile(join(file.parentPath, file.name), "utf8");
+      for (const form of secretForms) assert.ok(!text.includes(form), `${file.name}: ${form}`);
+    }
+  });
 });
