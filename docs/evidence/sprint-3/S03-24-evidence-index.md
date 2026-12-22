@@ -14,7 +14,7 @@ Use the [roadmap](../../../roadmap.html#s03-24) and [approved host budget](../..
 | Authorized synthetic fixture ID, roster snapshot/version, model revision/checksum | BLOCKED · designated host pending |
 | Host readiness, VMware crash review, recovery point and rollback owner | BLOCKED · designated host pending |
 | Physical backing storage before each heavy operation | Pending. Record time, free bytes, growth estimate, rollback headroom and go/no-go. Preserve 20 GiB beyond growth and rollback. |
-| Placement and peak memory | Pending. Verify the replicated data tier fits with the APIs, UI, observability and guest overhead. Preserve the 5 GiB host RAM reserve. |
+| Placement and peak memory | Pending. Measure the selected data profile with APIs, UI, observability and guest overhead. Record replication separately. Preserve the 5 GiB host RAM reserve. |
 | Cleanup, remaining resources, failures and retest owner/date | BLOCKED · designated host pending |
 
 Replace each pending cell with a result, observed values, timestamp and link to
@@ -22,6 +22,31 @@ redacted evidence. Record failed, blocked and unrun checks separately. Keep
 credentials, headers containing tokens, images, embeddings, model files, raw
 browser traces, database dumps and Terraform state out of this index. Use
 synthetic IDs for correlation. Do not infer a live pass from local tests.
+
+## Audit gates for the integrated candidate · 22 December 2026
+
+R1 coordinates evidence. Each lead records the integrated SHA, observation time
+and redacted artifact link before changing a status. Local tests alone cannot
+close a live gate. Keep the single-instance integration profile separate from
+the replication and failover proof.
+
+| Finding | Owner and support | Required proof | Status |
+| --- | --- | --- | --- |
+| A01 P0 | R2 / R3 | Keystone teacher completes /me, roster and authorized actions. Denied role, wrong module and revoked credential fail. | BLOCKED · grants |
+| A02 P0 | R5 / R2 / R1 | Same-origin HTTPS sign-in, DELETE, discovery, job and result reads work with mocks off. Internal processing stays private. | BLOCKED · routes |
+| A03 P0 | R3 | Fresh install and dev upgrade preserve all seven migrations, add runtime and retention in order, then reapply cleanly and create a session. | BLOCKED · #147 and #149 |
+| A04 P0 | R3 / R5 | Integrated API publishes photo.stored through Kafka with ACK, published timestamp, consumed offset and independent finalization relay. | BLOCKED · relay |
+| A05 P0 | R4 / R5 | Startup refuses missing persistence. Protected job and result reads after restart match the original photo and roster. | BLOCKED · runtime wiring |
+| A06 P0 | R4 / R1 | Pinned matcher processes authorized synthetic pixels, flags unknowns and duplicates, handles no face safely and yields reviewed golden bytes. | BLOCKED · matcher |
+| A07 P0 | R5 / R2 | Render workloads and probes. Measure placement, init peaks, web and telemetry within 5,120 MiB on general with one PostgreSQL and one Kafka. Record separate HA decision. | BLOCKED · capacity and chart |
+| A08 P1 | R3 / R4 | Upload A then B. Deliver A late and prove it cannot replace the chosen photo even with a fresh revision. | PENDING · ordering test |
+| A09 P1 | R3 | Actual uploader-generated synthetic ID passes scoped cleanup. Show expiry, object absence, audit and handling of receipts and pending jobs. | BLOCKED · naming |
+| A10 P1 | R2 / R3 / R4 | Record co-teacher delegation policy and two-teacher allow/deny results for job, review, finalize and CSV across and within modules. | PENDING · policy |
+| A11 P1 | R5 / R2 | Verified Kafka TLS on all producers and consumers. Demonstrate wrong CA, wrong host and plaintext rejection. | BLOCKED · transport |
+| A12 P1 | R1 / R2 | Capture bounded timeout retries with unchanged upload and finalize keys, local clear and warning on DELETE failure, 204 then denied token reuse on real Keystone. | PENDING · local regressions added, live revocation unverified |
+| A13 P1 | R4 / R5 | Stop after durable save before ACK, expire source, restart and prove one logical completion with confirmed offset and no lost result. | PENDING · crash replay |
+| A14 P1 | R2 / R5 / R1 | Timed reboot, isolated restore and rollback preserve previous rows, allow a new reviewed golden export and leave cleanup evidence. | PENDING · designated host |
+| A23 P1 | R5 / R1 | Through ingress upload a valid 10 MiB image plus framing, reject one byte over the file limit and verify no rejected upload event. | BLOCKED · proxy limit |
 
 ## Evidence by issue
 
@@ -60,7 +85,7 @@ This supersedes the 21 December run that simulated the Recognition API.
 | STAND-IN Keystone teacher role and validation · Khalid | Fixed teacher and service permissions replaced live Keystone grants and validation. |
 | STAND-IN /identity/v3 · Khalid | Local password sign-in and DELETE acknowledgement. No revocation enforcement. The browser used a local gateway. |
 | SUBSTITUTE for dev Attendance · Hamza | Unmerged #147 CLI and runtime migration. Actual session creation, roster binding, upload, reconciliation, review, finalization and export ran against this checkout. |
-| REAL Swift and PostgreSQL | Local SAIO with TLS and TempAuth stored generated PNGs. PostgreSQL ran seven merged migrations plus #147 SQL. Students, Attendance and the local relay used the administrator. |
+| REAL Swift and PostgreSQL | Local SAIO with TLS and TempAuth stored generated PNGs. PostgreSQL ran seven merged migrations plus #147 SQL. That run used the administrator for Students, Attendance and the local relay. The revised harness configures separate logins. |
 | STAND-IN photo.stored delivery · Hamza | Local relay read actual Attendance outbox envelopes. No Kafka publish, acknowledgement, offset or lag measurement. Both photo events stayed unpublished. |
 | REAL Recognition worker and persistence | Worker fetched, verified and decoded the Swift objects. PostgresResults wrote two terminal results for two photos. **STAND-IN inference** used contract detections. No model accuracy evidence. |
 | REAL Recognition HTTP · #175 | API read PostgreSQL with SELECT and verified the Attendance binding over local HTTPS. Discovery and result reads passed. A direct job-by-ID probe returned 200 and matched the reopened result. |
