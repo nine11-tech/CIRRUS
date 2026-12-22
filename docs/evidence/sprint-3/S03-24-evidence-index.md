@@ -35,11 +35,11 @@ the replication and failover proof.
 | A01 P0 | R2 / R3 | Keystone teacher completes /me, roster and authorized actions. Denied role, wrong module and revoked credential fail. | BLOCKED · grants |
 | A02 P0 | R5 / R2 / R1 | Same-origin HTTPS sign-in, DELETE, discovery, job and result reads work with mocks off. Internal processing stays private. | BLOCKED · routes |
 | A03 P0 | R3 | Fresh install and dev upgrade preserve all seven migrations, add runtime and retention in order, then reapply cleanly and create a session. | BLOCKED · #147 and #149 |
-| A04 P0 | R3 / R5 | Integrated API publishes photo.stored through Kafka with ACK, published timestamp, consumed offset and independent finalization relay. | BLOCKED · relay |
+| A04 P0 | R3 / R5 | Integrated API publishes photo.stored through Kafka with ACK, published timestamp, consumed offset and independent finalization relay. | BLOCKED · Kafka. #147 `c851a41` dispatches photo.stored itself; the local run used a stand-in producer only |
 | A05 P0 | R4 / R5 | Startup refuses missing persistence. Protected job and result reads after restart match the original photo and roster. | BLOCKED · runtime wiring |
 | A06 P0 | R4 / R1 | Pinned matcher processes authorized synthetic pixels, flags unknowns and duplicates, handles no face safely and yields reviewed golden bytes. | BLOCKED · matcher |
 | A07 P0 | R5 / R2 | Render workloads and probes. Measure placement, init peaks, web and telemetry within 5,120 MiB on general with one PostgreSQL and one Kafka. Record separate HA decision. | BLOCKED · capacity and chart |
-| A08 P1 | R3 / R4 | Upload A then B. Deliver A late and prove it cannot replace the chosen photo even with a fresh revision. | PENDING · ordering test |
+| A08 P1 | R3 / R4 | Upload A then B. Deliver A late and prove it cannot replace the chosen photo even with a fresh revision. | PENDING · local REST regression only (`3189ed3`, #147 `c851a41`). Live ordering unverified |
 | A09 P1 | R3 | Actual uploader-generated synthetic ID passes scoped cleanup. Show expiry, object absence, audit and handling of receipts and pending jobs. | BLOCKED · naming |
 | A10 P1 | R2 / R3 / R4 | Record co-teacher delegation policy and two-teacher allow/deny results for job, review, finalize and CSV across and within modules. | PENDING · policy |
 | A11 P1 | R5 / R2 | Verified Kafka TLS on all producers and consumers. Demonstrate wrong CA, wrong host and plaintext rejection. | BLOCKED · transport |
@@ -70,7 +70,24 @@ The [golden CSV](../../../tests/fixtures/attendance/expected-reviewed.csv) at
 Recheck it at the release SHA. A passing burst shows rising lag, more Ready
 replicas within the configured cap, lag returning to zero and no lost jobs.
 
-## Local REST rehearsal · 22 December 2026
+## Local REST rehearsal · 22 December 2026, refreshed
+
+From 21:14:12 to 21:16:02 UTC the REST walkthrough passed 10/10 stages and all
+five separate tests, including the new late-result test. The harness at `3189ed3`
+(PR #173 `47680b0` merged with dev `62663b6`) ran the REST build with MSW off
+against the separate #147 checkout `c851a41`. Only synthetic data was used.
+**No designated-host, Kafka or burst acceptance is claimed.**
+
+| Change and observation | Limits |
+| --- | --- |
+| #147 now requires `photo_producer` with uploads and starts its own photo dispatcher. The previous harness failed: Attendance exited at startup. | The harness supplies a **STAND-IN producer and broker**: a local HTTP hand-off to the real RecognitionWorker. The outbox-reading relay and its database login were removed. |
+| The #147 dispatcher marked every photo.stored row published after the stand-in acknowledgement. 0 of 5 rows stayed unpublished. | No Kafka publish, broker ACK, partition, offset or lag. |
+| Late result: delivery was held while photo A was uploaded in one tab and photo B in a second tab. A's result then completed. #147 returned 409 to A's reconciliation and the UI showed a specific "newer photo" error with no review opened. The second tab reconciled B (200) and saved a draft. | Same two-tab browser, local stand-in delivery timing. This covers A08 locally only. |
+| PostgreSQL ran seven merged migrations plus the #147 SQL. Counts: 4 sessions, 5 photos, 5 recognition results, 2 finalizations, 2 finalization outbox rows, 16 audit rows. | Keystone, inference and token revocation remain stand-ins as below. |
+
+The runner stopped all processes and removed its four containers and run directory.
+
+### Earlier local run
 
 From 15:12:12 to 15:13:04 UTC the [REST walkthrough](../../../apps/web/e2e/rest/walkthrough.spec.ts)
 passed 10/10 stages and the separate recovery test. The [local harness](../../../tests/integration/r1_rest/README.md)
