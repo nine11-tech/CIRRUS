@@ -495,7 +495,7 @@ export function TeacherReplay({ createBackend }: { createBackend: () => TeacherB
                 showSignIn();
                 const result = await api.signOut();
                 if (!result.ok && result.error.code !== "unauthenticated") responseData(result);
-              }, true);
+              });
             }}>Sign out</button>
         </div>
       )}

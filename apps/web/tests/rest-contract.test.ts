@@ -2,7 +2,7 @@
 // routed to its OpenAPI v1 operation and checked against the contract's
 // parameters and request schema; every response is that operation's own
 // documented example, itself validated against the response schema.
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { exportFilename } from "../src/api/rest-contract.js";
 import { initialDraft, reviewSubmission } from "../src/features/attendance/replay-state.js";
 import { createRestClient, defaultRestConfig } from "../src/api/rest-client.js";
@@ -511,5 +511,58 @@ describe("REST saved work", () => {
 
   it("prefers the encoded UTF-8 filename", () => {
     expect(exportFilename("attachment; filename=x.csv; filename*=UTF-8''S%C3%A9ance.csv")).toBe("Séance.csv");
+  });
+});
+
+describe("R1 audit deadlines and logout", () => {
+  it("bounds sign-in, setup reads, lifecycle calls and revocation", async () => {
+    const { api, server } = await signedIn();
+    data(await api.me());
+    data(await api.roster("synthetic-session"));
+    data(await api.signOut());
+    expect(server.sent.every(({ init }) => init.signal instanceof AbortSignal)).toBe(true);
+  });
+
+  it.each([401, 503, 200, "network"])("clears local access but warns on DELETE %s", async (status) => {
+    const { api, server } = await signedIn();
+    server.overrides.set("keystone", () => {
+      if (status === "network") throw new TypeError("offline");
+      return { status: Number(status), body: null };
+    });
+    const result = await api.signOut();
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.error.message).toMatch(/locally.*revocation/i);
+    await api.me();
+    expect(server.sent.at(-1)!.headers.has("Authorization")).toBe(false);
+  });
+
+  it("keeps upload and finalize keys on deadline retries", async () => {
+    const { api, server } = await signedIn();
+    const { saved } = await reviewedSession(api);
+    const file = new File(["synthetic"], "sample.jpg", { type: "image/jpeg" });
+    const upload = () => api.uploadPhoto("synthetic-session", file, "attempt-key", "synthetic-correlation", new AbortController().signal);
+    const finalize = () => api.finalize("synthetic-session", {
+      sessionId: "synthetic-session", snapshotId: "synthetic-roster", rosterVersion: 1,
+      recognitionResultId: "synthetic-result", revision: saved.revision, reviewId: saved.reviewId, reason: "Synthetic finalization",
+    });
+    for (const [id, send] of [["storeSessionPhoto", upload], ["finalizeAttendance", finalize]] as const) {
+      const clock = vi.spyOn(AbortSignal, "timeout").mockImplementation(() => AbortSignal.abort(new DOMException("deadline", "TimeoutError")));
+      try {
+        server.overrides.set(id, ({ init }, fallback) => {
+          init.signal?.throwIfAborted();
+          return fallback();
+        });
+        const result = await send();
+        expect(result.ok || result.error.code).toBe("unavailable");
+      } finally {
+        clock.mockRestore();
+        server.overrides.delete(id);
+      }
+      expect((await send()).ok).toBe(true);
+      const keys = server.sent.filter((s) => s.operationId === id).map((s) => s.headers.get("Idempotency-Key"));
+      expect(keys).toHaveLength(2);
+      expect(keys[0]).toBeTruthy();
+      expect(keys[1]).toBe(keys[0]);
+    }
   });
 });

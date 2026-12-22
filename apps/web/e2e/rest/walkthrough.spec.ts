@@ -191,7 +191,10 @@ test("R1 REST walkthrough", async ({ page }) => {
   });
 
   await stage("10 sign-out requests revocation (Keystone stand-in)", async () => {
+    const revoked = page.waitForResponse((response) =>
+      response.request().method() === "DELETE" && new URL(response.url()).pathname === "/identity/v3/auth/tokens");
     await page.getByRole("button", { name: "Sign out" }).click();
+    expect((await revoked).status()).toBe(204);
     await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeVisible();
   });
 
@@ -229,4 +232,13 @@ test("draft edits survive failed saves, conflict cancellation and reauthenticati
   await save.click();
   await expect(page.getByText("Draft saved.", { exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Sign out" }).click();
+});
+
+
+test("logout warns when the server cannot confirm revocation", async ({ page }) => {
+  await signIn(page);
+  await page.route("**/identity/v3/auth/tokens", (route) => route.fulfill({ status: 503 }));
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeVisible();
+  await expect(page.getByRole("alert")).toContainText("Signed out locally. Server token revocation could not be confirmed.");
 });

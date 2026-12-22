@@ -100,8 +100,15 @@ function flagReasons(result: RecognitionResult, rosterIds: ReadonlySet<string>) 
 
 export function createRestClient(
   config: RestConfig = defaultRestConfig,
-  transport: Transport = (path, options) => fetch(path, options),
+  send: Transport = (path, options) => fetch(path, options),
 ) {
+  // Bound every REST fetch, including Keystone and response body reads. Preserve
+  // caller cancellation and the shorter photo/job deadline.
+  const transport: Transport = (path, options) => {
+    const deadline = AbortSignal.timeout(15_000);
+    const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+    return send(path, { ...options, signal });
+  };
   let bearer: string | null = null;
   // The contract has no session listing: remember sessions this tab created or opened.
   const knownSessions = new Map<string, string>();
@@ -171,7 +178,10 @@ export function createRestClient(
       if ((response.status === 400 || response.status === 422) && code === "validation_error") {
         return failure("invalid_input", "The attendance service rejected this request.");
       }
-    } catch {
+    } catch (error) {
+      if (error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name)) {
+        return failure("unavailable", "The attendance request timed out. Try again.");
+      }
       return failure("invalid_response", "The attendance service returned an invalid response.");
     }
     return failure("invalid_response", "The attendance service returned an unexpected response.");
@@ -269,15 +279,15 @@ export function createRestClient(
       clearReviewState();
       if (current === null) return { ok: true, data: null };
       try {
-        // Keystone v3 revocation; failure only leaves the token to expire.
-        await transport(`${config.keystoneBase}/auth/tokens`, {
+        const response = await transport(`${config.keystoneBase}/auth/tokens`, {
           method: "DELETE", headers: { "X-Auth-Token": current, "X-Subject-Token": current },
           credentials: "omit", redirect: "error", cache: "no-store",
         });
+        if (response.status === 204) return { ok: true, data: null };
       } catch {
-        // The UI already discarded the token.
+        // A timeout or lost response cannot confirm server-side revocation.
       }
-      return { ok: true, data: null };
+      return failure("unavailable", "Signed out locally. Server token revocation could not be confirmed. The token may remain valid until it expires.");
     },
 
     me: methods.me,
