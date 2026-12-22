@@ -3,7 +3,7 @@
 // parameters and request schema; every response is that operation's own
 // documented example, itself validated against the response schema.
 import { describe, expect, it, vi } from "vitest";
-import { exportFilename } from "../src/api/rest-contract.js";
+import { exportFilename, readExportCsv } from "../src/api/rest-contract.js";
 import { initialDraft, reviewSubmission } from "../src/features/attendance/replay-state.js";
 import { createRestClient, defaultRestConfig } from "../src/api/rest-client.js";
 import type { RestClient } from "../src/api/rest-client.js";
@@ -30,9 +30,16 @@ type Override = (sent: Sent, fallback: () => Reply) => Reply;
 function fixtureServer() {
   const sent: Sent[] = [];
   const overrides = new Map<string, Override>();
-  overrides.set("getCurrentAttendanceReview", ({ headers }) => ({
-    status: 404, body: { code: "not_found", correlation_id: headers.get("X-Correlation-ID") },
-  }));
+  overrides.set("getCurrentAttendanceReview", ({ headers }) => {
+    const session = values.get("getAttendanceSession") as { state: string; revision: number } | undefined;
+    if (session?.state === "finalized") {
+      const complete = example("getCurrentAttendanceReview", "resume-complete-unfinalized-review").value as object;
+      return { status: 200, body: { ...complete, state: "finalized", revision: session.revision, current_revision: session.revision } };
+    }
+    return {
+      status: 404, body: { code: "not_found", correlation_id: headers.get("X-Correlation-ID") },
+    };
+  });
   const values = new Map<string, unknown>();
 
   const transport = async (path: string, init: RequestInit): Promise<Response> => {
@@ -565,4 +572,41 @@ describe("R1 audit deadlines and logout", () => {
       expect(keys[1]).toBe(keys[0]);
     }
   });
+});
+
+describe("R1 audit CSV", () => {
+  it.each(["Another student", "Example,extra", "=1+1", '"unterminated'])("rejects substituted cells %s", async (name) => {
+    const { api, server } = await signedIn();
+    server.values.set("getAttendanceSession", variant("getAttendanceSession", { state: "finalized", revision: 4 }));
+    server.values.set("exportAttendance", (example("exportAttendance").value as string).replace("Synthetic Student Gamma", name));
+    const result = await api.exportCsv("synthetic-session");
+    expect(result.ok || result.error.code).toBe("invalid_response");
+  });
+
+  it("checks decisions again when reopening a finalized session", async () => {
+    const { api, server } = await signedIn();
+    server.values.set("getAttendanceSession", variant("getAttendanceSession", { state: "finalized", revision: 4 }));
+    server.values.set("exportAttendance", (example("exportAttendance").value as string).replace(",P\n", ",A\n"));
+    expect((await api.exportCsv("synthetic-session")).ok).toBe(false);
+  });
+
+  it("rejects a flipped final mark even with the correct name and ID", async () => {
+    const { api, server } = await signedIn();
+    const { saved } = await reviewedSession(api);
+    data(await api.finalize("synthetic-session", {
+      sessionId: "synthetic-session", snapshotId: "synthetic-roster", rosterVersion: 1,
+      recognitionResultId: "synthetic-result", revision: saved.revision, reviewId: saved.reviewId, reason: "Synthetic finalization",
+    }));
+    server.values.set("getAttendanceSession", variant("getAttendanceSession", { state: "finalized", revision: 4 }));
+    server.values.set("exportAttendance", (example("exportAttendance").value as string).replace(",P\n", ",A\n"));
+    expect((await api.exportCsv("synthetic-session")).ok).toBe(false);
+  });
+});
+
+it("preserves quoted names and the server's formula escaping byte for byte", () => {
+  const csv = 'student_id,student_name,status\nS1,"O""Neil, Pat",P\nS2,\'=Example,P\n';
+  const students = [{ id: "S1", name: 'O"Neil, Pat' }, { id: "S2", name: "=Example" }];
+  const decisions = students.map(({ id }) => ({ studentId: id, status: "P" as const, reason: "Checked" }));
+  expect(readExportCsv(csv, students, decisions)).toBe(csv);
+  expect(() => readExportCsv(csv.replace("'=", "="), students, decisions)).toThrow();
 });

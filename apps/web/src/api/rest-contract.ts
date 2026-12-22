@@ -4,7 +4,7 @@
 import type { SavedReview } from "./demo-contract.js";
 import { array, choice, DecodeError, text } from "./demo-contract.js";
 import { exactFields, readContractId, readContractTimestamp } from "./teacher-setup-contract.js";
-import type { Assessment, AttendanceSession, RecognitionResult } from "./types.js";
+import type { Assessment, AttendanceSession, HumanReviewDecision, RecognitionResult, Student } from "./types.js";
 
 export const attendanceSessionsPath = "/api/v1/attendance/sessions";
 export const recognitionResultsPath = "/api/v1/recognition/results";
@@ -208,16 +208,23 @@ export function readFinalization(
   };
 }
 
-/** The contract CSV: fixed header, one row per official student in snapshot order. */
-export function readExportCsv(body: string, studentIds: readonly string[]): string {
-  if (!body.startsWith("student_id,student_name,status\n") || body.length < 30) {
-    throw new DecodeError("Unexpected attendance export.");
-  }
-  const lines = body.slice("student_id,student_name,status\n".length).split("\n");
-  if (lines.at(-1) === "") lines.pop();
-  if (lines.length !== studentIds.length ||
-      lines.some((line, index) => !line.startsWith(`${studentIds[index]},`) || !/,(P|A)$/.test(line))) {
-    throw new DecodeError("Attendance export rows do not match the official roster.");
+// Mirror #147's spreadsheet_cell and csv.writer rules, including quoted CR rows.
+// Comparing the complete encoding avoids accepting extra columns or embedded rows.
+function exportCell(value: string, quoteAll: boolean): string {
+  const safe = /^[\t\r\n]/.test(value) || /^[=+@＝＋－＠-]/.test(value.trimStart()) ? "'" + value : value;
+  return quoteAll || /[",\n]/.test(safe) ? '"' + safe.replaceAll('"', '""') + '"' : safe;
+}
+
+export function readExportCsv(body: string, students: readonly Student[], decisions: readonly HumanReviewDecision[]): string {
+  const marks = new Map(decisions.map(({ studentId, status }) => [studentId, status]));
+  const rows = students.map(({ id, name }) => {
+    const status = marks.get(id);
+    if (!status) throw new DecodeError("Missing final decision.");
+    return [id, name, status].map((value) => exportCell(value, name.includes("\r"))).join(",");
+  });
+  const expected = ["student_id,student_name,status", ...rows].join("\n") + "\n";
+  if (marks.size !== students.length || body !== expected) {
+    throw new DecodeError("Attendance export differs from the official roster or final decisions.");
   }
   return body;
 }
@@ -238,7 +245,7 @@ function reason(value: unknown) {
 }
 
 export function readCurrentReview(value: unknown, session: Pick<RestSession,
-  "sessionId" | "snapshotId" | "rosterVersion" | "revision">, state: "draft" | "reviewed" | "stale"): SavedReview {
+  "sessionId" | "snapshotId" | "rosterVersion" | "revision">, state: "draft" | "reviewed" | "stale" | "finalized"): SavedReview {
   const manual = !!value && typeof value === "object" && Object.hasOwn(value, "no_faces_reason");
   const data = exactFields(value, "saved review", "review_id", "session_id", "snapshot_id", "roster_version",
     "recognition_result_id", "revision", "current_revision", "state", "reviewer_id", "saved_at",

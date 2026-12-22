@@ -470,7 +470,12 @@ export function createRestClient(
       if (contentType(response) !== "text/csv" || response.headers.get("Cache-Control") !== "no-store") {
         throw new DecodeError("Unexpected export headers.");
       }
-      const body = readExportCsv(await response.text(), roster.students.map(({ id }) => id));
+      const csv = await response.text();
+      const final = unwrap(await call({
+        method: "GET", path: `${sessionPath(sessionId)}/review`, status: 200,
+        decode: (value) => readCurrentReview(value, current, "finalized"),
+      }));
+      const body = readExportCsv(csv, roster.students, final.review.decisions);
       return { filename: exportFilename(response.headers.get("Content-Disposition")), bytes: new TextEncoder().encode(body) };
     }),
   };
