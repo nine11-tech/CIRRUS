@@ -10,6 +10,7 @@ permissions:
   pull-requests: read
 jobs:
   reviewer-approval-gate:
+    if: github.event.pull_request.base.ref == 'dev' || github.event.pull_request.base.ref == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
