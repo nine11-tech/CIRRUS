@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
+import { writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, stat, symlink, writeFile } from "node:fs/promises";
+import { createServer as createHttpsServer } from "node:https";
+import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { summarizeFixture } from "./run-acceptance.mjs";
+import { summarizeDeployment, summarizeFixture, validateProvenance, validateReviewPlan } from "./run-acceptance.mjs";
 
 const cli = fileURLToPath(new URL("./run-acceptance.mjs", import.meta.url));
 const golden = fileURLToPath(new URL("../../../tests/fixtures/attendance/expected-reviewed.csv", import.meta.url));
@@ -193,7 +196,224 @@ test("refuses to replace an unrelated file beside generated reports", async () =
   });
 });
 
-test("deployment mode reports unavailable provenance without invoking the fixture suite", async () => {
+test("rejects fault injection in deployment mode", async () => {
+  await withDirectory(async (directory) => {
+    const run = runAcceptance(["--mode", "deployment", "--flip-pa", "--report", join(directory, "invalid.json")]);
+    assert.equal(run.status, 2, run.stderr);
+    assert.match(run.stderr, /only in fixture mode/);
+  });
+});
+
+// ---- Deployment mode (S04-07 live runner). No test here starts a browser or reaches a non-loopback host. ----
+
+const repository = fileURLToPath(new URL("../../../", import.meta.url));
+const lock = JSON.parse(await readFile(new URL("../../../services/recognition/experiments/models.lock.json", import.meta.url), "utf8"));
+const lockModels = lock.models.filter(({ id }) => lock.selected.includes(id)).map(({ id, sha256 }) => ({ id, sha256 }));
+const headSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).stdout.trim();
+const workloads = ["auth", "students", "recognition", "attendance", "notifications"];
+// Synthetic test-only provenance. Its digests are made up and never describe a running image.
+function provenanceDocument(overrides = {}) {
+  return {
+    schemaVersion: 1,
+    kind: "cirrus.runtime-provenance",
+    collectedAt: "2026-12-22T10:00:00Z",
+    runId: "synthetic-run-a",
+    installationId: "synthetic-install-a",
+    commitSha: headSha,
+    models: lockModels.map(({ id, sha256 }) => ({ id, sha256 })),
+    images: workloads.map((workload) => {
+      const digest = `sha256:${createHash("sha256").update(`synthetic-${workload}`).digest("hex")}`;
+      return { workload, image: `registry.invalid/cirrus/${workload}@${digest}`, digest, platform: "linux/amd64" };
+    }),
+    ...overrides,
+  };
+}
+const configured = { models: { selected: lockModels } };
+
+test("provenance: a complete observed document is accepted and keeps observed values", () => {
+  const outcome = validateProvenance(provenanceDocument(), configured, headSha);
+  assert.equal(outcome.status, "ok", JSON.stringify(outcome));
+  assert.deepEqual(outcome.observed.models.map(({ id }) => id).sort(), lock.selected.slice().sort());
+  assert.equal(outcome.observed.images.length, workloads.length);
+});
+
+test("provenance: missing or malformed fields block instead of passing", () => {
+  const cases = [
+    null,
+    provenanceDocument({ schemaVersion: 2 }),
+    provenanceDocument({ kind: "something-else" }),
+    provenanceDocument({ commitSha: "abc" }),
+    provenanceDocument({ collectedAt: "yesterday" }),
+    provenanceDocument({ runId: "" }),
+    provenanceDocument({ models: [] }),
+    provenanceDocument({ models: lockModels.slice(1) }),
+    provenanceDocument({ models: [...lockModels, { id: "extra", sha256: "c".repeat(64) }] }),
+    provenanceDocument({ images: provenanceDocument().images.filter(({ workload }) => workload !== "notifications") }),
+    provenanceDocument({ images: provenanceDocument().images.map((entry) => ({ ...entry, digest: "latest" })) }),
+    provenanceDocument({ images: provenanceDocument().images.map((entry) => ({ ...entry, platform: undefined })) }),
+    provenanceDocument({ images: [...provenanceDocument().images, provenanceDocument().images[0]] }),
+  ];
+  for (const document of cases) {
+    const outcome = validateProvenance(document, configured, headSha);
+    assert.equal(outcome.status, "invalid", JSON.stringify(document)?.slice(0, 120));
+    assert.ok(outcome.problems.length > 0);
+  }
+});
+
+test("provenance: an image reference must carry its own digest when it names one", () => {
+  const [first, ...rest] = provenanceDocument().images;
+  const image = `${first.image.split("@")[0]}@sha256:${"d".repeat(64)}`;
+  assert.equal(validateProvenance(provenanceDocument({ images: [{ ...first, image }, ...rest] }), configured, headSha).status,
+    "invalid");
+});
+
+test("provenance: a commit or model checksum that differs from the candidate fails the run", () => {
+  const commit = validateProvenance(provenanceDocument({ commitSha: "e".repeat(40) }), configured, headSha);
+  assert.deepEqual([commit.status, commit.reason], ["failed", "provenance_commit_mismatch"]);
+  const models = lockModels.map((model, index) => index === 0 ? { ...model, sha256: "f".repeat(64) } : model);
+  const model = validateProvenance(provenanceDocument({ models }), configured, headSha);
+  assert.deepEqual([model.status, model.reason], ["failed", "model_checksum_mismatch"]);
+  assert.equal(model.observed.models.find(({ sha256 }) => sha256 === "f".repeat(64)).matchesConfigured, false);
+});
+
+const reviewFixture = JSON.parse(await readFile(new URL("../../../tests/fixtures/attendance/review-decisions.json", import.meta.url), "utf8"));
+function reviewPlan(overrides = {}) {
+  return {
+    module_id: "synthetic-module",
+    reason: reviewFixture.reason,
+    finalization_reason: "Synthetic teacher authorizes the reviewed roster for export",
+    decisions: reviewFixture.decisions,
+    resolutions: reviewFixture.resolutions,
+    ...overrides,
+  };
+}
+
+test("review plan: accepts the synthetic plan and rejects unusable ones", () => {
+  assert.equal(validateReviewPlan(reviewPlan()).status, "ok");
+  assert.equal(validateReviewPlan(reviewPlan({ default_resolution: { student_id: null, reason: "Excluded" } })).status, "ok");
+  for (const plan of [
+    null,
+    reviewPlan({ module_id: "" }),
+    reviewPlan({ decisions: [] }),
+    reviewPlan({ decisions: [{ student_id: "SYN-001", status: "X", reason: "r" }] }),
+    reviewPlan({ decisions: [...reviewFixture.decisions, reviewFixture.decisions[0]] }),
+    reviewPlan({ resolutions: [{ detection_id: "d", student_id: 3, reason: "r" }] }),
+    reviewPlan({ default_resolution: { student_id: null } }),
+    reviewPlan({ finalization_reason: undefined }),
+  ]) {
+    assert.equal(validateReviewPlan(plan).status, "invalid", JSON.stringify(plan)?.slice(0, 80));
+  }
+});
+
+const stageNames = ["sign_in", "roster", "session", "upload", "recognition", "review", "submit_review", "finalize",
+  "download", "sign_out"];
+function deploymentRun({ exitCode = 0, stages, bytes = Buffer.from("a,b\n"), expectedBytes = Buffer.from("a,b\n"),
+  stats = { expected: 1, unexpected: 0, skipped: 0, flaky: 0 }, loginStatus = 201 } = {}) {
+  return {
+    exitCode,
+    report: { suites: [{ specs: [{ title: "deployment teacher path", tags: ["s04-07-deployment"],
+      tests: [{ status: exitCode === 0 ? "expected" : "unexpected", results: [{ status: exitCode === 0 ? "passed" : "failed" }] }] }] }],
+    errors: [], stats },
+    outcome: { stages: stages ?? stageNames.map((stage) => ({ stage, status: "pass" })), loginStatus },
+    downloaded: bytes,
+    expected: expectedBytes,
+  };
+}
+
+test("deployment summary: passes only with every stage, one Playwright pass and identical bytes", () => {
+  const summary = summarizeDeployment(deploymentRun());
+  assert.equal(summary.result.status, "passed");
+  assert.equal(summary.exactMatch, true);
+  assert.equal(summary.checks.length, stageNames.length);
+});
+
+test("deployment summary: a different CSV fails even when the browser run passed", () => {
+  const summary = summarizeDeployment(deploymentRun({ bytes: Buffer.from("a,b\r\n") }));
+  assert.deepEqual([summary.result.status, summary.result.reason, summary.exactMatch], ["failed", "csv_mismatch", false]);
+  assert.notEqual(summary.downloadedSha256, null);
+});
+
+test("deployment summary: refused sign-in, missing stages, missing bytes and bad counters fail", () => {
+  const blockedAfterLogin = stageNames.map((stage, index) => ({ stage, status: index === 0 ? "fail" : "blocked" }));
+  const refused = summarizeDeployment(deploymentRun({ exitCode: 1, stages: blockedAfterLogin, bytes: null, loginStatus: 401 }));
+  assert.deepEqual([refused.result.status, refused.result.reason], ["failed", "login_refused"]);
+  const demo = summarizeDeployment(deploymentRun({ exitCode: 1, bytes: null,
+    stages: [{ stage: "sign_in", status: "fail", reason: "demo_build_detected" }] }));
+  assert.equal(demo.result.reason, "demo_build_detected");
+  for (const run of [
+    deploymentRun({ stages: stageNames.slice(0, -1).map((stage) => ({ stage, status: "pass" })) }),
+    deploymentRun({ bytes: null }),
+    deploymentRun({ stats: { expected: 1, unexpected: 0, skipped: 1, flaky: 0 } }),
+    deploymentRun({ exitCode: 1 }),
+    { ...deploymentRun(), outcome: null },
+  ]) {
+    assert.equal(summarizeDeployment(run).result.status, "failed");
+  }
+});
+
+function openssl(args, cwd) {
+  const run = spawnSync("openssl", args, { cwd, encoding: "utf8" });
+  if (run.status !== 0) throw new Error(`openssl ${args[0]} failed: ${run.stderr}`);
+}
+
+// A throwaway CA and a 127.0.0.1 leaf for local TLS tests only.
+function makeCa(directory, name) {
+  openssl(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1",
+    "-subj", `/CN=${name}`, "-keyout", `${name}.key`, "-out", `${name}.pem`], directory);
+  openssl(["req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=127.0.0.1",
+    "-keyout", `${name}-leaf.key`, "-out", `${name}-leaf.csr`], directory);
+  writeFileSync(join(directory, `${name}-ext.cnf`), "subjectAltName=IP:127.0.0.1\n");
+  openssl(["x509", "-req", "-in", `${name}-leaf.csr`, "-CA", `${name}.pem`, "-CAkey", `${name}.key`, "-CAcreateserial",
+    "-days", "1", "-extfile", `${name}-ext.cnf`, "-out", `${name}-leaf.pem`], directory);
+  return { ca: join(directory, `${name}.pem`), cert: join(directory, `${name}-leaf.pem`), key: join(directory, `${name}-leaf.key`) };
+}
+
+const syntheticPassword = "synthetic-password-never-logged-7d1e";
+
+async function deploymentInputs(directory, { provenance = provenanceDocument(), withoutProvenance = false,
+  credentialMode = 0o600, ca } = {}) {
+  const credentials = join(directory, "credentials.json");
+  await writeFile(credentials, JSON.stringify({ username: "synthetic-teacher", password: syntheticPassword,
+    project_id: "synthetic-project" }));
+  await chmod(credentials, credentialMode);
+  const roster = join(directory, "roster.json");
+  await writeFile(roster, JSON.stringify(reviewPlan()));
+  const photo = join(directory, "photo.png");
+  await writeFile(photo, Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), Buffer.alloc(16)]));
+  const expectedCsv = join(directory, "expected.csv");
+  await writeFile(expectedCsv, await readFile(golden));
+  const provenancePath = join(directory, "provenance.json");
+  if (!withoutProvenance) await writeFile(provenancePath, JSON.stringify(provenance));
+  return [
+    "--ca", ca ?? makeCa(directory, "input-ca").ca, "--credentials", credentials, "--roster", roster, "--photo", photo,
+    "--expected-csv", expectedCsv, ...(withoutProvenance ? [] : ["--provenance", provenancePath]),
+  ];
+}
+
+async function closedPort() {
+  const server = createTcpServer();
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const { port } = server.address();
+  await new Promise((done) => server.close(done));
+  return port;
+}
+
+function runAcceptanceAsync(args) {
+  return new Promise((done, fail) => {
+    const child = spawn(process.execPath, [cli, ...args], { env: process.env });
+    let stdout = "", stderr = "";
+    child.stdout.on("data", (chunk) => { stdout += chunk; });
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("error", fail);
+    child.on("close", (status) => done({ status, stdout, stderr }));
+  });
+}
+
+async function readReport(path) {
+  return JSON.parse(await readFile(path, "utf8"));
+}
+
+test("deployment: no inputs blocks with every missing input named and no observed values", async () => {
   await withDirectory(async (directory) => {
     const path = join(directory, "blocked.json");
     const run = runAcceptance(["--mode", "deployment", "--report", path], {
@@ -201,27 +421,135 @@ test("deployment mode reports unavailable provenance without invoking the fixtur
       npm_execpath: join(directory, "missing-npm"),
     });
     assert.equal(run.status, 2, run.stderr);
-    const report = JSON.parse(await readFile(path, "utf8"));
+    const report = await readReport(path);
     assert.equal(report.schemaVersion, 1);
-    assert.match(report.source.commitSha, /^[a-f0-9]{40}$/);
-    assert.match(report.source.workingTree, /^(clean|dirty)$/);
     assert.equal(report.mode, "deployment");
-    assert.equal(report.result.status, "blocked");
-    assert.equal(report.result.reason, "live_adapter_and_observed_provenance_unavailable");
+    assert.match(report.source.commitSha, /^[a-f0-9]{40}$/);
+    assert.equal(report.csv.fixture, "tests/fixtures/attendance/expected-reviewed.csv");
+    assert.deepEqual([report.result.status, report.result.reason], ["blocked", "deployment_input_missing"]);
+    assert.deepEqual(report.result.missing.sort(),
+      ["base-url", "ca", "credentials", "expected-csv", "photo", "provenance", "roster"]);
+    assert.deepEqual(report.checks, []);
     assert.equal(report.csv.downloadedSha256, null);
-    assert.deepEqual(report.provenance.observed, {
-      model: { status: "unavailable", sha256: null },
-      images: { status: "unavailable", digests: [] },
-    });
+    assert.equal(report.provenance.observed.model.status, "unavailable");
+    assert.deepEqual(report.provenance.observed.model.files, []);
+    assert.deepEqual(report.provenance.observed.images, { status: "unavailable", digests: [] });
+    assert.equal(report.provenance.observed.commitSha, null);
     assert.ok(report.provenance.configured.models.selected.length > 0);
-    assert.ok(report.provenance.configured.images.entries.length > 0);
   });
 });
 
-test("rejects fault injection in deployment mode", async () => {
+test("deployment: missing provenance blocks before any network use even with every other input", async () => {
   await withDirectory(async (directory) => {
-    const run = runAcceptance(["--mode", "deployment", "--flip-pa", "--report", join(directory, "invalid.json")]);
+    const path = join(directory, "report.json");
+    const port = await closedPort();
+    const inputs = await deploymentInputs(directory, { withoutProvenance: true });
+    const run = runAcceptance(["--mode", "deployment", "--base-url", `https://127.0.0.1:${port}`, ...inputs, "--report", path]);
     assert.equal(run.status, 2, run.stderr);
-    assert.match(run.stderr, /only in fixture mode/);
+    const report = await readReport(path);
+    assert.deepEqual([report.result.status, report.result.reason, report.result.missing],
+      ["blocked", "deployment_input_missing", ["provenance"]]);
+    assert.equal(report.provenance.observed.model.status, "unavailable");
+    assert.equal(report.provenance.observed.model.sha256, null);
+    assert.deepEqual(report.checks, []);
+  });
+});
+
+test("deployment: invalid inputs block (HTTP URL, URL credentials, credentials in Git or readable by others)", async () => {
+  await withDirectory(async (directory) => {
+    const inputs = await deploymentInputs(directory);
+    // Synthetic userinfo, assembled here so the input is a URL carrying credentials.
+    const withUserinfo = Object.assign(new URL("https://127.0.0.1:1"), { username: "user", password: "secret" }).href;
+    for (const [url, extra] of [
+      ["http://127.0.0.1:1", []],
+      [withUserinfo, []],
+      ["https://127.0.0.1:1/teacher", []],
+    ]) {
+      const path = join(directory, "invalid.json");
+      const run = runAcceptance(["--mode", "deployment", "--base-url", url, ...inputs, ...extra, "--report", path]);
+      assert.equal(run.status, 2, run.stderr);
+      const report = await readReport(path);
+      assert.deepEqual([report.result.status, report.result.reason], ["blocked", "deployment_input_invalid"]);
+      assert.ok(report.result.problems.includes("base-url"), JSON.stringify(report.result));
+      assert.ok(!JSON.stringify(report).includes("secret"));
+    }
+  });
+  await withDirectory(async (directory) => {
+    const path = join(directory, "readable.json");
+    const inputs = await deploymentInputs(directory, { credentialMode: 0o644 });
+    const run = runAcceptance(["--mode", "deployment", "--base-url", "https://127.0.0.1:1", ...inputs, "--report", path]);
+    assert.equal(run.status, 2, run.stderr);
+    assert.deepEqual((await readReport(path)).result.problems, ["credentials"]);
+  });
+  const inside = join(repository, ".local", "acceptance", `credentials-test-${process.pid}.json`);
+  await withDirectory(async (directory) => {
+    const inputs = await deploymentInputs(directory);
+    await writeFile(inside, await readFile(inputs[inputs.indexOf("--credentials") + 1]));
+    await chmod(inside, 0o600);
+    inputs[inputs.indexOf("--credentials") + 1] = inside;
+    const path = join(directory, "in-git.json");
+    try {
+      const run = runAcceptance(["--mode", "deployment", "--base-url", "https://127.0.0.1:1", ...inputs, "--report", path]);
+      assert.equal(run.status, 2, run.stderr);
+      assert.deepEqual((await readReport(path)).result.problems, ["credentials"]);
+    } finally {
+      await rm(inside, { force: true });
+    }
+  });
+});
+
+test("deployment: a model checksum mismatch fails before contacting the service", async () => {
+  await withDirectory(async (directory) => {
+    const path = join(directory, "model.json");
+    const models = lockModels.map((model, index) => index === 0 ? { ...model, sha256: "f".repeat(64) } : model);
+    const inputs = await deploymentInputs(directory, { provenance: provenanceDocument({ models }) });
+    const run = runAcceptance(["--mode", "deployment", "--base-url", `https://127.0.0.1:${await closedPort()}`, ...inputs,
+      "--report", path]);
+    assert.equal(run.status, 1, run.stderr);
+    const report = await readReport(path);
+    assert.deepEqual([report.result.status, report.result.reason], ["failed", "model_checksum_mismatch"]);
+    assert.deepEqual(report.checks, []);
+  });
+});
+
+test("deployment: an unreachable service blocks, is labelled stand-in on loopback and leaks no secret", async () => {
+  await withDirectory(async (directory) => {
+    const path = join(directory, "unreachable.json");
+    const inputs = await deploymentInputs(directory);
+    const run = runAcceptance(["--mode", "deployment", "--base-url", `https://127.0.0.1:${await closedPort()}`, ...inputs,
+      "--report", path]);
+    assert.equal(run.status, 2, run.stderr);
+    const text = await readFile(path, "utf8");
+    const report = JSON.parse(text);
+    assert.deepEqual([report.result.status, report.result.reason], ["blocked", "service_unreachable"]);
+    assert.deepEqual(report.target, { kind: "stand_in", deploymentEvidence: false, origin: report.target.origin });
+    assert.equal(report.provenance.observed.model.status, "stand_in");
+    assert.deepEqual(report.checks, []);
+    for (const output of [text, run.stdout, run.stderr]) {
+      assert.ok(!output.includes(syntheticPassword));
+      assert.ok(!output.includes("synthetic-project"));
+    }
+  });
+});
+
+test("deployment: a server certificate from another CA fails TLS verification", async () => {
+  await withDirectory(async (directory) => {
+    const served = makeCa(directory, "served-ca");
+    const trusted = makeCa(directory, "trusted-ca");
+    const server = createHttpsServer({ cert: await readFile(served.cert), key: await readFile(served.key) },
+      (_request, response) => response.end("<!doctype html>"));
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    try {
+      const path = join(directory, "tls.json");
+      const inputs = await deploymentInputs(directory, { ca: trusted.ca });
+      const run = await runAcceptanceAsync(["--mode", "deployment", "--base-url", `https://127.0.0.1:${server.address().port}`,
+        ...inputs, "--report", path]);
+      assert.equal(run.status, 1, run.stderr);
+      const report = await readReport(path);
+      assert.deepEqual([report.result.status, report.result.reason], ["failed", "tls_verification_failed"]);
+      assert.deepEqual(report.checks, []);
+    } finally {
+      server.close();
+    }
   });
 });
