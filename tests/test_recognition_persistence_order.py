@@ -22,7 +22,9 @@ class PersistenceOrderTests(unittest.TestCase):
 
     def test_restart_conflict_goes_to_dlq_and_duplicate_commits_silently(self):
         class Store:
-            def __init__(self): self.payload = None; self.correlation = None
+            def __init__(self):
+                self.payload = None
+                self.correlation = None
             def save(self, source, output):
                 payload = source['payload']
                 if self.payload is None:
