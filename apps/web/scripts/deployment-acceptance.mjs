@@ -12,8 +12,8 @@ import { connect } from "node:tls";
 export const STAGES = ["sign_in", "roster", "session", "upload", "recognition", "review", "submit_review", "finalize",
   "download", "sign_out"];
 export const INPUTS = ["base-url", "ca", "credentials", "roster", "photo", "expected-csv", "provenance"];
-// S04-10 must observe a running image for each CIRRUS service. Extra workloads are allowed.
-export const REQUIRED_WORKLOADS = ["auth", "students", "recognition", "attendance", "notifications"];
+// S04-10 must observe a running image for each workload the release checklist requires. Extra workloads are allowed.
+export const RELEASE_CHECKLIST = "config/release-checklist.json";
 const SPEC_REASONS = new Set(["demo_build_detected", "service_worker_active", "login_refused", "review_plan_incomplete"]);
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
 const UNREACHABLE = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH",
@@ -25,7 +25,8 @@ const identifier = { test: (value) => typeof value === "string" && identifierPat
 const nonEmpty = (value) => typeof value === "string" && value.trim().length > 0;
 
 /** Validate an S04-10 runtime provenance document. Never fills a gap from configured pins. */
-export function validateProvenance(document, configured, commitSha) {
+export function validateProvenance(document, configured, commitSha, { requiredWorkloads }) {
+  if (!Array.isArray(requiredWorkloads) || requiredWorkloads.length === 0) throw new Error("required workloads");
   const problems = [];
   const object = document !== null && typeof document === "object" && !Array.isArray(document);
   if (!object) return { status: "invalid", problems: ["provenance"] };
@@ -52,7 +53,7 @@ export function validateProvenance(document, configured, commitSha) {
     || !/^linux\/(amd64|arm64)$/.test(entry.platform ?? ""));
   const workloads = images.map((entry) => entry?.workload);
   if (imageProblem || new Set(workloads).size !== workloads.length
-    || !REQUIRED_WORKLOADS.every((name) => workloads.includes(name))) problems.push("provenance.images");
+    || !requiredWorkloads.every((name) => workloads.includes(name))) problems.push("provenance.images");
   if (problems.length > 0) return { status: "invalid", problems };
 
   const observed = {
@@ -61,7 +62,8 @@ export function validateProvenance(document, configured, commitSha) {
     installationId: document.installationId,
     collectedAt: document.collectedAt,
     models: models.map(({ id, sha256: digest }) => ({ id, sha256: digest, matchesConfigured: digest === selected.get(id) })),
-    images: images.map(({ workload, image, digest, platform }) => ({ workload, image, digest, platform })),
+    images: images.map(({ workload, image, digest, platform }) => ({ workload, image, digest, platform,
+      required: requiredWorkloads.includes(workload) })),
   };
   if (document.commitSha !== commitSha) return { status: "failed", reason: "provenance_commit_mismatch", observed };
   if (!observed.models.every(({ matchesConfigured }) => matchesConfigured)) {
@@ -159,6 +161,10 @@ async function privateFile(path, root) {
 
 /** Read and check every input before any network use. Values never enter the report. */
 export async function loadInputs(values, root, configured, commitSha) {
+  const checklist = JSON.parse(await readFile(join(root, RELEASE_CHECKLIST), "utf8"));
+  const requiredWorkloads = checklist.required_image_workloads;
+  if (!Array.isArray(requiredWorkloads) || requiredWorkloads.length === 0
+    || !requiredWorkloads.every((name) => identifier.test(name))) throw new Error(`${RELEASE_CHECKLIST}: required_image_workloads`);
   const missing = INPUTS.filter((name) => !values[name]);
   if (missing.length > 0) return { status: "missing", missing };
   const problems = [];
@@ -207,7 +213,7 @@ export async function loadInputs(values, root, configured, commitSha) {
   });
   await check("provenance", async () => {
     const text = await readFile(resolve(values.provenance));
-    const outcome = validateProvenance(JSON.parse(text), configured, commitSha);
+    const outcome = validateProvenance(JSON.parse(text), configured, commitSha, { requiredWorkloads });
     if (outcome.status === "invalid") throw Object.assign(new Error("provenance"), { problems: outcome.problems });
     inputs.provenance = { ...outcome, sha256: sha256(text) };
   });

@@ -210,7 +210,8 @@ const repository = fileURLToPath(new URL("../../../", import.meta.url));
 const lock = JSON.parse(await readFile(new URL("../../../services/recognition/experiments/models.lock.json", import.meta.url), "utf8"));
 const lockModels = lock.models.filter(({ id }) => lock.selected.includes(id)).map(({ id, sha256 }) => ({ id, sha256 }));
 const headSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).stdout.trim();
-const workloads = ["auth", "students", "recognition", "attendance", "notifications"];
+const checklist = JSON.parse(await readFile(new URL("../../../config/release-checklist.json", import.meta.url), "utf8"));
+const workloads = checklist.required_image_workloads;
 // Synthetic test-only provenance. Its digests are made up and never describe a running image.
 function provenanceDocument(overrides = {}) {
   return {
@@ -229,12 +230,33 @@ function provenanceDocument(overrides = {}) {
   };
 }
 const configured = { models: { selected: lockModels } };
+const context = { requiredWorkloads: workloads };
 
 test("provenance: a complete observed document is accepted and keeps observed values", () => {
-  const outcome = validateProvenance(provenanceDocument(), configured, headSha);
+  const outcome = validateProvenance(provenanceDocument(), configured, headSha, context);
   assert.equal(outcome.status, "ok", JSON.stringify(outcome));
   assert.deepEqual(outcome.observed.models.map(({ id }) => id).sort(), lock.selected.slice().sort());
   assert.equal(outcome.observed.images.length, workloads.length);
+});
+
+test("provenance: every workload of the release checklist is required and extra workloads are recorded", () => {
+  assert.deepEqual(workloads, ["auth", "students", "recognition", "attendance", "notifications", "postgresql", "kafka",
+    "gateway"]);
+  for (const missing of ["postgresql", "kafka", "gateway"]) {
+    const images = provenanceDocument().images.filter(({ workload }) => workload !== missing);
+    const outcome = validateProvenance(provenanceDocument({ images }), configured, headSha, context);
+    assert.equal(outcome.status, "invalid", missing);
+    assert.ok(outcome.problems.includes("provenance.images"));
+  }
+  const digest = `sha256:${"9".repeat(64)}`;
+  const extra = { workload: "teacher-web", image: `registry.invalid/cirrus/teacher-web@${digest}`, digest,
+    platform: "linux/arm64" };
+  const outcome = validateProvenance(provenanceDocument({ images: [...provenanceDocument().images, extra] }), configured,
+    headSha, context);
+  assert.equal(outcome.status, "ok", JSON.stringify(outcome));
+  assert.deepEqual(outcome.observed.images.find(({ workload }) => workload === "teacher-web"),
+    { ...extra, required: false });
+  assert.ok(outcome.observed.images.filter(({ required }) => required).length === workloads.length);
 });
 
 test("provenance: missing or malformed fields block instead of passing", () => {
@@ -254,7 +276,7 @@ test("provenance: missing or malformed fields block instead of passing", () => {
     provenanceDocument({ images: [...provenanceDocument().images, provenanceDocument().images[0]] }),
   ];
   for (const document of cases) {
-    const outcome = validateProvenance(document, configured, headSha);
+    const outcome = validateProvenance(document, configured, headSha, context);
     assert.equal(outcome.status, "invalid", JSON.stringify(document)?.slice(0, 120));
     assert.ok(outcome.problems.length > 0);
   }
@@ -263,15 +285,15 @@ test("provenance: missing or malformed fields block instead of passing", () => {
 test("provenance: an image reference must carry its own digest when it names one", () => {
   const [first, ...rest] = provenanceDocument().images;
   const image = `${first.image.split("@")[0]}@sha256:${"d".repeat(64)}`;
-  assert.equal(validateProvenance(provenanceDocument({ images: [{ ...first, image }, ...rest] }), configured, headSha).status,
+  assert.equal(validateProvenance(provenanceDocument({ images: [{ ...first, image }, ...rest] }), configured, headSha, context).status,
     "invalid");
 });
 
 test("provenance: a commit or model checksum that differs from the candidate fails the run", () => {
-  const commit = validateProvenance(provenanceDocument({ commitSha: "e".repeat(40) }), configured, headSha);
+  const commit = validateProvenance(provenanceDocument({ commitSha: "e".repeat(40) }), configured, headSha, context);
   assert.deepEqual([commit.status, commit.reason], ["failed", "provenance_commit_mismatch"]);
   const models = lockModels.map((model, index) => index === 0 ? { ...model, sha256: "f".repeat(64) } : model);
-  const model = validateProvenance(provenanceDocument({ models }), configured, headSha);
+  const model = validateProvenance(provenanceDocument({ models }), configured, headSha, context);
   assert.deepEqual([model.status, model.reason], ["failed", "model_checksum_mismatch"]);
   assert.equal(model.observed.models.find(({ sha256 }) => sha256 === "f".repeat(64)).matchesConfigured, false);
 });

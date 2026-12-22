@@ -123,6 +123,7 @@ try {
   if (!goldenText.includes("Zeta,A\n")) throw new Error("golden CSV changed");
   await writeFile(altered, goldenText.replace("Zeta,A\n", "Zeta,P\n"));
 
+  const checklist = JSON.parse(await readFile(join(root, "config/release-checklist.json"), "utf8"));
   const lock = JSON.parse(await readFile(join(root, "services/recognition/experiments/models.lock.json"), "utf8"));
   const commitSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
   const provenance = await privateJson(join(directory, "provenance.json"), {
@@ -133,7 +134,7 @@ try {
     installationId: "standin-install",
     commitSha,
     models: lock.models.filter(({ id }) => lock.selected.includes(id)).map(({ id, sha256 }) => ({ id, sha256 })),
-    images: ["auth", "students", "recognition", "attendance", "notifications"].map((workload) => {
+    images: checklist.required_image_workloads.map((workload) => {
       const digest = `sha256:${createHash("sha256").update(`stand-in:${workload}`).digest("hex")}`;
       return { workload, image: `stand-in.invalid/${workload}@${digest}`, digest, platform: "linux/amd64" };
     }),
