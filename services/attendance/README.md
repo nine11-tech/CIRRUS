@@ -117,6 +117,17 @@ Uses the [canonical Attendance OpenAPI](../../contracts/http/v1/attendance.opena
 shared Auth policy and the five-service architecture. No writes to Students,
 inference or identity store. Only synthetic development data is approved.
 
+S03-14 observes the preserved acceptance adapter's human review and finalization
+in an explicit [synthetic observability rehearsal](../../docs/operations/observability.md).
+The rehearsal does not implement or exercise the S03-01 Attendance runtime or its
+database write path; the runtime is provided by S03-01 as described below. The
+rehearsal is not evidence of a live deployment.
+
+S01-08 [OpenAPI v1](../../contracts/http/v1/attendance.openapi.json) describes session
+snapshots, photo coordination, reconciliation, explicit human review, finalization
+and P/A export. See [business constraints and pending team decisions](../../contracts/README.md).
+Unreviewed recognition never finalizes an absence.
+
 S01-02 V1 business rules and local synthetic acceptance examples are documented in
 [attendance rules](../../docs/domain/attendance-rules.md). The original test-only
 adapter remains a stand-in and is not the REST/Kafka contract or PostgreSQL schema.
