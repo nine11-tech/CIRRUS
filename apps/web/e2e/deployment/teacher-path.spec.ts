@@ -25,6 +25,10 @@ type Plan = {
   };
 };
 type Stage = { stage: string; status: "pass" | "fail" | "blocked"; reason?: string };
+// Counts only: detection and candidate identifiers never leave the browser process.
+type Recognition = { detections: number; matched: number; unknown: number; uncertain: number; flagged: number;
+  resolvedByPlan: number; resolvedByDefault: number };
+type Detection = { assessment: string; candidates: unknown[] };
 
 class StageFailure extends Error {
   constructor(readonly reason: string) {
@@ -33,6 +37,7 @@ class StageFailure extends Error {
 }
 
 const tokens = "/identity/v3/auth/tokens";
+const recognitionResults = "/api/v1/recognition/results/";
 // Per-stage step timeouts. The test timeout exceeds their sum, so sign-out always gets its own budget.
 const budgets = JSON.parse(readFileSync(new URL("./stage-budgets.json", import.meta.url), "utf8")) as
   { stages: Record<string, number>; testTimeoutMs: number };
@@ -47,12 +52,20 @@ test("deployment teacher path", { tag: "@s04-07-deployment" }, async ({ page }) 
   const ids = review.decisions.map(({ student_id: id }) => id);
   const stages: Stage[] = [];
   let loginStatus: number | null = null;
+  let recognition: Recognition | null = null;
+  let result: Promise<Detection[] | null> | null = null;
   let firstError: unknown = null;
   // True once Keystone issued a token, so sign-out is attempted even after a later stage fails.
   let signedIn = false;
   page.on("response", (response) => {
     if (response.request().method() === "POST" && new URL(response.url()).pathname === tokens) {
       loginStatus = response.status();
+    }
+    // The recognition result the UI read: the last 200 response for a result of this session.
+    if (response.request().method() === "GET" && response.status() === 200
+      && new URL(response.url()).pathname.startsWith(recognitionResults)) {
+      result = response.json().then((body) => Array.isArray(body?.detections) ? body.detections as Detection[] : null,
+        () => null);
     }
   });
 
@@ -133,10 +146,18 @@ test("deployment teacher path", { tag: "@s04-07-deployment" }, async ({ page }) 
     await stage("review", async () => {
       await page.getByRole("button", { name: "Open human review" }).click();
       await expect(page.getByRole("heading", { name: "Human attendance review" })).toBeVisible();
+      const detections = result ? await result : null;
       const labels = await page.locator("label").filter({ hasText: /^Resolution for / }).allTextContents();
+      let resolvedByPlan = 0;
+      let resolvedByDefault = 0;
       for (const detection of labels.map((label) => label.slice("Resolution for ".length))) {
-        const entry = review.resolutions?.find(({ detection_id: id }) => id === detection) ?? review.default_resolution;
+        const planned = review.resolutions?.find(({ detection_id: id }) => id === detection);
+        const entry = planned ?? review.default_resolution;
         if (!entry) throw new StageFailure("review_plan_incomplete");
+        // default_resolution may only exclude; the runner also rejects any other plan.
+        if (!planned && entry.student_id !== null) throw new StageFailure("review_plan_incomplete");
+        if (planned) resolvedByPlan += 1;
+        else resolvedByDefault += 1;
         await page.getByLabel(`Resolution for ${detection}`, { exact: true })
           .selectOption(entry.student_id === null ? "excluded" : `student:${entry.student_id}`);
         await page.getByLabel(`Reason for ${detection}`, { exact: true }).fill(entry.reason);
@@ -147,6 +168,13 @@ test("deployment teacher path", { tag: "@s04-07-deployment" }, async ({ page }) 
         if (status === "A") await byId(page, `decision-${id}-confirm`).check();
       }
       await page.getByLabel("Session review reason").fill(review.reason);
+      if (detections) {
+        const matched = detections.filter(({ assessment, candidates }) =>
+          assessment === "reliable" && candidates.length === 1).length;
+        const unknown = detections.filter(({ assessment }) => assessment === "unknown").length;
+        recognition = { detections: detections.length, matched, unknown,
+          uncertain: detections.length - matched - unknown, flagged: labels.length, resolvedByPlan, resolvedByDefault };
+      }
     });
 
     await stage("submit_review", async () => {
@@ -188,7 +216,7 @@ test("deployment teacher path", { tag: "@s04-07-deployment" }, async ({ page }) 
       await expect(page.getByRole("alert")).toHaveCount(0);
     }, true);
   } finally {
-    await writeFile(join(plan.output, "outcome.json"), JSON.stringify({ stages, loginStatus }, null, 1),
+    await writeFile(join(plan.output, "outcome.json"), JSON.stringify({ stages, loginStatus, recognition }, null, 1),
       { mode: 0o600 });
   }
   if (firstError !== null) throw firstError;

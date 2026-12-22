@@ -249,6 +249,9 @@ async function main() {
   const label = report.target?.kind === "stand_in" ? " (STAND-IN, not deployment evidence)" : "";
   console.log(`Acceptance ${report.result.status}${label}: ${path}`);
   if (report.result.reason) console.error(report.result.reason);
+  if (report.recognition && report.recognition.status !== "proven" && report.result.status !== "blocked") {
+    console.error(`Recognition not proven: ${report.recognition.reason}`);
+  }
   process.exitCode = { passed: 0, failed: 1 }[report.result.status] ?? (fixture ? 1 : 2);
 }
 

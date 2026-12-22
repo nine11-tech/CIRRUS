@@ -156,7 +156,8 @@ try {
     { name: "unreachable", args: common({ "base-url": `https://127.0.0.1:${await closedPort()}` }), exit: 2,
       status: "blocked", reason: "service_unreachable" },
     { name: "refused-login", args: common({ credentials: refused }), exit: 1, status: "failed", reason: "login_refused" },
-    { name: "pass", args: common(), exit: 0, status: "passed", reason: null },
+    // The synthetic photo has no face, so the CSV can match while recognition stays not proven.
+    { name: "pass", args: common(), exit: 0, status: "passed", reason: null, recognition: "not_proven:no_detections" },
     { name: "csv-mismatch", args: common({ "expected-csv": altered }), exit: 1, status: "failed", reason: "csv_mismatch" },
     { name: "sign-out-after-failure", args: common({ roster: wrongModule }), exit: 1, status: "failed",
       reason: "teacher_path_failed", failedStage: "roster", signOut: "pass" },
@@ -171,9 +172,11 @@ try {
       && written.result.reason === scenario.reason && written.target.kind === "stand_in"
       && written.target.deploymentEvidence === false && !leaked
       && (scenario.failedStage === undefined || written.result.failedStage === scenario.failedStage)
+      && (scenario.recognition === undefined
+        || `${written.recognition.status}:${written.recognition.reason}` === scenario.recognition)
       && (scenario.signOut === undefined || written.result.signOut === scenario.signOut);
     results.push({ case: scenario.name, ok, exit, status: written.result.status, reason: written.result.reason,
-      failedStage: written.result.failedStage, signOut: written.result.signOut,
+      failedStage: written.result.failedStage, signOut: written.result.signOut, recognition: written.recognition,
     target: written.target.kind, deploymentEvidence: written.target.deploymentEvidence,
       exactMatch: written.csv.exactMatch, checks: written.checks.map(({ stage, status }) => `${stage}:${status}`).join(" ") });
   }

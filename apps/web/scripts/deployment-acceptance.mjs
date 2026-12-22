@@ -91,8 +91,28 @@ export function validateReviewPlan(plan) {
   if (!Array.isArray(resolutions) || resolutions.some((entry) => !nonEmpty(entry?.detection_id) || !resolution(entry))) {
     problems.push("roster.resolutions");
   }
-  if (plan.default_resolution !== undefined && !resolution(plan.default_resolution)) problems.push("roster.default_resolution");
+  // A detection the plan does not name may only be excluded: the runner never guesses an identity.
+  if (plan.default_resolution !== undefined && (!resolution(plan.default_resolution)
+    || plan.default_resolution.student_id !== null)) problems.push("roster.default_resolution");
   return problems.length > 0 ? { status: "invalid", problems } : { status: "ok", plan };
+}
+
+const count = (value) => Number.isInteger(value) && value >= 0;
+
+/** What recognition returned, as the spec observed it. Zero detections or matches do not prove recognition. */
+export function summarizeRecognition(observed) {
+  const fields = ["detections", "matched", "unknown", "uncertain", "flagged", "resolvedByPlan", "resolvedByDefault"];
+  const valid = observed !== null && typeof observed === "object" && fields.every((field) => count(observed[field]))
+    && observed.matched + observed.unknown + observed.uncertain === observed.detections
+    && observed.flagged <= observed.detections && observed.resolvedByPlan + observed.resolvedByDefault === observed.flagged;
+  if (!valid) {
+    return { status: "not_observed", reason: "recognition_not_observed", detections: null, matched: null, unknown: null,
+      uncertain: null, resolvedByReview: null, resolvedByPlan: null, resolvedByDefault: null };
+  }
+  const reason = observed.detections === 0 ? "no_detections" : observed.matched === 0 ? "no_matches" : null;
+  return { status: reason ? "not_proven" : "proven", reason, detections: observed.detections, matched: observed.matched,
+    unknown: observed.unknown, uncertain: observed.uncertain, resolvedByReview: observed.flagged,
+    resolvedByPlan: observed.resolvedByPlan, resolvedByDefault: observed.resolvedByDefault };
 }
 
 function findSpecs(suites = []) {
@@ -134,6 +154,7 @@ export function summarizeDeployment({ exitCode, report, outcome, downloaded, exp
     downloadedSha256,
     exactMatch,
     checks,
+    recognition: summarizeRecognition(outcome?.recognition),
     result: { status: passed ? "passed" : "failed", reason, failedStage: failure?.stage ?? null, signOut,
       playwrightExitCode: exitCode, counts },
   };
@@ -342,6 +363,7 @@ export async function runDeployment({ values, report, root, web, artifacts, gold
   report.csv.expectedSource = "input";
   report.csv.expectedMatchesFixture = null;
   report.checks = [];
+  report.recognition = summarizeRecognition(null);
 
   const loaded = await loadInputs(values, root, report.provenance.configured, report.source.commitSha);
   if (loaded.status === "missing") {
@@ -401,6 +423,7 @@ export async function runDeployment({ values, report, root, web, artifacts, gold
   report.csv.downloadedSha256 = outcome.downloadedSha256;
   report.csv.exactMatch = outcome.exactMatch;
   report.checks = outcome.checks;
+  report.recognition = outcome.recognition;
   report.result = outcome.result;
   report.target.deploymentEvidence = !standIn && clean && outcome.result.status === "passed";
 }

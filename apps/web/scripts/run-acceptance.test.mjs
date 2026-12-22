@@ -345,13 +345,13 @@ test("review plan: accepts the synthetic plan and rejects unusable ones", () => 
 const stageNames = ["sign_in", "roster", "session", "upload", "recognition", "review", "submit_review", "finalize",
   "download", "sign_out"];
 function deploymentRun({ exitCode = 0, stages, bytes = Buffer.from("a,b\n"), expectedBytes = Buffer.from("a,b\n"),
-  stats = { expected: 1, unexpected: 0, skipped: 0, flaky: 0 }, loginStatus = 201 } = {}) {
+  stats = { expected: 1, unexpected: 0, skipped: 0, flaky: 0 }, loginStatus = 201, recognition } = {}) {
   return {
     exitCode,
     report: { suites: [{ specs: [{ title: "deployment teacher path", tags: ["s04-07-deployment"],
       tests: [{ status: exitCode === 0 ? "expected" : "unexpected", results: [{ status: exitCode === 0 ? "passed" : "failed" }] }] }] }],
     errors: [], stats },
-    outcome: { stages: stages ?? stageNames.map((stage) => ({ stage, status: "pass" })), loginStatus },
+    outcome: { stages: stages ?? stageNames.map((stage) => ({ stage, status: "pass" })), loginStatus, recognition },
     downloaded: bytes,
     expected: expectedBytes,
   };
@@ -766,4 +766,36 @@ test("timeouts: every stage has a budget and the test timeout exceeds their sum"
   const spec = await readFile(new URL("../e2e/deployment/teacher-path.spec.ts", import.meta.url), "utf8");
   assert.match(spec, /test\.setTimeout\(budgets\.testTimeoutMs\)/);
   assert.match(spec, /\{ timeout: budgets\.stages\[name\] \}/);
+});
+
+const observedRecognition = (overrides = {}) => ({ detections: 4, matched: 2, unknown: 1, uncertain: 1, flagged: 2,
+  resolvedByPlan: 1, resolvedByDefault: 1, ...overrides });
+
+test("recognition: the report states what recognition returned and whether it is proven", () => {
+  const proven = summarizeDeployment(deploymentRun({ recognition: observedRecognition() }));
+  assert.equal(proven.result.status, "passed");
+  assert.deepEqual(proven.recognition, { status: "proven", reason: null, detections: 4, matched: 2, unknown: 1,
+    uncertain: 1, resolvedByReview: 2, resolvedByPlan: 1, resolvedByDefault: 1 });
+  for (const [recognition, reason] of [
+    [observedRecognition({ detections: 0, matched: 0, unknown: 0, uncertain: 0, flagged: 0, resolvedByPlan: 0,
+      resolvedByDefault: 0 }), "no_detections"],
+    [observedRecognition({ matched: 0, unknown: 3 }), "no_matches"],
+  ]) {
+    const summary = summarizeDeployment(deploymentRun({ recognition }));
+    assert.equal(summary.result.status, "passed", "the CSV check can still pass");
+    assert.deepEqual([summary.recognition.status, summary.recognition.reason], ["not_proven", reason]);
+  }
+  for (const recognition of [undefined, observedRecognition({ matched: 3 }), observedRecognition({ unknown: -1 }),
+    observedRecognition({ resolvedByPlan: 2 }), observedRecognition({ detections: "4" })]) {
+    const summary = summarizeDeployment(deploymentRun({ recognition }));
+    assert.deepEqual([summary.recognition.status, summary.recognition.reason, summary.recognition.detections],
+      ["not_observed", "recognition_not_observed", null], JSON.stringify(recognition));
+  }
+});
+
+test("review plan: default_resolution may only exclude a detection, never assign a student", () => {
+  assert.equal(validateReviewPlan(reviewPlan({ default_resolution: { student_id: null, reason: "Not in this class" } })).status,
+    "ok");
+  const assigned = validateReviewPlan(reviewPlan({ default_resolution: { student_id: "SYN-001", reason: "Guess" } }));
+  assert.deepEqual([assigned.status, assigned.problems], ["invalid", ["roster.default_resolution"]]);
 });
