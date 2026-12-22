@@ -322,8 +322,9 @@ def swift_faults(env):
     originals = {row['key'].decode(): (pipeline.PHOTO, row['key'], row['value']) for row in outbox.rows}
     if outbox.publish(env.broker) != len(SWIFT_CASES):
         return [Row('swift', 'publish', 'confirmed', problems=['not every photo.stored record was confirmed'])]
+    # The stand-in bytes are not a real photo: skip decoding, as storage_kafka_ai.py does.
     worker = recognition.RecognitionWorker(storage, lambda image: seen.append(image) or 'completed',
-                                           actor=pipeline.RECOGNIZER)
+                                           actor=pipeline.RECOGNIZER, decoder=lambda image: image)
     sleep = env.sleeper(waits)
     common = {'policy': env.policy, 'sleep': sleep, 'rand': env.rand, 'log': lines.append, 'alert': alerts.append}
     first = recognize_all(env.broker, worker, **common)
@@ -514,7 +515,8 @@ def broker_outage_recognition(env, count=4, at=2):
         if len(seen) == at and not env.injector.injected:
             env.injector.outage('pause')
         return 'completed'
-    worker = recognition.RecognitionWorker(storage, recognize, actor=pipeline.RECOGNIZER)
+    worker = recognition.RecognitionWorker(storage, recognize, actor=pipeline.RECOGNIZER,
+                                           decoder=lambda image: image)  # Stand-in bytes, not decoded.
 
     def run_once():
         recognize_all(env.broker, worker, policy=env.policy, sleep=env.sleeper(waits), rand=env.rand,
@@ -680,7 +682,7 @@ def recognition_crash(env):
     common = {'policy': env.policy, 'sleep': lambda s: None, 'rand': env.rand, 'log': lambda line: None,
               'alert': alerts.append}
     first = recognition.RecognitionWorker(storage, lambda image: seen.append(image) or 'completed',
-                                          actor=pipeline.RECOGNIZER)
+                                          actor=pipeline.RECOGNIZER, decoder=lambda image: image)
     messages = env.broker.consume(pipeline.PHOTO, pipeline.GROUP)
     try:
         for message in messages:
@@ -692,7 +694,7 @@ def recognition_crash(env):
     finally:
         messages.close()
     second = recognition.RecognitionWorker(storage, lambda image: seen.append(image) or 'completed',
-                                           actor=pipeline.RECOGNIZER)
+                                           actor=pipeline.RECOGNIZER, decoder=lambda image: image)
     recognize_all(env.broker, second, **common)
     results = mine(env.broker.records(pipeline.RESULT), name)
     row.retries = 'none (crash, not a failure the worker sees)'
