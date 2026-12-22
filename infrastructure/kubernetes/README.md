@@ -19,6 +19,12 @@ results do not claim an installed cluster. [autoscaling/](autoscaling/) holds th
 recognition KEDA ScaledObject, checked offline by `make autoscaling-check`. The chart does not
 include it yet (see "Extension points").
 
+S03-19's [`ha-data`](ha-data/README.md) overlay versions PostgreSQL standby and Kafka
+replication settings with PodDisruptionBudgets. It renders configuration and PDBs only; it
+does not deploy StatefulSets or prove host-level availability, and this chart's render check
+does not budget it. S03-23 must integrate the values with real workloads and verify recovery
+on the designated host.
+
 ## Layout
 
 | Path | What |

@@ -76,3 +76,7 @@ means asynchronous creation is still pending. GET `/jobs/{job_id}` exposes a
 nullable result reference until terminal status. POST `/jobs` is service-only.
 Result/event/job bindings and detection IDs must validate before attendance
 consumption. See the [workflow](../../contracts/README.md#frontend-workflow-and-refresh-recovery).
+
+The runnable [HTTP read API and durable terminal result store](HTTP.md) supply the
+S03-24 job discovery/status/result interface. Their deployment prerequisites and
+limitations are documented there.

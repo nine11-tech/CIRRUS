@@ -18,6 +18,7 @@ from infrastructure.swift.local_adapter import AccessDenied, InvalidObject, Rete
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from infrastructure.swift.http_adapter import SwiftObjectMissing, SwiftObjectTooLarge
 from services.recognition.image_policy import InvalidPhoto, decode_photo
+from services.recognition.api import APIError
 from scripts.kafka import events, retry
 
 # Storage failures another attempt cannot fix: the object is over the limit, the reference
@@ -62,6 +63,13 @@ class DeliveryNotConfirmed(RuntimeError):
 
 
 @dataclass(frozen=True)
+class RecognitionOutput:
+    outcome: str
+    detections: list
+    error_code: str | None = None
+
+
+@dataclass(frozen=True)
 class WorkerDecision:
     records: tuple[tuple[str, bytes | None, bytes], ...]
     failure_code: str | None = None
@@ -76,7 +84,8 @@ class RecognitionWorker:
 
     def __init__(self, storage: ImageAdapter, recognize: Callable[[object], str], *,
                  now=events.utc_now, make_id=events.new_id, actor=WORKER_ACTOR,
-                 decoder=decode_photo, retry_delays=(), isolate_inference_errors=False):
+                 decoder=decode_photo, retry_delays=(), isolate_inference_errors=False, result_store=None):
+        self.result_store = result_store
         self.storage = storage
         self.recognize = recognize
         self.now = now
@@ -152,8 +161,30 @@ class RecognitionWorker:
             )
             return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
                                   "dependency_unavailable", kind="rejected")
+        output = outcome if isinstance(outcome, RecognitionOutput) else None
+        if output is not None:
+            outcome = output.outcome
         if outcome not in OUTCOMES:
             raise ValueError("recognizer returned an unsupported outcome")
+        if self.result_store is not None:
+            if output is None:
+                raise ValueError("Persisted results require structured recognition output")
+            # Persist before announcing terminal state or committing the source.
+            try:
+                saved = self.result_store.save(event, output)
+            except APIError as error:
+                if error.status != 409:
+                    raise
+                failed = events.dlq_event(PHOTO_TOPIC, event, "schema_invalid", partition=partition,
+                                          offset=offset, attempt=attempt, now=self.now, make_id=self.make_id)
+                return WorkerDecision(((DLQ_TOPIC, None, events.compact(failed)),),
+                                      "schema_invalid", kind="conflict", photo_id=photo_id)
+            if isinstance(saved, tuple):
+                # A prior write may have reached PostgreSQL before Kafka failed.
+                # Republish its immutable result; downstream uses stable result_id.
+                _inserted, document = saved
+                event = dict(event, correlation_id=document['correlation_id'])
+                outcome = document['outcome']
         result = self._result(event, outcome)
         result_key, result_value = events.encode(RESULT_TOPIC, result)
         return WorkerDecision(((RESULT_TOPIC, result_key, result_value),),

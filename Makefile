@@ -1,4 +1,4 @@
-.PHONY: setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
+.PHONY: ha-postgresql ha-kafka setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
 	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-config \
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
@@ -38,6 +38,10 @@ test:
 	python3 -m unittest discover -s tests -v
 test-postgresql:
 	python3 -B scripts/checks/postgresql.py
+ha-postgresql:
+	python3 -B scripts/checks/ha_postgresql.py
+ha-kafka:
+	python3 -B scripts/checks/ha_kafka.py
 ci:
 	python3 scripts/checks/ci_gate.py
 ci-fixtures:
