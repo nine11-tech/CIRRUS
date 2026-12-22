@@ -1,7 +1,7 @@
 name: Requested reviewer approvals
 on:
   pull_request:
-    types: [opened, reopened, synchronize, ready_for_review, review_requested, review_request_removed]
+    types: [opened, reopened, edited, synchronize, ready_for_review, review_requested, review_request_removed]
   pull_request_review:
     types: [submitted, dismissed]
 permissions:
@@ -13,7 +13,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # The review event uses the PR merge ref; execute only the base-branch script.
+      # GitHub loads this workflow from the PR merge ref, so workflow changes
+      # require code-owner review. The Python script comes from the base commit.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.event.pull_request.base.sha }}

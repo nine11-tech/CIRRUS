@@ -48,6 +48,24 @@ class ReviewerApprovalTests(unittest.TestCase):
         self.assertFalse(decision(HEAD, "author", [{"event": "review_requested",
                                                    "requested_team": {"slug": "backend"}}], [])[0])
 
+    def test_team_request_blocks_even_with_an_approved_individual(self):
+        timeline = [request("peer"), {"event": "review_requested", "requested_team": {"slug": "backend"}}]
+        self.assertFalse(decision(HEAD, "author", timeline, [review("peer")])[0])
+
+    def test_dismissed_review_does_not_restore_previous_approval(self):
+        reviews = [review("peer"), review("peer", "DISMISSED")]
+        self.assertFalse(decision(HEAD, "author", [request("peer")], reviews)[0])
+
+    def test_pagination_includes_review_requests_after_first_page(self):
+        first = "https://api.github.com/example?page=1"
+        second = "https://api.github.com/example?page=2"
+        with patch.object(reviewer_approvals, "api", side_effect=[
+                ([request("first")], f'<{second}>; rel="next"'), ([request("second")], "")]) as fetch:
+            timeline = reviewer_approvals.pages(first, "placeholder")
+        self.assertEqual(fetch.call_count, 2)
+        self.assertFalse(decision(HEAD, "author", timeline, [review("first")])[0])
+        self.assertTrue(decision(HEAD, "author", timeline, [review("first"), review("second")])[0])
+
     def test_cli_checks_current_head_on_review_events(self):
         event = {"pull_request": {"number": 42, "head": {"sha": HEAD},
                                   "user": {"login": "author"}}}
