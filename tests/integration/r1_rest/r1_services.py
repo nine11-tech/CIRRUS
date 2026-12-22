@@ -1,16 +1,13 @@
 """R1 REST walkthrough processes: `python -m r1_services KIND --port N`.
 
-Real services (code from the checked-out tree, normally PR #147):
+Real services from the current checkout:
   auth        services.auth.http.auth_server (dev Auth v1 /me and /access-checks)
   students    services.students.http.students_server on the run's PostgreSQL
 Attendance runs separately through PR #147's own CLI (`python -m services.attendance --factory`).
 
-LOCAL STAND-INS (not CIRRUS services, never deployable):
+LOCAL ADAPTERS (not CIRRUS services, never deployable):
   keystone     answers Keystone v3 POST/DELETE /identity/v3/auth/tokens for one synthetic
                teacher password; issues the run's pre-generated token. No Keystone exists here.
-  recognition  serves Recognition v1 GET /jobs, /jobs/{id}, /results/{id} from the contract's
-               own example detections, bound to photos Attendance reports as stored. No
-               Recognition HTTP API exists on dev or in #147, and the worker's models are absent.
   gateway      one same-origin HTTP front: the REST UI build plus /api/v1/<service> and
                /identity/v3 reverse proxies, as an ingress would provide.
 """
@@ -21,12 +18,9 @@ import json
 import mimetypes
 import os
 from pathlib import Path
-import re
-import threading
-import time
+import ssl
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from urllib.parse import parse_qs, urlsplit
-from uuid import uuid4
+from urllib.parse import urlsplit
 
 from r1_identity import RunValidator, run_config
 
@@ -93,113 +87,7 @@ def serve_keystone(port, config):
     return ThreadingHTTPServer(('127.0.0.1', port), Handler)
 
 
-def serve_recognition(port, config):
-    """STAND-IN Recognition v1 read API built from the contract's documented examples."""
-    from scripts.checks import contracts
-    from services.auth.http import verified_identity
-    from services.auth.policy import Scope, allows, authenticate
-
-    spec = contracts.http_spec('recognition')
-    example = spec['paths']['/results/{result_id}']['get']['responses']['200']['content']['application/json']
-    # The contract's documented completed result (four detections over the synthetic roster).
-    detections = next(e['value']['detections'] for e in example['examples'].values()
-                      if e['value']['outcome'] == 'completed')
-    validator = RunValidator(config)
-    recognition_bearer = config['tokens']['recognition-service']
-    attendance = urlsplit(config['origins']['attendance'])
-    jobs, lock = {}, threading.Lock()
-
-    def attendance_get(path, correlation):
-        connection = http.client.HTTPConnection(attendance.hostname, attendance.port, timeout=5)
-        try:
-            connection.request('GET', attendance.path + path, headers={
-                'Authorization': f'Bearer {recognition_bearer}', 'X-Correlation-ID': correlation})
-            response = connection.getresponse()
-            return response.status, json.loads(response.read() or b'null')
-        finally:
-            connection.close()
-
-    def job_view(job):
-        elapsed = time.monotonic() - job['created']
-        status = 'queued' if elapsed < 0.5 else 'running' if elapsed < 1.5 else 'completed'
-        return {key: job[key] for key in ('job_id', 'session_id', 'photo_id', 'snapshot_id', 'roster_version',
-                                          'correlation_id')} | {
-            'status': status, 'result_id': job['result_id'] if status == 'completed' else None}
-
-    def result_view(job):
-        return {'result_id': job['result_id'], 'job_id': job['job_id'], 'session_id': job['session_id'],
-                'snapshot_id': job['snapshot_id'], 'roster_version': job['roster_version'],
-                'outcome': 'completed', 'detections': detections, 'photo_id': job['photo_id'],
-                'correlation_id': job['correlation_id']}
-
-    def schema(path, status=200):
-        content = spec['paths'][path]['get']['responses'][str(status)]
-        return contracts.response_definition(spec, content)['content']['application/json']['schema']
-
-    class Handler(_Quiet):
-        def do_GET(self):
-            correlation = self.headers.get('X-Correlation-ID', '')
-            if not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}', correlation):
-                correlation = uuid4().hex
-                return self.reply(400, {'code': 'validation_error', 'correlation_id': correlation},
-                                  [('X-Correlation-ID', correlation)])
-            headers = [('X-Correlation-ID', correlation)]
-            try:
-                identity = authenticate(self.headers.get_all('Authorization', ()), validator)
-                if identity is None:
-                    return self.reply(401, {'code': 'unauthenticated', 'correlation_id': correlation}, headers)
-                identity = verified_identity(identity)
-                url = urlsplit(self.path)
-                prefix = '/api/v1/recognition'
-                if url.path == f'{prefix}/jobs':
-                    query = parse_qs(url.query, strict_parsing=True)
-                    if sorted(query) != ['photo_id', 'session_id'] or any(len(v) != 1 for v in query.values()):
-                        raise ValueError
-                    session_id, photo_id = query['session_id'][0], query['photo_id'][0]
-                    status, photos = attendance_get(f'/sessions/{session_id}/photos', correlation)
-                    if status != 200:
-                        return self.reply(404, {'code': 'not_found', 'correlation_id': correlation}, headers)
-                    _, session = attendance_get(f'/sessions/{session_id}', correlation)
-                    stored = next((p for p in photos['items'] if p['photo_id'] == photo_id), None)
-                    path, found = '/jobs', None
-                    if stored:
-                        with lock:
-                            found = next((j for j in jobs.values() if j['photo_id'] == photo_id), None)
-                            if found is None:
-                                found = {'job_id': uuid4().hex, 'result_id': uuid4().hex,
-                                         'module_id': session['module_id'], 'created': time.monotonic(),
-                                         **{k: stored[k] for k in ('session_id', 'photo_id', 'snapshot_id',
-                                                                   'roster_version', 'correlation_id')}}
-                                jobs[found['job_id']] = found
-                    module = session['module_id']
-                    payload = {'items': [job_view(found)] if found else []}
-                else:
-                    match = re.fullmatch(rf'{prefix}/(jobs|results)/([A-Za-z0-9][A-Za-z0-9_-]{{0,63}})', url.path)
-                    if not match:
-                        return self.reply(404, {'code': 'not_found', 'correlation_id': correlation}, headers)
-                    kind, key = match.groups()
-                    with lock:
-                        job = jobs.get(key) if kind == 'jobs' else next(
-                            (j for j in jobs.values() if j['result_id'] == key), None)
-                    if job is None or (kind == 'results' and job_view(job)['status'] != 'completed'):
-                        return self.reply(404, {'code': 'not_found', 'correlation_id': correlation}, headers)
-                    module = job['module_id']
-                    path = '/jobs/{job_id}' if kind == 'jobs' else '/results/{result_id}'
-                    payload = job_view(job) if kind == 'jobs' else result_view(job)
-                rule = spec['paths'][path]['get']['x-authorization']
-                if not allows(identity, rule, Scope(config['project_id'], module)):
-                    return self.reply(403, {'code': 'forbidden', 'correlation_id': correlation}, headers)
-                contracts.validator(schema(path)).validate(payload)
-                self.reply(200, payload, headers)
-            except ValueError:
-                self.reply(400, {'code': 'validation_error', 'correlation_id': correlation}, headers)
-            except Exception:
-                self.reply(503, {'code': 'dependency_unavailable', 'correlation_id': correlation}, headers)
-
-    return ThreadingHTTPServer(('127.0.0.1', port), Handler)
-
-
-def serve_gateway(port, config):
+def serve_gateway(port, config, *, attendance_only=False):
     """Same-origin front for the REST UI build: static files plus reverse proxies."""
     root = Path(config['ui_dist']).resolve()
     upstreams = {f'/api/v1/{name}/': urlsplit(origin) for name, origin in config['origins'].items()}
@@ -209,6 +97,8 @@ def serve_gateway(port, config):
 
     class Handler(_Quiet):
         def proxy(self):
+            if attendance_only and (self.command != 'GET' or not self.path.startswith('/api/v1/attendance/')):
+                return self.reply(404)
             target = next((u for prefix, u in upstreams.items() if self.path.startswith(prefix)), None)
             if target is None:
                 return self.static() if self.command == 'GET' else self.reply(404, {'code': 'not_found'})
@@ -251,8 +141,17 @@ def serve_gateway(port, config):
     return ThreadingHTTPServer(('127.0.0.1', port), Handler)
 
 
+def attendance_tls(port, config):
+    server = serve_gateway(port, config, attendance_only=True)
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    folder = Path(config['tls_server'])
+    context.load_cert_chain(folder / 'server.crt', folder / 'server.key')
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    return server
+
+
 SERVERS = {'auth': serve_auth, 'students': serve_students, 'keystone': serve_keystone,
-           'recognition': serve_recognition, 'gateway': serve_gateway}
+           'attendance-tls': attendance_tls, 'gateway': serve_gateway}
 
 
 def main():

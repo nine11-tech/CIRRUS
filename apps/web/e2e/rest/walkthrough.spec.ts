@@ -151,8 +151,30 @@ test("R1 REST walkthrough", async ({ page }) => {
   });
 
   await stage("8 reopen saved complete review and finalize", async () => {
+    const resultRead = page.waitForResponse((r) => new URL(r.url()).pathname.startsWith("/api/v1/recognition/results/"));
     await reopen();
     await expect(page.getByText("4 Present (P) · 2 Absent (A)")).toBeVisible();
+    // Direct probes with the reopened teacher session. Never put headers in the report.
+    const response = await resultRead;
+    const result = await response.json();
+    const authorization = await response.request().headerValue("authorization");
+    if (!authorization) throw new Error("Missing teacher authorization");
+    const probe = async (path: string) => {
+      const reply = await page.request.get(path, {
+        headers: { authorization, "X-Correlation-ID": crypto.randomUUID() }, maxRedirects: 0,
+      });
+      requests.push(`PROBE GET ${path} ${reply.status()}`);
+      return reply;
+    };
+    const job = await probe(`/api/v1/recognition/jobs/${encodeURIComponent(result.job_id)}`);
+    expect(job.status()).toBe(200);
+    expect(await job.json()).toMatchObject({
+      session_id: sessionId, job_id: result.job_id, result_id: result.result_id,
+      photo_id: result.photo_id, correlation_id: result.correlation_id, status: "completed",
+    });
+    const denied = await probe(`/api/v1/attendance/sessions/${encodeURIComponent(sessionId)}/export`);
+    expect(denied.status()).toBe(409);
+    expect(denied.headers()["content-type"]).toContain("application/json");
     await page.getByRole("button", { name: "Finalize attendance", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Confirm attendance finalization" });
     await dialog.getByLabel("Finalization reason").fill("Synthetic teacher authorizes the reviewed roster for export");
@@ -168,7 +190,7 @@ test("R1 REST walkthrough", async ({ page }) => {
     expect(await response.headerValue("content-disposition")).toBe('attachment; filename="attendance.csv"');
   });
 
-  await stage("10 sign-out revokes the browser token", async () => {
+  await stage("10 sign-out requests revocation (Keystone stand-in)", async () => {
     await page.getByRole("button", { name: "Sign out" }).click();
     await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeVisible();
   });

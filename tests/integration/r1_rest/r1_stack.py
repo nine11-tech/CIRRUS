@@ -5,11 +5,11 @@ checked-out tree: tests/integration/checkpoint1_postgres.py (pinned PostgreSQL +
 database/migrate.py) and checkpoint1_swift.py (pinned Swift all-in-one, TLS, TempAuth).
 
     python -B tests/integration/r1_rest/r1_stack.py --tree PATH_TO_PR147_CHECKOUT \
-        --ui-dist apps/web/dist-rest [--no-recognition-standin] -- CMD...
+        --ui-dist apps/web/dist-rest -- CMD...
 
 CMD runs with R1_BASE_URL, R1_USERNAME, R1_PASSWORD and R1_PROJECT_ID set. Synthetic
-data only. Not S03 evidence and not a DevStack deployment: Keystone and the Recognition
-API are local stand-ins (see r1_services.py) and both services use the database superuser.
+data only. Not S03 evidence and not a DevStack deployment: Keystone, Kafka delivery
+and inference are simulated. Only Attendance comes from the separate checkout.
 """
 import argparse
 import json
@@ -123,12 +123,12 @@ def main():
     parser.add_argument('--python', default=sys.executable)
     parser.add_argument('--attendance-image',
                         help='run Attendance in this local image (Python 3.12 with services/attendance/requirements.lock)')
-    parser.add_argument('--no-recognition-standin', action='store_true')
     parser.add_argument('--keep-logs', type=Path, help='copy service logs here before cleanup')
     parser.add_argument('command', nargs=argparse.REMAINDER)
     args = parser.parse_args()
+    root = HERE.parents[2]
     tree, command = args.tree.resolve(), [c for c in args.command if c != '--']
-    sys.path[:0] = [str(tree / 'tests/integration'), str(tree / 'database'), str(tree)]
+    sys.path[:0] = [str(root / 'tests/integration'), str(root / 'database'), str(root)]
     import checkpoint1_postgres as pg
     import checkpoint1_swift as swift
     import migrate
@@ -137,7 +137,7 @@ def main():
     logs = run_dir / 'logs'
     logs.mkdir()
     stack, record = Stack(), {'kind': 'R1 REST walkthrough stack (local rehearsal, not evidence)',
-                              'tree_commit': subprocess.run(['git', '-C', str(tree), 'rev-parse', 'HEAD'],
+                              'attendance_commit': subprocess.run(['git', '-C', str(tree), 'rev-parse', 'HEAD'],
                                                             capture_output=True, text=True).stdout.strip(),
                               'started_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
     status = 1
@@ -146,7 +146,7 @@ def main():
         bearers = {name: secrets.token_urlsafe(32) for name in
                    ('teacher', 'admin', 'attendance-service', 'recognition-service')}
         ports = {name: free_port() for name in
-                 ('postgres', 'swift', 'auth', 'students', 'attendance', 'recognition', 'keystone', 'gateway')}
+                 ('postgres', 'swift', 'auth', 'students', 'attendance', 'recognition', 'attendance-tls', 'keystone', 'gateway')}
 
         db_key = secrets.token_urlsafe(24)
         db_name = pg.container_name()
@@ -156,7 +156,22 @@ def main():
             raise RuntimeError('PostgreSQL did not become ready')
         psql = pg.psql_wrapper(run_dir, db_name)
         migrate.apply(pg.DATABASE, psql=psql)
-        record['database'] = {'image': pg.image(), 'migrations': list(migrate.MIGRATIONS)}
+        extra = 'attendance/003_service_runtime.sql'
+        migrate.run(pg.DATABASE, (tree / 'database/migrations' / extra).read_text(), psql)
+        record['database'] = {'image': pg.image(), 'migrations': [*migrate.MIGRATIONS, extra]}
+
+        def recognition_role(role, privileges):
+            key = secrets.token_hex(24)
+            migrate.run(pg.DATABASE, f"CREATE ROLE {role} LOGIN PASSWORD '{key}';"
+                        f"GRANT USAGE ON SCHEMA recognition TO {role};"
+                        f"GRANT {privileges} ON recognition.results TO {role};", psql)
+            return pg.dsn(address, role, key)
+
+        reader_dsn = recognition_role('recognition_api', 'SELECT')
+        worker_dsn = recognition_role('recognition_worker', 'SELECT, INSERT')
+        tls = run_dir / 'attendance-tls'
+        tls.mkdir()
+        ca, server = swift.make_tls(tls)
 
         swift_config = None
         identities = swift.make_identities(lambda: secrets.token_hex(16), project)
@@ -165,10 +180,11 @@ def main():
         auth_url, ca_file = swift.start(run_dir, identities, ports['swift'], swift_name)
         admin = swift.SwiftClient(auth_url, identities['cleanup'], cafile=str(ca_file))
         container = 'synthetic-private'
-        swift.ensure_container(admin, container, readers=[identities['uploader']['user']],
+        swift.ensure_container(admin, container, readers=[identities['uploader']['user'], identities['reader']['user']],
                                writers=[identities['uploader']['user']])
         swift_config = {
             'container': container, 'storage_url': f'{auth_url}/v1/AUTH_{project}', 'ca_file': str(ca_file),
+            'reader_file': private_file(run_dir / 'reader.json', json.dumps(swift.credential(identities['reader'], auth_url))),
             'credential_file': private_file(run_dir / 'uploader.json',
                                             json.dumps(swift.credential(identities['uploader'], auth_url))),
         }
@@ -180,6 +196,7 @@ def main():
         keystone = {'origin': f'http://127.0.0.1:{ports["keystone"]}', 'username': 'synthetic-teacher'}
         keystone['password'] = secrets.token_urlsafe(18)
         config = {
+            'tls_server': str(server), 'worker_dsn': worker_dsn,
             'project_id': project, 'module_id': MODULE, 'tokens': bearers,
             'dsn': pg.dsn(address, 'postgres', db_key), 'swift': swift_config, 'ui_dist': str(args.ui_dist.resolve()),
             'origins': {'auth': origin(ports['auth'], 'auth'), 'students': origin(ports['students'], 'students'),
@@ -190,34 +207,54 @@ def main():
         env = {'PATH': os.environ['PATH'], 'HOME': str(run_dir), 'LANG': 'C.UTF-8',
                'CIRRUS_ENV': 'development', 'CIRRUS_DATA_MODE': 'synthetic',
                'CIRRUS_R1_RUN_FILE': private_file(run_dir / 'run.json', json.dumps(config)),
-               'PYTHONPATH': os.pathsep.join([str(tree), str(HERE)])}
+               'PYTHONPATH': os.pathsep.join([str(root), str(HERE)])}
         services = {
             'auth': ['-m', 'r1_services', 'auth'], 'students': ['-m', 'r1_services', 'students'],
             'keystone-standin': ['-m', 'r1_services', 'keystone'],
             'attendance': ['-m', 'services.attendance', '--factory', 'r1_identity:attendance_config',
                            '--bind', '127.0.0.1'],
+            'attendance-tls': ['-m', 'r1_services', 'attendance-tls'],
+            'recognition': ['-m', 'services.recognition'],
+            'worker': ['-m', 'r1_worker'],
             'gateway': ['-m', 'r1_services', 'gateway'],
         }
-        if not args.no_recognition_standin:
-            services['recognition-standin'] = ['-m', 'r1_services', 'recognition']
-        port_of = {'keystone-standin': 'keystone', 'recognition-standin': 'recognition'}
         for name, argv in services.items():
-            port = ports[port_of.get(name, name)]
+            port = ports.get('keystone' if name == 'keystone-standin' else name)
+            process_env = env.copy()
+            cwd = tree if name == 'attendance' else root
+            if name == 'attendance':
+                process_env['PYTHONPATH'] = os.pathsep.join([str(tree), str(HERE)])
+            if name == 'recognition':
+                process_env.update(
+                    CIRRUS_RECOGNITION_PORT=str(port), CIRRUS_RECOGNITION_PROJECT_ID=project,
+                    CIRRUS_RECOGNITION_AUTH_FACTORY='r1_identity:validator',
+                    CIRRUS_RECOGNITION_DSN_FILE=private_file(run_dir / 'api.dsn', reader_dsn),
+                    CIRRUS_ATTENDANCE_BASE_URL=f"https://127.0.0.1:{ports['attendance-tls']}/api/v1/attendance",
+                    CIRRUS_ATTENDANCE_CA_FILE=str(ca),
+                    CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE=private_file(
+                        run_dir / 'attendance.token', bearers['recognition-service']))
+            elif port:
+                argv.extend(['--port', str(port)])
             python = [args.python]
-            if name == 'attendance' and args.attendance_image:
+            if name in ('attendance', 'worker') and args.attendance_image:
                 # The lock's numpy/OpenCV wheels (photo decoding) exist only for CPython 3.12.
-                shared = os.path.commonpath([tree, HERE])
-                container = f'cirrus-r1-attendance-{uuid4().hex[:8]}'
+                container = f'cirrus-r1-{name}-{uuid4().hex[:8]}'
                 stack.containers.append(container)
                 python = ['docker', 'run', '--rm', '--name', container, '--network', 'host',
                           '--user', f'{os.getuid()}:{os.getgid()}', '--security-opt', 'no-new-privileges:true',
-                          '-v', f'{shared}:{shared}:ro', '-v', f'{run_dir}:{run_dir}:ro', '-w', str(tree),
-                          *[f'-e{key}' for key in env], args.attendance_image, 'python']
-            process = stack.spawn(name, [*python, '-B', *argv, '--port', str(port)], env=env, cwd=tree, logs=logs)
-            wait_port(port, process, seconds=60)
-        record['services'] = {name: ('STAND-IN' if 'standin' in name else 'real') for name in services}
-        if args.no_recognition_standin:
-            record['services']['recognition'] = 'absent (no Recognition HTTP service exists)'
+                          '-v', f'{cwd}:{cwd}:ro', '-v', f'{HERE}:{HERE}:ro', '-v', f'{run_dir}:{run_dir}:ro', '-w', str(cwd),
+                          *[f'-e{key}' for key in process_env], args.attendance_image, 'python']
+            process = stack.spawn(name, [*python, '-B', *argv], env=process_env, cwd=cwd, logs=logs)
+            if port:
+                wait_port(port, process, seconds=60)
+        record['services'] = {name: 'real' for name in ('auth', 'students', 'recognition')}
+        record['services'].update({
+            'attendance': 'unmerged #147 runtime',
+            'worker': 'real worker, STAND-IN inference',
+            'photo.stored': 'STAND-IN local relay, no Kafka',
+            'keystone': 'STAND-IN /identity/v3, token validation and grants',
+            'gateway': 'local harness including Attendance TLS proxy',
+        })
 
         roster = seed_students(config['origins']['students'], bearers['admin'])
         record['seed'] = {'snapshot_id': roster['snapshot_id'], 'roster_version': roster['roster_version'],
@@ -241,16 +278,21 @@ def main():
                                  "'sessions', (SELECT count(*) FROM attendance.sessions),"
                                  "'photo_objects', (SELECT count(*) FROM attendance.photo_objects),"
                                  "'photo_outbox_unpublished', (SELECT count(*) FROM attendance.outbox WHERE published_at IS NULL),"
+                                 "'recognition_results', (SELECT count(*) FROM recognition.results),"
                                  "'finalizations', (SELECT count(*) FROM attendance.finalizations),"
                                  "'finalization_outbox', (SELECT count(*) FROM attendance.finalization_outbox),"
                                  "'audit_rows', (SELECT count(*) FROM attendance.audit_log))"],
                                 capture_output=True, text=True, timeout=30)
-        record['database']['after'] = json.loads(counts.stdout) if counts.returncode == 0 else counts.stderr.strip()[:300]
+        counts.check_returncode()
+        after = record['database']['after'] = json.loads(counts.stdout)
+        if after['recognition_results'] != after['photo_objects']:
+            raise RuntimeError('Recognition row count does not match stored photos')
     except Exception as error:
         record['error'] = f'{type(error).__name__}: {error}'
     finally:
         for name, process in stack.processes.items():
             if process.poll() is not None:
+                status = 1
                 record.setdefault('exited_early', {})[name] = process.returncode
         if args.keep_logs:
             args.keep_logs.mkdir(parents=True, exist_ok=True)

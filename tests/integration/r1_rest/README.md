@@ -1,59 +1,45 @@
 # R1 REST walkthrough stack (S03-24)
 
-A local rehearsal of the teacher walkthrough against the real Auth, Students and
-Attendance services, using the `VITE_API_MODE=rest` UI build. It uses synthetic
-data only. It is **not** S03 evidence and **not** a DevStack deployment.
+Run the teacher walkthrough with synthetic data and MSW disabled. This local
+rehearsal does not establish designated-host acceptance.
 
-It reuses the S02-19 SAIO rehearsal building blocks (#37, run `8656df775660`):
-`tests/integration/checkpoint1_postgres.py`, which provides the pinned PostgreSQL
-and `database/migrate.py`, and `checkpoint1_swift.py`, which provides the pinned
-Swift all-in-one with TLS and TempAuth. Both are loaded from the `--tree` checkout.
-
-| Component | Kind | Source |
-| --- | --- | --- |
-| PostgreSQL + all migrations | real, pinned image | `--tree` `database/migrate.py` |
-| Swift (SAIO, TLS, TempAuth) | real, pinned image | `checkpoint1_swift.py` |
-| Auth `/api/v1/auth` | real service | `services.auth.http.auth_server` |
-| Students `/api/v1/students` | real service, seeded through its own API | `services.students.http.students_server` |
-| Attendance `/api/v1/attendance` | real service (PR #147 CLI, S02-19 uploader) | `python -m services.attendance --factory r1_identity:attendance_config` |
-| Keystone `/identity/v3/auth/tokens` | **stand-in** | `r1_services.py keystone`: one synthetic teacher password |
-| Token validation in each service | **stand-in** | `r1_identity.py`: per-run random tokens mapped to fixed synthetic grants |
-| Recognition `/api/v1/recognition` | **stand-in**, disable with `--no-recognition-standin` | `r1_services.py recognition`: contract example detections, bound to photos Attendance reports as stored |
-| Same-origin gateway | harness | `r1_services.py gateway`: static UI plus reverse proxies |
+| Component | What runs |
+| --- | --- |
+| Auth and Students | Current checkout. Seed the roster through Students HTTP. |
+| Attendance | **Temporary substitute for merged dev**. The separate #147 checkout supplies its real CLI and attendance/003 migration. |
+| PostgreSQL and Swift | Pinned S02-19 PostgreSQL and TLS SAIO with TempAuth. Apply current migrations, then the extra #147 SQL in the disposable database. |
+| Recognition | Current checkout's `python -m services.recognition`. The API reads recognition.results with SELECT. The worker uses SELECT and INSERT. AttendanceBindings verifies the local TLS proxy and checks session and photo via REST. |
+| Browser gateway | Local static server and same-origin proxies, independent of production ingress. |
+| Keystone and authorization | **Stand-ins** for /identity/v3 issuance and revocation, teacher role and service grants. Per-run tokens with fixed permissions. DELETE acknowledges without invalidating tokens. |
+| photo.stored | **Stand-in transport**. The Attendance store reads unpublished envelopes. A local loop passes them to RecognitionWorker without Kafka or acknowledgements. No recognition.completed or attendance.generated delivery. |
+| Inference | **Stand-in detections** from the completed OpenAPI example. The worker actually retrieves the PNG from Swift, checks its digest, decodes it and saves via PostgresResults. No model runs. |
 
 ## Run
 
-On a Linux host with Docker, openssl and Chromium:
+Use Linux with Docker, OpenSSL, a Chromium installation and the locked web
+dependencies. The host Python needs psycopg and the contract validation stack.
+The local Python 3.12 image needs libpq5 and the hash-locked Attendance and
+contract requirements for OpenCV decoding in both Attendance and the worker.
+The example assumes the local image and #147 Git object already exist.
 
 ```bash
-git worktree add --detach ../pr147 <PR #147 head>          # Attendance runtime
-python3.13 -m venv /path/to/venv                            # host processes
-/path/to/venv/bin/pip install --require-hashes -r <subset of the locks: psycopg, jsonschema stack>
-# Attendance's photo decoding needs the lock's numpy/OpenCV wheels, which exist only for
-# CPython 3.12. Build a local image from python:3.12-slim with libpq5 plus
-# `pip install --require-hashes -r services/attendance/requirements.lock -r tests/contracts/requirements.lock`,
-# for example tagged cirrus-r1-py312:local.
-(cd apps/web && VITE_API_MODE=rest npx vite build --outDir /tmp/r1-dist)
-/path/to/venv/bin/python -B tests/integration/r1_rest/r1_stack.py --tree ../pr147 \
-  --ui-dist /tmp/r1-dist --attendance-image cirrus-r1-py312:local -- \
-  sh -c 'cd apps/web && R1_REPORT=/tmp/r1.json npx playwright test -c playwright.rest.config.ts'
+git worktree add --detach .local/pr147-runtime 6e5c084b15022760f2c75869efff41acab3a54a4
+(cd apps/web && VITE_API_MODE=rest npm run build -- --outDir ../../.local/dist-rest)
+export CIRRUS_CHROMIUM_PATH="$(command -v chromium)"
+python3 -B tests/integration/r1_rest/r1_stack.py --tree .local/pr147-runtime \
+  --ui-dist .local/dist-rest --attendance-image cirrus-r1-py312:local -- \
+  sh -c 'cd apps/web && R1_REPORT="$PWD/../../.local/rest.json" node_modules/.bin/playwright test -c playwright.rest.config.ts'
 ```
 
-The runner prints `{"ready": URL}` and runs the command with `R1_BASE_URL`,
-`R1_USERNAME`, `R1_PASSWORD` and `R1_PROJECT_ID`. It then prints a JSON record
-with images, migrations, the services and whether each is real, database counts
-after the run, and cleanup status. Without a command it waits for Ctrl+C. Every
-container, process and the run folder are removed at exit.
+The runner supplies R1_BASE_URL, R1_USERNAME, R1_PASSWORD and R1_PROJECT_ID
+to the child command. Without a command it waits for Ctrl+C. Inspect its
+final JSON for process exits, migrations, row counts and cleanup. Keep logs
+private. The runner fails on a mismatch between stored photo and result counts.
 
-## Known deviations from a deployment
+The API can return an empty discovery list until the terminal result commits.
+The walkthrough separately probes job-by-ID and premature export after reopening
+the complete review. The second test intercepts draft writes to simulate faults.
 
-- Keystone and token validation are stand-ins. The real
-  `services.auth.keystone` validator grants only `attendance.upload`.
-  It cannot yet authorize `/auth/me`, Students reads or the other Attendance
-  actions for a live teacher.
-- No Recognition HTTP service exists on dev or in #147. The recognition worker's
-  models are not on this host, and Kafka is not started. The `photo.stored` and
-  finalization outbox rows are written but not published.
-- Students and Attendance connect as the database superuser, not least-privilege roles.
-- Host processes run on Python 3.13. Attendance runs on 3.12.16 in a local image
-  built from the floating `python:3.12-slim` tag. The #37 rehearsal used 3.12.13.
+Students, Attendance and the local outbox relay use the temporary database
+administrator. Processes share a private run directory. This setup does not
+demonstrate credential isolation or production privileges.

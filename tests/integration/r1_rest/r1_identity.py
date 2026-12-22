@@ -22,7 +22,7 @@ TEACHER_MODULE = frozenset({
 })
 # Attendance's outbound service identity: exactly what clients.Dependencies needs.
 ATTENDANCE_SERVICE_MODULE = frozenset({'students.roster.read', 'recognition.read'})
-# The recognition API stand-in reads sessions and photos through Attendance's REST API.
+# The Recognition API reads sessions and photos through Attendance's REST API.
 RECOGNITION_SERVICE_MODULE = frozenset({'attendance.read'})
 
 
