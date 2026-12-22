@@ -2,11 +2,37 @@
 import unittest
 from scripts.kafka import events
 from services.recognition.api import APIError
-from services.recognition.worker import RecognitionOutput, RecognitionWorker, process_message, DLQ_TOPIC
+from services.recognition.worker import DeliveryNotConfirmed, RecognitionOutput, RecognitionWorker, process_message, DLQ_TOPIC
 from test_recognition_worker import Adapter, Broker, Message, photo_event
 
 
 class PersistenceOrderTests(unittest.TestCase):
+    def test_broken_telemetry_preserves_persistence_and_broker_confirmation(self):
+        class BrokenTelemetry:
+            def __getattr__(self, name):
+                raise RuntimeError('synthetic telemetry failure')
+
+        for confirmed in (False, True):
+            order = []
+            class Store:
+                def save(self, source, output):
+                    order.append('persist')
+            class Delivery:
+                def publish(self, records):
+                    order.append('publish')
+                    return confirmed
+                def commit(self, message):
+                    order.append('commit')
+            worker = RecognitionWorker(Adapter(), lambda _: RecognitionOutput('incomplete', []),
+                                       result_store=Store(), telemetry=BrokenTelemetry(), decoder=lambda b: b)
+            key, value = events.encode('photo.stored', photo_event())
+            if confirmed:
+                process_message(worker, Delivery(), Message(key, value))
+            else:
+                with self.assertRaises(DeliveryNotConfirmed):
+                    process_message(worker, Delivery(), Message(key, value))
+            self.assertEqual(order, ['persist', 'publish'] + (['commit'] if confirmed else []))
+
     def test_durable_503_stops_without_publish_or_commit(self):
         class Store:
             def save(self, source, output): raise APIError(503)
