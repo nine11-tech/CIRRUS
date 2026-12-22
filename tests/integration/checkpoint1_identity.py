@@ -4,8 +4,9 @@
 services/attendance a TokenValidator that accepts exactly one run-generated bearer, whose
 SHA-256 the runner passes in CIRRUS_CHECKPOINT_BEARER_SHA256 (the uploader never receives the
 bearer itself). The bearer maps to one synthetic teacher with attendance.upload on the run's
-module only. It refuses to load outside the SAIO rehearsal: it is not Keystone validation and
-must never back a real deployment.
+module only. It is not Keystone validation and must never back a real deployment: it
+refuses to load outside the SAIO rehearsal (CIRRUS_SAIO_REHEARSAL=1) and unless the uploader
+listens on loopback only, so even a misconfigured service never offers it to the network.
 """
 from hashlib import sha256
 import hmac
@@ -18,6 +19,7 @@ from services.auth.policy import Identity
 SUBJECT = 's0219-synthetic-teacher'
 _HEX64 = re.compile(r'^[a-f0-9]{64}$')
 _ID = re.compile(r'^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$')
+LOOPBACK = {'127.0.0.1', '::1'}
 
 
 class CheckpointBearer:
@@ -34,6 +36,8 @@ class CheckpointBearer:
 def build():
     if os.environ.get('CIRRUS_SAIO_REHEARSAL') != '1':
         raise ValueError('the checkpoint bearer check is only for the SAIO rehearsal')
+    if os.environ.get('CIRRUS_ATTENDANCE_BIND_HOST') not in LOOPBACK:
+        raise ValueError('the checkpoint bearer check needs the uploader on 127.0.0.1 or ::1 only')
     digest = os.environ.get('CIRRUS_CHECKPOINT_BEARER_SHA256', '')
     project_id = os.environ.get('CIRRUS_ATTENDANCE_PROJECT_ID', '')
     try:

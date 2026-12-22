@@ -4,7 +4,12 @@ The client authenticates with Swift's v1 auth (tempauth: X-Auth-User/X-Auth-Key 
 <auth_url>/auth/v1.0, answered with X-Auth-Token and X-Storage-Url). Both the pinned Swift
 all-in-one container and the TEST STAND-IN object store answer it. It is the runner's own
 probe and cleanup client, kept separate from the storage adapter the checkpoint checks.
-Keystone application credentials for the DevStack acceptance run are added in phase C.
+For the DevStack evidence run (phase C) it also authenticates with a Keystone v3
+application credential (KeystoneSwiftClient): the token must be scoped to the expected
+project, issued for the application-credential method, and carry exactly the expected role;
+the storage URL is the configured one, never taken from the token's catalog. The synthetic
+teacher logs in with Keystone's password method instead (teacher_token), because an
+application-credential token is a service identity and never a human teacher.
 
 The throwaway container runs the pinned image (`images.swift-saio` in
 infrastructure/versions.toml). For each run the runner generates:
@@ -39,6 +44,12 @@ ROOT = Path(__file__).resolve().parents[2]
 ROLES = ('uploader', 'reader', 'cleanup')
 ADMIN_ROLE = 'cleanup'
 AUTH_TYPE = 'v1tempauth'   # never converted to or from Keystone application credentials
+KEYSTONE_AUTH_TYPE = 'v3applicationcredential'
+KEYSTONE_FIELDS = {'auth_type', 'auth_url', 'application_credential_id', 'application_credential_secret'}
+KEYSTONE_BODY_LIMIT = 1024 * 1024
+# The synthetic teacher logs in like a human: Keystone's password method for one user ID.
+TEACHER_AUTH_TYPE = 'v3password'
+TEACHER_FIELDS = {'auth_type', 'auth_url', 'user_id', 'user_secret'}
 READY_SECONDS = 120
 TLS_DIR = '/etc/swift/tls'
 TEMPAUTH_USERS = re.compile(r'(\[filter:tempauth\]\nuse = egg:swift#tempauth\n)(?:user_[^\n]*\n)+')
@@ -96,6 +107,17 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+# Path prefixes a Keystone-backed storage URL may sit under: the root, or DevStack's Apache
+# "/swift" mount, as the services' adapter accepts (infrastructure/swift/http_adapter.py).
+STORAGE_PREFIXES = ('', '/swift')
+
+
+def account_path(url, project_id):
+    """True when url's path is exactly <prefix>/v1/AUTH_<project_id> for an allowed prefix."""
+    return urllib.parse.urlsplit(url).path.rstrip('/') in {f'{prefix}/v1/AUTH_{project_id}'
+                                                         for prefix in STORAGE_PREFIXES}
+
+
 def endpoint(url):
     """(scheme, host, port) of an http(s) URL; userinfo, query and fragment are refused."""
     parts = urllib.parse.urlsplit(url)
@@ -114,7 +136,11 @@ def check_auth_url(url):
 
 
 def no_redirect_opener(context=None):
-    handlers = [_NoRedirect]
+    """An opener that follows no redirect and never uses a proxy: http_proxy, https_proxy and
+    the other proxy environment settings are ignored, as in infrastructure/swift/http_adapter.py.
+    Every check and every transport outcome is then about a direct connection to the delivered
+    endpoint, never about a client-side proxy that answered or refused in its place."""
+    handlers = [_NoRedirect, urllib.request.ProxyHandler({})]
     if context is not None:
         handlers.append(urllib.request.HTTPSHandler(context=context))
     return urllib.request.build_opener(*handlers)
@@ -173,13 +199,15 @@ class SwiftClient:
         self.token, self.storage_url = issued, storage_url
         return self.storage_url
 
-    def request(self, method, container, object_id=None, *, data=None, headers=None, anonymous=False):
+    def request(self, method, container, object_id=None, *, data=None, headers=None, anonymous=False,
+                reauthenticate=True):
         """(status, headers, body). HTTP errors are returned, not raised; a 401 with a token
-        authenticates again once. A redirect is refused: the token is never re-sent."""
+        authenticates again once, unless `reauthenticate` is false (the access matrix: one token
+        per probe and its control). A redirect is refused: the token is never re-sent."""
         for name in (container, object_id):
             if name is not None and not NAME.fullmatch(name):
                 raise SwiftError('container or object name outside the allowed characters')
-        if self.storage_url is None:
+        if self.storage_url is None or self.token is None:
             self.authenticate()
         for attempt in (1, 2):
             path = f'{self.storage_url}/{container}' + (f'/{object_id}' if object_id else '')
@@ -195,7 +223,7 @@ class SwiftClient:
                 if 300 <= error.code < 400:
                     raise SwiftError(f'storage redirected the request (HTTP {error.code}); redirects are refused') \
                         from None
-                if error.code == 401 and not anonymous and attempt == 1:
+                if error.code == 401 and not anonymous and reauthenticate and attempt == 1:
                     self.authenticate()
                     continue
                 return error.code, dict(error.headers), b''
@@ -330,3 +358,104 @@ def start(run_dir, identities, port, name):
     raise RuntimeError(f'the Swift container was not ready over HTTPS within {READY_SECONDS} s')
 
 
+def _keystone_auth_url(auth_url):
+    scheme, _, _ = endpoint(auth_url)
+    if scheme != 'https' or not urllib.parse.urlsplit(auth_url).path.rstrip('/').endswith('/v3'):
+        raise SwiftError('the Keystone auth URL must be HTTPS and end in /v3')
+    return auth_url.rstrip('/')
+
+
+def _keystone_login(auth_url, auth, what, *, context, timeout, redactor):
+    """POST /v3/auth/tokens over verified HTTPS, no redirect. Returns (token, token document);
+    the token is added to `redactor` before anything else is checked."""
+    body = json.dumps({'auth': auth}, separators=(',', ':')).encode()
+    request = urllib.request.Request(_keystone_auth_url(auth_url) + '/auth/tokens', data=body, method='POST',
+                                     headers={'Content-Type': 'application/json'})
+    try:
+        with no_redirect_opener(context or tls_context(None)).open(request, timeout=timeout) as response:
+            status, token = response.status, response.headers.get('X-Subject-Token')
+            document = response.read(KEYSTONE_BODY_LIMIT + 1)
+    except urllib.error.HTTPError as error:
+        error.close()
+        if 300 <= error.code < 400:
+            raise SwiftError(f'Keystone redirected the request (HTTP {error.code}); redirects are refused') from None
+        raise SwiftError(f'Keystone refused the {what} (HTTP {error.code})') from None
+    if token and redactor is not None:
+        redactor.add(token)
+    if status != 201 or not token or len(document) > KEYSTONE_BODY_LIMIT:
+        raise SwiftError(f'Keystone authentication failed (HTTP {status})')
+    try:
+        issued = json.loads(document)['token']
+        if not isinstance(issued, dict) or not isinstance(issued['project']['id'], str) \
+                or not isinstance(issued['methods'], list) \
+                or not all(isinstance(entry['name'], str) for entry in issued['roles']):
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        raise SwiftError('Keystone returned an unreadable token document') from None
+    return token, issued
+
+
+def keystone_token(credential, *, project_id, role=None, context=None, timeout=10, redactor=None):
+    """A Keystone v3 token for an application credential, checked before it is used: HTTPS,
+    no redirect, 201, scoped to `project_id`, issued for the application-credential method and,
+    when `role` is given, carrying exactly that one role. Returns the token (added to `redactor`)."""
+    if set(credential) != KEYSTONE_FIELDS or credential['auth_type'] != KEYSTONE_AUTH_TYPE:
+        raise SwiftError('not a Keystone application credential')
+    given = {field: credential[f'application_credential_{field}'] for field in ('id', 'secret')}
+    auth = {'identity': {'methods': ['application_credential'], 'application_credential': given}}
+    token, issued = _keystone_login(credential['auth_url'], auth, 'application credential', context=context,
+                                    timeout=timeout, redactor=redactor)
+    if issued['project']['id'] != project_id or issued['methods'] != ['application_credential']:
+        raise SwiftError('the Keystone token is not an application-credential token for the expected project')
+    if role is not None and [entry['name'] for entry in issued['roles']] != [role]:
+        raise SwiftError(f'the Keystone token does not carry exactly the {role} role')
+    return token
+
+
+def teacher_token(credential, *, project_id, role, context=None, timeout=10, redactor=None):
+    """The synthetic teacher's token, as a human teacher logs in (#37, 19 Dec decision): the
+    password method for one Keystone user, scoped to the module's project. Checked: 201, the
+    password method only (never an application credential, which stays a service identity),
+    the same user, the expected project, and `role` among the token's roles (Keystone also
+    lists the roles it implies). Returns the token (added to `redactor`)."""
+    if set(credential) != TEACHER_FIELDS or credential['auth_type'] != TEACHER_AUTH_TYPE:
+        raise SwiftError('not a Keystone password login for the synthetic teacher')
+    user = {'id': credential['user_id'], 'password': credential['user_secret']}
+    auth = {'identity': {'methods': ['password'], 'password': {'user': user}},
+            'scope': {'project': {'id': project_id}}}
+    token, issued = _keystone_login(credential['auth_url'], auth, 'teacher login', context=context,
+                                    timeout=timeout, redactor=redactor)
+    if issued['methods'] != ['password'] or 'application_credential' in issued:
+        raise SwiftError('the teacher token was not issued for the password method alone')
+    if not isinstance(issued.get('user'), dict) or issued['user'].get('id') != credential['user_id']:
+        raise SwiftError('the teacher token belongs to another user')
+    if issued['project']['id'] != project_id:
+        raise SwiftError("the teacher token is not scoped to the module's project")
+    if role not in [entry['name'] for entry in issued['roles']]:
+        raise SwiftError(f'the teacher token does not carry the {role} role on the module\'s project')
+    return token
+
+
+class KeystoneSwiftClient(SwiftClient):
+    """One Keystone application credential against the configured HTTPS storage URL. The token
+    is checked by keystone_token; the storage URL never comes from the token's catalog."""
+
+    def __init__(self, credential, *, storage_url, project_id, role, cafile, timeout=10, redactor=None):
+        scheme, _, _ = endpoint(storage_url)
+        if scheme != 'https' or not account_path(storage_url, project_id):
+            raise SwiftError('the storage URL must be HTTPS and end in [/swift]/v1/AUTH_<project_id>')
+        self.credential, self.project_id, self.role, self.timeout = credential, project_id, role, timeout
+        self.auth_url = credential['auth_url'].rstrip('/')
+        self.redact = redactor or Redactor()
+        self.redact.add(credential.get('application_credential_secret'))
+        self.context = tls_context(cafile)
+        self.opener = no_redirect_opener(self.context)
+        self.configured_url = storage_url.rstrip('/')
+        self.token, self.storage_url = None, self.configured_url
+
+    def authenticate(self):
+        self.token = None
+        self.token = keystone_token(self.credential, project_id=self.project_id, role=self.role,
+                                    context=self.context, timeout=self.timeout, redactor=self.redact)
+        self.storage_url = self.configured_url
+        return self.storage_url
