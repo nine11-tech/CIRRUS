@@ -62,7 +62,7 @@ class ServiceAndReviewEdges(unittest.TestCase):
         from services.recognition.image_policy import decode_photo, InvalidPhoto
         from services.recognition.worker import RecognitionWorker
         from scripts.kafka import events
-        from test_recognition_worker import Adapter, photo_event, CONTENT
+        from tests.test_recognition_worker import Adapter, photo_event, CONTENT
         for content in (b'not-an-image', b'\xff\xd8\xff\xe0\x00', b'\x89PNG\r\n\x1a\nbroken', CONTENT[:33]):
             with self.subTest(content_length=len(content)):
                 with self.assertRaises(InvalidPhoto):
