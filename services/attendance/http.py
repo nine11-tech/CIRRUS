@@ -10,10 +10,12 @@ from threading import BoundedSemaphore
 from uuid import uuid4
 
 from scripts.checks import contracts
-from services.auth.http import verified_identity, RequestError
+from services.auth.http import verified_identity, RequestError, unique_object, reject_constant
 from services.auth.policy import Scope, allows, authenticate
 
 from . import store
+from . import runtime_store
+from .domain import ServiceError as RuntimeErrorResponse, validate
 from .photos import MAX_MULTIPART_OVERHEAD
 
 
@@ -27,7 +29,12 @@ ERROR_CODES = {
     400: "validation_error", 401: "unauthenticated", 403: "forbidden",
     404: "not_found", 409: "conflict", 422: "validation_error",
     429: "rate_limited", 503: "dependency_unavailable",
+    412: "precondition_failed",
 }
+ROUTES = tuple((method.upper(), re.compile('/'.join(
+    f'(?P<{part[1:-1]}>[^/]+)' if part.startswith('{') else re.escape(part)
+    for part in (SPEC['servers'][0]['url'] + path).split('/'))), operation)
+    for path, methods in SPEC['paths'].items() for method, operation in methods.items())
 
 
 def _single_header(headers, name):
@@ -118,8 +125,10 @@ def parse_multipart(content_type, raw, *, max_photo_bytes):
     return photo, declared_type, body_correlation
 
 
-def attendance_server(address, *, connect, token_validator, upload_service,
+def attendance_server(address, connect, token_validator, dependencies=None, *, upload_service=None,
                       project_id, max_photo_bytes=MAX_PHOTO_BYTES, max_concurrent_uploads=4):
+    if not ID.is_valid(project_id):
+        raise ValueError('A configured Keystone project is required')
     if (not isinstance(max_photo_bytes, int) or isinstance(max_photo_bytes, bool)
             or max_photo_bytes < 1 or not isinstance(max_concurrent_uploads, int)
             or isinstance(max_concurrent_uploads, bool)
@@ -136,9 +145,13 @@ def attendance_server(address, *, connect, token_validator, upload_service,
             return
 
         def respond(self, status, payload, correlation):
-            body = json.dumps(payload, separators=(",", ":")).encode("utf-8")
+            csv = isinstance(payload, str)
+            body = payload.encode('utf-8') if csv else json.dumps(payload, separators=(",", ":")).encode("utf-8")
             self.send_response(status)
-            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Type", "text/csv; charset=utf-8" if csv else "application/json")
+            if csv:
+                self.send_header('Content-Disposition', 'attachment; filename="attendance.csv"')
+            self.send_header('X-Content-Type-Options', 'nosniff')
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
             if self.close_connection:
@@ -147,7 +160,8 @@ def attendance_server(address, *, connect, token_validator, upload_service,
             if status == 401:
                 self.send_header("WWW-Authenticate", "Bearer")
             self.end_headers()
-            self.wfile.write(body)
+            if self.command != 'HEAD':
+                self.wfile.write(body)
 
         def _authorize(self, session_id):
             try:
@@ -192,6 +206,8 @@ def attendance_server(address, *, connect, token_validator, upload_service,
             return photo, declared_type
 
         def do_POST(self):
+            if PATH.fullmatch(self.path) is None:
+                return self.runtime_dispatch()
             self.close_connection = True
             correlation = _single_header(self.headers, "X-Correlation-ID")
             if correlation is None or not ID.is_valid(correlation):
@@ -212,6 +228,8 @@ def attendance_server(address, *, connect, token_validator, upload_service,
                 if idem is None or not ID.is_valid(idem):
                     raise store.ServiceError(400)
                 identity = self._authorize(session_id)
+                if upload_service is None:
+                    raise store.ServiceError(503)
                 photo, declared_type = self._body(correlation)
                 payload = upload_service.upload(
                     identity, session_id=session_id, idempotency_key=idem,
@@ -241,8 +259,7 @@ def attendance_server(address, *, connect, token_validator, upload_service,
         def do_GET(self):
             self.close_connection = True
             if self.path != "/healthz":
-                self.send_error(404)
-                return
+                return self.runtime_dispatch()
             try:
                 with connect() as db:
                     db.execute("SELECT 1").fetchone()
@@ -250,5 +267,72 @@ def attendance_server(address, *, connect, token_validator, upload_service,
                 self.respond(503, {"status": "unavailable"}, uuid4().hex)
                 return
             self.respond(200, {"status": "ok"}, uuid4().hex)
+
+        def do_PUT(self):
+            return self.runtime_dispatch()
+
+        def runtime_dispatch(self):
+            self.close_connection = True
+            trace = uuid4().hex
+            try:
+                values = self.headers.get_all('X-Correlation-ID', ())
+                if len(values) != 1 or not ID.is_valid(values[0]):
+                    raise RuntimeErrorResponse(400)
+                trace = values[0]
+                for method, pattern, operation in ROUTES:
+                    match = pattern.fullmatch(self.path)
+                    if self.command == method and match:
+                        break
+                else:
+                    raise RuntimeErrorResponse(404)
+                identity = authenticate(self.headers.get_all('Authorization', ()), token_validator)
+                if identity is None:
+                    raise RuntimeErrorResponse(401)
+                identity = verified_identity(identity)
+                if identity.project_id != project_id:
+                    raise RuntimeErrorResponse(403)
+                params, key = match.groupdict(), None
+                for parameter in operation['parameters']:
+                    name = parameter['name']
+                    values = self.headers.get_all(name, ()) if parameter['in'] == 'header' else [params[name]]
+                    if len(values) != 1 or not contracts.validator(parameter['schema']).is_valid(values[0]):
+                        raise RuntimeErrorResponse(400)
+                    if name == 'Idempotency-Key':
+                        key = values[0]
+                body = None
+                if 'application/json' in operation.get('requestBody', {}).get('content', {}):
+                    lengths, types = self.headers.get_all('Content-Length', ()), self.headers.get_all('Content-Type', ())
+                    if (self.headers.get_all('Transfer-Encoding') or len(lengths) != 1
+                            or not re.fullmatch(r'[0-9]{1,7}', lengths[0]) or len(types) != 1
+                            or types[0].split(';', 1)[0].strip().lower() != 'application/json'):
+                        raise RuntimeErrorResponse(400)
+                    size = int(lengths[0])
+                    if not 0 < size <= 2 * 1024 * 1024:
+                        raise RuntimeErrorResponse(400)
+                    try:
+                        data = self.rfile.read(size)
+                        if len(data) != size:
+                            raise ValueError('truncated')
+                        body = json.loads(data.decode('utf-8'), object_pairs_hook=unique_object,
+                                          parse_constant=reject_constant)
+                    except (ValueError, RecursionError, TimeoutError):
+                        raise RuntimeErrorResponse(400) from None
+                    validate(operation['requestBody']['content']['application/json']['schema'], body, 400)
+                    if body.pop('correlation_id', trace) != trace:
+                        raise RuntimeErrorResponse(400)
+                    for name in ('expected_revision', 'roster_version'):
+                        if name in body and type(body[name]) is not int:
+                            raise RuntimeErrorResponse(400)
+                with connect() as db:
+                    status, payload = runtime_store.execute(db, operation, params, body, identity,
+                                                            project_id, key, trace, dependencies)
+                    response = operation['responses'][str(status)]['content']
+                    media = 'text/csv' if isinstance(payload, str) else 'application/json'
+                    validate(response[media]['schema'], payload)
+            except (RuntimeErrorResponse, RequestError) as error:
+                status, payload = error.status, {'code': ERROR_CODES[error.status], 'correlation_id': trace}
+            except Exception:
+                status, payload = 503, {'code': ERROR_CODES[503], 'correlation_id': trace}
+            self.respond(status, payload, trace)
 
     return ThreadingHTTPServer(address, Handler)
