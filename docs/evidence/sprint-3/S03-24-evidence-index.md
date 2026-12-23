@@ -70,6 +70,27 @@ The [golden CSV](../../../tests/fixtures/attendance/expected-reviewed.csv) at
 Recheck it at the release SHA. A passing burst shows rising lag, more Ready
 replicas within the configured cap, lag returning to zero and no lost jobs.
 
+## Local REST rehearsal · 23 December 2026, after the #173 reviews
+
+At `d3af16d` (dev `3ed8d90` merged in) the harness ran from 21:26:58 to 21:28:49 UTC with
+the REST build, MSW off and synthetic data. All seven tests passed, including the 10/10
+walkthrough stages. The image came from the new
+[Dockerfile](../../../tests/integration/r1_rest/Dockerfile).
+**No designated-host, Kafka or burst acceptance is claimed.**
+
+- **Lost session creation (new test):** Attendance committed the session and the browser lost
+  the answer. Retry sent the same key and body, did not read the roster, and got the same
+  session ID with 201. The newer roster was a simulated answer in the browser, not a change
+  in Students.
+- **Retention rights:** PostgreSQL reported `retention_jobs SELECT` as the only right of
+  `attendance_api` on the retention ledger. The runner now stops on any other result.
+- **Counts:** 5 sessions, 5 photos, 5 recognition results, 2 finalizations, 2 finalization
+  outbox rows and 17 audit rows. The extra session and audit row come from the new test.
+  0 of 5 photo.stored rows stayed unpublished.
+
+The stand-ins are the same as in the next section. The harness still has its own grants,
+broader than the role in #182, so this run does not prove that the deployed role is enough.
+
 ## Local REST rehearsal · 23 December 2026, on merged dev
 
 One checkout supplied every service and all migrations; `--tree` was not used. The REST
