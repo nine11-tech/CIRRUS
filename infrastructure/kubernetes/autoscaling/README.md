@@ -55,9 +55,10 @@ process) would fit only one pod. S01-18 and S04-09 must measure the real peak. I
 higher, lower `maxReplicaCount` or raise `pod-memory-mib`: the check recomputes the cap
 from these numbers and fails if the manifest asks for more. **The S03-11 chart must set the
 recognition container's requests and limits to the same values** (`cpu: 1000m`,
-`memory: 1536Mi`) and set `KAFKA_BOOTSTRAP_SERVERS` to a fully qualified Service name (for
-example `kafka.cirrus.svc.cluster.local:19092`). The KEDA operator resolves that value in
-its own `keda` namespace, so a short name would not resolve there.
+`memory: 1536Mi`) and set `KAFKA_BOOTSTRAP_SERVERS` to a fully qualified Service name
+(the chart uses `cirrus-kafka.cirrus.svc.cluster.local:9092`). The KEDA operator resolves
+that value in its own `keda` namespace, so a short name would not resolve there.
+`make k8s-render` checks both against this ScaledObject.
 
 ## What is checked
 
