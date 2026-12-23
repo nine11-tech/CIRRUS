@@ -52,7 +52,8 @@ holds delivery, uploads photo A in one tab and photo B in a second tab, then
 releases A: Attendance refuses A's result with 409 and the second tab continues with B.
 
 Students and Attendance use separate schema-scoped logins. Attendance may update
-only its photo selection and the outbox published timestamp beyond its runtime grants.
+only its photo selection and the outbox published timestamp beyond its runtime grants. It can
+read but not write the retention ledger (S03-07); the harness runs no retention cleanup.
 The worker has no Attendance database login. The administrator performs setup
 and final checks only. Browser reports keep route templates with IDs replaced by {id}.
 Processes still share a private run directory and OS user. This rehearsal

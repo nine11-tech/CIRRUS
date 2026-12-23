@@ -35,7 +35,8 @@ ROSTER = [('SYN-003', 'Synthetic Student Gamma'), ('SYN-001', 'Synthetic Student
 
 
 # Only the stack owner migrates or inspects all schemas. Attendance marks its own
-# photo outbox rows published after the stand-in broker acknowledges them.
+# photo outbox rows published after the stand-in broker acknowledges them. It only reads
+# retention_jobs (the photo insert trigger does); the cleanup role owns that ledger (S03-07).
 GRANTS = {
     'students_api': """
         GRANT USAGE ON SCHEMA students TO students_api;
@@ -51,6 +52,9 @@ GRANTS = {
         GRANT USAGE ON SCHEMA attendance TO attendance_api;
         GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA attendance TO attendance_api;
         GRANT USAGE ON ALL SEQUENCES IN SCHEMA attendance TO attendance_api;
+        REVOKE INSERT ON attendance.retention_jobs FROM attendance_api;
+        REVOKE ALL ON attendance.retention_audit FROM attendance_api;
+        REVOKE ALL ON SEQUENCE attendance.retention_audit_audit_id_seq FROM attendance_api;
         GRANT UPDATE(revision, current_result_id) ON attendance.sessions TO attendance_api;
         GRANT UPDATE(row_count) ON attendance.roster_snapshots TO attendance_api;
         GRANT UPDATE(state, stored_at) ON attendance.photo_upload_requests TO attendance_api;
