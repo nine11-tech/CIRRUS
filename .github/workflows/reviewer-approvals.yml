@@ -1,18 +1,21 @@
 name: Requested reviewer approvals
 on:
   pull_request:
-    types: [opened, reopened, edited, synchronize, ready_for_review, review_requested, review_request_removed]
+    types: [opened, reopened, edited, synchronize, ready_for_review, converted_to_draft, review_requested, review_request_removed]
   pull_request_review:
     types: [submitted, dismissed]
 permissions:
   contents: read
   issues: read
   pull-requests: read
+  # The verdict is one commit status (context reviewer-approval-gate) on the PR
+  # head; each run replaces it, so earlier red runs cannot outlive an approval.
+  statuses: write
 jobs:
-  reviewer-approval-gate:
-    # The promotion PR bootstraps the checker onto dev; its base cannot contain
-    # the script yet. All subsequent PRs use the base-branch copy below.
-    if: (github.event.pull_request.base.ref == 'dev' || github.event.pull_request.base.ref == 'main') && github.event.pull_request.head.ref != 'promote/reviewer-gate-dev'
+  # Deliberately not named reviewer-approval-gate: the required check is the
+  # commit status of that name, and this job succeeds once it has published it.
+  report-reviewer-approvals:
+    if: github.event.pull_request.base.ref == 'dev' || github.event.pull_request.base.ref == 'main'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -22,6 +25,18 @@ jobs:
         with:
           ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
-      - run: python3 -B scripts/checks/reviewer_approvals.py
+      - name: Publish the reviewer-approval-gate status
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [ ! -f scripts/checks/reviewer_approvals.py ]; then
+            gh api --method POST "repos/$GITHUB_REPOSITORY/statuses/$HEAD_SHA" \
+              -f state=error -f context=reviewer-approval-gate \
+              -f description="Gate script is not on $BASE_REF yet; see CONTRIBUTING.md" \
+              -f target_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" > /dev/null
+            echo "::error::scripts/checks/reviewer_approvals.py is missing on $BASE_REF"
+            exit 0
+          fi
+          python3 -B scripts/checks/reviewer_approvals.py

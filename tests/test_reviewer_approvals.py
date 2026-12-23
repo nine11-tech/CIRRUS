@@ -66,22 +66,80 @@ class ReviewerApprovalTests(unittest.TestCase):
         self.assertFalse(decision(HEAD, "author", timeline, [review("first")])[0])
         self.assertTrue(decision(HEAD, "author", timeline, [review("first"), review("second")])[0])
 
-    def test_cli_checks_current_head_on_review_events(self):
-        event = {"pull_request": {"number": 42, "head": {"sha": HEAD},
+    def run_main(self, pages_results, *, draft=False, head=HEAD):
+        event = {"pull_request": {"number": 42, "head": {"sha": head}, "draft": draft,
                                   "user": {"login": "author"}}}
         with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as source:
             json.dump(event, source)
             source.flush()
             environment = {"GITHUB_EVENT_PATH": source.name, "GITHUB_REPOSITORY": "team/project",
                            "GH_TOKEN": "synthetic-token"}
-            for reviews, expected_state in (([], "failure"), ([review("peer")], "success")):
-                with self.subTest(expected_state=expected_state), patch.dict(os.environ, environment), patch.object(
-                        reviewer_approvals, "pages", side_effect=[[request("peer")], reviews]) as fetch:
-                    result = reviewer_approvals.main()
-                self.assertEqual(result, 0 if expected_state == "success" else 1)
-                self.assertEqual(fetch.call_count, 2)
+            with patch.dict(os.environ, environment), patch.object(
+                    reviewer_approvals, "pages", side_effect=pages_results) as fetch, patch.object(
+                    reviewer_approvals, "api") as post:
+                result = reviewer_approvals.main()
+        statuses = [(call.args[0], call.args[2]) for call in post.call_args_list]
+        return result, fetch, statuses
+
+    def test_cli_publishes_one_status_on_current_head_and_exits_zero(self):
+        for reviews, expected_state in (([], "failure"), ([review("peer")], "success")):
+            with self.subTest(expected_state=expected_state):
+                result, fetch, statuses = self.run_main([[request("peer")], reviews] * 2)
+                self.assertEqual(result, 0)
                 self.assertIn("/issues/42/timeline", fetch.call_args_list[0].args[0])
                 self.assertIn("/pulls/42/reviews", fetch.call_args_list[1].args[0])
+                self.assertEqual(len(statuses), 1)
+                url, payload = statuses[0]
+                self.assertTrue(url.endswith("/repos/team/project/statuses/" + HEAD))
+                self.assertEqual(payload["context"], "reviewer-approval-gate")
+                self.assertEqual(payload["state"], expected_state)
+
+    def test_later_approval_replaces_a_verdict_read_before_it(self):
+        # First read misses the approval; the confirming re-read sees it.
+        result, fetch, statuses = self.run_main(
+            [[request("peer")], [], [request("peer")], [review("peer")], [request("peer")], [review("peer")]])
+        self.assertEqual(result, 0)
+        self.assertEqual([payload["state"] for _, payload in statuses], ["failure", "success"])
+        self.assertEqual(fetch.call_count, 6)
+
+    def test_reviews_that_never_settle_stop_after_bounded_rounds(self):
+        flapping = []
+        for index in range(reviewer_approvals.MAX_ROUNDS):
+            flapping += [[request("peer")], [review("peer")] if index % 2 else []]
+        result, _, statuses = self.run_main(flapping)
+        self.assertEqual(result, 0)
+        self.assertEqual(len(statuses), reviewer_approvals.MAX_ROUNDS)
+
+    def test_draft_publishes_pending_without_reading_reviews(self):
+        result, fetch, statuses = self.run_main([], draft=True)
+        self.assertEqual(result, 0)
+        self.assertEqual(fetch.call_count, 0)
+        self.assertEqual([payload["state"] for _, payload in statuses], ["pending"])
+
+    def test_invalid_head_sha_is_rejected_before_any_request(self):
+        # pages has no results queued, so any request would raise StopIteration instead.
+        with self.assertRaises(ValueError):
+            self.run_main([], head="../x")
+
+
+class ReviewerApprovalWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, ".github", "workflows", "reviewer-approvals.yml"), encoding="utf-8") as source:
+            self.workflow = source.read()
+
+    def test_workflow_can_publish_statuses_and_has_no_branch_name_exemption(self):
+        self.assertIn("statuses: write", self.workflow)
+        self.assertNotIn("promote/reviewer-gate-dev", self.workflow)
+        self.assertNotIn("head.ref", self.workflow)
+
+    def test_job_name_differs_from_the_status_context(self):
+        self.assertNotRegex(self.workflow, r"(?m)^  reviewer-approval-gate:")
+        self.assertIn("report-reviewer-approvals:", self.workflow)
+
+    def test_missing_base_script_publishes_an_error_status(self):
+        self.assertIn("if [ ! -f scripts/checks/reviewer_approvals.py ]", self.workflow)
+        self.assertIn("-f state=error -f context=reviewer-approval-gate", self.workflow)
 
 
 if __name__ == "__main__":

@@ -40,6 +40,18 @@ the reviewer-approval-gate check after its workflow has landed and been verified
 the varying requested set; the status checks each requested human reviewer against
 the current PR head. The PR author and merger should verify the review list too.
 
+`reviewer-approval-gate` is a commit status, not a job. The
+`report-reviewer-approvals` job publishes it on the PR head for every PR and
+review event, and each newer status replaces the older one, so an approval turns
+it green without re-running earlier runs. Require the status context
+`reviewer-approval-gate` in branch protection. Draft PRs get a pending status.
+Heads evaluated before this change still carry red job check runs that were
+named `reviewer-approval-gate`; push a new commit or re-run those old runs to
+clear them. If the base branch does not contain
+`scripts/checks/reviewer_approvals.py` yet (for example the first `dev` to
+`main` promotion), the job publishes an `error` status. Land the script on that
+branch through a reviewed PR whose merger records that the gate could not run.
+
 The workflow definition comes from the PR merge ref. Enable required code-owner
 review for workflow, gate script and CODEOWNERS changes before relying on the
 check. Reviewers of those changes must inspect the gate logic itself.
