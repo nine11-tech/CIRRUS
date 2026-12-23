@@ -17,5 +17,6 @@ docker buildx build --platform linux/amd64,linux/arm64 -f infrastructure/docker/
 
 Until a release build is pushed and its digest recorded, `versions.toml` lists only a
 placeholder and `make k8s-render --release` rejects it. Verify the pushed image on each target
-CPU before recording its digest. So far the image has been built and run on linux/arm64, and
-on linux/amd64 only under QEMU emulation (see the chart README, "Release Jobs").
+CPU before recording its digest. So far the image has been built and run on linux/amd64 (an
+Intel x86_64 host), and on linux/arm64 only under QEMU emulation on that host (see the chart
+README, "Release Jobs").

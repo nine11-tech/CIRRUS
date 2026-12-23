@@ -194,8 +194,8 @@ broker as uid 1000 with a read-only root and a 384 MiB limit, a rerun passed unc
 topic with other partitions failed it; the migration command applied the seven migrations then
 on dev (before #147's `attendance/003`) to
 a fresh pinned PostgreSQL as uid 10001 with a 128 MiB limit, and a rerun applied nothing.
-The image built from `docker/migrations` for linux/arm64 (native) and linux/amd64 (QEMU
-emulation on the same arm64 host, not an amd64 CPU) then ran the migrations and the roles
+The image built from `docker/migrations` for linux/amd64 (native, on an Intel x86_64 host)
+and linux/arm64 (QEMU emulation on the same host, not an arm64 CPU) then ran the migrations and the roles
 the way the Jobs do (credentials copied into an in-memory folder at mode 0400, read-only
 root, no capabilities, 128 MiB): both applied, reruns changed nothing, each role logged in
 over TCP with SCRAM, and `recognition_api` was refused a `DELETE`.
@@ -267,7 +267,7 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`).
 
 - The hook Jobs on k3s: the measurements above ran in plain containers, not a cluster.
 - A pushed migrations image: `images.cirrus-migrations` is a placeholder until the release
-  build, and the amd64 image has run only under emulation.
+  build, and the arm64 image has run only under emulation.
 - Roles for students and notifications: their entry points read no database settings on dev
   yet, so there is no least privilege to grant.
 - Attendance's full runtime in the chart. `python -m services.attendance` (what the chart
