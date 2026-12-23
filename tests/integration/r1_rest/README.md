@@ -18,11 +18,12 @@ rehearsal does not establish designated-host acceptance.
 
 Use Linux with Docker, OpenSSL, a Chromium installation and the locked web
 dependencies. The host Python needs psycopg and the contract validation stack.
-The local Python 3.12 image needs libpq5 and the hash-locked Attendance and
-contract requirements for OpenCV decoding in both Attendance and the worker.
-The example assumes the local image already exists.
+Attendance and the worker run in a local Python 3.12 image, because the locked
+OpenCV wheels exist only for that version. The [Dockerfile](Dockerfile) installs libpq5
+and the hash-locked Attendance and contract requirements. Its build needs network access.
 
 ```bash
+docker build -t cirrus-r1-py312:local -f tests/integration/r1_rest/Dockerfile .
 (cd apps/web && VITE_API_MODE=rest npm run build -- --outDir ../../.local/dist-rest)
 export CIRRUS_CHROMIUM_PATH="$(command -v chromium)"
 python3 -B tests/integration/r1_rest/r1_stack.py \
