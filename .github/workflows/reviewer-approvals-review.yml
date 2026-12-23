@@ -1,5 +1,5 @@
 name: Requested reviewer approvals after review
-# workflow_run always loads this file from the default branch and gets a token
+# workflow_run always loads this file from the default branch (main) and gets a token
 # that can write statuses even when the review was on a fork PR. It treats the
 # relay run only as a signal: the PR is found by matching the relay's head SHA
 # against open PRs, and the script comes from that PR's base commit.
@@ -44,7 +44,7 @@ jobs:
         with:
           ref: ${{ matrix.pull.base_sha }}
           persist-credentials: false
-      - name: Publish the reviewer-approval-gate status
+      - name: Publish the requested-reviewer-approvals status
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           PR_NUMBER: ${{ matrix.pull.number }}

@@ -1,9 +1,11 @@
 """Require every human reviewer ever requested on a PR to approve its current head.
 
-The verdict is published as one commit status (context ``reviewer-approval-gate``)
-on the PR head. A newer status for the same context replaces the older one, so a
-later approval turns the check green instead of leaving earlier red runs behind.
-The job itself exits 0 whenever it managed to publish a verdict.
+By default the verdict is published as one commit status (context
+``requested-reviewer-approvals``) on the PR head: a newer status for the same
+context replaces the older one, and the job exits 0 once it has published.
+This needs a trusted run with statuses: write (see CONTRIBUTING.md).
+``--check-only`` publishes nothing and reports through the exit code, for the
+read-only advisory job.
 """
 
 import json
@@ -12,7 +14,7 @@ import re
 import sys
 import urllib.request
 
-CONTEXT = "reviewer-approval-gate"
+CONTEXT = "requested-reviewer-approvals"
 MAX_ROUNDS = 5
 
 
@@ -100,7 +102,9 @@ def load_pull_request():
         return json.load(source)["pull_request"]
 
 
-def main():
+def main(argv=None):
+    argv = sys.argv[1:] if argv is None else argv
+    check_only = "--check-only" in argv
     pr = load_pull_request()
     head = pr["head"]["sha"]
     number = pr["number"]
@@ -111,6 +115,14 @@ def main():
         raise ValueError("Invalid repository name")
     root = os.environ.get("GITHUB_API_URL", "https://api.github.com") + "/repos/" + repository
     token = os.environ["GH_TOKEN"]
+    author = pr["user"]["login"]
+
+    if check_only:
+        # Legacy advisory job: read-only token, result is the exit code.
+        passed, message = evaluate(root, number, head, author, token)
+        print(message)
+        return 0 if passed else 1
+
     target_url = None
     if os.environ.get("GITHUB_RUN_ID"):
         server = os.environ.get("GITHUB_SERVER_URL", "https://github.com")
@@ -122,18 +134,29 @@ def main():
         print(message)
         return 0
 
-    # Runs for one PR can overlap. Re-read after each post and re-post until the
-    # published verdict matches what GitHub reports afterwards, so a run that read
-    # the reviews before a newer approval cannot leave its stale verdict last.
-    posted = None
-    for _ in range(MAX_ROUNDS):
-        verdict = evaluate(root, number, head, pr["user"]["login"], token)
-        if verdict == posted:
-            break
-        post_status(root, head, token, "success" if verdict[0] else "failure", verdict[1], target_url)
-        posted = verdict
-    else:
-        print(f"::warning::Reviews kept changing for {MAX_ROUNDS} rounds; a later run will publish the final verdict")
+    # Replace any earlier verdict before evaluating, so a crash below (for
+    # example after a dismissed review) cannot leave an old success in place.
+    post_status(root, head, token, "pending", "Evaluating requested reviewer approvals", target_url)
+    try:
+        # Runs for one PR can overlap. Re-read after each post and re-post until
+        # the published verdict matches what GitHub reports afterwards, so a run
+        # that read the reviews before a newer approval cannot leave its stale
+        # verdict last.
+        posted = None
+        for _ in range(MAX_ROUNDS):
+            verdict = evaluate(root, number, head, author, token)
+            if verdict == posted:
+                break
+            post_status(root, head, token, "success" if verdict[0] else "failure", verdict[1], target_url)
+            posted = verdict
+        else:
+            print(f"::warning::Reviews kept changing for {MAX_ROUNDS} rounds; a later run will publish the final verdict")
+    except Exception:
+        try:
+            post_status(root, head, token, "error", "Gate run failed; see the run log", target_url)
+        except Exception as error:  # keep the original failure visible
+            print(f"::warning::Could not publish the error status: {error}")
+        raise
     print(posted[1])
     return 0
 

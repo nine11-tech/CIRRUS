@@ -12,4 +12,4 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 2
     steps:
-      - run: echo "Review recorded; the reviewer-approval-gate status is published by a workflow_run."
+      - run: echo "Review recorded; the requested-reviewer-approvals status is published by a workflow_run."

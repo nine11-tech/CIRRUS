@@ -35,35 +35,65 @@ Definition of Done: acceptance criteria and failure cases pass, evidence is link
 contracts/runbooks reflect the change, secrets and biometric data are absent. Cloud work includes rerun and cleanup proof.
 Claim release acceptance only after two clean deployments on the designated powerful PC pass every mandatory functional test and the frozen performance targets. R1 Abderrahman, R2 Khalid, R3 Hamza, R4 Anass and R5 Ismail own their roadmap issues.
 No forced pushes to main or dev. Protect both branches with stale-approval
-dismissal, required conversation resolution, the Foundation validate check and
-the reviewer-approval-gate check after its workflow has landed and been verified on each branch. GitHub's fixed approval count cannot enforce
-the varying requested set; the status checks each requested human reviewer against
-the current PR head. The PR author and merger should verify the review list too.
+dismissal, required conversation resolution and the Foundation validate check.
+GitHub's fixed approval count cannot enforce the varying requested set, so the
+reviewer approval gate checks each requested human reviewer against the current
+PR head. The gate is advisory until every rollout step below is done: the PR
+author and merger must check the review list and the latest gate run by hand.
 
-`reviewer-approval-gate` is a commit status, not a job. The
-`report-reviewer-approvals` jobs publish it on the PR head for every PR and
-review event, and each newer status replaces the older one, so an approval turns
-it green without re-running earlier runs. Require the status context
-`reviewer-approval-gate` in branch protection. Draft PRs get a pending status.
-Heads evaluated before this change still carry red job check runs that were
-named `reviewer-approval-gate`; push a new commit or re-run those old runs to
-clear them. If the base branch does not contain
-`scripts/checks/reviewer_approvals.py` yet (for example the first `dev` to
-`main` promotion), the job publishes an `error` status. Land the script on that
-branch through a reviewed PR whose merger records that the gate could not run.
+### Reviewer approval gate
 
-Only trusted workflows hold `statuses: write`. `reviewer-approvals.yml` uses
-`pull_request_target`, so GitHub loads it from the base branch, and it never
-checks out or runs PR code. Review events have no base-context trigger:
+Two parts exist while the gate is rolled out:
+
+- `reviewer-approvals.yml` (job `reviewer-approval-gate`) is the advisory legacy
+  check. It runs from the PR merge ref with a read-only token and reports through
+  its exit code. Every event adds a check run and an earlier red run is not
+  replaced by a later green one, so read the latest run, not the PR summary.
+- `reviewer-approvals-trusted.yml`, `reviewer-review-relay.yml` and
+  `reviewer-approvals-review.yml` publish one commit status,
+  `requested-reviewer-approvals`, on the PR head. A newer status replaces the
+  older one, so an approval turns it green. Each run first publishes `pending`,
+  and an `error` if the run fails, so a crash never leaves an old success in
+  place. Draft PRs get `pending`.
+
+The status is only written from trusted contexts. `pull_request_target` and
+`workflow_run` always load the workflow from the default branch, `main`, and run
+in its context; the job never checks out or runs PR code, and the script comes
+from the PR base commit. Review events have no such trigger:
 `reviewer-review-relay.yml` runs on `pull_request_review` with no permissions,
-and `reviewer-approvals-review.yml` (a `workflow_run`, loaded from the default
-branch `main`) finds the open PR by head SHA and publishes the status. Until
-that file is on `main`, an approval alone does not update the status; any later
-PR event, such as editing the title, re-evaluates it.
+and `reviewer-approvals-review.yml` finds the open PR by head SHA and publishes.
 
-This does not stop a same-repository PR from adding its own workflow that
-requests `statuses: write` and posts a forged `reviewer-approval-gate` status.
-Only enforced code-owner review of `.github/workflows/` prevents that. Enable
-branch protection with required code-owner review for workflow, gate script and
-CODEOWNERS changes before relying on the check. Reviewers of those changes must
-inspect the gate logic itself.
+Limits:
+
+- Nothing in the trusted part runs until its files are on `main`.
+- Public repositories block `pull_request_target` by default since 2026-12-02.
+  An administrator must add an Actions event policy that allows it for
+  `.github/workflows/reviewer-approvals-trusted.yml`.
+- A same-repository PR can add its own workflow that requests `statuses: write`
+  (or names a job `reviewer-approval-gate`) and posts a forged green result.
+  Only enforced code-owner review of `.github/workflows/` prevents that.
+- A status belongs to a commit, not a PR. Two open PRs with the same head (for
+  example one to dev and one to main) overwrite each other's status; check both
+  review lists by hand in that case.
+- Removing a review request does not remove the requirement; see above.
+
+### Reviewer approval gate rollout
+
+Do these in order; the gate stays advisory until step 6.
+
+1. Merge the gate change into `dev` through a reviewed PR. The legacy check keeps
+   running; nothing trusted runs yet.
+2. Promote `dev` to `main` through a reviewed PR whose merger records that the
+   trusted status could not run on it.
+3. An administrator adds the Actions event policy that allows
+   `pull_request_target` for `.github/workflows/reviewer-approvals-trusted.yml`.
+4. On a test PR into `dev`, request a reviewer and confirm a `failure`
+   `requested-reviewer-approvals` status; approve and confirm it turns `success`
+   through `reviewer-approvals-review.yml`; push a commit and confirm `failure`
+   on the new head. Record the run IDs on the rollout PR.
+5. An administrator enables branch protection on `dev` and `main` with required
+   code-owner review (CODEOWNERS owns `.github/workflows/`, `.github/CODEOWNERS`
+   and the gate script) and requires the status
+   context `requested-reviewer-approvals`.
+6. Remove the legacy `reviewer-approvals.yml` through a reviewed PR and update
+   this section.
