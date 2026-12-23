@@ -277,7 +277,9 @@ The build has two API modes, chosen at build time with `VITE_API_MODE`:
 Optional REST build settings: `VITE_API_BASE` (default `/api/v1`),
 `VITE_KEYSTONE_BASE` (default `/identity/v3`), `VITE_KEYSTONE_USER_DOMAIN`
 (default `Default`) and `VITE_KEYSTONE_PROJECT_ID` (pre-fills the project
-field). Bases must be same-origin paths. The REST build refuses to start
+field). Each base is resolved against the page and must stay on its origin:
+a path or a same-origin URL works, while `//host`, `/\host` or another host
+stops the build at startup. The REST build also refuses to start
 outside a secure context or while a service worker controls the page.
 
 In REST mode the teacher signs in with a Keystone v3 password token scoped to
@@ -323,7 +325,7 @@ Attendance owns the decision about which detections need resolution.
 The same-origin gateway forwards `Content-Disposition`, so the browser can
 read the suggested CSV filename. Unsafe or missing names fall back to
 `attendance.csv`. A cross-origin gateway would need to expose that header
-through `Access-Control-Expose-Headers`. This build requires same-origin paths.
+through `Access-Control-Expose-Headers`. This build requires same-origin bases.
 
 `tests/rest-contract.test.ts` checks every request against the OpenAPI
 parameters and request schemas. It answers with the contract's own documented

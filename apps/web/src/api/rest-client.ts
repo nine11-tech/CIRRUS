@@ -5,7 +5,8 @@ import type {
   CsvDownload, Decoder, FinalizeRequest, FlagReason, ReviewSubmission, ReviewView, SavedReview, SessionRoster,
 } from "./demo-contract.js";
 import { contentType, createCanonicalCore, failure, requestDeadlineMs, uploadDeadlineMs } from "./canonical-client.js";
-import type { Transport } from "./canonical-client.js";
+import type { CoreMessages, Transport } from "./canonical-client.js";
+import { defaultRestConfig } from "./rest-config.js";
 import {
   attendanceSessionsPath, exportFilename, readCurrentReview, readAttendanceSession, readExportCsv, readFinalization, readKeystoneToken,
   readReconciliation, readRecognitionResult, readReviewReceipt, recognitionResultsPath, rosterSnapshotsPath,
@@ -31,11 +32,13 @@ export interface KeystonePassword {
   readonly projectId: string;
 }
 
-export const defaultRestConfig: RestConfig = {
-  apiBase: "/api/v1", keystoneBase: "/identity/v3", userDomain: "Default",
-};
-
 const canonicalBase = "/api/v1";
+
+const restMessages: CoreMessages = {
+  unavailable: "The CIRRUS API is unavailable. Try again.",
+  invalid: "The CIRRUS API returned an invalid response.",
+  unexpected: "The CIRRUS API returned an unexpected response.",
+};
 
 const timedOut = (error: unknown) =>
   error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name);
@@ -141,7 +144,7 @@ export function createRestClient(
   const rebased: Transport = (path, options) => transport(
     path.startsWith(`${canonicalBase}/`) ? config.apiBase + path.slice(canonicalBase.length) : path, options,
   );
-  const { request, setupRead, methods } = createCanonicalCore(rebased, () => bearer);
+  const { request, setupRead, methods } = createCanonicalCore(rebased, () => bearer, restMessages);
 
   async function call<T>(spec: Call<T>, signal?: AbortSignal): Promise<DemoApiResponse<T>> {
     const correlation = globalThis.crypto.randomUUID();

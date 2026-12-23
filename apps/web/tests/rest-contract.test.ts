@@ -5,7 +5,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { exportFilename, readExportCsv } from "../src/api/rest-contract.js";
 import { initialDraft, reviewSubmission } from "../src/features/attendance/replay-state.js";
-import { createRestClient, defaultRestConfig } from "../src/api/rest-client.js";
+import { createRestClient } from "../src/api/rest-client.js";
+import { defaultRestConfig } from "../src/api/rest-config.js";
 import type { RestClient } from "../src/api/rest-client.js";
 import type { ReviewSubmission } from "../src/api/demo-contract.js";
 import type { AttendanceSession, DemoApiResponse } from "../src/api/types.js";
