@@ -35,11 +35,11 @@ the replication and failover proof.
 | A01 P0 | R2 / R3 | Keystone teacher completes /me, roster and authorized actions. Denied role, wrong module and revoked credential fail. | BLOCKED · grants |
 | A02 P0 | R5 / R2 / R1 | Same-origin HTTPS sign-in, DELETE, discovery, job and result reads work with mocks off. Internal processing stays private. | BLOCKED · routes |
 | A03 P0 | R3 | Fresh install and dev upgrade preserve all seven migrations, add runtime and retention in order, then reapply cleanly and create a session. | BLOCKED · #147 and #149 |
-| A04 P0 | R3 / R5 | Integrated API publishes photo.stored through Kafka with ACK, published timestamp, consumed offset and independent finalization relay. | BLOCKED · Kafka. #147 `c851a41` dispatches photo.stored itself; the local run used a stand-in producer only |
+| A04 P0 | R3 / R5 | Integrated API publishes photo.stored through Kafka with ACK, published timestamp, consumed offset and independent finalization relay. | BLOCKED · Kafka. #147 `50a72b9` dispatches photo.stored itself; the local run used a stand-in producer only |
 | A05 P0 | R4 / R5 | Startup refuses missing persistence. Protected job and result reads after restart match the original photo and roster. | BLOCKED · runtime wiring |
 | A06 P0 | R4 / R1 | Pinned matcher processes authorized synthetic pixels, flags unknowns and duplicates, handles no face safely and yields reviewed golden bytes. | BLOCKED · matcher |
 | A07 P0 | R5 / R2 | Render workloads and probes. Measure placement, init peaks, web and telemetry within 5,120 MiB on general with one PostgreSQL and one Kafka. Record separate HA decision. | BLOCKED · capacity and chart |
-| A08 P1 | R3 / R4 | Upload A then B. Deliver A late and prove it cannot replace the chosen photo even with a fresh revision. | PENDING · local REST regression only (`3189ed3`, #147 `c851a41`). Live ordering unverified |
+| A08 P1 | R3 / R4 | Upload A then B. Deliver A late and prove it cannot replace the chosen photo even with a fresh revision. | PENDING · local REST regression only (`6ac6cdb`, #147 `50a72b9`). Live ordering unverified |
 | A09 P1 | R3 | Actual uploader-generated synthetic ID passes scoped cleanup. Show expiry, object absence, audit and handling of receipts and pending jobs. | BLOCKED · naming |
 | A10 P1 | R2 / R3 / R4 | Record co-teacher delegation policy and two-teacher allow/deny results for job, review, finalize and CSV across and within modules. | PENDING · policy |
 | A11 P1 | R5 / R2 | Verified Kafka TLS on all producers and consumers. Demonstrate wrong CA, wrong host and plaintext rejection. | BLOCKED · transport |
@@ -69,6 +69,31 @@ The [golden CSV](../../../tests/fixtures/attendance/expected-reviewed.csv) at
 `ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4`.
 Recheck it at the release SHA. A passing burst shows rising lag, more Ready
 replicas within the configured cap, lag returning to zero and no lost jobs.
+
+## Local REST rehearsal · 23 December 2026
+
+The harness at `6ac6cdb` ran twice with the REST build, MSW off and synthetic data.
+Each run passed all six tests, including the 10/10 walkthrough stages.
+**No designated-host, Kafka or burst acceptance is claimed.**
+
+| Case | UTC | Attendance and migrations |
+| --- | --- | --- |
+| Before #147 merges | 12:12:32 to 12:14:25 | This branch, which contains dev `62663b6`, with `--tree` on a separate #147 checkout at `50a72b9`. |
+| After #147 merges | 12:14:25 to 12:16:13 | Throwaway local merge of dev `62663b6`, #147 `50a72b9` and this branch, without `--tree`. The merge was not pushed. |
+
+In both cases `database/migrate.py` applied the same eight migrations, and its
+history listed each one exactly once, `attendance/003_service_runtime.sql` last. The
+previous harness ran 003 a second time as raw SQL. On a chain that already contains
+003 that fails with `relation "photo_session_binding_unique" already exists`.
+
+Row counts were the same in both cases: 4 sessions, 5 photos, 5 recognition results,
+2 finalizations, 2 finalization outbox rows and 16 audit rows. 0 of 5 photo.stored rows
+stayed unpublished. The reviewed CSV matched the golden file byte for byte.
+
+Still stand-ins: Keystone sign-in, validation, grants and revocation; the Kafka
+producer and broker; and the detections. The generated PNG contains no face, so these
+runs say nothing about recognition. The runner stopped all processes and removed its
+containers and run directory.
 
 ## Local REST rehearsal · 22 December 2026, refreshed
 
