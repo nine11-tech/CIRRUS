@@ -86,7 +86,17 @@ Do these in order; the gate stays advisory until step 6.
 2. Promote `dev` to `main` through a reviewed PR whose merger records that the
    trusted status could not run on it.
 3. An administrator adds the Actions event policy that allows
-   `pull_request_target` for `.github/workflows/reviewer-approvals-trusted.yml`.
+   `pull_request_target` for `.github/workflows/reviewer-approvals-trusted.yml`
+   only (Settings, Actions, Policies, or the REST API below). Without it the
+   trusted run ends in `startup_failure` and publishes nothing.
+
+   ```bash
+   gh api -X POST repos/nine11-tech/CIRRUS/actions/policies -H "X-GitHub-Api-Version: 2026-03-10" --input - <<'EOF'
+   {"name":"Allow pull_request_target for the trusted reviewer gate","enforcement":"active",
+    "conditions":{"workflow_path":{"include":[".github/workflows/reviewer-approvals-trusted.yml"],"exclude":[]}},
+    "rules":[{"type":"restrict_action_events","parameters":{"allowed_events":["pull_request_target"]}}]}
+   EOF
+   ```
 4. On a test PR into `dev`, request a reviewer and confirm a `failure`
    `requested-reviewer-approvals` status; approve and confirm it turns `success`
    through `reviewer-approvals-review.yml`; push a commit and confirm `failure`
