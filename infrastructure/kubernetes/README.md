@@ -180,13 +180,19 @@ resources exist, in hook-weight order, and wait for each:
   `helm upgrade` rotates the role. The render check requires the roles to equal the
   catalogue, each to read its service's Secret, and the Job to run after the migrations.
   Grants exist for the roles whose service code and least privilege are on dev:
-  `attendance_api` (the S02-19 upload path), `recognition_worker` and `recognition_api`.
+  `attendance_api` (the Attendance HTTP service and its photo dispatcher: S02-19 uploads and
+  the S03-01 sessions, review, drafts, finalization and CSV), `recognition_worker` and
+  `recognition_api`.
+  [tests/test_postgresql_attendance_role.py](../../tests/test_postgresql_attendance_role.py)
+  reruns Attendance's own PostgreSQL tests with the service connected as `attendance_api`;
+  removing any one of its privileges makes them fail.
 
 All three retry (`backoffLimit` 10, 15 minutes at most) while PostgreSQL or Kafka start, and
 the services fail their own startup checks until they have run. Measured in Linux containers on
 2026-12-23, outside a cluster: the topic script created the catalogue on a fresh pinned
 broker as uid 1000 with a read-only root and a 384 MiB limit, a rerun passed unchanged, and a
-topic with other partitions failed it; the migration command applied the seven migrations to
+topic with other partitions failed it; the migration command applied the seven migrations then
+on dev (before #147's `attendance/003`) to
 a fresh pinned PostgreSQL as uid 10001 with a 128 MiB limit, and a rerun applied nothing.
 The image built from `docker/migrations` for linux/arm64 (native) and linux/amd64 (QEMU
 emulation on the same arm64 host, not an amd64 CPU) then ran the migrations and the roles
@@ -264,6 +270,12 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`).
   build, and the amd64 image has run only under emulation.
 - Roles for students and notifications: their entry points read no database settings on dev
   yet, so there is no least privilege to grant.
+- Attendance's full runtime in the chart. `python -m services.attendance` (what the chart
+  runs) starts the HTTP server without the roster and result clients, so creating a session
+  or binding a recognition result answers 503; only the trusted-factory entry point
+  (`runtime_main`) wires them. The finalization dispatcher (`--mode outbox`, which publishes
+  `attendance.generated`) is not deployed either, and would need its own role (SELECT and
+  delivery-column UPDATE on `attendance.finalization_outbox`).
 - Probes for the other services: only the read API has a health endpoint (`probes` takes them).
 - The recognition model: the cache is an empty `emptyDir`; nothing in the chart places and
   verifies the pinned model in it yet.

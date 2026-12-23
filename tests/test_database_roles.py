@@ -167,8 +167,9 @@ class CodeMatchesGrantsTests(unittest.TestCase):
 
     def test_tables(self):
         import re
-        sources = {'attendance_api': ['services/attendance/store.py', 'services/attendance/outbox.py',
-                                      'services/attendance/http.py'],
+        # Every Attendance module, so a new one cannot slip past (S03-01 added runtime_store.py).
+        attendance = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'services/attendance').glob('*.py'))
+        sources = {'attendance_api': attendance,
                    'recognition_worker': ['services/recognition/read_store.py'],
                    'recognition_api': ['services/recognition/read_store.py']}
         catalogue = roles.catalogue()
