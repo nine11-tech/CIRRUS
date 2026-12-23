@@ -34,9 +34,9 @@ class AttendanceMigrationTests(unittest.TestCase):
             cluster.sql('CREATE DATABASE attendance_upgrade;')
             cluster.env['PGDATABASE'] = 'attendance_upgrade'
             with patch.dict(os.environ, cluster.env, clear=True):
-                self.assertEqual(migrate.MIGRATIONS[-2:],
+                self.assertEqual(migrate.MIGRATIONS[6:8],
                                  ('recognition/001_results.sql', 'attendance/003_service_runtime.sql'))
-                migrate.apply('attendance_upgrade', cluster.bins['psql'], migrate.MIGRATIONS[:-1])
+                migrate.apply('attendance_upgrade', cluster.bins['psql'], migrate.MIGRATIONS[:7])
             base = Path(__file__).parent / 'fixtures/postgresql'
             cluster.sql('BEGIN;\n' + (base / 'base.sql').read_text() + (base / 'review.sql').read_text() + 'COMMIT;')
             cluster.sql("""INSERT INTO attendance.photo_upload_requests
@@ -57,7 +57,7 @@ class AttendanceMigrationTests(unittest.TestCase):
 
             def broken(name):
                 sql, checksum = original(name)
-                return (sql + '\nSELECT missing_column;', checksum) if name == migrate.MIGRATIONS[-1] else (sql, checksum)
+                return (sql + '\nSELECT missing_column;', checksum) if name == migrate.MIGRATIONS[7] else (sql, checksum)
 
             with patch.dict(os.environ, cluster.env, clear=True):
                 with patch.object(migrate, 'file_sql', broken):
@@ -232,6 +232,105 @@ class AttendancePostgresTests(unittest.TestCase):
         with self.connect() as db:
             self.assertIsNone(db.execute('SELECT current_result_id FROM attendance.sessions WHERE session_id=%s',
                                          (self.sid,)).fetchone()['current_result_id'])
+
+    def test_expired_selection_cannot_reconcile_stale_result(self):
+        from infrastructure.swift.retention import Policy, SwiftExpiry
+        from services.attendance.retention import worker
+        from tests.retention_fixtures import Clock, SwiftHTTPFake, Validator as RetentionValidator
+
+        photo = 'synthetic-retention-' + self.sid
+        with self.connect() as db:
+            db.execute('INSERT INTO attendance.photo_objects '
+                       '(photo_id,session_id,container,object_id,etag,stored_at,stored_by,correlation_id) '
+                       "VALUES (%s,%s,'synthetic-private',%s,%s,clock_timestamp(),'synthetic-teacher',%s)",
+                       (photo, self.sid, photo, '0' * 32, TRACE))
+            db.execute('UPDATE attendance.selected_photos SET photo_id=%s WHERE session_id=%s', (photo, self.sid))
+        clock = Clock()
+        fake = SwiftHTTPFake(clock, etag='0' * 32)
+        retention = worker(self.connect, SwiftExpiry(fake, container='synthetic-private', clock=clock),
+                           RetentionValidator('attendance'), project_id=PROJECT,
+                           worker_id='synthetic-retention-worker', policy=Policy(60),
+                           data_mode='synthetic', clock=clock)
+        job = retention.plan(photo, credential='synthetic-credential', correlation_id=TRACE)
+        args = dict(credential='synthetic-credential', correlation_id=TRACE)
+        self.assertEqual(retention.run(job, attempt_id='schedule', **args), 'schedule_verified')
+        clock.value = fake.delete_at
+        self.assertEqual(retention.run(job, attempt_id='cleanup', **args), 'metadata_deleted')
+        self.dependencies.record['photo_id'] = photo
+        self.assertEqual(self.reconcile(1, key='expired-result')[0], 409)
+        with self.connect() as db:
+            self.assertIsNone(db.execute('SELECT current_result_id FROM attendance.sessions WHERE session_id=%s',
+                                         (self.sid,)).fetchone()['current_result_id'])
+
+    def test_final_csv_survives_selected_photo_retention(self):
+        from infrastructure.swift.retention import Policy, SwiftExpiry
+        from services.attendance.retention import worker
+        from tests.retention_fixtures import Clock, SwiftHTTPFake, Validator as RetentionValidator
+
+        photo = 'synthetic-retention-' + self.sid
+        with self.connect() as db:
+            db.execute('INSERT INTO attendance.photo_objects '
+                       '(photo_id,session_id,container,object_id,etag,stored_at,stored_by,correlation_id) '
+                       "VALUES (%s,%s,'synthetic-private',%s,%s,clock_timestamp(),'synthetic-teacher',%s)",
+                       (photo, self.sid, photo, '0' * 32, TRACE))
+            db.execute('UPDATE attendance.selected_photos SET photo_id=%s WHERE session_id=%s', (photo, self.sid))
+        self.dependencies.record['photo_id'] = photo
+        self.assertEqual(self.request('POST', self.path + '/finalizations', self.final_body(), key='final-retention')[0], 201)
+        before = self.request('GET', self.path + '/export')
+        self.assertEqual(before[0], 200)
+        clock = Clock()
+        fake = SwiftHTTPFake(clock, etag='0' * 32)
+        retention = worker(self.connect, SwiftExpiry(fake, container='synthetic-private', clock=clock),
+                           RetentionValidator('attendance'), project_id=PROJECT,
+                           worker_id='synthetic-retention-worker', policy=Policy(60),
+                           data_mode='synthetic', clock=clock)
+        job = retention.plan(photo, credential='synthetic-credential', correlation_id=TRACE)
+        args = dict(credential='synthetic-credential', correlation_id=TRACE)
+        self.assertEqual(retention.run(job, attempt_id='schedule', **args), 'schedule_verified')
+        clock.value = fake.delete_at
+        self.assertEqual(retention.run(job, attempt_id='cleanup', **args), 'metadata_deleted')
+        self.assertEqual(self.request('GET', self.path + '/export'), before)
+
+    def test_concurrent_retention_upload_and_reconciliation_keep_new_selection(self):
+        from infrastructure.swift.retention import Policy, SwiftExpiry
+        from services.attendance.retention import worker
+        from tests.retention_fixtures import Clock, SwiftHTTPFake, Validator as RetentionValidator
+
+        photo = 'synthetic-retention-' + self.sid
+        with self.connect() as db:
+            db.execute('INSERT INTO attendance.photo_objects '
+                       '(photo_id,session_id,container,object_id,etag,stored_at,stored_by,correlation_id) '
+                       "VALUES (%s,%s,'synthetic-private',%s,%s,clock_timestamp(),'synthetic-teacher',%s)",
+                       (photo, self.sid, photo, '0' * 32, TRACE))
+            db.execute('UPDATE attendance.selected_photos SET photo_id=%s WHERE session_id=%s', (photo, self.sid))
+        self.dependencies.record['photo_id'] = photo
+        clock = Clock()
+        fake = SwiftHTTPFake(clock, etag='0' * 32)
+        retention = worker(self.connect, SwiftExpiry(fake, container='synthetic-private', clock=clock),
+                           RetentionValidator('attendance'), project_id=PROJECT,
+                           worker_id='synthetic-retention-worker', policy=Policy(60),
+                           data_mode='synthetic', clock=clock)
+        job = retention.plan(photo, credential='synthetic-credential', correlation_id=TRACE)
+        args = dict(credential='synthetic-credential', correlation_id=TRACE)
+        self.assertEqual(retention.run(job, attempt_id='schedule', **args), 'schedule_verified')
+        clock.value = fake.delete_at
+        barrier = threading.Barrier(3)
+
+        def run(fn):
+            barrier.wait(timeout=10)
+            return fn()
+
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            cleanup = executor.submit(run, lambda: retention.run(job, attempt_id='cleanup', **args))
+            upload = executor.submit(run, lambda: self.upload_photo('concurrent-replacement'))
+            result = executor.submit(run, lambda: self.reconcile(1, key='concurrent-stale'))
+            self.assertEqual(cleanup.result(), 'metadata_deleted')
+            replacement = upload.result()['photo_id']
+            self.assertIn(result.result()[0], (200, 409, 412))
+        with self.connect() as db:
+            self.assertEqual(db.execute('SELECT photo_id FROM attendance.selected_photos WHERE session_id=%s',
+                                        (self.sid,)).fetchone()['photo_id'], replacement)
+        self.assertIn(self.reconcile(1, key='concurrent-stale')[0], (409, 412))
 
     def test_failed_upload_does_not_select_reserved_photo(self):
         from services.attendance.photos import PhotoUploadService

@@ -373,3 +373,5 @@ Live Keystone, Recognition detailed-result serving, Swift uploads, actual Kafka
 delivery and designated-host qualification require integration. The current
 Recognition worker emits completion metadata but does not serve the full result
 REST resource; an event alone cannot substitute for its protected detections.
+
+S03-07 adds synthetic photo retention maintenance; see the [runbook](../../docs/operations/privacy-retention.md).
