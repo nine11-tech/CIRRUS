@@ -33,20 +33,20 @@ the replication and failover proof.
 | Finding | Owner and support | Required proof | Status |
 | --- | --- | --- | --- |
 | A01 P0 | R2 / R3 | Keystone teacher completes /me, roster and authorized actions. Denied role, wrong module and revoked credential fail. | BLOCKED · grants |
-| A02 P0 | R5 / R2 / R1 | Same-origin HTTPS sign-in, DELETE, discovery, job and result reads work with mocks off. Internal processing stays private. | BLOCKED · routes |
-| A03 P0 | R3 | Fresh install and dev upgrade preserve all seven migrations, add runtime and retention in order, then reapply cleanly and create a session. | BLOCKED · #147 and #149 |
-| A04 P0 | R3 / R5 | Integrated API publishes photo.stored through Kafka with ACK, published timestamp, consumed offset and independent finalization relay. | BLOCKED · Kafka. #147 `50a72b9` dispatches photo.stored itself; the local run used a stand-in producer only |
+| A02 P0 | R5 / R2 / R1 | Same-origin HTTPS sign-in, DELETE, discovery, job and result reads work with mocks off. Internal processing stays private. | BLOCKED · live gateway. #180 (in dev) defines the routes the UI calls, not yet applied to a k3s |
+| A03 P0 | R3 | Fresh install and dev upgrade preserve the seven earlier migrations, add runtime and retention in order, then reapply cleanly and create a session. | BLOCKED · #149. The runtime migration (#147) is in dev |
+| A04 P0 | R3 / R5 | Integrated API publishes photo.stored through Kafka with ACK, published timestamp, consumed offset and independent finalization relay. | BLOCKED · Kafka. Attendance dispatches photo.stored itself; the local runs used a stand-in producer only |
 | A05 P0 | R4 / R5 | Startup refuses missing persistence. Protected job and result reads after restart match the original photo and roster. | BLOCKED · runtime wiring |
 | A06 P0 | R4 / R1 | Pinned matcher processes authorized synthetic pixels, flags unknowns and duplicates, handles no face safely and yields reviewed golden bytes. | BLOCKED · matcher |
 | A07 P0 | R5 / R2 | Render workloads and probes. Measure placement, init peaks, web and telemetry within 5,120 MiB on general with one PostgreSQL and one Kafka. Record separate HA decision. | BLOCKED · capacity and chart |
-| A08 P1 | R3 / R4 | Upload A then B. Deliver A late and prove it cannot replace the chosen photo even with a fresh revision. | PENDING · local REST regression only (`6ac6cdb`, #147 `50a72b9`). Live ordering unverified |
+| A08 P1 | R3 / R4 | Upload A then B. Deliver A late and prove it cannot replace the chosen photo even with a fresh revision. | PENDING · local REST regression only (`3880671`). Live ordering unverified |
 | A09 P1 | R3 | Actual uploader-generated synthetic ID passes scoped cleanup. Show expiry, object absence, audit and handling of receipts and pending jobs. | BLOCKED · naming |
 | A10 P1 | R2 / R3 / R4 | Record co-teacher delegation policy and two-teacher allow/deny results for job, review, finalize and CSV across and within modules. | PENDING · policy |
 | A11 P1 | R5 / R2 | Verified Kafka TLS on all producers and consumers. Demonstrate wrong CA, wrong host and plaintext rejection. | BLOCKED · transport |
 | A12 P1 | R1 / R2 | On the integrated host, time out an upload (60 s deadline) and a review and finalize (15 s), show the UI freed and Retry resending the same Idempotency-Key. Show local clear with an unconfirmed-revocation warning on DELETE failure, then 204 and denied token reuse on real Keystone. | PENDING · local unit and REST regressions only. Live timeout, revocation and rejected reuse unverified |
 | A13 P1 | R4 / R5 | Stop after durable save before ACK, expire source, restart and prove one logical completion with confirmed offset and no lost result. | PENDING · crash replay |
 | A14 P1 | R2 / R5 / R1 | Timed reboot, isolated restore and rollback preserve previous rows, allow a new reviewed golden export and leave cleanup evidence. | PENDING · designated host |
-| A23 P1 | R5 / R1 | Through ingress upload a valid 10 MiB image plus framing, reject one byte over the file limit and verify no rejected upload event. | BLOCKED · proxy limit |
+| A23 P1 | R5 / R1 | Through ingress upload a valid 10 MiB image plus framing, reject one byte over the file limit and verify no rejected upload event. | BLOCKED · live ingress. #180 allows 10 MiB plus 64 KiB of multipart framing |
 
 ## Evidence by issue
 
@@ -70,7 +70,28 @@ The [golden CSV](../../../tests/fixtures/attendance/expected-reviewed.csv) at
 Recheck it at the release SHA. A passing burst shows rising lag, more Ready
 replicas within the configured cap, lag returning to zero and no lost jobs.
 
-## Local REST rehearsal · 23 December 2026
+## Local REST rehearsal · 23 December 2026, on merged dev
+
+From 20:28:09 to 20:30:04 UTC the harness ran at `3880671`, which contains dev `4aef481`
+(#147, #172, #180 and #141 merged). One checkout supplied every service and all migrations;
+`--tree` was not used. The REST build ran with MSW off and synthetic data. All six tests
+passed, including the 10/10 walkthrough stages.
+**No designated-host, Kafka or burst acceptance is claimed.**
+
+`database/migrate.py` applied eight migrations and its history listed each exactly once.
+Row counts: 4 sessions, 5 photos, 5 recognition results, 2 finalizations, 2 finalization
+outbox rows and 16 audit rows. 0 of 5 photo.stored rows stayed unpublished. Export returned
+409 before finalization, and the reviewed CSV then matched the golden file byte for byte.
+
+Every method and path the walkthrough recorded was compared with the #180 route rules and
+is routed. This is a comparison of rules, not a run through Traefik.
+
+Still stand-ins: Keystone sign-in, validation, grants and revocation; the Kafka producer
+and broker; the detections; and the gateway, a local same-origin proxy. The generated PNG
+contains no face. The runner stopped all processes and removed its containers and run
+directory.
+
+## Local REST rehearsal · 23 December 2026, before the merges
 
 The harness at `6ac6cdb` ran twice with the REST build, MSW off and synthetic data.
 Each run passed all six tests, including the 10/10 walkthrough stages.
@@ -154,8 +175,9 @@ the harness only. A local TLS proxy fronts the loopback Attendance service.
 
 ## Outstanding integration work
 
-- **Hamza (mizolah123)** owns #147 integration and photo.stored dispatch.
-- **Khalid (khalidfaqir)** owns the same-origin /identity/v3 route and live
-  teacher permissions across Auth, Students and Attendance.
+- **Hamza (mizolah123)** owns photo.stored and attendance.generated delivery through the
+  real Kafka broker.
+- **Khalid (khalidfaqir)** owns the Keystone host name and CA behind the /identity/v3
+  route, and live teacher permissions across Auth, Students and Attendance.
 - **Anass with R1 and Ismail** still need designated-host #61 evidence with
   model inference, broker delivery, event correlation, export refusal and the bounded burst.
