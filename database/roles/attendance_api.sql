@@ -15,6 +15,10 @@ GRANT SELECT ON attendance.sessions, attendance.roster_snapshots, attendance.ros
     attendance.draft_decisions, attendance.draft_resolutions, attendance.mutation_receipts,
     attendance.result_receipts, attendance.session_states, attendance.final_decisions
     TO attendance_api;
+-- S03-07 retention (attendance/004_synthetic_retention.sql): the retained_identity trigger on
+-- photo_objects reads retention_jobs as the inserting role, so photo uploads need SELECT on it.
+-- The retention maintenance job itself runs under its own role, not this one.
+GRANT SELECT ON attendance.retention_jobs TO attendance_api;
 -- Evidence and records are append-only: their triggers reject UPDATE and DELETE anyway.
 GRANT INSERT ON attendance.sessions, attendance.roster_snapshots, attendance.roster_rows,
     attendance.finalizations, attendance.photo_upload_requests, attendance.outbox,

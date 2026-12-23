@@ -270,10 +270,8 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`).
 - The hook Jobs on k3s: the measurements above ran in plain containers, not a cluster.
 - A pushed migrations image: `images.cirrus-migrations` is a placeholder until the release
   build, and the arm64 image has run only under emulation.
-- `GRANT SELECT ON attendance.retention_jobs TO attendance_api;` in
-  [database/roles/attendance_api.sql](../../database/roles/attendance_api.sql), for the
-  S03-01 retention migration (`attendance/004_synthetic_retention.sql`, #149). The table is
-  not on dev yet, so the grant would fail; #182 or #149, whichever lands second, carries it.
+- A role for the S03-07 retention maintenance job (`services/retention.py`): the chart does
+  not run it, and its grants (docs/operations/privacy-retention.md) need their own role.
 - Roles for students and notifications: their entry points read no database settings on dev
   yet, so there is no least privilege to grant.
 - Attendance's full runtime in the chart. `python -m services.attendance` (what the chart
