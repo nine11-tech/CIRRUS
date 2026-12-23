@@ -39,3 +39,7 @@ dismissal, required conversation resolution, the Foundation validate check and
 the reviewer-approval-gate check after its workflow has landed and been verified on each branch. GitHub's fixed approval count cannot enforce
 the varying requested set; the status checks each requested human reviewer against
 the current PR head. The PR author and merger should verify the review list too.
+
+The workflow definition comes from the PR merge ref. Enable required code-owner
+review for workflow, gate script and CODEOWNERS changes before relying on the
+check. Reviewers of those changes must inspect the gate logic itself.
