@@ -73,8 +73,8 @@ KAFKA_FQDN = 'cirrus-kafka.cirrus.svc.cluster.local:9092'
 
 def recognition():
     settings = sorted(k8s.SERVICE_SETTINGS['cirrus-recognition'] - {'CIRRUS_SWIFT_CREDENTIAL_FILE'})
-    env = [{'name': name, 'value': KAFKA_FQDN if name == 'KAFKA_BOOTSTRAP_SERVERS' else 'synthetic'}
-           for name in settings]
+    fixed = {'KAFKA_BOOTSTRAP_SERVERS': KAFKA_FQDN, 'CIRRUS_RECOGNITION_PERSIST_RESULTS': '1'}
+    env = [{'name': name, 'value': fixed.get(name, 'synthetic')} for name in settings]
     doc = workload('cirrus-recognition', PLACEHOLDER.replace('auth', 'recognition'), 'recognition', env=env)
     # The S03-13 ScaledObject's per-pod budget: requests = limits = 1000m / 1536Mi.
     budget = {'cpu': '1000m', 'memory': '1536Mi'}
@@ -86,6 +86,27 @@ def recognition():
 def kafka_service():
     return {'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'cirrus-kafka'},
             'spec': {'clusterIP': 'None', 'ports': [{'name': 'kafka', 'port': 9092}]}}
+
+
+def topics():
+    """The rendered topic ConfigMap and Job, from the catalogue (what jobs.yaml renders)."""
+    lines, replication, config = k8s.expected_topics(ROOT)
+    script = f'--replication-factor {replication}' + ''.join(f' --config "{k}={v}"' for k, v in config.items())
+    job = workload(k8s.TOPICS_JOB, KAFKA, 'general', kind='Job', memory='384Mi', container='kafka-topics')
+    del job['spec']['replicas']
+    job['spec']['template']['spec']['containers'][0]['args'] = [script]
+    return [job, {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': k8s.TOPICS_JOB},
+                  'data': {'topics.txt': '\n'.join(lines) + '\n'}}]
+
+
+def reserved(**entries):
+    """The capacity ConfigMap. Plan components this synthetic release leaves out are reserved."""
+    data = {'attendance': 'pool=general cpu=100m memory=384Mi',
+            'notifications': 'pool=general cpu=50m memory=256Mi',
+            'teacher-web': 'pool=general cpu=50m memory=128Mi',
+            'observability': 'pool=general cpu=100m memory=512Mi', **entries}
+    return {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': k8s.RESERVATIONS},
+            'data': {k: v for k, v in data.items() if v is not None}}
 
 
 def release():
@@ -102,6 +123,8 @@ def release():
                  container='postgres'),
         workload('cirrus-kafka', KAFKA, 'general', kind='StatefulSet', memory='1Gi',
                  container='kafka', writable=True),
+        *topics(),
+        reserved(),
     ]
 
 
@@ -292,18 +315,70 @@ class RenderCheckTests(unittest.TestCase):
         # Every CIRRUS_* or KAFKA_* name in the entry points, except the optional ones, must be
         # in SERVICE_SETTINGS, so a new required setting cannot slip past the chart.
         import re
-        # CIRRUS_RECOGNITION_PERSIST_RESULTS is an opt-in the chart leaves unset (see
-        # infrastructure/kubernetes/README.md, "Settings follow the code").
-        optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY',
-                    'CIRRUS_RECOGNITION_PERSIST_RESULTS'}
+        optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY'}
+        # With persistence on, the consumer opens the store through __main__.results_store(),
+        # which reads CIRRUS_RECOGNITION_DSN_FILE; that is the only name it takes from there.
+        via_results_store = {'CIRRUS_RECOGNITION_DSN_FILE'}
         sources = {'cirrus-attendance': ['services/attendance/__main__.py'],
-                   'cirrus-recognition': ['services/recognition/consumer.py', 'services/recognition/runtime.py']}
+                   'cirrus-recognition': ['services/recognition/consumer.py', 'services/recognition/runtime.py'],
+                   'cirrus-recognition-api': ['services/recognition/__main__.py']}
         for name, files in sources.items():
             read = set()
             for file in files:
-                read |= set(re.findall(r'"((?:CIRRUS|KAFKA)_[A-Z0-9_]+)"', (ROOT / file).read_text()))
+                read |= set(re.findall(r'["\']((?:CIRRUS|KAFKA)_[A-Z0-9_]+)["\']', (ROOT / file).read_text()))
+            if name == 'cirrus-recognition':
+                self.assertIn('results_store', (ROOT / 'services/recognition/consumer.py').read_text())
+                read |= via_results_store
             with self.subTest(service=name):
                 self.assertEqual(read - optional, k8s.SERVICE_SETTINGS[name])
+
+    def test_topic_drift_fails(self):
+        docs = release()
+        topic_map = next(d for d in docs if d['kind'] == 'ConfigMap' and d['metadata']['name'] == k8s.TOPICS_JOB)
+        topic_map['data']['topics.txt'] = topic_map['data']['topics.txt'].replace('photo.stored 6', 'photo.stored 2')
+        self.assertTrue(any('differ from' in p for p in k8s.check_topics(ROOT, docs)))
+        job = next(d for d in release() if d['kind'] == 'Job')
+        job['spec']['template']['spec']['containers'][0]['args'] = ['--replication-factor 3']
+        found = k8s.check_topics(ROOT, [job] + [d for d in release() if d['kind'] == 'ConfigMap'])
+        self.assertTrue(any('replication factor' in p for p in found))
+        self.assertTrue(any('topic config' in p for p in found))
+        self.assertTrue(k8s.check_topics(ROOT, [d for d in release() if d['kind'] != 'Job']))
+
+    def test_reservation_rules(self):
+        def placement_problems(docs):
+            placement, pools = k8s.load_plan(ROOT)
+            return k8s.check_placement(docs, placement, pools)
+        base = [d for d in release() if d['metadata']['name'] != k8s.RESERVATIONS]
+        self.assertEqual(placement_problems(base + [reserved()]), [])
+        missing = placement_problems(base + [reserved(**{'teacher-web': None})])
+        self.assertTrue(any('cirrus-teacher-web' in p and 'neither rendered nor reserved' in p for p in missing))
+        wrong_pool = placement_problems(base + [reserved(observability='pool=recognition cpu=1m memory=1Mi')])
+        self.assertTrue(any('observability on pool recognition' in p for p in wrong_pool))
+        twice = placement_problems(base + [reserved(auth='pool=general cpu=1m memory=1Mi')])
+        self.assertTrue(any('auth is reserved and also rendered' in p for p in twice))
+        over = placement_problems(base + [reserved(observability='pool=general cpu=100m memory=4Gi')])
+        self.assertTrue(any('pool general: memory limits' in p for p in over))
+
+    def test_persistence_value_is_checked(self):
+        docs = release()
+        env = find(docs, 'cirrus-recognition')['spec']['template']['spec']['containers'][0]['env']
+        next(e for e in env if e['name'] == 'CIRRUS_RECOGNITION_PERSIST_RESULTS')['value'] = '0'
+        self.assertTrue(any('CIRRUS_RECOGNITION_PERSIST_RESULTS' in p for p in k8s.check_service_settings(docs)))
+
+    def test_topics_follow_the_catalogue(self):
+        lines, replication, config = k8s.expected_topics(ROOT)
+        self.assertEqual(len(lines), 8)
+        self.assertIn('photo.stored 6', lines)
+        self.assertIn('photo.stored.recognition.dlq 1', lines)
+        self.assertEqual((replication, config['retention.ms']), (1, '604800000'))
+
+    def test_reservations_parse_and_reject_junk(self):
+        doc = {'kind': 'ConfigMap', 'metadata': {'name': k8s.RESERVATIONS},
+               'data': {'teacher-web': 'pool=general cpu=50m memory=128Mi'}}
+        self.assertEqual(k8s.reservations([doc]), {'teacher-web': ('general', 128, 50)})
+        doc['data']['teacher-web'] = 'pool=general cpu=50m memory=lots'
+        with self.assertRaises(ValueError):
+            k8s.reservations([doc])
 
     def test_fixture_with_secret_object_fails(self):
         root = Path(tempfile.mkdtemp())

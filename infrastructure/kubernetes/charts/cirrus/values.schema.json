@@ -2,7 +2,8 @@
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "CIRRUS release values (S03-11)",
   "type": "object",
-  "required": ["pools", "services", "postgres", "kafka", "serviceSecurity", "credentialFileInstaller"],
+  "required": ["pools", "services", "postgres", "kafka", "serviceSecurity", "credentialFileInstaller",
+               "kafkaTopics", "migrations", "reservations"],
   "definitions": {
     "image": {
       "type": "string",
@@ -98,6 +99,7 @@
           "pool": {"$ref": "#/definitions/pool"},
           "replicas": {"type": "integer", "minimum": 0},
           "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "command": {"type": "array", "items": {"type": "string"}, "minItems": 1},
           "args": {"type": "array", "items": {"type": "string"}},
           "env": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]}},
           "secretEnv": {"type": "object", "additionalProperties": {"$ref": "#/definitions/keyReference"}},
@@ -111,6 +113,47 @@
           "autoscaling": {"$ref": "#/definitions/toggle"},
           "ingress": {"$ref": "#/definitions/toggle"}
         }
+      }
+    },
+    "kafkaTopics": {
+      "type": "object",
+      "required": ["enabled", "bootstrap", "replicationFactor", "config", "topics", "heapOpts",
+                   "backoffLimit", "activeDeadlineSeconds", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "bootstrap": {"type": "string", "pattern": "^[a-z0-9.-]+:[0-9]+$"},
+        "replicationFactor": {"type": "integer", "minimum": 1},
+        "config": {"type": "object", "additionalProperties": {"type": "string"}},
+        "topics": {"type": "array", "minItems": 1, "items": {
+          "type": "object", "required": ["name", "partitions"], "additionalProperties": false,
+          "properties": {"name": {"type": "string", "pattern": "^[a-z][a-z0-9.-]*$"},
+                         "partitions": {"type": "integer", "minimum": 1}}}},
+        "heapOpts": {"type": "string"},
+        "backoffLimit": {"type": "integer", "minimum": 0},
+        "activeDeadlineSeconds": {"type": "integer", "minimum": 60},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "migrations": {
+      "type": "object",
+      "required": ["enabled", "workingDir", "backoffLimit", "activeDeadlineSeconds", "resources"],
+      "if": {"properties": {"enabled": {"const": true}}},
+      "then": {"required": ["image"]},
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/image"},
+        "workingDir": {"type": "string", "pattern": "^/"},
+        "backoffLimit": {"type": "integer", "minimum": 0},
+        "activeDeadlineSeconds": {"type": "integer", "minimum": 60},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "reservations": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object", "required": ["pool", "cpu", "memory"], "additionalProperties": false,
+        "properties": {"pool": {"$ref": "#/definitions/pool"}, "cpu": {"type": "string"},
+                       "memory": {"type": "string"}}
       }
     },
     "postgres": {

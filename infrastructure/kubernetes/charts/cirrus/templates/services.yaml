@@ -92,6 +92,10 @@ spec:
         - name: {{ $name }}
           image: {{ include "cirrus.image" (dict "component" $component "image" $svc.image) }}
           imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          {{- with $svc.command }}
+          command:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           {{- with $svc.args }}
           args:
             {{- toYaml . | nindent 12 }}

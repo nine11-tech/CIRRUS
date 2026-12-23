@@ -2,7 +2,8 @@
 
 S03-11: the pinned CIRRUS release for the three-VM k3s cluster. One Helm chart,
 [charts/cirrus](charts/cirrus), deploys the five services (auth, students, attendance,
-notifications, recognition), PostgreSQL and Kafka. Nothing here is deployed yet. The chart is
+notifications, recognition, plus the Recognition read API), PostgreSQL, Kafka and two release
+Jobs (Kafka topics, database migrations). Nothing here is deployed yet. The chart is
 linted, rendered and checked in CI, and no cluster runs it.
 
 ```bash
@@ -31,7 +32,7 @@ on the designated host.
 | --- | --- |
 | `charts/cirrus/values.yaml` | Defaults: pools, resources, Secret references, PostgreSQL and Kafka images |
 | `charts/cirrus/values.schema.json` | Shapes Helm enforces before rendering (digest pattern, requests and limits, Secret refs) |
-| `charts/cirrus/templates/` | `services.yaml` (one Deployment, Service and ServiceAccount per service), `postgres.yaml`, `kafka.yaml`, shared rules in `_helpers.tpl` |
+| `charts/cirrus/templates/` | `services.yaml` (one Deployment, Service and ServiceAccount per service), `postgres.yaml`, `kafka.yaml`, `jobs.yaml` (topic and migration hooks), `reservations.yaml` (capacity held for planned workloads), shared rules in `_helpers.tpl` |
 | `fixtures/values-fixture.yaml` | The values the render check uses: placeholder service images only |
 | [scripts/checks/k8s_render.py](../../scripts/checks/k8s_render.py) | The render check, with [tests](../../tests/test_k8s_render.py) |
 
@@ -54,8 +55,13 @@ service image, so a release must set every one. When a service image is built, i
 and memory for both. The check sums memory limits × replicas per pool and fails if the sum
 exceeds the VM's RAM in
 [single-host-plan.json](../architecture/single-host-plan.json) minus 1 GiB for Ubuntu and the
-k3s agent. It also fails if the CPU requests exceed the VM's vCPUs. Today the general pool
-holds 2.6 GiB of limits on 6 GiB, which leaves room for teacher-web and observability.
+k3s agent. It also fails if the CPU requests exceed the VM's vCPUs. The general pool holds
+the services, the read API, PostgreSQL, Kafka and the release Jobs (counted as if they ran
+with everything else, although they exit after install), plus `reservations`: 128 MiB for
+teacher-web and 512 MiB for an observability backend. Those two are in the plan but have no
+workload yet; a reservation keeps their share out of the services' reach, and the check fails
+if a plan component on a worker is neither rendered nor reserved. The reservation figures
+are planning numbers, not measurements.
 Recognition is sized to the S03-13 ScaledObject's per-pod budget (requests equal limits,
 1000m and 1536Mi), and the check counts it at the ScaledObject's `maxReplicaCount` (3), so
 4.5 GiB of 8 GiB.
@@ -125,19 +131,58 @@ is not on the read-only, in-memory folder.
 kubectl -n cirrus create secret generic cirrus-postgres --from-file=password=<file outside the repo>
 ```
 
-**Settings follow the code.** The attendance and recognition settings are the names their S02-19
-entry points read (`services/attendance/__main__.py`, `services/recognition/consumer.py` and
-`runtime.py`). The render check requires each of them (`SERVICE_SETTINGS`), and
-`tests/test_k8s_render.py` fails if an entry point starts reading a name the chart does not
-set. `CIRRUS_RECOGNITION_PERSIST_RESULTS` is the one recognition name the chart leaves
-unset on purpose: the test lists it as optional, and unset keeps the S02-19 consumer
-mode, in which results are published to Kafka but not persisted. Setting it to `1`
-makes the consumer also read `CIRRUS_RECOGNITION_DSN_FILE` (see
-[HTTP.md](../../services/recognition/HTTP.md)), which this chart does not provide yet.
+**Settings follow the code.** The attendance, recognition and read API settings are the
+names their entry points read (`services/attendance/__main__.py`,
+`services/recognition/consumer.py` and `runtime.py`, `services/recognition/__main__.py`).
+The render check requires each of them (`SERVICE_SETTINGS`), and `tests/test_k8s_render.py`
+fails if an entry point starts reading a name the chart does not set. The worker runs with
+`CIRRUS_RECOGNITION_PERSIST_RESULTS=1` (the check fails on any other value), so each terminal
+result is stored before it is announced and the read API can serve it (the
+[read-model decision](../../docs/decisions/0007-recognition-read-model.md)). That mode also
+reads `CIRRUS_RECOGNITION_DSN_FILE`, a recognition-writer DSN.
 Values with no safe default (project IDs, the Swift endpoint and container, retention,
-the attendance identity factory, the similarity threshold) are empty in `values.yaml`, and an
-empty value stops the render, so each environment must set them. Recognition does not listen
-on a port, so it has no `port` and no Service. The auth, students and notifications settings
+the identity factories, the similarity threshold, the Attendance URL the read API calls) are
+empty in `values.yaml`, and an empty value stops the render, so each environment must set
+them. The worker does not listen on a port, so it has no `port` and no Service.
+
+**The Recognition read API (`recognition-api`)** is the worker's image with another entry
+point (`command: python3 -B -m services.recognition`), listening on 8080 as
+`cirrus-recognition-api`, the Service the S03-18 gateway routes `GET /api/v1/recognition/...`
+to. Its readiness probe is `/healthz`, which checks the database. It reads session and photo
+bindings from Attendance over verified HTTPS only, and Attendance serves plain HTTP inside the
+cluster, so `CIRRUS_ATTENDANCE_BASE_URL` is the gateway's HTTPS address and the gateway CA
+comes from the `cirrus-gateway-ca` ConfigMap. It runs on cirrus-general, not on the
+recognition guest: S03-13's replica cap assumes that guest holds only worker pods
+(`CHART_PLACEMENT` in the render check records this, because the plan names components, not
+the read API). Its 96–256 MiB is a proposal, not a measurement.
+
+**Release Jobs.** `helm install` and `helm upgrade` run two hooks after the release resources
+exist, and wait for them:
+
+- `cirrus-kafka-topics` runs the pinned Kafka image's `kafka-topics.sh` for each topic in
+  `kafkaTopics.topics`: create if missing, then fail if the partition count differs (an
+  existing topic is never silently accepted). The render check requires the list, the
+  replication factor and the topic config to equal
+  [topics.json](../kafka/topics.json) with each topic's DLQ.
+- `cirrus-migrations` runs `database/migrate.py apply --database cirrus` as the PostgreSQL
+  bootstrap user. Its image is a release input with no default (`images.cirrus-migrations`):
+  Python 3, the psql client and the repository's `database/` folder in `/opt/cirrus`.
+
+Both retry (`backoffLimit` 10, 15 minutes at most) while PostgreSQL or Kafka start, and the
+services fail their own startup checks until both have run. Measured in Linux containers on
+2026-12-23, outside a cluster: the topic script created the catalogue on a fresh pinned
+broker as uid 1000 with a read-only root and a 384 MiB limit, a rerun passed unchanged, and a
+topic with other partitions failed it; the migration command applied the seven migrations to
+a fresh pinned PostgreSQL as uid 10001 with a 128 MiB limit, and a rerun applied nothing.
+
+**Install and removal order.** Create the Secrets and ConfigMaps the values reference first
+(the chart creates none): `cirrus-postgres`, the per-service credential Secrets including
+`cirrus-recognition-writer-db`, `cirrus-recognition-reader-db` and
+`cirrus-recognition-attendance-token`, and the `cirrus-gateway-ca` ConfigMap. The database
+roles behind the DSNs are an operator step today (the migrations create schemas and tables,
+not login roles). Then `helm install`; the hooks run after the Deployments are created.
+`helm uninstall` removes the workloads but keeps the hook Jobs' last run and the PostgreSQL
+and Kafka volumes; delete the Jobs, then the PVCs, only when the data is to go. The auth, students and notifications settings
 (`CIRRUS_LISTEN_PORT`, `CIRRUS_DB_*`, `CIRRUS_KAFKA_BOOTSTRAP`) remain this chart's proposal:
 their entry points on dev read no settings yet. Each service owner confirms them when they
 build the image.
@@ -162,7 +207,9 @@ same helm container and turns each manifest into JSON. The check covers:
 - the hardening listed above holds;
 - no Secret is rendered and credentials come from `secretKeyRef` or the copied credential files;
 - a Secret volume is mounted only by an init container;
-- attendance and recognition get every setting their entry points read;
+- attendance, recognition and the read API get every setting their entry points read, and
+  the worker persists results;
+- the topic Job creates exactly the `topics.json` catalogue;
 - the S03-13 ScaledObject's target is rendered with requests and limits equal to its per-pod
   budget, and the Kafka address it reads (`bootstrapServersFromEnv`) is a fully qualified
   `<service>.cirrus.svc.cluster.local:<port>` of a rendered Service, because the KEDA operator
@@ -171,13 +218,17 @@ same helm container and turns each manifest into JSON. The check covers:
 - each workload runs on its planned pool, and each pool fits its VM. A pod counts as the
   scheduler sizes it: the larger of its biggest init container and the sum of its running
   containers (sidecar init containers included), plus any pod overhead. The ScaledObject's
-  target counts at its `maxReplicaCount`.
+  target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
+  component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 20 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 32 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
-VM budget, recognition sized apart from S03-13 and a short Kafka name KEDA cannot resolve.
+VM budget, recognition sized apart from S03-13, a short Kafka name KEDA cannot resolve,
+persistence off or without its DSN, the read API without its CA or on the recognition guest,
+a topic left out or resized, changed retention, no migration image, and a reservation dropped
+or over budget.
 It passes only if each copy fails at the expected stage (helm or the check) for the expected
 reason. [tests/test_k8s_render.py](../../tests/test_k8s_render.py) runs under `make ci` with no
 Docker. It mutates manifests one rule at a time, for the rules values cannot reach (for
@@ -185,15 +236,12 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`).
 
 ## Not yet
 
-- The topic catalogue job (S02-11 `topics.json` → `kafka-topics.sh`) and database role
-  migrations as Jobs. Auto topic creation is off, so they are needed before a real deploy.
-- Probes for the services: no health endpoint is in the contracts yet (`probes` takes them).
+- The hook Jobs on k3s: the measurements above ran in plain containers, not a cluster.
+- Database login roles and their grants as a Job: the DSN Secrets assume they exist.
+- Probes for the other services: only the read API has a health endpoint (`probes` takes them).
 - The recognition model: the cache is an empty `emptyDir`; nothing in the chart places and
   verifies the pinned model in it yet.
-- Recognition result persistence and the Recognition read API (`python -m
-  services.recognition`, S03-24). Enabling `CIRRUS_RECOGNITION_PERSIST_RESULTS` needs a
-  recognition-writer DSN Secret copied as `CIRRUS_RECOGNITION_DSN_FILE`, and the API needs
-  its own Deployment, Service, reader DSN and Attendance client settings.
+- The teacher-web and observability workloads: the chart holds their reservations only.
 - A production identity factory for attendance (`CIRRUS_ATTENDANCE_AUTH_FACTORY`): dev has
   only the checkpoint's test factory.
 - NetworkPolicies, TLS on the Kafka listener and PodDisruptionBudgets.

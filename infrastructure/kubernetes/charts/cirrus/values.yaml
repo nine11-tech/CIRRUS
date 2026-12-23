@@ -40,6 +40,7 @@ serviceSecurity:
 #   image        required per environment, no default (see fixtures/ for the render fixture)
 #   pool         general | recognition, as placed in the deployment diagram
 #   port         the HTTP port, if the service listens (no port: no Service, no containerPort)
+#   command      optional container command, for a second entry point in the same image
 #   env          plain settings only; a name that looks like a credential is rejected, and an
 #                empty value is rejected so every deployment input must be set
 #   secretEnv    ENV_NAME -> {name, key} of an existing Secret, rendered as secretKeyRef
@@ -175,14 +176,19 @@ services:
       CIRRUS_SWIFT_PROJECT_ID: ""
       CIRRUS_SWIFT_STORAGE_URL: ""
       CIRRUS_SWIFT_CONTAINER: ""
-      # CIRRUS_RECOGNITION_PERSIST_RESULTS stays unset, so results are not persisted (the
-      # S02-19 consumer mode). Setting it to "1" also needs CIRRUS_RECOGNITION_DSN_FILE, a
-      # recognition-writer DSN, which the chart does not wire yet (README, "Not yet").
+      # Persist each terminal result before announcing it, so the read API below can serve
+      # it (docs/decisions/0007-recognition-read-model.md). Needs CIRRUS_RECOGNITION_DSN_FILE,
+      # the recognition-writer role.
+      CIRRUS_RECOGNITION_PERSIST_RESULTS: "1"
     credentialFiles:
       # Keystone application credential with the reader role (S03-06).
       CIRRUS_SWIFT_CREDENTIAL_FILE:
         name: cirrus-recognition-swift
         key: credential.json
+      # PostgreSQL DSN for the insert-only recognition writer role (the chart does not create it).
+      CIRRUS_RECOGNITION_DSN_FILE:
+        name: cirrus-recognition-writer-db
+        key: dsn
     configFiles:
       CIRRUS_SWIFT_CA_FILE:
         configMap: cirrus-swift-ca
@@ -195,6 +201,52 @@ services:
     resources:
       requests: {cpu: 1000m, memory: 1536Mi}
       limits: {cpu: 1000m, memory: 1536Mi}
+    autoscaling: {enabled: false}
+    ingress: {enabled: false}
+
+  recognition-api:
+    # The Recognition read API (services/recognition/__main__.py): GET /jobs, /jobs/{id} and
+    # /results/{id}, routed by the S03-18 gateway (cirrus-api-recognition). Same image as the
+    # worker, another entry point. It runs on cirrus-general: the recognition guest is
+    # reserved for worker replicas (S03-13 budget), and this API needs no model.
+    enabled: true
+    pool: general
+    replicas: 1
+    port: 8080
+    command: ["python3", "-B", "-m", "services.recognition"]
+    args: []
+    env:
+      CIRRUS_RECOGNITION_BIND_HOST: 0.0.0.0
+      CIRRUS_RECOGNITION_PORT: "8080"
+      # Deployment inputs, no default: set them per environment.
+      CIRRUS_RECOGNITION_PROJECT_ID: ""
+      # The API reads the session and photo binding from Attendance over verified HTTPS only
+      # (docs/decisions/0007-recognition-read-model.md). In the cluster Attendance serves plain HTTP, so this is the gateway's
+      # HTTPS address, e.g. https://<gateway host>, with its CA in cirrus-gateway-ca.
+      CIRRUS_ATTENDANCE_BASE_URL: ""
+      # Trusted local factory for the Recognition Keystone validator (module:function).
+      CIRRUS_RECOGNITION_AUTH_FACTORY: ""
+    credentialFiles:
+      # PostgreSQL DSN for the recognition reader role (SELECT only).
+      CIRRUS_RECOGNITION_DSN_FILE:
+        name: cirrus-recognition-reader-db
+        key: dsn
+      # The Attendance read bearer, reread from an owner-only file.
+      CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE:
+        name: cirrus-recognition-attendance-token
+        key: token
+    configFiles:
+      CIRRUS_ATTENDANCE_CA_FILE:
+        configMap: cirrus-gateway-ca
+        key: ca.pem
+    probes:
+      readinessProbe:
+        httpGet: {path: /healthz, port: http}
+        periodSeconds: 5
+        failureThreshold: 3
+    resources:
+      requests: {cpu: 50m, memory: 96Mi}
+      limits: {cpu: 500m, memory: 256Mi}
     autoscaling: {enabled: false}
     ingress: {enabled: false}
 
@@ -223,6 +275,56 @@ postgres:
   resources:
     requests: {cpu: 100m, memory: 256Mi}
     limits: {cpu: "1", memory: 512Mi}
+
+# Release Jobs (templates/jobs.yaml): Helm post-install/post-upgrade hooks, retried until the
+# broker or the database answers.
+#
+# Kafka topics from the S02-11 catalogue, created with the pinned Kafka image's kafka-topics.sh.
+# make k8s-render requires this list to equal infrastructure/kafka/topics.json (topics, their
+# DLQs with dlq_partitions, replication_factor and config).
+kafkaTopics:
+  enabled: true
+  bootstrap: cirrus-kafka:9092
+  replicationFactor: 1
+  config:
+    cleanup.policy: delete
+    min.insync.replicas: "1"
+    retention.ms: "604800000"
+  topics:
+    - {name: photo.stored, partitions: 6}
+    - {name: photo.stored.recognition.dlq, partitions: 1}
+    - {name: recognition.completed, partitions: 3}
+    - {name: recognition.completed.attendance.dlq, partitions: 1}
+    - {name: attendance.generated, partitions: 3}
+    - {name: attendance.generated.notifications-dispatch.dlq, partitions: 1}
+    - {name: notification.requested, partitions: 3}
+    - {name: notification.requested.notifications-delivery.dlq, partitions: 1}
+  heapOpts: -Xms64m -Xmx192m
+  backoffLimit: 10
+  activeDeadlineSeconds: 900
+  # Measured locally: one run against the pinned broker under a 384 MiB container limit.
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 384Mi}
+
+# database/migrate.py apply. The image is a release input with no default (versions.toml
+# images.cirrus-migrations): Python 3, the psql client and the repository's database/ folder.
+migrations:
+  enabled: true
+  workingDir: /opt/cirrus
+  backoffLimit: 10
+  activeDeadlineSeconds: 900
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 128Mi}
+
+# Capacity held on a pool for planned workloads the chart does not render yet, counted by the
+# placement budget so the services cannot spend it. Planning figures, not measurements:
+#   teacher-web    the static teacher UI (S03-24), built with the release images
+#   observability  a metrics backend; S03-14 telemetry is in-process today (loopback /metrics)
+reservations:
+  teacher-web: {pool: general, cpu: 50m, memory: 128Mi}
+  observability: {pool: general, cpu: 100m, memory: 512Mi}
 
 kafka:
   enabled: true

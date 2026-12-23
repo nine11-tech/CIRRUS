@@ -31,3 +31,12 @@ services:
       CIRRUS_SWIFT_PROJECT_ID: "11111111111111111111111111111111"
       CIRRUS_SWIFT_STORAGE_URL: https://swift.fixture.invalid/v1/AUTH_11111111111111111111111111111111
       CIRRUS_SWIFT_CONTAINER: cirrus-photos
+  recognition-api:
+    image: ghcr.io/nine11-tech/cirrus-recognition:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    # Synthetic deployment inputs (.invalid host, fixture-only factory): render only.
+    env:
+      CIRRUS_RECOGNITION_PROJECT_ID: "11111111111111111111111111111111"
+      CIRRUS_ATTENDANCE_BASE_URL: https://gateway.fixture.invalid
+      CIRRUS_RECOGNITION_AUTH_FACTORY: fixture.not_deployable:build
+migrations:
+  image: ghcr.io/nine11-tech/cirrus-migrations:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000

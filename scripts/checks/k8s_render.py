@@ -17,13 +17,16 @@ The manifests are then checked:
              file: a Secret volume is mounted only in an init container, which copies it into
              a read-only, in-memory /run/cirrus/secrets for the service; no other plain env
              value has a credential-like name; tracked fixtures hold no Secret
-  settings   the attendance and recognition containers get every setting their S02-19
-             entry points read at startup (SERVICE_SETTINGS)
+  settings   the attendance, recognition and recognition-api containers get every setting
+             their entry points read at startup (SERVICE_SETTINGS)
+  topics     the Kafka topic Job creates exactly the S02-11 catalogue (topics.json): each
+             topic and its DLQ with their partitions, the replication factor and the config
   autoscale  the S03-13 ScaledObject's target exists, has requests = limits = its per-pod
              budget, and names a fully qualified Kafka address of a rendered Service; placement
              budgets the target at maxReplicaCount
   placement  each workload is on the pool of the VM the architecture plan gives it, and each
-             pool's limits fit its VM
+             pool's limits fit its VM, counting the capacity reservations; every plan
+             component on a worker is rendered or reserved
 
 --self-test renders bad copies of the fixture (one override each) and passes only if every
 copy is rejected by the expected stage: helm (schema or template) or this check.
@@ -44,12 +47,22 @@ VALUES = f'{FIXTURES}/values-fixture.yaml'
 CONVERTER = 'scripts/checks/k8s_yaml2json'
 MANIFEST = 'infrastructure/versions.toml'
 PLAN = 'infrastructure/architecture/single-host-plan.json'
+TOPICS = 'infrastructure/kafka/topics.json'
 NAMESPACE = 'cirrus'
 POOL_LABEL = 'cirrus.nine11.tech/pool'
 # Memory kept free on each worker VM for Ubuntu and the k3s agent.
 NODE_RESERVE_MIB = 1024
 # Plan component name -> workload name, where the plan uses the product name.
 PLAN_ALIASES = {'postgresql': 'postgres'}
+# Chart workloads that are parts of a plan component but not named in the plan. Each runs
+# next to what it serves; the recognition guest is reserved for worker replicas (S03-13).
+CHART_PLACEMENT = {
+    'cirrus-recognition-api': 'general',  # the Recognition read API: HTTP only, no model
+    'cirrus-kafka-topics': 'general',     # release Job, next to Kafka
+    'cirrus-migrations': 'general',       # release Job, next to PostgreSQL
+}
+RESERVATIONS = 'cirrus-capacity-reservations'
+TOPICS_JOB = 'cirrus-kafka-topics'
 TIMEOUT = int(os.environ.get('CIRRUS_CI_CHECK_TIMEOUT', '900'))
 
 IMAGE_REF = re.compile(r'^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._+-]+@sha256:[0-9a-f]{64}$')
@@ -75,8 +88,19 @@ SERVICE_SETTINGS = {
         'CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD', 'CIRRUS_SWIFT_CA_FILE', 'CIRRUS_SWIFT_CONTAINER',
         'CIRRUS_SWIFT_CREDENTIAL_FILE', 'CIRRUS_SWIFT_PROJECT_ID', 'CIRRUS_SWIFT_STORAGE_URL',
         'KAFKA_BOOTSTRAP_SERVERS',
+        # Result persistence (docs/decisions/0007-recognition-read-model.md): the consumer
+        # opens the store through __main__.results_store(), which reads the DSN file.
+        'CIRRUS_RECOGNITION_PERSIST_RESULTS', 'CIRRUS_RECOGNITION_DSN_FILE',
+    },
+    'cirrus-recognition-api': {  # services/recognition/__main__.py
+        'CIRRUS_ATTENDANCE_BASE_URL', 'CIRRUS_ATTENDANCE_CA_FILE',
+        'CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE', 'CIRRUS_RECOGNITION_AUTH_FACTORY',
+        'CIRRUS_RECOGNITION_BIND_HOST', 'CIRRUS_RECOGNITION_DSN_FILE', 'CIRRUS_RECOGNITION_PORT',
+        'CIRRUS_RECOGNITION_PROJECT_ID',
     },
 }
+# Values a setting must have where the chart sets it.
+SETTING_VALUES = {('cirrus-recognition', 'CIRRUS_RECOGNITION_PERSIST_RESULTS'): '1'}
 
 HELM_SCRIPT = r'''set -eu
 export HELM_CACHE_HOME=/tmp/helm/cache HELM_CONFIG_HOME=/tmp/helm/config HELM_DATA_HOME=/tmp/helm/data
@@ -322,7 +346,52 @@ def check_service_settings(docs):
         missing = sorted(required - given)
         if missing:
             problems.append(f'{name}: missing settings its entry point reads: {", ".join(missing)}')
+        values = {env.get('name'): env.get('value') for container in spec.get('containers') or []
+                  for env in container.get('env') or []}
+        for (workload, setting), wanted in SETTING_VALUES.items():
+            if workload == name and setting in values and values[setting] != wanted:
+                problems.append(f'{name}: {setting}={values[setting]!r}, expected {wanted!r}')
     return problems
+
+
+def expected_topics(root):
+    """(lines "name partitions", replication factor, config) from the S02-11 catalogue."""
+    catalogue = json.loads((Path(root) / TOPICS).read_text(encoding='utf-8'))
+    lines = []
+    for topic in catalogue['topics']:
+        lines += [f"{topic['name']} {topic['partitions']}", f"{topic['dlq']} {catalogue['dlq_partitions']}"]
+    return lines, catalogue['replication_factor'], dict(catalogue['config'])
+
+
+def check_topics(root, docs):
+    jobs = [d for d in docs if d.get('kind') == 'Job' and d['metadata']['name'] == TOPICS_JOB]
+    maps = [d for d in docs if d.get('kind') == 'ConfigMap' and d['metadata']['name'] == TOPICS_JOB]
+    if not jobs or not maps:
+        return [f'{TOPICS_JOB}: the topic Job and its ConfigMap must be rendered']
+    lines, replication, config = expected_topics(root)
+    problems = []
+    found = [line for line in (maps[0].get('data') or {}).get('topics.txt', '').splitlines() if line.strip()]
+    if found != lines:
+        problems.append(f'{TOPICS_JOB}: topics {found} differ from {TOPICS} {lines}')
+    script = ' '.join(a for c in pod_spec(jobs[0]).get('containers') or [] for a in c.get('args') or [])
+    if f'--replication-factor {replication}' not in script:
+        problems.append(f'{TOPICS_JOB}: replication factor must be {replication} ({TOPICS})')
+    given = dict(item.split('=', 1) for item in re.findall(r'--config "([^"]+)"', script))
+    if given != config:
+        problems.append(f'{TOPICS_JOB}: topic config {given} differs from {TOPICS} {config}')
+    return problems
+
+
+def reservations(docs):
+    """{name: (pool, memory MiB, CPU millicores)} from the capacity ConfigMap."""
+    out = {}
+    for doc in docs:
+        if doc.get('kind') == 'ConfigMap' and doc['metadata']['name'] == RESERVATIONS:
+            for name, text in (doc.get('data') or {}).items():
+                fields = dict(part.split('=', 1) for part in text.split())
+                out[name] = (fields.get('pool'), mebibytes(fields.get('memory', '0')),
+                             millicores(fields.get('cpu', '0')))
+    return out
 
 
 def check_fixture_files(root):
@@ -405,8 +474,11 @@ def check_autoscaling_handoff(docs, scaled):
 
 
 def check_placement(docs, placement, pools, scaled=None):
-    """Per-pool budget. A ScaledObject target counts at maxReplicaCount, its scaled-out size."""
+    """Per-pool budget. A ScaledObject target counts at maxReplicaCount, its scaled-out size.
+    Reservations count like a workload; a plan component on a worker must be one or the other."""
     problems = []
+    plan_names = set(placement)
+    placement = {**placement, **{k: v for k, v in CHART_PLACEMENT.items() if k not in placement}}
     spec = (scaled or {}).get('spec') or {}
     scaled_to = {(spec.get('scaleTargetRef') or {}).get('name'): spec.get('maxReplicaCount', 1)} if scaled else {}
     used = {pool: [0.0, 0.0] for pool in pools}  # memory limit MiB, CPU request millicores
@@ -425,6 +497,25 @@ def check_placement(docs, placement, pools, scaled=None):
             used[expected][1] += replicas * pod_quantity(spec, 'requests', 'cpu', millicores)
         except ValueError as error:
             problems.append(f'{name}: {error}')
+    try:
+        reserved = reservations(docs)
+    except ValueError as error:
+        reserved = {}
+        problems.append(f'{RESERVATIONS}: {error}')
+    rendered = {name for _, name, _ in workloads(docs)}
+    for short, (pool, memory, cpu) in reserved.items():
+        name = f'cirrus-{short}'
+        if name in rendered:
+            problems.append(f'{RESERVATIONS}: {short} is reserved and also rendered')
+        elif placement.get(name) != pool:
+            problems.append(f'{RESERVATIONS}: {short} on pool {pool}, but the plan places it on '
+                            f'cirrus-{placement.get(name)}')
+        else:
+            used[pool][0] += memory
+            used[pool][1] += cpu
+    for name in sorted(plan_names - rendered - {f'cirrus-{short}' for short in reserved}):
+        problems.append(f'{name}: placed on cirrus-{placement[name]} by {PLAN} but neither rendered '
+                        f'nor reserved')
     for pool, (memory, cpu) in used.items():
         ram, vcpus = pools[pool]
         if memory > ram - NODE_RESERVE_MIB:
@@ -443,7 +534,7 @@ def check_manifests(root, docs, release=False):
     if not any(True for _ in workloads(docs)):
         return ['render produced no workload']
     return (check_images(docs, pinned, placeholders, release) + check_resources(docs)
-            + check_credential_files(docs) + check_service_settings(docs)
+            + check_credential_files(docs) + check_service_settings(docs) + check_topics(root, docs)
             + check_autoscaling_handoff(docs, scaled)
             + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools, scaled))
 
@@ -525,6 +616,32 @@ MUTATIONS = (
     ('init container over budget', 'check', 'pool general: memory limits',
      {'credentialFileInstaller': {'resources': {'requests': {'cpu': '10m', 'memory': '16Mi'},
                                                 'limits': {'cpu': '100m', 'memory': '8Gi'}}}}),
+    ('result persistence turned off', 'check', 'CIRRUS_RECOGNITION_PERSIST_RESULTS=',
+     {'services': {'recognition': {'env': {'CIRRUS_RECOGNITION_PERSIST_RESULTS': '0'}}}}),
+    ('persistence without its DSN file', 'check', 'cirrus-recognition: missing settings',
+     {'services': {'recognition': {'credentialFiles': {'CIRRUS_RECOGNITION_DSN_FILE': None}}}}),
+    ('read API without its Attendance CA', 'check', 'cirrus-recognition-api: missing settings',
+     {'services': {'recognition-api': {'configFiles': None}}}),
+    ('read API on the recognition guest', 'check', 'cirrus-recognition-api: nodeSelector',
+     {'services': {'recognition-api': {'pool': 'recognition'}}}),
+    ('a topic left out', 'check', 'differ from infrastructure/kafka/topics.json',
+     {'kafkaTopics': {'topics': [{'name': 'photo.stored', 'partitions': 6}]}}),
+    ('wrong partition count', 'check', 'differ from infrastructure/kafka/topics.json',
+     {'kafkaTopics': {'topics': [{'name': t, 'partitions': 1} for t in (
+         'photo.stored', 'photo.stored.recognition.dlq', 'recognition.completed',
+         'recognition.completed.attendance.dlq', 'attendance.generated',
+         'attendance.generated.notifications-dispatch.dlq', 'notification.requested',
+         'notification.requested.notifications-delivery.dlq')]}}),
+    ('topic retention changed', 'check', 'topic config',
+     {'kafkaTopics': {'config': {'retention.ms': '86400000'}}}),
+    ('topic Job turned off', 'check', 'the topic Job and its ConfigMap must be rendered',
+     {'kafkaTopics': {'enabled': False}}),
+    ('migrations without an image', 'helm', 'migrations',
+     {'migrations': {'image': None}}),
+    ('teacher-web reservation dropped', 'check', 'cirrus-teacher-web: placed on cirrus-general',
+     {'reservations': {'teacher-web': None}}),
+    ('reservation over budget', 'check', 'pool general: memory limits',
+     {'reservations': {'observability': {'pool': 'general', 'cpu': '100m', 'memory': '2Gi'}}}),
 )
 
 
