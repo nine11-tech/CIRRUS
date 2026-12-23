@@ -6,9 +6,9 @@ bearer tokens to fixed synthetic grants. It is not Keystone, issues nothing and
 must never be wired into a deployment. The stack runner writes the token file
 (owner-only, mode 0600) and removes it at cleanup.
 
-Also provides `attendance_config`, the trusted factory PR #147's
+Also provides `attendance_config`, the trusted factory that
 `python -m services.attendance --factory` loads, and `HandOffProducer`, the
-STAND-IN photo producer that #147's own dispatcher publishes through.
+STAND-IN photo producer that Attendance's own dispatcher publishes through.
 """
 import base64
 import http.client
@@ -103,7 +103,7 @@ class HandOffProducer:
 
 
 def attendance_config():
-    """PR #147 runtime factory: connect, validator, project_id, dependencies, upload_service, photo_producer."""
+    """Attendance runtime factory: connect, validator, project_id, dependencies, upload_service, photo_producer."""
     from infrastructure.swift.http_adapter import SwiftObjectAdapter
     from services.attendance import runtime_store, store
     from services.attendance.clients import Dependencies, RestClient

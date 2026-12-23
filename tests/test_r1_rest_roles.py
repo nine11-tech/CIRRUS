@@ -11,7 +11,7 @@ class RuntimeAccessTests(unittest.TestCase):
         roles = {name: object() for name in r1_stack.GRANTS}
         self.assertEqual(r1_stack.connections('students', roles), {'dsn': roles['students_api']})
         self.assertEqual(r1_stack.connections('attendance', roles), {'dsn': roles['attendance_api']})
-        # The worker reaches Attendance data only through the #147 dispatcher hand-off.
+        # The worker reaches Attendance data only through the Attendance dispatcher hand-off.
         self.assertEqual(r1_stack.connections('worker', roles), {'worker_dsn': roles['recognition_worker']})
         for process in ('gateway', 'attendance-tls', 'auth', 'keystone-standin', 'recognition'):
             self.assertEqual(r1_stack.connections(process, roles), {})
@@ -19,7 +19,7 @@ class RuntimeAccessTests(unittest.TestCase):
                       for dsn in r1_stack.connections(process, roles).values()]
         self.assertEqual(len(handed_out), len(set(map(id, handed_out))))
 
-    def test_no_relay_login_and_attendance_updates_only_what_147_writes(self):
+    def test_no_relay_login_and_attendance_updates_only_what_it_writes(self):
         grants = r1_stack.GRANTS
         self.assertEqual(set(grants), {'students_api', 'attendance_api', 'recognition_api', 'recognition_worker'})
         self.assertNotIn('relay', ' '.join(grants.values()))
@@ -28,7 +28,7 @@ class RuntimeAccessTests(unittest.TestCase):
             'GRANT UPDATE(revision, current_result_id) ON attendance.sessions TO attendance_api;',
             'GRANT UPDATE(row_count) ON attendance.roster_snapshots TO attendance_api;',
             'GRANT UPDATE(state, stored_at) ON attendance.photo_upload_requests TO attendance_api;',
-            # New for #147 50a72b9: photo selection and the dispatcher's published timestamp.
+            # Photo selection and the dispatcher's published timestamp.
             'GRANT UPDATE(photo_id) ON attendance.selected_photos TO attendance_api;',
             'GRANT UPDATE(published_at) ON attendance.outbox TO attendance_api;',
         })
@@ -82,11 +82,11 @@ class MigrationChainTests(unittest.TestCase):
         (database / 'migrate.py').write_text(STUB.format(names=names))
         return Path(folder.name)
 
-    def test_before_147_merges_its_checkout_supplies_the_whole_chain(self):
+    def test_a_longer_attendance_checkout_supplies_the_whole_chain(self):
         runner = r1_stack.migration_runner(self.checkout(*BASE), self.checkout(*BASE, RUNTIME))
         self.assertEqual(runner.MIGRATIONS, (*BASE, RUNTIME))
 
-    def test_after_147_merges_the_runtime_migration_is_not_added_again(self):
+    def test_the_runtime_migration_is_not_added_again(self):
         merged = self.checkout(*BASE, RUNTIME)
         for tree in (merged, self.checkout(*BASE, RUNTIME)):
             self.assertEqual(r1_stack.migration_runner(merged, tree).MIGRATIONS, (*BASE, RUNTIME))

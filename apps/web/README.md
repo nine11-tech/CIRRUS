@@ -102,7 +102,7 @@ from the repository root.
 | Command | Expected result |
 | --- | --- |
 | `npm run typecheck` | Both TypeScript configurations pass. |
-| `npm run test:unit` | 93 tests pass across 6 files, including the REST client contract tests. |
+| `npm run test:unit` | 156 tests pass across 7 files, including the REST client contract tests. |
 | `npm run build` | Vite writes `dist/`. The existing JavaScript chunk-size warning is non-fatal. |
 | `npm run test:e2e` | 45 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
 
@@ -293,9 +293,7 @@ account store. The flow uses these operations from `contracts/http/v1`:
 | Review | Attendance `reconcileAttendance`, `getAttendanceReconciliation`, `saveAttendanceReviewDraft`, `getCurrentAttendanceReview`, `reviewAttendance`. Recognition `getRecognitionResult`. |
 | Finalize and export | Attendance `finalizeAttendance`, `exportAttendance`. |
 
-Only PR #147 (S03-01) serves the Attendance session, reconciliation, review,
-finalization and export routes. The client follows the dev contract, which #147
-implements unchanged. The contract has no session listing, so the module screen
+The Attendance v1 contract has no session listing, so the module screen
 offers **Start a new attendance session** and **Open session** by ID.
 
 ### Save and reopen a review

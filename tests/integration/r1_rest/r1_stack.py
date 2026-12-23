@@ -4,14 +4,11 @@ Reuses the S02-19 SAIO rehearsal (#37, run 8656df775660) building blocks from th
 checked-out tree: tests/integration/checkpoint1_postgres.py (pinned PostgreSQL +
 database/migrate.py) and checkpoint1_swift.py (pinned Swift all-in-one, TLS, TempAuth).
 
-    python -B tests/integration/r1_rest/r1_stack.py --tree PATH_TO_PR147_CHECKOUT \
-        --ui-dist apps/web/dist-rest -- CMD...
-
-Leave out --tree once #147 is part of this checkout.
+    python -B tests/integration/r1_rest/r1_stack.py --ui-dist .local/dist-rest -- CMD...
 
 CMD runs with R1_BASE_URL, R1_USERNAME, R1_PASSWORD, R1_PROJECT_ID and R1_BROKER_URL set. Synthetic
 data only. Not S03 evidence and not a DevStack deployment: Keystone, Kafka delivery
-and inference are simulated. Only Attendance, and the migrations it adds, come from --tree.
+and inference are simulated. --tree runs Attendance, and the migrations it adds, from another checkout.
 """
 import argparse
 import importlib.util
@@ -86,9 +83,8 @@ def load_migrate(checkout):
 def migration_runner(root, tree):
     """The one runner that covers this checkout and the Attendance checkout.
 
-    Before #147 merges its checkout has the longer chain; afterwards this checkout does, or
-    both are equal. The shorter chain must be the start of the longer one with identical
-    files. Anything else would need SQL outside the runner's history, so it is an error.
+    Without --tree they are the same checkout. With --tree either chain may be longer, but the
+    shorter one must be the start of the longer one with identical files. Anything else would need SQL outside the runner's history, so it is an error.
     """
     ours, theirs = load_migrate(root), load_migrate(tree)
     longer, shorter = (theirs, ours) if len(theirs.MIGRATIONS) > len(ours.MIGRATIONS) else (ours, theirs)
@@ -98,7 +94,7 @@ def migration_runner(root, tree):
         if longer.file_sql(name)[1] != shorter.file_sql(name)[1]:
             raise MigrationSetupError(f'Migration differs between checkouts: {name}')
     if ATTENDANCE_RUNTIME not in longer.MIGRATIONS:
-        raise MigrationSetupError(f'{ATTENDANCE_RUNTIME} is in neither checkout; pass --tree with #147')
+        raise MigrationSetupError(f'{ATTENDANCE_RUNTIME} is in neither checkout')
     return longer
 
 
@@ -205,7 +201,7 @@ class Stack:
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument('--tree', type=Path, default=HERE.parents[2],
-                        help='checkout providing the #147 Attendance runtime (default: this checkout)')
+                        help='run Attendance from another checkout (default: this checkout)')
     parser.add_argument('--ui-dist', required=True, type=Path, help='VITE_API_MODE=rest build output')
     parser.add_argument('--python', default=sys.executable)
     parser.add_argument('--attendance-image',
@@ -333,9 +329,9 @@ def main():
                 wait_port(port, process, seconds=60)
         record['services'] = {name: 'real' for name in ('auth', 'students', 'recognition')}
         record['services'].update({
-            'attendance': 'real #147 runtime from ' + ('this checkout' if tree == root else 'a separate checkout'),
+            'attendance': 'real, from ' + ('this checkout' if tree == root else 'a separate checkout'),
             'worker': 'real worker, STAND-IN inference',
-            'photo.stored': '#147 dispatcher, STAND-IN producer and broker (local HTTP hand-off, no Kafka)',
+            'photo.stored': 'Attendance dispatcher, STAND-IN producer and broker (local HTTP hand-off, no Kafka)',
             'keystone': 'STAND-IN /identity/v3, token validation and grants',
             'gateway': 'local harness including Attendance TLS proxy',
         })

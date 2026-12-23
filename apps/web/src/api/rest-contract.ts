@@ -247,7 +247,7 @@ function parseCsv(body: string): string[][] {
   return records;
 }
 
-// #147 prefixes ' to cells a spreadsheet would run as a formula; any other change is rejected.
+// Attendance prefixes ' to cells a spreadsheet would run as a formula; any other change is rejected.
 const formulaLike = (value: string) => /^[\t\r\n]/.test(value) || /^[=+\-@＝＋－＠]/.test(value.trimStart());
 
 /** Parse the export and require exactly the finalized rows: every official student once, in snapshot order. */

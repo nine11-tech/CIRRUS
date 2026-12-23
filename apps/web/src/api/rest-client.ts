@@ -1,8 +1,5 @@
 // REST client for the deployed /api/v1 services (build with VITE_API_MODE=rest).
 // Contracts: contracts/http/v1/{auth,students,attendance,recognition}.openapi.json.
-// Attendance session, reconciliation, review, finalization and export routes
-// are served only by PR #147 (S03-01, not yet merged); this code follows the
-// dev contract, which #147 implements without changing it.
 import { DecodeError } from "./demo-contract.js";
 import type {
   CsvDownload, Decoder, FinalizeRequest, FlagReason, ReviewSubmission, ReviewView, SavedReview, SessionRoster,
@@ -306,7 +303,7 @@ export function createRestClient(
     discoverPhotoJob: methods.discoverPhotoJob,
     readPhotoJob: methods.readPhotoJob,
 
-    /** createAttendanceSession bound to the module's current official roster. Served by #147. */
+    /** createAttendanceSession bound to the module's current official roster. */
     createSession: (moduleId: string, idempotencyKey: string = globalThis.crypto.randomUUID()) => guarded(async () => {
       const roster = unwrap(await methods.currentOfficialRoster(moduleId));
       const created = unwrap(await call({
@@ -332,7 +329,7 @@ export function createRestClient(
       return { session: current, roster: await snapshot(current) };
     }),
 
-    /** Reconcile once with the completed result, then build the human review view. Served by #147. */
+    /** Reconcile once with the completed result, then build the human review view. */
     review: (sessionId: string, resultId?: string) => guarded(async (): Promise<ReviewView> => {
       let current = await session(sessionId);
       if (current.state === "draft") {
@@ -341,7 +338,7 @@ export function createRestClient(
           method: "POST", path: `${sessionPath(sessionId)}/reconciliations`, status: 200, mutation: true,
           body: { recognition_result_id: resultId, expected_revision: current.revision },
           conflict: "stale_review",
-          // #147 returns 409 when the result's photo is no longer selected, and for other conflicts.
+          // Attendance returns 409 when the result's photo is no longer selected, and for other conflicts.
           // This tab cannot select a photo stored elsewhere; it can choose another or reopen the session.
           conflictMessage: "This photo result can no longer be used. If a newer photo was uploaded, continue " +
             "with that one where it was uploaded, or choose another photo here. Otherwise, reopen the session " +
@@ -367,7 +364,7 @@ export function createRestClient(
         ? null : unwrap(response);
       const savedReview = latest?.state === "stale" ? null : latest?.saved ?? null;
       const saved = savedReview?.review;
-      // #147 only serves reconciliation while review_required. A complete review
+      // Attendance only serves reconciliation while review_required. A complete review
       // already contains one resolution for every recorded flag.
       const reconciliation = complete ? null : unwrap(await call({
         method: "GET", path: `${sessionPath(sessionId)}/reconciliation`, status: 200,
@@ -425,7 +422,7 @@ export function createRestClient(
       return saved;
     }),
 
-    /** reviewAttendance: records the complete human review (state "reviewed"). Served by #147. */
+    /** reviewAttendance: records the complete human review (state "reviewed"). */
     saveReview: (sessionId: string, input: ReviewSubmission) => guarded(async (): Promise<SavedReview> => {
       const receipt = unwrap(await call({
         method: "POST", path: `${sessionPath(sessionId)}/reviews`, status: 201, mutation: true,
@@ -441,7 +438,7 @@ export function createRestClient(
       return saved;
     }),
 
-    /** finalizeAttendance with the recorded review_id. Served by #147. */
+    /** finalizeAttendance with the recorded review_id. */
     finalize: (sessionId: string, input: FinalizeRequest) => guarded(async (): Promise<FinalizedAttendance> => {
       const saved = reviewed.get(sessionId);
       const review = saved?.review;
@@ -470,7 +467,7 @@ export function createRestClient(
       };
     }),
 
-    /** exportAttendance (text/csv, no-store). Served by #147. */
+    /** exportAttendance (text/csv, no-store). */
     exportCsv: (sessionId: string) => guarded(async (): Promise<CsvDownload> => {
       const current = await session(sessionId);
       if (current.state !== "finalized") {

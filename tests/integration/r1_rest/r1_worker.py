@@ -1,6 +1,6 @@
 """Synthetic rehearsal only. STAND-IN broker: local HTTP hand-off of photo.stored to the real worker.
 
-PR #147's own photo dispatcher (started by its factory HTTP mode) produces through
+Attendance's own photo dispatcher (started by its factory HTTP mode) produces through
 r1_identity.HandOffProducer, which POSTs each record here. A 204 reply is the stand-in
 delivery acknowledgement. No Kafka, partitions, consumer offsets or lag exist here.
 POST /control/hold and /control/release let the walkthrough delay delivery (503 while held),
