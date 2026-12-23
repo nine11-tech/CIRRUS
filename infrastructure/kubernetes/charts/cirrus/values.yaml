@@ -222,7 +222,8 @@ services:
       CIRRUS_RECOGNITION_PROJECT_ID: ""
       # The API reads the session and photo binding from Attendance over verified HTTPS only
       # (docs/decisions/0007-recognition-read-model.md). In the cluster Attendance serves plain HTTP, so this is the gateway's
-      # HTTPS address, e.g. https://<gateway host>, with its CA in cirrus-gateway-ca.
+      # HTTPS address with the Attendance path, e.g. https://<gateway host>/api/v1/attendance (the API
+      # refuses to start without that path: services/recognition/bindings.py), with its CA in cirrus-gateway-ca.
       CIRRUS_ATTENDANCE_BASE_URL: ""
       # Trusted local factory for the Recognition Keystone validator (module:function).
       CIRRUS_RECOGNITION_AUTH_FACTORY: ""
