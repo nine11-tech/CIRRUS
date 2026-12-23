@@ -18,8 +18,8 @@ responsable de l’intégration et de l’acceptation sur l’hôte désigné.
 `students/004_mutation_receipts.sql`, puis
 `attendance/002_photo_upload_outbox.sql` pour les réservations d'upload et
 l'outbox `photo.stored` de S02-19, puis `recognition/001_results.sql` et
-`attendance/003_service_runtime.sql`.
-La dernière migration ajoute brouillons, reçus, audit et outbox Attendance,
+`attendance/003_service_runtime.sql`, puis `students/005_synthetic_retention.sql` et `attendance/004_synthetic_retention.sql`. Voir le [runbook S03-07](privacy-retention.md).
+La migration Attendance 003 ajoute brouillons, reçus, audit et outbox Attendance,
 sans modifier les migrations publiées ni les tables Students. Le runner
 exige `--database` explicite et utilise `psql -X -1 -v ON_ERROR_STOP=1` : chaque
 migration et son entrée d'historique sont atomiques. La table d'historique
