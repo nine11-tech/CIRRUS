@@ -8,6 +8,15 @@ import io
 import os
 from pathlib import Path
 import unittest
+import json
+import threading
+from contextlib import closing
+from copy import deepcopy
+from dataclasses import replace
+from hashlib import md5
+from http.client import HTTPConnection
+from types import SimpleNamespace
+from unittest.mock import Mock
 
 from scripts.checks.postgresql import TemporaryPostgres, PostgresError
 from tests import test_postgresql_students as fixtures
@@ -64,6 +73,148 @@ class OfficialRosterHTTPTests(fixtures.StudentsHTTPFixture):
         self.error(self.request('POST', self.import_path, body=duplicate), 422, 'validation_error')
         self.assertEqual(self.counts(), before)
         self.assertEqual(self.request('POST', self.import_path, body=self.roster())[0], 201)
+
+
+class IntegratedAttendanceHTTPTests(fixtures.StudentsHTTPFixture):
+    """Real service HTTP and PostgreSQL; Recognition data and Swift are synthetic adapters."""
+    validator_type = shared.SharedValidator
+
+    def test_official_roster_through_reviewed_http_export(self):
+        from infrastructure.swift.http_adapter import WireObjectRef
+        from services.attendance.clients import Dependencies, RestClient
+        from services.attendance.http import attendance_server
+        from services.attendance.photos import PhotoUploadService
+        from services.recognition.api import recognition_server
+        from tests.test_attendance_service import fixtures as attendance_fixtures
+        from tests.test_attendance_upload import IMAGE, multipart
+        from tests.test_recognition_api import Repository
+
+        golden_roster, result, review = attendance_fixtures()
+        self.students = golden_roster['students']
+        self.prepare()
+        status, roster = self.request('POST', self.import_path, body=self.roster())
+        self.assertEqual(status, 201)
+        self.assertEqual(self.request('GET', self.import_path + '/current', actor='teacher')[0], 200)
+        teacher = self.validator.identities['teacher']
+        grants = set(teacher.module_permissions[self.modules[0]])
+        grants.update('attendance.' + action for action in ('create', 'read', 'upload', 'reconcile', 'review', 'finalize', 'export'))
+        grants.add('recognition.read')
+        self.validator.identities['teacher'] = replace(teacher, module_permissions={self.modules[0]: frozenset(grants)})
+
+        repo = Repository()
+        binding = Mock()
+        recognition = recognition_server(('127.0.0.1', 0), token_validator=self.validator,
+                                         repository=repo, bindings=binding, project_id=fixtures.PROJECT)
+        self._serve(recognition)
+        students_client = RestClient(f'http://127.0.0.1:{self.server.server_port}/api/v1/students',
+                                     lambda: 'teacher', synthetic_http=True)
+        recognition_client = RestClient(f'http://127.0.0.1:{recognition.server_port}/api/v1/recognition',
+                                        lambda: 'teacher', synthetic_http=True)
+
+        class Writer:
+            def upload(self, **kwargs):
+                etag = md5(kwargs['content'], usedforsecurity=False).hexdigest()
+                return SimpleNamespace(ref=WireObjectRef(kwargs['container'], kwargs['object_id'], etag),
+                                       delete_at=kwargs['delete_at'])
+
+        upload = PhotoUploadService(connect=self.connect, writer=Writer(), project_id=fixtures.PROJECT,
+                                    container='synthetic-private', max_photo_bytes=1048576, retention_seconds=3600)
+        attendance = attendance_server(('127.0.0.1', 0), self.connect, self.validator,
+                                       Dependencies(students_client, recognition_client),
+                                       project_id=fixtures.PROJECT, upload_service=upload)
+        self._serve(attendance)
+
+        def request(method, path, body=None, *, actor='teacher', key='synthetic-key', content_type='application/json'):
+            headers = {'X-Correlation-ID': fixtures.TRACE, 'Idempotency-Key': key}
+            if actor is not None:
+                headers['Authorization'] = 'Bearer ' + actor
+            if body is not None:
+                headers['Content-Type'] = content_type
+                if not isinstance(body, bytes):
+                    body = json.dumps(body)
+            with closing(HTTPConnection('127.0.0.1', attendance.server_port, timeout=10)) as conn:
+                conn.request(method, '/api/v1/attendance' + path, body, headers)
+                response = conn.getresponse()
+                raw = response.read()
+                return response.status, raw.decode() if response.getheader('Content-Type', '').startswith('text/csv') else json.loads(raw)
+
+        selection = {'module_id': self.modules[0], 'snapshot_id': roster['snapshot_id'], 'roster_version': 1}
+        self.assertEqual(request('POST', '/sessions', selection, actor=None)[0], 401)
+        self.assertEqual(request('POST', '/sessions', selection, actor='invalid-token')[0], 401)
+        self.assertEqual(request('POST', '/sessions', selection, actor='other-project')[0], 403)
+        self.assertEqual(request('POST', '/sessions', selection, actor='wrong-module')[0], 403)
+        self.assertEqual(request('POST', '/sessions', selection, actor='empty')[0], 403)
+        self.assertEqual(request('POST', '/sessions', selection, actor='student')[0], 403)
+        status, session = request('POST', '/sessions', selection, key='create')
+        self.assertEqual(status, 201, session)
+        path = '/sessions/' + session['session_id']
+        ctype, photo_body = multipart(('Content-Disposition: form-data; name="file"; filename="synthetic.png"\r\nContent-Type: image/png', IMAGE))
+        status, first = request('POST', path + '/photos', photo_body, key='upload-first', content_type=ctype)
+        self.assertEqual(status, 201, first)
+        status, photo = request('POST', path + '/photos', photo_body, key='upload', content_type=ctype)
+        self.assertEqual(status, 201, photo)
+        self.assertEqual(request('POST', path + '/photos', photo_body, key='upload-first', content_type=ctype), (201, first))
+        result.update(session_id=session['session_id'], snapshot_id=roster['snapshot_id'],
+                      photo_id=first['photo_id'], correlation_id=fixtures.TRACE)
+        repo.result = result
+        binding.resolve.return_value = dict(session_id=session['session_id'], photo_id=photo['photo_id'],
+                                            snapshot_id=roster['snapshot_id'], roster_version=1,
+                                            correlation_id=fixtures.TRACE, module_id=self.modules[0])
+        binding.resolve.return_value['photo_id'] = first['photo_id']
+        reconcile = {'recognition_result_id': result['result_id'], 'expected_revision': 3}
+        self.assertEqual(request('POST', path + '/reconciliations', reconcile, key='stale-photo')[0], 409)
+        result['photo_id'] = photo['photo_id']
+        binding.resolve.return_value['photo_id'] = photo['photo_id']
+        self.assertEqual(request('POST', path + '/reconciliations', dict(reconcile, expected_revision=2), key='stale-revision')[0], 412)
+        review.update(snapshot_id=roster['snapshot_id'], recognition_result_id=result['result_id'], expected_revision=4)
+        self.assertEqual(request('POST', path + '/finalizations', {'review_id': 'missing', 'expected_revision': 3,
+                                                                   'reason': 'Synthetic premature attempt'})[0], 409)
+        self.assertEqual(request('POST', path + '/reconciliations', reconcile, key='reconcile')[0], 200)
+        self.assertEqual(request('POST', path + '/reconciliations', reconcile, key='reconcile')[0], 200)
+        altered = deepcopy(result)
+        altered['detections'][0]['assessment'] = 'unknown'
+        altered['detections'][0]['candidates'] = []
+        repo.result = altered
+        self.assertEqual(request('POST', path + '/reconciliations', dict(reconcile, expected_revision=4), key='conflicting-result')[0], 409)
+        repo.result = result
+        status, reviewed = request('POST', path + '/reviews', review, key='review')
+        self.assertEqual(status, 201, reviewed)
+        final = {'review_id': reviewed['review_id'], 'expected_revision': reviewed['revision'], 'reason': 'Synthetic human review'}
+        status, finalized = request('POST', path + '/finalizations', final, key='final')
+        self.assertEqual(status, 201, finalized)
+        before_export = request('GET', path + '/export')
+        self.assertEqual(before_export[0], 200)
+        with self.connect() as db:
+            before = {table: db.execute(f'SELECT count(*) AS n FROM attendance.{table}').fetchone()['n']
+                      for table in ('finalizations', 'finalization_outbox', 'audit_log', 'mutation_receipts')}
+        self.assertEqual(request('POST', path + '/finalizations', final, key='final'), (201, finalized))
+        self.assertEqual(request('POST', path + '/reconciliations', reconcile, key='reconcile')[0], 200)
+        with self.connect() as db:
+            self.assertEqual({table: db.execute(f'SELECT count(*) AS n FROM attendance.{table}').fetchone()['n']
+                              for table in before}, before)
+        status, csv_output = request('GET', path + '/export')
+        self.assertEqual(status, 200)
+        self.assertEqual((status, csv_output), before_export)
+        self.assertEqual(csv_output, (ROOT / 'tests/fixtures/attendance/expected-reviewed.csv').read_text())
+        exported = list(csv.DictReader(io.StringIO(csv_output)))
+        self.assertEqual([(row['student_id'], row['student_name']) for row in exported],
+                         [(row['student_id'], row['student_name']) for row in self.students])
+        self.assertEqual(len(exported), len({row['student_id'] for row in exported}))
+        self.assertEqual([row['status'] for row in exported], ['P', 'P', 'A', 'P', 'P', 'A'])
+        with self.connect() as db:
+            for table in ('finalizations', 'finalization_outbox'):
+                self.assertEqual(db.execute(f'SELECT count(*) AS n FROM attendance.{table} WHERE session_id=%s',
+                                            (session['session_id'],)).fetchone()['n'], 1)
+            self.assertEqual(db.execute('SELECT count(*) AS n FROM attendance.outbox').fetchone()['n'], 2)
+            self.assertGreater(db.execute('SELECT count(*) AS n FROM attendance.mutation_receipts').fetchone()['n'], 0)
+            self.assertGreater(db.execute('SELECT count(*) AS n FROM attendance.audit_log').fetchone()['n'], 0)
+
+    def _serve(self, server):
+        thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
 
 
 @unittest.skipUnless(os.environ.get('CIRRUS_POSTGRES_TESTS') == '1',
