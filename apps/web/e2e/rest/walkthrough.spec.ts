@@ -284,6 +284,47 @@ test("review and finalize timeouts free the UI and Retry reuses the Idempotency-
   await page.getByRole("button", { name: "Sign out" }).click();
 });
 
+test("a lost session creation is replayed with the original body after a roster change", async ({ page }) => {
+  const sent: { key: string | null; body: string | null }[] = [];
+  page.on("request", async (request) => {
+    if (request.method() !== "POST" || !request.url().endsWith("/attendance/sessions")) return;
+    sent.push({ body: request.postData(), key: await request.headerValue("idempotency-key") });
+  });
+  await signIn(page);
+  await page.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
+  // Attendance commits the session, but its answer never reaches the page.
+  let committed = "";
+  await page.route("**/attendance/sessions", async (route) => {
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    committed = (await response.json()).session_id;
+    await route.abort();
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Start a new attendance session" }).click();
+  const alert = page.getByRole("alert");
+  await expect(alert.getByRole("button", { name: "Retry" })).toBeVisible();
+
+  // From now on the page would see a newer official roster (simulated answer).
+  let rosterReads = 0;
+  await page.route("**/rosters/current", async (route) => {
+    rosterReads++;
+    const response = await route.fetch();
+    const roster = await response.json();
+    await route.fulfill({ response, json: { ...roster, snapshot_id: "synthetic-newer", roster_version: roster.roster_version + 1 } });
+  });
+  const replay = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/attendance/sessions"));
+  await alert.getByRole("button", { name: "Retry" }).click();
+  const answer = await replay;
+  expect(answer.status()).toBe(201);
+  expect((await answer.json()).session_id).toBe(committed);
+  await expect(page.getByRole("heading", { name: "Session and official roster" })).toBeVisible();
+  expect(rosterReads).toBe(0);
+  expect(sent).toHaveLength(2);
+  expect(sent[0].key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(sent[1]).toEqual(sent[0]);
+  await page.getByRole("button", { name: "Sign out" }).click();
+});
+
 test("a token whose identity carries a privileged role is revoked before any teacher read", async ({ page }) => {
   const reads: string[] = [];
   page.on("request", (request) => {

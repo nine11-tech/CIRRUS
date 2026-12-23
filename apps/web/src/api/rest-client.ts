@@ -128,6 +128,9 @@ export function createRestClient(
   // One Idempotency-Key per logical mutation: a retry or re-click with the same operation and
   // body reuses it, so a lost response is replayed by the service instead of rejected as stale.
   const mutationKeys = new Map<string, string>();
+  // createSession attempts by caller key. The body is fixed by the first roster read: a retry
+  // after a lost response must be identical, or Attendance refuses the key with 409.
+  const sessionAttempts = new Map<string, { readonly module_id: string; readonly snapshot_id: string; readonly roster_version: number }>();
 
   function keyFor(spec: Call<unknown>): string | undefined {
     if (!spec.mutation) return undefined;
@@ -239,6 +242,7 @@ export function createRestClient(
   function clearReviewState() {
     knownSessions.clear();
     mutationKeys.clear();
+    sessionAttempts.clear();
     snapshots.clear();
     reviewed.clear();
   }
@@ -306,15 +310,28 @@ export function createRestClient(
     discoverPhotoJob: methods.discoverPhotoJob,
     readPhotoJob: methods.readPhotoJob,
 
-    /** createAttendanceSession bound to the module's current official roster. */
+    /**
+     * createAttendanceSession bound to the module's current official roster. One key is one
+     * attempt: repeating it resends the same body without reading the roster again. A new
+     * choice, or the latest roster, needs a new key.
+     */
     createSession: (moduleId: string, idempotencyKey: string = globalThis.crypto.randomUUID()) => guarded(async () => {
-      const roster = unwrap(await methods.currentOfficialRoster(moduleId));
+      let body = sessionAttempts.get(idempotencyKey);
+      if (body === undefined) {
+        const roster = unwrap(await methods.currentOfficialRoster(moduleId));
+        // A concurrent call with this key may have fixed the body first.
+        body = sessionAttempts.get(idempotencyKey) ??
+          { module_id: moduleId, snapshot_id: roster.id, roster_version: roster.version };
+        sessionAttempts.set(idempotencyKey, body);
+      }
+      if (body.module_id !== moduleId) {
+        throw new CallFailure(failure("invalid_input", "This request belongs to another module. Start a new session."));
+      }
+      const { snapshot_id: snapshotId, roster_version: rosterVersion } = body;
       const created = unwrap(await call({
         method: "POST", path: attendanceSessionsPath, status: 201, mutation: true, idempotencyKey,
-        body: { module_id: moduleId, snapshot_id: roster.id, roster_version: roster.version },
-        decode: (value) => readAttendanceSession(value, {
-          moduleId, snapshotId: roster.id, rosterVersion: roster.version,
-        }),
+        body,
+        decode: (value) => readAttendanceSession(value, { moduleId, snapshotId, rosterVersion }),
       }));
       knownSessions.set(created.sessionId, moduleId);
       return created;

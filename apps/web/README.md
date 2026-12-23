@@ -315,7 +315,9 @@ form in page memory. After a 401, sign back in as the same teacher and project
 in the same tab. Access is checked again. On conflict, copy any changes you
 want to retain before confirming **Open current review**. Reloading, signing
 out or switching accounts discards unsaved work. Identical writes retry with
-the same idempotency key within that signed-in page.
+the same idempotency key within that signed-in page. Retry after a lost session
+creation resends the original roster binding, even if the official roster has
+changed since. **Start a new attendance session** uses a new key and the latest roster.
 
 Attendance v1 supplies flagged detection IDs without a reason or reason enum.
 Only `flagReasons` in `src/api/rest-client.ts` derives display labels from

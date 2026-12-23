@@ -290,6 +290,83 @@ describe("REST client contract (OpenAPI v1 examples)", () => {
     expect(keys[2]).not.toBe("synthetic-attempt");
   });
 
+  it("replays a lost session creation with the original body after the roster changed", async () => {
+    const { server } = await signedIn();
+    // Attendance semantics: a committed key replays the same body and refuses a different one.
+    const receipts = new Map<string, string>();
+    let loseNext = true;
+    const api = createRestClient(defaultRestConfig, async (path, init) => {
+      const response = await server.transport(path, init);
+      if (init.method === "POST" && path.endsWith("/sessions") && response.status === 201 && loseNext) {
+        loseNext = false;
+        throw new TypeError("response lost after commit");
+      }
+      return response;
+    });
+    data(await api.signInWithPassword({ username: "synthetic-teacher", password: "synthetic-only", projectId: "synthetic-project" }));
+    server.overrides.set("createAttendanceSession", ({ headers, body }, fallback) => {
+      const key = headers.get("Idempotency-Key")!;
+      const text = JSON.stringify(body);
+      if (receipts.has(key) && receipts.get(key) !== text) {
+        return { status: 409, body: { code: "conflict", correlation_id: headers.get("X-Correlation-ID") } };
+      }
+      receipts.set(key, text);
+      const { snapshot_id, roster_version } = body as { snapshot_id: string; roster_version: number };
+      return { status: 201, body: { ...(fallback().body as object), snapshot_id, roster_version } };
+    });
+    const lost = await api.createSession("synthetic-module", "synthetic-attempt");
+    expect(lost.ok || lost.error.code).toBe("unavailable");
+
+    // The administration publishes a new official roster between the two tries.
+    server.values.set("getCurrentOfficialRoster", variant("getCurrentOfficialRoster",
+      { snapshot_id: "synthetic-roster-2", roster_version: 2 }));
+    const replayed = data(await api.createSession("synthetic-module", "synthetic-attempt"));
+    expect(replayed).toMatchObject({ snapshotId: "synthetic-roster", rosterVersion: 1 });
+    const operations = (id: string) => server.sent.filter(({ operationId }) => operationId === id);
+    const [first, retry] = operations("createAttendanceSession");
+    expect(retry.init.body).toBe(first.init.body);
+    expect(retry.headers.get("Idempotency-Key")).toBe(first.headers.get("Idempotency-Key"));
+    expect(operations("getCurrentOfficialRoster")).toHaveLength(1);
+
+    // A new action by the teacher has its own key and binds the new roster.
+    expect(data(await api.createSession("synthetic-module"))).toMatchObject({ snapshotId: "synthetic-roster-2", rosterVersion: 2 });
+    const fresh = operations("createAttendanceSession")[2];
+    expect(fresh.headers.get("Idempotency-Key")).not.toBe("synthetic-attempt");
+    expect(operations("getCurrentOfficialRoster")).toHaveLength(2);
+  });
+
+  it("reads the roster again when the first try failed before a body was sent", async () => {
+    const { api, server } = await signedIn();
+    server.overrides.set("getCurrentOfficialRoster", ({ headers }) => ({
+      status: 503, body: { code: "dependency_unavailable", correlation_id: headers.get("X-Correlation-ID") },
+    }));
+    expect((await api.createSession("synthetic-module", "synthetic-attempt")).ok).toBe(false);
+    expect(server.sent.some(({ operationId }) => operationId === "createAttendanceSession")).toBe(false);
+    server.overrides.delete("getCurrentOfficialRoster");
+    data(await api.createSession("synthetic-module", "synthetic-attempt"));
+  });
+
+  it("refuses to reuse a session key for another module", async () => {
+    const { api, server } = await signedIn();
+    data(await api.createSession("synthetic-module", "synthetic-attempt"));
+    const sent = server.sent.length;
+    const reused = await api.createSession("synthetic-other-module", "synthetic-attempt");
+    expect(reused.ok || reused.error.code).toBe("invalid_input");
+    expect(server.sent).toHaveLength(sent);
+  });
+
+  it("reports setup failures without demo wording", async () => {
+    const { api, server } = await signedIn();
+    for (const [status, message] of [[503, "The CIRRUS API is unavailable. Try again."],
+      [418, "The CIRRUS API returned an unexpected response."]] as const) {
+      server.overrides.set("getRosterSnapshot", ({ headers }) => ({
+        status, body: { code: "synthetic", correlation_id: headers.get("X-Correlation-ID") },
+      }));
+      const result = await api.roster("synthetic-session");
+      expect(result.ok || result.error.message).toBe(message);
+    }
+  });
+
   it("maps a stale review revision to stale_review", async () => {
     const { api, server } = await signedIn();
     data(await api.roster("synthetic-session"));
