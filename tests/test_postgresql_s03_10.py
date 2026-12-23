@@ -1,7 +1,7 @@
-"""S03-10 available boundaries: real Students HTTP/PostgreSQL and SQL export.
+"""S03-10 real HTTP/PostgreSQL integration and separate SQL contract checks.
 
-Attendance SQL fixture tests are database contracts, not an Attendance API or
-event consumer implementation. All writes use the existing isolated cluster.
+Recognition result data and Swift writes are synthetic adapters. The SQL fixture
+tests are independent database contracts, not an event consumer implementation.
 """
 import csv
 import io
@@ -138,13 +138,14 @@ class IntegratedAttendanceHTTPTests(fixtures.StudentsHTTPFixture):
                 raw = response.read()
                 return response.status, raw.decode() if response.getheader('Content-Type', '').startswith('text/csv') else json.loads(raw)
 
+        def error(result, status, code):
+            self.assertEqual(result, (status, {'code': code, 'correlation_id': fixtures.TRACE}))
+
         selection = {'module_id': self.modules[0], 'snapshot_id': roster['snapshot_id'], 'roster_version': 1}
-        self.assertEqual(request('POST', '/sessions', selection, actor=None)[0], 401)
-        self.assertEqual(request('POST', '/sessions', selection, actor='invalid-token')[0], 401)
-        self.assertEqual(request('POST', '/sessions', selection, actor='other-project')[0], 403)
-        self.assertEqual(request('POST', '/sessions', selection, actor='wrong-module')[0], 403)
-        self.assertEqual(request('POST', '/sessions', selection, actor='empty')[0], 403)
-        self.assertEqual(request('POST', '/sessions', selection, actor='student')[0], 403)
+        for actor in (None, 'invalid-token'):
+            error(request('POST', '/sessions', selection, actor=actor), 401, 'unauthenticated')
+        for actor in ('other-project', 'wrong-module', 'empty', 'student'):
+            error(request('POST', '/sessions', selection, actor=actor), 403, 'forbidden')
         status, session = request('POST', '/sessions', selection, key='create')
         self.assertEqual(status, 201, session)
         path = '/sessions/' + session['session_id']
@@ -157,25 +158,26 @@ class IntegratedAttendanceHTTPTests(fixtures.StudentsHTTPFixture):
         result.update(session_id=session['session_id'], snapshot_id=roster['snapshot_id'],
                       photo_id=first['photo_id'], correlation_id=fixtures.TRACE)
         repo.result = result
-        binding.resolve.return_value = dict(session_id=session['session_id'], photo_id=photo['photo_id'],
+        binding.resolve.return_value = dict(session_id=session['session_id'], photo_id=first['photo_id'],
                                             snapshot_id=roster['snapshot_id'], roster_version=1,
                                             correlation_id=fixtures.TRACE, module_id=self.modules[0])
-        binding.resolve.return_value['photo_id'] = first['photo_id']
         reconcile = {'recognition_result_id': result['result_id'], 'expected_revision': 3}
-        self.assertEqual(request('POST', path + '/reconciliations', reconcile, key='stale-photo')[0], 409)
+        error(request('POST', path + '/reconciliations', reconcile, key='stale-photo'), 409, 'conflict')
         result['photo_id'] = photo['photo_id']
         binding.resolve.return_value['photo_id'] = photo['photo_id']
-        self.assertEqual(request('POST', path + '/reconciliations', dict(reconcile, expected_revision=2), key='stale-revision')[0], 412)
+        error(request('POST', path + '/reconciliations', dict(reconcile, expected_revision=2),
+                      key='stale-revision'), 412, 'precondition_failed')
         review.update(snapshot_id=roster['snapshot_id'], recognition_result_id=result['result_id'], expected_revision=4)
-        self.assertEqual(request('POST', path + '/finalizations', {'review_id': 'missing', 'expected_revision': 3,
-                                                                   'reason': 'Synthetic premature attempt'})[0], 409)
+        error(request('POST', path + '/finalizations', {'review_id': 'missing', 'expected_revision': 3,
+                                                        'reason': 'Synthetic premature attempt'}), 409, 'conflict')
         self.assertEqual(request('POST', path + '/reconciliations', reconcile, key='reconcile')[0], 200)
         self.assertEqual(request('POST', path + '/reconciliations', reconcile, key='reconcile')[0], 200)
         altered = deepcopy(result)
         altered['detections'][0]['assessment'] = 'unknown'
         altered['detections'][0]['candidates'] = []
         repo.result = altered
-        self.assertEqual(request('POST', path + '/reconciliations', dict(reconcile, expected_revision=4), key='conflicting-result')[0], 409)
+        error(request('POST', path + '/reconciliations', dict(reconcile, expected_revision=4),
+                      key='conflicting-result'), 409, 'conflict')
         repo.result = result
         status, reviewed = request('POST', path + '/reviews', review, key='review')
         self.assertEqual(status, 201, reviewed)
@@ -186,9 +188,14 @@ class IntegratedAttendanceHTTPTests(fixtures.StudentsHTTPFixture):
         self.assertEqual(before_export[0], 200)
         with self.connect() as db:
             before = {table: db.execute(f'SELECT count(*) AS n FROM attendance.{table}').fetchone()['n']
-                      for table in ('finalizations', 'finalization_outbox', 'audit_log', 'mutation_receipts')}
+                      for table in ('finalizations', 'finalization_outbox', 'audit_log', 'mutation_receipts', 'outbox')}
+        self.assertEqual(before, {'finalizations': 1, 'finalization_outbox': 1, 'audit_log': 5,
+                                  'mutation_receipts': 4, 'outbox': 2})
         self.assertEqual(request('POST', path + '/finalizations', final, key='final'), (201, finalized))
         self.assertEqual(request('POST', path + '/reconciliations', reconcile, key='reconcile')[0], 200)
+        error(request('POST', path + '/finalizations', final, key='final-replay'), 409, 'conflict')
+        error(request('POST', path + '/reconciliations', reconcile, key='reconcile-replay'), 409, 'conflict')
+        error(request('POST', path + '/reviews', review, key='review-replay'), 409, 'conflict')
         with self.connect() as db:
             self.assertEqual({table: db.execute(f'SELECT count(*) AS n FROM attendance.{table}').fetchone()['n']
                               for table in before}, before)
@@ -206,8 +213,9 @@ class IntegratedAttendanceHTTPTests(fixtures.StudentsHTTPFixture):
                 self.assertEqual(db.execute(f'SELECT count(*) AS n FROM attendance.{table} WHERE session_id=%s',
                                             (session['session_id'],)).fetchone()['n'], 1)
             self.assertEqual(db.execute('SELECT count(*) AS n FROM attendance.outbox').fetchone()['n'], 2)
-            self.assertGreater(db.execute('SELECT count(*) AS n FROM attendance.mutation_receipts').fetchone()['n'], 0)
-            self.assertGreater(db.execute('SELECT count(*) AS n FROM attendance.audit_log').fetchone()['n'], 0)
+            self.assertEqual(db.execute('SELECT count(*) AS n FROM attendance.mutation_receipts').fetchone()['n'], 4)
+            # Each authorized CSV download appends its own export audit.
+            self.assertEqual(db.execute('SELECT count(*) AS n FROM attendance.audit_log').fetchone()['n'], 6)
 
     def _serve(self, server):
         thread = threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.01}, daemon=True)
