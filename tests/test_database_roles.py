@@ -49,6 +49,9 @@ class CatalogueTests(unittest.TestCase):
             'role named like a schema': {'recognition.sql': 'GRANT USAGE ON SCHEMA recognition TO recognition;'},
             'upper-case name': {'A_role.sql': 'GRANT USAGE ON SCHEMA recognition TO A_role;'},
             'empty file': {'a_role.sql': '-- nothing\n'},
+            'role membership': {'a_role.sql': 'GRANT pg_read_all_data TO a_role;'},
+            'membership among grants': {'a_role.sql': 'GRANT USAGE ON SCHEMA x TO a_role;\n'
+                                                      'GRANT other_role, pg_write_all_data TO a_role;'},
         }
         for name, files in bad.items():
             with self.subTest(name), self.assertRaises(roles.RoleError):
@@ -137,6 +140,26 @@ class PlanTests(unittest.TestCase):
             block = sql[sql.index(f'CREATE ROLE {role};'):]
             self.assertLess(block.index(f'REVOKE ALL ON ALL TABLES IN SCHEMA students FROM {role};'),
                             block.index(f'TO {role};', block.index('GRANT CONNECT')))
+
+    def test_plan_revokes_memberships_both_ways_before_granting(self):
+        catalogue = roles.catalogue()
+        sql = roles.plan('cirrus', {role: self.dsn(role) for role in catalogue}, catalogue)
+        for role in catalogue:
+            with self.subTest(role=role):
+                block = sql[sql.index(f'CREATE ROLE {role};'):]
+                block = block[:block.index('GRANT CONNECT')]
+                members = block[block.index('DO $members$'):block.index('END $members$;')]
+                # Both directions: what the role is a member of, and who is a member of it.
+                self.assertIn(f"member.rolname = '{role}' OR granted.rolname = '{role}'", members)
+                self.assertIn("REVOKE %I FROM %I GRANTED BY %I', m.granted, m.member, m.grantor", members)
+                self.assertIn('RAISE EXCEPTION', members)
+                self.assertLess(block.index('NOINHERIT'), block.index('DO $members$'))
+        self.assertEqual(sql.count('DO $members$'), len(catalogue))
+
+    def test_membership_sql_quotes_the_role(self):
+        sql = roles.membership_sql("o'role")
+        self.assertIn("member.rolname = 'o''role'", sql)
+        self.assertNotIn("= 'o'role'", sql)
 
     def test_plan_rejects(self):
         catalogue = roles.catalogue()

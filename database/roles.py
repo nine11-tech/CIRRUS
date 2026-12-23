@@ -10,13 +10,18 @@ one Secret holds the role's password: the role is the DSN's user, and the role's
 set to the DSN's password. The password reaches PostgreSQL only as a SCRAM-SHA-256 verifier
 computed here, on psql's stdin, never on a command line or in plain text.
 
-Every role is rebuilt in one transaction: LOGIN with no other attribute, every privilege on
-the application schemas revoked, then exactly the grants in its file. A grant removed from a
-file is therefore revoked on the next run. A role the catalogue does not list is never
-touched, and a --login set that differs from the catalogue fails before anything runs.
+Every role is rebuilt in one transaction: LOGIN with no other attribute, no role membership
+in either direction, every privilege on the application schemas revoked, then exactly the
+grants in its file. A grant removed from a file is therefore revoked on the next run.
+NOINHERIT alone would not be enough: a login that is a member of another role can still
+SET ROLE to it, and a role that is a member of the login can act as it, so every membership
+the role holds, and every membership in it, is revoked (from whichever grantor), and the run
+fails if one remains. The catalogue grants no memberships. A role the catalogue does not list
+is never altered (it only loses a membership in or of a catalogue role), and a --login set
+that differs from the catalogue fails before anything runs.
 
-`check` validates the catalogue offline (names, and that each file holds only GRANT
-statements for its own role).
+`check` validates the catalogue offline (names, and that each file holds only GRANT ... ON
+statements for its own role: object privileges, never a role membership).
 """
 import argparse
 import base64
@@ -42,6 +47,8 @@ DATABASE_NAME = re.compile(r'^[a-z][a-z0-9_]{0,62}$')
 LOGIN_KEY_SHAPE = re.compile(r'^[A-Za-z0-9_-]{16,128}$')
 SCRAM_ITERATIONS = 4096
 GRANT = re.compile(r'^GRANT\s[^;]*\sTO\s+([a-z][a-z0-9_]*)\s*;$', re.S)
+# An object privilege names its object: "GRANT <role> TO <role>;" (a membership) has no ON.
+GRANT_ON = re.compile(r'^GRANT\s.*?\sON\s', re.S | re.I)
 
 
 class RoleError(ValueError):
@@ -66,6 +73,9 @@ def catalogue(folder=ROLES):
             if not match or match.group(1) != role:
                 raise RoleError(f'{path.name}: only "GRANT ... TO {role};" statements are allowed: '
                                 f'{statement[:80]!r}')
+            if not GRANT_ON.match(statement):
+                raise RoleError(f'{path.name}: only object privileges ("GRANT ... ON ..."), '
+                                f'never a role membership: {statement[:80]!r}')
             if re.search(r'\b(WITH\s+GRANT\s+OPTION|ALL\s+PRIVILEGES|ALL\s+TABLES|SCHEMA\s+public)\b',
                          statement, re.I):
                 raise RoleError(f'{path.name}: grant options, ALL and the public schema are not allowed')
@@ -164,8 +174,31 @@ def literal(value):
     return "'" + value.replace("'", "''") + "'"
 
 
+def membership_sql(role):
+    """Revoke every membership `role` holds and every membership in `role`, then fail if any
+    remains. Each is revoked GRANTED BY its own grantor: since PostgreSQL 16 a membership can
+    be granted several times by different grantors, and a plain REVOKE removes only one."""
+    name = literal(role)
+    where = f'member.rolname = {name} OR granted.rolname = {name}'
+    joins = ('FROM pg_auth_members a JOIN pg_roles granted ON granted.oid = a.roleid '
+             'JOIN pg_roles member ON member.oid = a.member '
+             'JOIN pg_roles grantor ON grantor.oid = a.grantor')
+    return f"""DO $members$
+DECLARE m record;
+BEGIN
+    FOR m IN SELECT granted.rolname AS granted, member.rolname AS member, grantor.rolname AS grantor
+             {joins} WHERE {where}
+    LOOP
+        EXECUTE format('REVOKE %I FROM %I GRANTED BY %I', m.granted, m.member, m.grantor);
+    END LOOP;
+    IF EXISTS (SELECT 1 {joins} WHERE {where}) THEN
+        RAISE EXCEPTION 'role % still has a role membership', {name};
+    END IF;
+END $members$;"""
+
+
 def role_sql(database, role, grants, verifier):
-    """One role, rebuilt: attributes, password, no privileges, then its grants."""
+    """One role, rebuilt: attributes, password, no memberships, no privileges, then its grants."""
     revoke = '\n'.join(
         f'REVOKE ALL ON SCHEMA {schema} FROM {role};\n'
         f'REVOKE ALL ON ALL TABLES IN SCHEMA {schema} FROM {role};\n'
@@ -179,6 +212,7 @@ def role_sql(database, role, grants, verifier):
 END $roles$;
 ALTER ROLE {role} WITH LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOREPLICATION
     NOBYPASSRLS CONNECTION LIMIT 20 PASSWORD {literal(verifier)};
+{membership_sql(role)}
 REVOKE ALL ON SCHEMA public FROM {role};
 {revoke}
 GRANT CONNECT ON DATABASE {database} TO {role};

@@ -174,7 +174,9 @@ resources exist, in hook-weight order, and wait for each:
 - `cirrus-database-roles` (after the migrations) runs `database/roles.py apply` with the same
   image: one login role per [database/roles/](../../database/roles) file, holding exactly the
   grants in it (anything else on the application schemas is revoked, so a removed grant goes
-  on the next upgrade). Each role's password comes from the DSN Secret its service reads
+  on the next upgrade). Every role membership the role holds, and every membership in it, is
+  revoked too, so a login cannot `SET ROLE` to another role and no other role can act as it;
+  the Job fails, changing nothing, if one cannot be revoked. Each role's password comes from the DSN Secret its service reads
   (`databaseRoles.logins`): the role is the DSN's user, and PostgreSQL receives only a
   SCRAM-SHA-256 verifier, never the password. Rotating a DSN Secret and running
   `helm upgrade` rotates the role. The render check requires the roles to equal the
@@ -268,6 +270,10 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`).
 - The hook Jobs on k3s: the measurements above ran in plain containers, not a cluster.
 - A pushed migrations image: `images.cirrus-migrations` is a placeholder until the release
   build, and the arm64 image has run only under emulation.
+- `GRANT SELECT ON attendance.retention_jobs TO attendance_api;` in
+  [database/roles/attendance_api.sql](../../database/roles/attendance_api.sql), for the
+  S03-01 retention migration (`attendance/004_synthetic_retention.sql`, #149). The table is
+  not on dev yet, so the grant would fail; #182 or #149, whichever lands second, carries it.
 - Roles for students and notifications: their entry points read no database settings on dev
   yet, so there is no least privilege to grant.
 - Attendance's full runtime in the chart. `python -m services.attendance` (what the chart

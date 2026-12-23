@@ -198,6 +198,72 @@ class DatabaseRolesPostgresTests(unittest.TestCase):
         self.apply(self.dsn_files())
         self.assertIn('recognition.results:INSERT', self.privileges('recognition_worker'))
 
+    def test_memberships_are_revoked_both_ways_so_set_role_is_denied(self):
+        self.apply(self.dsn_files())
+        hanger_key = 'hanger-on-key-0123456789'
+        self.addCleanup(self.sql, 'DROP OWNED BY wide_reader; DROP ROLE IF EXISTS hanger_on, wide_reader, delegate;')
+        self.sql(f"""
+            CREATE ROLE wide_reader NOLOGIN;
+            CREATE ROLE delegate NOLOGIN;
+            CREATE ROLE hanger_on LOGIN PASSWORD '{hanger_key}';
+            GRANT USAGE ON SCHEMA students TO wide_reader;
+            GRANT SELECT ON students.students TO wide_reader;
+            GRANT wide_reader TO delegate WITH ADMIN OPTION;
+            -- The service logins become members of other roles, one of them by two grantors...
+            GRANT wide_reader TO recognition_api;
+            GRANT pg_read_all_data TO recognition_api WITH SET TRUE;
+            GRANT wide_reader TO attendance_api;
+            GRANT wide_reader TO attendance_api GRANTED BY delegate;
+            -- ...and another login becomes a member of a service login.
+            GRANT recognition_worker TO hanger_on;""")
+        read = 'SET ROLE wide_reader; SELECT count(*) >= 0 FROM students.students;'
+        # Before the rerun, each path works: NOINHERIT does not stop SET ROLE.
+        self.assertEqual(self.login('recognition_api', KEYS['recognition_api'], read), (0, 't'))
+        self.assertEqual(self.login('attendance_api', KEYS['attendance_api'], read), (0, 't'))
+        self.assertEqual(self.login('recognition_api', KEYS['recognition_api'],
+                                    'SET ROLE pg_read_all_data; SELECT count(*) >= 0 FROM students.students;'),
+                         (0, 't'))
+        self.assertEqual(self.login('hanger_on', hanger_key, 'SELECT count(*) FROM recognition.results;'), (0, '0'))
+
+        self.apply(self.dsn_files())
+        catalogue = "('attendance_api', 'recognition_api', 'recognition_worker')"
+        self.assertEqual(self.sql(f"""
+            SELECT count(*) FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
+              JOIN pg_roles r ON r.oid = m.member
+             WHERE g.rolname IN {catalogue} OR r.rolname IN {catalogue};"""), '0')
+        for role, target in (('recognition_api', 'wide_reader'), ('recognition_api', 'pg_read_all_data'),
+                             ('attendance_api', 'wide_reader')):
+            with self.subTest(role=role, target=target):
+                status, output = self.login(role, KEYS[role], f'SET ROLE {target}; SELECT 1;')
+                self.assertNotEqual(status, 0)
+                self.assertIn(f'permission denied to set role "{target}"', output)
+        status, output = self.login('hanger_on', hanger_key, 'SELECT count(*) FROM recognition.results;')
+        self.assertNotEqual(status, 0)
+        self.assertIn('permission denied for database', output)
+        # Roles outside the catalogue keep their own memberships and attributes.
+        self.assertEqual(self.sql("SELECT pg_has_role('delegate', 'wide_reader', 'USAGE WITH ADMIN OPTION');"), 't')
+        self.assertEqual(self.sql("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'hanger_on';"), 't')
+
+    def test_a_membership_that_cannot_be_revoked_fails_the_run(self):
+        # A membership the service login granted itself (through an admin option it should never
+        # have held) depends on that option: the run stops and changes nothing, it does not cascade.
+        self.apply(self.dsn_files())
+        self.addCleanup(self.sql, 'DROP ROLE IF EXISTS side_role, side_member;')
+        self.sql("""
+            CREATE ROLE side_role NOLOGIN;
+            CREATE ROLE side_member NOLOGIN;
+            GRANT side_role TO recognition_api WITH ADMIN OPTION;
+            GRANT side_role TO side_member GRANTED BY recognition_api;""")
+        before = self.sql("SELECT rolpassword FROM pg_authid WHERE rolname = 'recognition_api';")
+        with self.assertRaises(roles.RoleError) as caught:
+            self.apply(self.dsn_files(dict(KEYS, recognition_api='rotated-key-0123456789ab')))
+        self.assertIn('dependent privileges exist', str(caught.exception))
+        self.assertEqual(self.sql("SELECT rolpassword FROM pg_authid WHERE rolname = 'recognition_api';"), before)
+        self.assertEqual(self.sql("SELECT pg_has_role('recognition_api', 'side_role', 'MEMBER');"), 't')
+        self.sql('REVOKE side_role FROM side_member GRANTED BY recognition_api;')
+        self.apply(self.dsn_files())
+        self.assertEqual(self.sql("SELECT pg_has_role('recognition_api', 'side_role', 'MEMBER');"), 'f')
+
     def test_public_cannot_connect_and_unknown_roles_are_untouched(self):
         self.sql("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'bystander') "
                  "THEN CREATE ROLE bystander LOGIN PASSWORD 'bystander-key-0123456'; END IF; END $$;")
