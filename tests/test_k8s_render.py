@@ -118,8 +118,45 @@ def recognition():
     budget = {'cpu': '1000m', 'memory': '1536Mi'}
     doc['spec']['template']['spec']['containers'][0]['resources'] = {'requests': dict(budget),
                                                                      'limits': dict(budget)}
-    return with_secret_files(doc, {'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-recognition-swift',
-                                   'CIRRUS_RECOGNITION_DSN_FILE': 'cirrus-recognition-writer-db'})
+    return with_kafka_ca(with_secret_files(doc, {'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-recognition-swift',
+                                                 'CIRRUS_RECOGNITION_DSN_FILE': 'cirrus-recognition-writer-db'}))
+
+
+KAFKA_CA = {'name': 'cirrus-kafka-ca', 'items': [{'key': 'ca.pem', 'path': 'ca.pem'}]}
+KAFKA_CA_PATH = '/etc/cirrus/config/cirrus_kafka_ca_file/value'
+
+
+def mount_kafka_ca(doc, folder, path='ca.pem', name='kafka-ca'):
+    spec = doc['spec']['template']['spec']
+    main = spec['containers'][0]
+    main['volumeMounts'] = main.get('volumeMounts', []) + [{'name': name, 'mountPath': folder, 'readOnly': True}]
+    spec['volumes'].append({'name': name, 'configMap': dict(KAFKA_CA, items=[{'key': 'ca.pem', 'path': path}])})
+    return doc
+
+
+def with_kafka_ca(doc):
+    """A Kafka client as the chart's configFiles render it: CIRRUS_KAFKA_CA_FILE from the CA ConfigMap."""
+    main = doc['spec']['template']['spec']['containers'][0]
+    main['env'] = [e for e in main['env'] if e['name'] != 'CIRRUS_KAFKA_CA_FILE'] + [
+        {'name': 'CIRRUS_KAFKA_CA_FILE', 'value': KAFKA_CA_PATH}]
+    return mount_kafka_ca(doc, KAFKA_CA_PATH.rsplit('/', 1)[0], 'value', 'cfg-cirrus-kafka-ca-file')
+
+
+def kafka_broker():
+    """The broker as kafka.yaml renders it (S03-17): TLS only on the network."""
+    env = {'KAFKA_LISTENERS': 'TLS://:9092,CONTROLLER://localhost:9093',
+           'KAFKA_ADVERTISED_LISTENERS': 'TLS://cirrus-kafka-0.cirrus-kafka.cirrus.svc.cluster.local:9092',
+           'KAFKA_LISTENER_SECURITY_PROTOCOL_MAP': 'TLS:SSL,CONTROLLER:PLAINTEXT',
+           'KAFKA_INTER_BROKER_LISTENER_NAME': 'TLS', 'KAFKA_SSL_KEYSTORE_TYPE': 'PEM',
+           'KAFKA_SSL_KEYSTORE_LOCATION': f'{k8s.CREDENTIAL_FILE_DIR}/kafka_tls_keystore',
+           'KAFKA_SSL_TRUSTSTORE_TYPE': 'PEM', 'KAFKA_SSL_TRUSTSTORE_LOCATION': '/etc/kafka/ca/ca.pem',
+           'KAFKA_SSL_ENABLED_PROTOCOLS': 'TLSv1.3,TLSv1.2', 'KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM': 'https'}
+    doc = workload('cirrus-kafka', KAFKA, 'general', kind='StatefulSet', memory='1Gi', container='kafka',
+                   writable=True, env=[{'name': k, 'value': v} for k, v in env.items()])
+    doc = with_secret_files(doc, {'KAFKA_TLS_KEYSTORE': 'cirrus-kafka-tls'}, env=False)
+    # Only the broker itself writes to its root (WRITABLE_ROOT); the installer does not.
+    doc['spec']['template']['spec']['initContainers'][0]['securityContext']['readOnlyRootFilesystem'] = True
+    return mount_kafka_ca(doc, '/etc/kafka/ca', name='ca')
 
 
 def kafka_service():
@@ -130,10 +167,16 @@ def kafka_service():
 def topics():
     """The rendered topic ConfigMap and Job, from the catalogue (what jobs.yaml renders)."""
     lines, replication, config = k8s.expected_topics(ROOT)
-    script = f'--replication-factor {replication}' + ''.join(f' --config "{k}={v}"' for k, v in config.items())
+    script = ("printf '%s\\n' security.protocol=SSL ssl.truststore.type=PEM "
+              'ssl.truststore.location=/etc/cirrus/kafka-ca/ca.pem ssl.endpoint.identification.algorithm=https '
+              '> /tmp/client.properties; "$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties '
+              f'--create --replication-factor {replication}'
+              + ''.join(f' --config "{k}={v}"' for k, v in config.items())
+              + '; "$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties --describe')
     job = workload(k8s.TOPICS_JOB, KAFKA, 'general', kind='Job', memory='384Mi', container='kafka-topics')
     del job['spec']['replicas']
     job['spec']['template']['spec']['containers'][0]['args'] = [script]
+    mount_kafka_ca(job, '/etc/cirrus/kafka-ca')
     return [job, {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': k8s.TOPICS_JOB},
                   'data': {'topics.txt': '\n'.join(lines) + '\n'}}]
 
@@ -159,10 +202,10 @@ def release():
         kafka_service(),
         workload('cirrus-postgres', POSTGRES, 'general', kind='StatefulSet', memory='512Mi',
                  container='postgres'),
-        workload('cirrus-kafka', KAFKA, 'general', kind='StatefulSet', memory='1Gi',
-                 container='kafka', writable=True),
-        service_with_settings('cirrus-attendance', {'CIRRUS_DATABASE_DSN_FILE': 'cirrus-attendance-db',
-                                                    'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-attendance-swift'}),
+        kafka_broker(),
+        with_kafka_ca(service_with_settings('cirrus-attendance', {
+            'CIRRUS_DATABASE_DSN_FILE': 'cirrus-attendance-db',
+            'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-attendance-swift'})),
         service_with_settings('cirrus-recognition-api',
                               dict((('CIRRUS_RECOGNITION_DSN_FILE', 'cirrus-recognition-reader-db'),
                                     ('CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE', 'cirrus-recognition-attendance-token')))),
@@ -366,8 +409,10 @@ class RenderCheckTests(unittest.TestCase):
         # With persistence on, the consumer opens the store through __main__.results_store(),
         # which reads CIRRUS_RECOGNITION_DSN_FILE; that is the only name it takes from there.
         via_results_store = {'CIRRUS_RECOGNITION_DSN_FILE'}
-        sources = {'cirrus-attendance': ['services/attendance/__main__.py'],
-                   'cirrus-recognition': ['services/recognition/consumer.py', 'services/recognition/runtime.py'],
+        # Both Kafka clients read CIRRUS_KAFKA_CA_FILE through the shared services/kafka_tls.py.
+        sources = {'cirrus-attendance': ['services/attendance/__main__.py', 'services/kafka_tls.py'],
+                   'cirrus-recognition': ['services/recognition/consumer.py', 'services/recognition/runtime.py',
+                                          'services/kafka_tls.py'],
                    'cirrus-recognition-api': ['services/recognition/__main__.py']}
         for name, files in sources.items():
             read = set()
@@ -378,6 +423,72 @@ class RenderCheckTests(unittest.TestCase):
                 read |= via_results_store
             with self.subTest(service=name):
                 self.assertEqual(read - optional, k8s.SERVICE_SETTINGS[name])
+
+    # Kafka TLS (S03-17): what a values override cannot reach, the template could still break.
+    def kafka_env(self, docs):
+        return {e['name']: e for e in container(docs, 'cirrus-kafka')['env']}
+
+    def test_a_network_listener_without_tls_fails(self):
+        for listeners, fragment in (
+                ('TLS://:9092,PLAINTEXT://:9094,CONTROLLER://localhost:9093', 'listener PLAINTEXT is None on every address'),
+                ('TLS://:9092,CONTROLLER://:9093', 'listener CONTROLLER is PLAINTEXT on every address:9093'),
+                ('TLS://:9092,CONTROLLER://0.0.0.0:9093', 'listener CONTROLLER is PLAINTEXT on 0.0.0.0:9093'),
+                ('TLS://:9092,CONTROLLER//localhost', 'is not NAME://host:port')):
+            docs = release()
+            self.kafka_env(docs)['KAFKA_LISTENERS']['value'] = listeners
+            with self.subTest(listeners):
+                self.assertRejects(docs, fragment)
+
+    def test_broker_tls_settings_are_checked(self):
+        for setting, value, fragment in (
+                ('KAFKA_LISTENER_SECURITY_PROTOCOL_MAP', 'TLS:PLAINTEXT,CONTROLLER:PLAINTEXT', 'listener TLS is PLAINTEXT'),
+                ('KAFKA_ADVERTISED_LISTENERS', 'CONTROLLER://cirrus-kafka-0:9093', 'advertised listener CONTROLLER'),
+                ('KAFKA_INTER_BROKER_LISTENER_NAME', 'CONTROLLER', 'inter-broker listener must be SSL'),
+                ('KAFKA_SSL_ENABLED_PROTOCOLS', 'TLSv1.3,TLSv1.1', 'KAFKA_SSL_ENABLED_PROTOCOLS'),
+                ('KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM', '', "IDENTIFICATION_ALGORITHM must be 'https'"),
+                ('KAFKA_SSL_KEYSTORE_TYPE', 'JKS', "KAFKA_SSL_KEYSTORE_TYPE must be 'PEM'"),
+                ('KAFKA_SSL_KEYSTORE_LOCATION', '/etc/kafka/keystore.pem', 'copied from a Secret by the init container'),
+                ('KAFKA_SSL_TRUSTSTORE_LOCATION', '/opt/ca.pem', 'mounted ConfigMap (the CA)')):
+            docs = release()
+            self.kafka_env(docs)[setting]['value'] = value
+            with self.subTest(setting):
+                self.assertRejects(docs, fragment)
+
+    def test_topic_job_must_use_verified_tls(self):
+        job = container(release(), k8s.TOPICS_JOB)['args'][0]
+        for label, script, fragment in (
+                ('one run in plaintext', job.replace('--command-config /tmp/client.properties --describe', '--describe'),
+                 'every kafka-topics.sh run'),
+                ('no SSL protocol', job.replace('security.protocol=SSL', 'security.protocol=PLAINTEXT'),
+                 'every kafka-topics.sh run'),
+                ('no host name check', job.replace('identification.algorithm=https', 'identification.algorithm='),
+                 'host name'),
+                ('another CA file', job.replace('/etc/cirrus/kafka-ca/ca.pem', '/etc/ssl/ca.pem'),
+                 'ssl.truststore.location must be ca.pem of ConfigMap cirrus-kafka-ca')):
+            docs = release()
+            container(docs, k8s.TOPICS_JOB)['args'] = [script]
+            with self.subTest(label):
+                self.assertRejects(docs, fragment)
+
+    def test_every_kafka_client_verifies_the_broker(self):
+        def drop_ca(docs):
+            main = container(docs, 'cirrus-attendance')
+            main['env'] = [e for e in main['env'] if e['name'] != 'CIRRUS_KAFKA_CA_FILE']
+        self.assertRejects(self.mutate(drop_ca), 'cirrus-attendance/app: Kafka client without CIRRUS_KAFKA_CA_FILE')
+        other = self.mutate(lambda d: next(v for v in pod(d, 'cirrus-recognition')['volumes']
+                                           if v['name'] == 'cfg-cirrus-kafka-ca-file')['configMap'].update(name='other'))
+        self.assertRejects(other, 'cirrus-recognition/app: CIRRUS_KAFKA_CA_FILE must be key ca.pem of ConfigMap cirrus-kafka-ca')
+        # Any workload with a bootstrap setting counts, not only the services listed in SERVICE_SETTINGS.
+        extra = release() + [workload('cirrus-notifications', PLACEHOLDER.replace('auth', 'notifications'), 'general',
+                                      env=[{'name': 'CIRRUS_KAFKA_BOOTSTRAP', 'value': 'cirrus-kafka:9092'}])]
+        self.assertRejects(extra, 'cirrus-notifications/app: Kafka client without')
+
+    def test_keda_must_trust_the_broker_ca(self):
+        docs = release()
+        for volume in pod(docs, 'cirrus-kafka')['volumes']:
+            if volume['name'] == 'ca':
+                volume['configMap']['name'] = 'cirrus-kafka-ca-v2'
+        self.assertRejects(docs, 'TriggerAuthentication')
 
     def test_topic_drift_fails(self):
         docs = release()

@@ -61,12 +61,18 @@ spec:
             - |
               set -eu
               bin=/opt/kafka/bin/kafka-topics.sh
+              # S03-17: TLS only, verified against the broker CA, host name checked.
+              printf '%s\n' security.protocol=SSL ssl.truststore.type=PEM \
+                ssl.truststore.location=/etc/cirrus/kafka-ca/ca.pem \
+                ssl.endpoint.identification.algorithm=https > /tmp/client.properties
               while read -r name partitions; do
                 [ -n "$name" ] || continue
-                "$bin" --bootstrap-server "$BOOTSTRAP" --create --if-not-exists --topic "$name" \
+                "$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties \
+                  --create --if-not-exists --topic "$name" \
                   --partitions "$partitions" --replication-factor {{ .Values.kafkaTopics.replicationFactor }}
                   {{- range $key, $value := .Values.kafkaTopics.config }} --config {{ printf "%s=%s" $key (toString $value) | quote }}{{ end }}
-                found=$("$bin" --bootstrap-server "$BOOTSTRAP" --describe --topic "$name" | grep -c 'Partition: ')
+                found=$("$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties \
+                  --describe --topic "$name" | grep -c 'Partition: ')
                 if [ "$found" != "$partitions" ]; then
                   echo "topic $name has $found partitions, expected $partitions" >&2
                   exit 1
@@ -90,6 +96,9 @@ spec:
             - name: topics
               mountPath: /etc/cirrus/topics
               readOnly: true
+            - name: kafka-ca
+              mountPath: /etc/cirrus/kafka-ca
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
@@ -97,6 +106,12 @@ spec:
         - name: topics
           configMap:
             name: {{ $component }}
+        - name: kafka-ca
+          configMap:
+            name: {{ required "kafka: tls.ca.configMap is required" .Values.kafka.tls.ca.configMap }}
+            items:
+              - key: {{ required "kafka: tls.ca.key is required" .Values.kafka.tls.ca.key }}
+                path: ca.pem
 {{- end }}
 {{- if .Values.migrations.enabled }}
 {{- $component := "cirrus-migrations" }}

@@ -29,6 +29,8 @@ scripts/kubernetes/keda_live_check.sh                    # optional, ~8 min, nee
 | `offsetResetPolicy` | `"earliest"` | Same as the consumers (`auto.offset.reset=earliest` in `services/*/runner.py`). Records produced before the group's first commit therefore count as lag. |
 | `bootstrapServersFromEnv` | `KAFKA_BOOTSTRAP_SERVERS` | The address comes from the Deployment's container env, so it is set in one place. |
 | `version` | `"3.9.0"` | The `kafka` scaler (Sarama) otherwise speaks Kafka 1.0 protocol versions. Kafka 4.x removed those versions (KIP-896), so the scaler needs a newer one. |
+| `tls` | `"enable"` | The broker takes TLS only (see the [chart README](../README.md)). KEDA verifies it against the CA and checks its host name. `unsafeSsl` is left at its default, `false`, and the check refuses any other value. |
+| `authenticationRef` | `cirrus-recognition-kafka` | [recognition-kafka-triggerauthentication.yaml](recognition-kafka-triggerauthentication.yaml) gives the scaler `ca` from the chart's Kafka CA ConfigMap (`cirrus-kafka-ca`, key `ca.pem`), through `configMapTargetRef`, and nothing else. There is no client certificate or SASL secret, because the broker asks for neither. |
 
 The trigger type is `kafka`, KEDA's stable Kafka scaler. `apache-kafka` is still marked
 experimental by KEDA.
@@ -90,13 +92,14 @@ policy, not proof that a cluster behaves the same way. The live check covers tha
 
 `scripts/kubernetes/keda_live_check.sh` starts one throwaway k3s container (pinned by
 digest), installs the pinned KEDA release manifest with its images rewritten to digests,
-and runs one Kafka broker and a sleeping stand-in for the recognition Deployment. It then
-applies this ScaledObject unchanged and drives the lag by hand: 9, then 120, then all
+and runs one Kafka broker and a sleeping stand-in for the recognition Deployment. The broker
+takes TLS only on the address KEDA reads, from a throwaway CA (`scripts/tls/make-test-ca.sh`).
+It then applies this ScaledObject and its TriggerAuthentication unchanged, and drives the lag by hand: 9, then 120, then all
 offsets committed to the end. Every 5 s it records the replica count and the HPA metric
 to `.local/s03-13/live.json`. It fails if the stand-in scales up under the threshold, if
 the burst does not reach the cap, or if the return to the minimum falls outside the
 expected window. It is not part of `make ci`: it needs network access, about 2 GiB of
-RAM and about 8 minutes.
+RAM and about 8 minutes. The TLS version of the check has not been run yet.
 
 ## Pins and vendored files
 

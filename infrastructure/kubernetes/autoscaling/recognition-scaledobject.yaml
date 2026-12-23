@@ -47,6 +47,7 @@
       {
         "type": "kafka",
         "name": "photo-stored-lag",
+        "authenticationRef": {"name": "cirrus-recognition-kafka"},
         "metadata": {
           "bootstrapServersFromEnv": "KAFKA_BOOTSTRAP_SERVERS",
           "consumerGroup": "recognition",
@@ -57,7 +58,8 @@
           "limitToPartitionsWithLag": "false",
           "scaleToZeroOnInvalidOffset": "false",
           "excludePersistentLag": "false",
-          "version": "3.9.0"
+          "version": "3.9.0",
+          "tls": "enable"
         }
       }
     ]
