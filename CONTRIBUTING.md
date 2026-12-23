@@ -41,7 +41,7 @@ the varying requested set; the status checks each requested human reviewer again
 the current PR head. The PR author and merger should verify the review list too.
 
 `reviewer-approval-gate` is a commit status, not a job. The
-`report-reviewer-approvals` job publishes it on the PR head for every PR and
+`report-reviewer-approvals` jobs publish it on the PR head for every PR and
 review event, and each newer status replaces the older one, so an approval turns
 it green without re-running earlier runs. Require the status context
 `reviewer-approval-gate` in branch protection. Draft PRs get a pending status.
@@ -52,6 +52,18 @@ clear them. If the base branch does not contain
 `main` promotion), the job publishes an `error` status. Land the script on that
 branch through a reviewed PR whose merger records that the gate could not run.
 
-The workflow definition comes from the PR merge ref. Enable required code-owner
-review for workflow, gate script and CODEOWNERS changes before relying on the
-check. Reviewers of those changes must inspect the gate logic itself.
+Only trusted workflows hold `statuses: write`. `reviewer-approvals.yml` uses
+`pull_request_target`, so GitHub loads it from the base branch, and it never
+checks out or runs PR code. Review events have no base-context trigger:
+`reviewer-review-relay.yml` runs on `pull_request_review` with no permissions,
+and `reviewer-approvals-review.yml` (a `workflow_run`, loaded from the default
+branch `main`) finds the open PR by head SHA and publishes the status. Until
+that file is on `main`, an approval alone does not update the status; any later
+PR event, such as editing the title, re-evaluates it.
+
+This does not stop a same-repository PR from adding its own workflow that
+requests `statuses: write` and posts a forged `reviewer-approval-gate` status.
+Only enforced code-owner review of `.github/workflows/` prevents that. Enable
+branch protection with required code-owner review for workflow, gate script and
+CODEOWNERS changes before relying on the check. Reviewers of those changes must
+inspect the gate logic itself.

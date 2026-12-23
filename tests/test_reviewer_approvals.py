@@ -1,6 +1,7 @@
 """Requested-reviewer gate follows the PR head and cannot be bypassed by removal."""
 import json
 import os
+import re
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -122,24 +123,60 @@ class ReviewerApprovalTests(unittest.TestCase):
             self.run_main([], head="../x")
 
 
+class ReviewerApprovalPullFileTests(unittest.TestCase):
+    def test_review_publisher_pull_file_is_used_instead_of_the_event(self):
+        pull = {"number": 7, "head": {"sha": HEAD}, "draft": False, "user": {"login": "author"}}
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8") as source:
+            json.dump(pull, source)
+            source.flush()
+            with patch.dict(os.environ, {"REVIEWER_GATE_PULL_PATH": source.name}):
+                self.assertEqual(reviewer_approvals.load_pull_request()["number"], 7)
+
+
+def workflow(name):
+    root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    with open(os.path.join(root, ".github", "workflows", name), encoding="utf-8") as source:
+        return source.read()
+
+
 class ReviewerApprovalWorkflowTests(unittest.TestCase):
+    """Only trusted base-context workflows may hold statuses: write."""
+
     def setUp(self):
-        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        with open(os.path.join(root, ".github", "workflows", "reviewer-approvals.yml"), encoding="utf-8") as source:
-            self.workflow = source.read()
+        self.pr_events = workflow("reviewer-approvals.yml")
+        self.relay = workflow("reviewer-review-relay.yml")
+        self.review_events = workflow("reviewer-approvals-review.yml")
 
-    def test_workflow_can_publish_statuses_and_has_no_branch_name_exemption(self):
-        self.assertIn("statuses: write", self.workflow)
-        self.assertNotIn("promote/reviewer-gate-dev", self.workflow)
-        self.assertNotIn("head.ref", self.workflow)
+    def test_pr_event_publisher_runs_from_the_base_branch_without_pr_code(self):
+        self.assertRegex(self.pr_events, r"(?m)^  pull_request_target:")
+        self.assertNotRegex(self.pr_events, r"(?m)^  pull_request:")
+        self.assertIn("statuses: write", self.pr_events)
+        self.assertIn("ref: ${{ github.event.pull_request.base.sha }}", self.pr_events)
+        self.assertNotIn("head.ref", self.pr_events)
+        self.assertEqual(re.findall(r"(?m)^\s+ref: (.*)$", self.pr_events), ["${{ github.event.pull_request.base.sha }}"])
 
-    def test_job_name_differs_from_the_status_context(self):
-        self.assertNotRegex(self.workflow, r"(?m)^  reviewer-approval-gate:")
-        self.assertIn("report-reviewer-approvals:", self.workflow)
+    def test_relay_triggered_by_pr_code_holds_no_permissions(self):
+        self.assertIn("pull_request_review:", self.relay)
+        self.assertRegex(self.relay, r"(?m)^permissions: \{\}$")
+        self.assertNotIn("actions/checkout", self.relay)
+        self.assertNotIn("secrets.", self.relay)
+
+    def test_review_publisher_is_a_workflow_run_that_checks_out_the_pr_base(self):
+        self.assertIn("workflow_run:", self.review_events)
+        self.assertIn("workflows: [Reviewer approval review relay]", self.review_events)
+        self.assertIn("statuses: write", self.review_events)
+        self.assertIn("ref: ${{ matrix.pull.base_sha }}", self.review_events)
+        self.assertIn('select(.head.sha == \\"$HEAD_SHA\\"', self.review_events)
+        self.assertNotIn("${{ github.event.workflow_run.head_sha }}\n          run", self.review_events)
+
+    def test_job_names_differ_from_the_status_context(self):
+        for text in (self.pr_events, self.review_events):
+            self.assertNotRegex(text, r"(?m)^  reviewer-approval-gate:")
+            self.assertIn("report-reviewer-approvals:", text)
 
     def test_missing_base_script_publishes_an_error_status(self):
-        self.assertIn("if [ ! -f scripts/checks/reviewer_approvals.py ]", self.workflow)
-        self.assertIn("-f state=error -f context=reviewer-approval-gate", self.workflow)
+        self.assertIn("if [ ! -f scripts/checks/reviewer_approvals.py ]", self.pr_events)
+        self.assertIn("-f state=error -f context=reviewer-approval-gate", self.pr_events)
 
 
 if __name__ == "__main__":

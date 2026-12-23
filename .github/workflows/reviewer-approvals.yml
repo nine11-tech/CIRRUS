@@ -1,9 +1,12 @@
 name: Requested reviewer approvals
+# pull_request_target loads this file and its run steps from the base branch, so
+# a PR cannot rewrite the job that holds statuses: write. The job never checks
+# out or runs PR code: it reads the event and the GitHub API as data only, and
+# the script comes from the base commit. Review events cannot use this trigger;
+# reviewer-approvals-review.yml publishes for them from a workflow_run.
 on:
-  pull_request:
+  pull_request_target:
     types: [opened, reopened, edited, synchronize, ready_for_review, converted_to_draft, review_requested, review_request_removed]
-  pull_request_review:
-    types: [submitted, dismissed]
 permissions:
   contents: read
   issues: read
@@ -19,8 +22,6 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
-      # GitHub loads this workflow from the PR merge ref, so workflow changes
-      # require code-owner review. The Python script comes from the base commit.
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           ref: ${{ github.event.pull_request.base.sha }}

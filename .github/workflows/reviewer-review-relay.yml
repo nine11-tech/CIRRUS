@@ -1,0 +1,15 @@
+name: Reviewer approval review relay
+# Runs for PR reviews with no permissions and no checkout. Its only purpose is to
+# trigger reviewer-approvals-review.yml, which runs in the trusted base context.
+# A PR can edit this file, but the result is only an extra re-evaluation: the
+# publisher reads reviews from the API and uses nothing this run produces.
+on:
+  pull_request_review:
+    types: [submitted, dismissed]
+permissions: {}
+jobs:
+  relay-review-event:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "Review recorded; the reviewer-approval-gate status is published by a workflow_run."

@@ -90,10 +90,18 @@ def evaluate(root, number, head, author, token):
     return decision(head, author, timeline, reviews)
 
 
-def main():
+def load_pull_request():
+    """Return the PR object: from the event, or from a file the review publisher fetched."""
+    pull_path = os.environ.get("REVIEWER_GATE_PULL_PATH")
+    if pull_path:
+        with open(pull_path, encoding="utf-8") as source:
+            return json.load(source)
     with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as source:
-        event = json.load(source)
-    pr = event["pull_request"]
+        return json.load(source)["pull_request"]
+
+
+def main():
+    pr = load_pull_request()
     head = pr["head"]["sha"]
     number = pr["number"]
     if not re.fullmatch(r"[0-9a-f]{40}", head):
