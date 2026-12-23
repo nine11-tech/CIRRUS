@@ -4,4 +4,4 @@ Validation commands and actual results:
 Security/privacy and compatibility impact:
 Documentation and evidence:
 - [ ] No credentials, biometric artifacts or Terraform state
-- [ ] Peer review requested
+- [ ] Every requested reviewer approved the current head

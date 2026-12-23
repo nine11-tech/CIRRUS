@@ -155,6 +155,36 @@ describe("synthetic attendance state", () => {
     expect(state.review(teacher, sessionId)).toMatchObject({ result: next.result, savedReview: saved });
   });
 
+  it("rejects saving a valid review while a photo job is pending", () => {
+    const { state, teacher } = setup();
+    state.receiveRecognition(fixture("reviewed-example"));
+    const before = state.review(teacher, sessionId);
+    const input = scriptedReview(before.revision);
+    const receipt = state.storePhoto(teacher, sessionId, "key", "upload", "synthetic-fingerprint");
+
+    const expectSaveRejected = () => {
+      expect(() => state.saveReview(teacher, sessionId, input))
+        .toThrow(expect.objectContaining({ code: "review_required", status: 409 }));
+      expect(state.review(teacher, sessionId)).toEqual(before);
+    };
+
+    expectSaveRejected();
+    expect(state.discoverPhotoJob(teacher, sessionId, receipt.photo_id).items).toEqual([]);
+    const [job] = state.discoverPhotoJob(teacher, sessionId, receipt.photo_id).items;
+    expect(job.status).toBe("queued");
+    expectSaveRejected();
+    expect(state.readPhotoJob(teacher, job.job_id).status).toBe("running");
+    expectSaveRejected();
+
+    const completed = state.readPhotoJob(teacher, job.job_id);
+    expect(completed.status).toBe("completed");
+    const current = state.review(teacher, sessionId);
+    expect(current.result.id).toBe(completed.result_id);
+    expect(state.saveReview(teacher, sessionId, {
+      ...input, recognitionResultId: current.result.id, expectedRevision: current.revision,
+    }).review.recognitionResultId).toBe(completed.result_id);
+  });
+
   it("finalizes the exact saved review, audits it atomically, and exports the golden bytes", () => {
     const { state, teacher, auditor } = setup();
     state.receiveRecognition(fixture("reviewed-example"));

@@ -1,5 +1,9 @@
 # S01-08 — Service boundaries and versioned contracts
 
+S03-14 defines an [internal telemetry contract](observability-v1.md) for structured
+logs, metrics, context propagation and alert checks. Published HTTP/Kafka schemas
+are unchanged; traceparent uses optional transport headers, not new event fields.
+
 Status: **R3 proposal; R1, R4 and R5 confirmation pending**. Contract examples and
 offline checks only: no production microservices, IAM, database migrations,
 Kafka/Swift deployment or delivery guarantees are implemented.
@@ -475,7 +479,7 @@ whole draft or deployed Kafka configuration. The following remain proposals:
 | Proposal | Status / confirmation |
 | --- | --- |
 | DLQ naming `<topic>.<consumer>.dlq` | Matches the concrete draft names in the table; R5/R4 must confirm naming, ACLs and replay operations. `delivery.failed` remains the shared envelope type, not a fifth business topic. |
-| Up to 3 attempts, with backoff steps 1s, 5s and 25s | R5 proposal only. Clarify whether the initial delivery counts toward three and when each delay applies before implementation. No retry worker or timer is added. |
+| Up to 3 attempts, with backoff steps 1s, 5s and 25s | R5 proposal. S03-05 implements it as the first delivery plus up to three retries, waiting 1s, 5s and 25s (±20 % jitter) before them, so `attempt` is 4 after exhaustion ([retry.py](../scripts/kafka/retry.py)). Team confirmation still pending. |
 | Idempotency receipt retention at least source-topic retention; 7 days proposed | R5/R3/R4 confirmation. Seven days is insufficient if the source topic retains longer; replay windows and privacy/deletion obligations must also be agreed. |
 | Canonical JSON hashing: SHA-256 over RFC 8785 JSON Canonicalization Scheme (JCS) | R5/R3 proposal. No hashing implementation or dependency is added; ordinary sorted-key JSON serialization must not be represented as an implemented JCS algorithm. |
 | Optional Kafka headers `correlation_id`, `event_type`, `schema_version` | R5 proposal. Required envelope fields remain authoritative; proposed duplicate headers must match them and must not select the validation schema. No header serializer is implemented. |

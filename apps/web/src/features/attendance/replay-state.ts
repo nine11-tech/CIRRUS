@@ -5,6 +5,7 @@ import type {
   AttendanceSession, AttendanceStatus, DemoApiError, DemoApiResponse, DetectionResolution,
   FinalizedAttendance, HumanReviewDecision, Student,
 } from "../../api/types.js";
+import type { PhotoJob, PhotoReceipt } from "../../api/photo-contract.js";
 import type { CurrentOfficialRoster } from "../../api/teacher-setup-contract.js";
 import type { StoredRecognitionCaseName } from "../../mocks/fixtures.js";
 
@@ -15,6 +16,15 @@ export interface ModuleScreen {
   selection?: { moduleId: string; sessions: readonly AttendanceSession[] };
 }
 
+export interface PhotoScreen {
+  step: "photo";
+  context: SessionRoster;
+  file: File | null;
+  attempt?: { key: string; correlation: string };
+  photo?: PhotoReceipt;
+  job?: PhotoJob;
+}
+
 export type ReplayScreen =
   | { step: "sign-in" }
   | ModuleScreen
@@ -22,6 +32,7 @@ export type ReplayScreen =
   | { step: "roster"; context: SessionRoster }
   | { step: "sample"; context: SessionRoster; caseName?: StoredRecognitionCaseName }
   | { step: "recognition"; context: SessionRoster; caseName: StoredRecognitionCaseName; job: RecognitionJob }
+  | PhotoScreen
   | { step: "review"; view: ReviewView; draft: ReviewDraft }
   | { step: "finalization"; view: ReviewView; draft: ReviewDraft; saved: SavedReview }
   | { step: "export"; attendance: FinalizedAttendance };
