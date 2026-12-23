@@ -49,6 +49,16 @@ class RetentionRightsTests(unittest.TestCase):
                 self.db.execute('ROLLBACK TO before_grant;')
         self.assertEqual(self.rights(), ['retention_jobs SELECT'])
 
+    def test_maintain_is_reported_where_the_server_has_it(self):
+        if int(self.db.execute('SHOW server_version_num;')) < 170000:
+            with self.assertRaises(PostgresError) as unknown:
+                self.db.execute('GRANT MAINTAIN ON attendance.retention_jobs TO attendance_api;')
+            self.assertEqual(unknown.exception.sqlstate, '42601')
+            return
+        self.db.execute('GRANT MAINTAIN ON attendance.retention_jobs TO attendance_api;')
+        with self.assertRaisesRegex(r1_stack.GrantSetupError, 'retention_jobs MAINTAIN'):
+            self.rights()
+
     def test_a_missing_read_right_is_reported(self):
         self.db.execute('REVOKE SELECT ON attendance.retention_jobs FROM attendance_api;')
         with self.assertRaises(r1_stack.GrantSetupError):

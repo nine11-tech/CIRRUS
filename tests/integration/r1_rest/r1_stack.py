@@ -80,7 +80,9 @@ RETENTION_RIGHTS_SQL = """
     WITH ledger(name) AS (VALUES ('retention_jobs'), ('retention_audit')),
     held(item) AS (
         SELECT name || ' ' || privilege FROM ledger, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE',
-            'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) AS privilege
+            'TRUNCATE', 'REFERENCES', 'TRIGGER']
+            -- PostgreSQL 17 added MAINTAIN; earlier versions refuse the name.
+            || CASE WHEN current_setting('server_version_num')::int >= 170000 THEN ARRAY['MAINTAIN'] END) AS privilege
         WHERE has_table_privilege('attendance_api', 'attendance.' || name, privilege)
         UNION
         SELECT name || ' ' || privilege FROM ledger,
