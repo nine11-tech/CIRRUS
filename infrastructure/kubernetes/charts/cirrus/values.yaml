@@ -318,6 +318,19 @@ migrations:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: 500m, memory: 128Mi}
 
+# database/roles.py apply, after the migrations: one login role per database/roles/<role>.sql.
+# Each login is the DSN Secret its service reads; the role's password is the DSN's password.
+# make k8s-render requires these roles to equal database/roles/ and each Secret to be the one
+# its service mounts. Same image, working directory and resources as the migrations.
+databaseRoles:
+  enabled: true
+  backoffLimit: 10
+  activeDeadlineSeconds: 900
+  logins:
+    attendance_api: {name: cirrus-attendance-db, key: dsn}
+    recognition_worker: {name: cirrus-recognition-writer-db, key: dsn}
+    recognition_api: {name: cirrus-recognition-reader-db, key: dsn}
+
 # Capacity held on a pool for planned workloads the chart does not render yet, counted by the
 # placement budget so the services cannot spend it. Planning figures, not measurements:
 #   teacher-web    the static teacher UI (S03-24), built with the release images

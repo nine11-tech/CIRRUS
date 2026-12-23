@@ -3,7 +3,7 @@
   "title": "CIRRUS release values (S03-11)",
   "type": "object",
   "required": ["pools", "services", "postgres", "kafka", "serviceSecurity", "credentialFileInstaller",
-               "kafkaTopics", "migrations", "reservations"],
+               "kafkaTopics", "migrations", "databaseRoles", "reservations"],
   "definitions": {
     "image": {
       "type": "string",
@@ -146,6 +146,18 @@
         "backoffLimit": {"type": "integer", "minimum": 0},
         "activeDeadlineSeconds": {"type": "integer", "minimum": 60},
         "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "databaseRoles": {
+      "type": "object",
+      "required": ["enabled", "backoffLimit", "activeDeadlineSeconds", "logins"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "backoffLimit": {"type": "integer", "minimum": 0},
+        "activeDeadlineSeconds": {"type": "integer", "minimum": 60},
+        "logins": {"type": "object", "minProperties": 1,
+                   "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,62}$"},
+                   "additionalProperties": {"$ref": "#/definitions/keyReference"}}
       }
     },
     "reservations": {
