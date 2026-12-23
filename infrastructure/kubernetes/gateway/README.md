@@ -63,7 +63,11 @@ client ──TLS──▶ floating IP (Neutron) ──▶ cirrus-general:443 (se
 - **Recognition is read-only from outside.** The contract's `GET /jobs`, `GET /jobs/{job_id}`
   and `GET /results/{result_id}` (`recognition.read`, teacher, admin or worker) are routed, so
   the teacher UI can show stored outcomes. `POST /jobs` is service-only and is not routed;
-  neither is any other method or path under `/api/v1/recognition`. An Ingress cannot match a
+  neither is any other method or path under `/api/v1/recognition`. `/jobs/{job_id}` and
+  `/results/{result_id}` match exactly one segment in the contract's `Id` syntax
+  (`contracts/common/v1.json`, translated for Traefik's RE2 regexp by `make gateway-config`),
+  so `/jobs/a/b`, `/jobs/` and malformed IDs get the gateway's 404 too. The service would
+  answer those with 400, but only after authenticating the caller. An Ingress cannot match a
   method, so this is an `IngressRoute`. The service still authorizes every request itself.
 - **Keystone: the token API only.** The teacher UI signs in with `POST
   /identity/v3/auth/tokens` and revokes with `DELETE` on the same path (logout, and a token
@@ -83,7 +87,7 @@ client ──TLS──▶ floating IP (Neutron) ──▶ cirrus-general:443 (se
 | Concern | Setting | Why |
 | --- | --- | --- |
 | Routing | `pathType: Prefix` per contract prefix, plus `strictprefixmatching=true` | Kubernetes defines Prefix by path segment. Traefik matches plain string prefixes unless told otherwise, so `/api/v1/authx` would reach auth |
-| Methods | `IngressRoute` rules `Method(...) && Path(...)` for Recognition (GET) and the Keystone token path (POST, DELETE) | Only the operations the UI needs are reachable. The rules segment-match on their own (`Path(x) \|\| PathPrefix(x/)`), since strict prefix matching applies to Ingress objects only |
+| Methods | `IngressRoute` rules `Method(...) && Path(...)` for Recognition (GET) and the Keystone token path (POST, DELETE) | Only the operations the UI needs are reachable. The rules match exact paths, or one ID segment with `PathRegexp`, since strict prefix matching applies to Ingress objects only |
 | Body size | 1 MiB on JSON APIs, 10 MiB + 64 KiB on attendance (`buffering`) | Refused with 413 at the edge, before a service reads it. The upload endpoint takes a 10 MiB photo in a multipart body of up to 10 MiB + 64 KiB (`MAX_PHOTO_BYTES` + `MAX_MULTIPART_OVERHEAD`); `make gateway-config` reads both from `services/attendance` and fails if the gateway drifts |
 | Client timeouts | `readTimeout` 120 s, `idleTimeout` 180 s on the entry points | Room for a 10 MiB photo on a slow classroom uplink, without holding idle connections for ever |
 | Upstream timeouts | `ServersTransport` `dialTimeout` 5 s, `responseHeaderTimeout` 30 s | A hung pod gives the client a 504, not a hang |
@@ -143,7 +147,9 @@ sends traffic from a container on the same network:
 2. **routing:** every public prefix answers through its own rule, with the path unchanged.
    Unknown paths, look-alikes (`/api/v1/authx`, `/api/v1/recognition/jobsx`) and `/healthz`
    get the gateway's 404, and no backend sees them. Recognition answers `GET` on its three
-   read paths; `POST /jobs`, `DELETE` and `HEAD` get 404. The Keystone token path answers
+   read paths, up to the longest contract ID (64 characters). `POST /jobs`, `DELETE` and
+   `HEAD` get 404, as do deeper paths (`/jobs/a/b`, `/results/r-1/x`), an empty or trailing
+   segment, and IDs outside the contract syntax (`-j`, `j.1`, 65 characters). The Keystone token path answers
    `POST` (the backend's `X-Subject-Token` reaches the client) and `DELETE` (the backend
    receives the `X-Auth-Token` and `X-Subject-Token` the client sent). `GET`, `HEAD`,
    `PATCH`, `PUT` and `OPTIONS` there, deeper paths and other Keystone paths get 404.
@@ -199,7 +205,18 @@ against that config. The pinned Traefik accepts `--providers.kubernetescrd.allow
 and rejects a misspelled form with "field not found". Applying the objects to a real k3s,
 the floating IP path and TLS are left for the real deploy (S03-21) and S03-17. Not proven
 yet, to settle on the k3s rehearsal before the Jan 3 integration: that the
-`IngressRoute`/`ServersTransport` objects are accepted as written (in particular the
-`rootCAs: [{configMap: …}]` entry, whose shape and ConfigMap key (`ca.crt` assumed; the
-reference names `tls.ca` or `ca.crt` for Secrets only) the Traefik reference does not spell out), and
-the TLS connection to DevStack Keystone through `cirrus-keystone`.
+`IngressRoute`/`ServersTransport` objects are accepted as written, and the TLS connection
+to DevStack Keystone through `cirrus-keystone`. The Traefik reference does not spell out the
+`rootCAs: [{configMap: …}]` entry. In review on #180, @ChAoUiv04sh read it in the v3.7.15
+source (`getCABlocksFromConfigMap`): a ConfigMap entry, key `tls.ca`, then `ca.crt`. That
+matches this manifest, but it is a reading of the source, not a run.
+
+On the rehearsal, also check these two, also from that review:
+
+- **A missing `cirrus-keystone-ca` must fail closed.** Traefik logs an error and still builds
+  `keystone-transport` without that CA. Sign-in then fails only because the system CAs do not
+  know the DevStack CA. With the ConfigMap deleted, `POST /identity/v3/auth/tokens` must
+  fail with a gateway error, never reach Keystone unverified.
+- **RBAC:** the k3s Traefik ClusterRole must be able to read ConfigMaps (and ExternalName
+  Services) in `cirrus`. Check with `kubectl auth can-i get configmaps -n cirrus
+  --as=system:serviceaccount:kube-system:traefik`.

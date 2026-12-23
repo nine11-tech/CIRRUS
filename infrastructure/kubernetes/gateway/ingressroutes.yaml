@@ -4,9 +4,11 @@
 # JSON-flow YAML, validated exactly by scripts/gateway/manifests.py; check/dynamic.toml uses
 # the same rule strings, so make gateway-check proves them on the pinned Traefik.
 #
-# Recognition read API: GET only. The contract's POST /jobs is service-only (the worker path)
-# and stays unreachable from outside. Each request is still authorized by the service itself
-# (Keystone token, recognition.read and module scope). The Service comes from the S03-11 chart.
+# Recognition read API: GET only, on /jobs and on /jobs/{id} and /results/{id} with exactly
+# one ID segment in the contract's Id syntax; deeper or malformed paths match nothing. The
+# contract's POST /jobs is service-only (the worker path) and stays unreachable from outside.
+# Each request is still authorized by the service itself (Keystone token, recognition.read
+# and module scope). The Service comes from the S03-11 chart.
 {
   "apiVersion": "traefik.io/v1alpha1",
   "kind": "IngressRoute",
@@ -20,7 +22,7 @@
     "routes": [
       {
         "kind": "Rule",
-        "match": "Method(`GET`) && (Path(`/api/v1/recognition/jobs`) || PathPrefix(`/api/v1/recognition/jobs/`) || PathPrefix(`/api/v1/recognition/results/`))",
+        "match": "Method(`GET`) && (Path(`/api/v1/recognition/jobs`) || PathRegexp(`^/api/v1/recognition/(jobs|results)/[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`))",
         "middlewares": [{"name": "api-body-limit"}],
         "services": [
           {

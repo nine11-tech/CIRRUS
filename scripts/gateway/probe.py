@@ -42,12 +42,17 @@ ROUTED = {
     '/api/v1/recognition/jobs': 'recognition',
     '/api/v1/recognition/jobs/j-1': 'recognition',
     '/api/v1/recognition/results/r-1': 'recognition',
+    '/api/v1/recognition/jobs/' + 'J' * 64: 'recognition',  # the longest contract Id
 }
 # Paths no rule may match on GET: the gateway itself answers 404 and no backend sees them.
 UNROUTED = (
     '/', '/api', '/api/v1', '/api/v1/unknown', '/api/v2/auth/me', '/api/v1/authx',
     '/api/v1/students-admin', '/healthz', '/api/v1/recognition', '/api/v1/recognition/',
     '/api/v1/recognition/jobsx', '/api/v1/recognition/models', '/api/v1/recognition/resultsx',
+    # One ID segment in the contract's Id syntax, nothing deeper (ingressroutes.yaml).
+    '/api/v1/recognition/jobs/', '/api/v1/recognition/results/', '/api/v1/recognition/jobs/a/b',
+    '/api/v1/recognition/results/r-1/x', '/api/v1/recognition/jobs/j-1/', '/api/v1/recognition/jobs/-j',
+    '/api/v1/recognition/jobs/j.1', '/api/v1/recognition/jobs/' + 'j' * 65,
     # Keystone: only the token path, and not on GET (validation stays closed).
     '/identity', '/identity/v3', '/identity/v3/auth/tokens', '/identity/v3/auth/tokens/x',
     '/identity/v3/auth/tokensx', '/identity/v3/users', '/identity/v3/projects', '/v3/auth/tokens',

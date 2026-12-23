@@ -41,7 +41,7 @@
 
 [http.routers.recognition]
   entryPoints = ["web"]
-  rule = "Method(`GET`) && (Path(`/api/v1/recognition/jobs`) || PathPrefix(`/api/v1/recognition/jobs/`) || PathPrefix(`/api/v1/recognition/results/`))"
+  rule = "Method(`GET`) && (Path(`/api/v1/recognition/jobs`) || PathRegexp(`^/api/v1/recognition/(jobs|results)/[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`))"
   service = "sample"
   middlewares = ["route-recognition", "api-body-limit"]
 

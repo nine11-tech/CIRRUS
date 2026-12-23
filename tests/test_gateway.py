@@ -66,7 +66,18 @@ class ManifestsAndCheckConfig(unittest.TestCase):
         self.assertEqual(gets, {'/jobs', '/jobs/{job_id}', '/results/{result_id}'})
         self.assertTrue(contract['paths']['/jobs']['post']['x-authorization']['service_only'])
         routed = {p[len(PREFIXES['recognition']):] for p, r in probe.ROUTED.items() if r == 'recognition'}
-        self.assertEqual(routed, {'/jobs', '/jobs/j-1', '/results/r-1'})
+        self.assertEqual(routed, {'/jobs', '/jobs/j-1', '/results/r-1', '/jobs/' + 'J' * 64})
+
+    def test_recognition_id_segment_is_the_contract_id(self):
+        import re
+        segment = manifests.id_segment()
+        self.assertEqual(segment, '[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+        contract = re.compile(json.loads((ROOT / 'contracts/common/v1.json').read_text())['$defs']['Id']['pattern'])
+        for value in ('j-1', 'J' * 64, 'a_b', '-j', 'j.1', 'J' * 65, '', 'a/b'):
+            self.assertEqual(bool(re.fullmatch(segment, value)), bool(contract.match(value)), value)
+        with mock.patch.object(manifests, 'COMMON', ROOT / 'tests/fixtures/gateway-id-unexpected.json'):
+            with self.assertRaises(ValueError):
+                manifests.id_segment()
 
     def test_identity_route_is_the_token_path_with_post_and_delete_only(self):
         route = find(ROUTES, 'IngressRoute', 'cirrus-identity')['spec']['routes'][0]
@@ -210,8 +221,10 @@ class Mutations(unittest.TestCase):
             def change(d):
                 d['spec']['routes'][0]['match'] = rule
             return mutated(ROUTES, 'IngressRoute', 'cirrus-api-recognition', change)
-        # POST let through, the method dropped, the whole prefix opened.
+        # POST let through, the method dropped, the whole prefix opened, deeper paths let through.
         for rule in ("(Method(`GET`) || Method(`POST`)) && PathPrefix(`/api/v1/recognition/`)",
+                     "Method(`GET`) && (Path(`/api/v1/recognition/jobs`) || PathPrefix(`/api/v1/recognition/jobs/`) "
+                     "|| PathPrefix(`/api/v1/recognition/results/`))",
                      "Path(`/api/v1/recognition/jobs`) || PathPrefix(`/api/v1/recognition/jobs/`) "
                      "|| PathPrefix(`/api/v1/recognition/results/`)",
                      "Method(`GET`) && PathPrefix(`/api/v1/recognition`)"):

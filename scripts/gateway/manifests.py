@@ -79,10 +79,26 @@ KEYSTONE_SERVICE, KEYSTONE_PORT, KEYSTONE_CA = 'cirrus-keystone', 443, 'cirrus-k
 RECOGNITION_SERVICE = 'cirrus-recognition-api'
 
 
+COMMON = ROOT / 'contracts/common/v1.json'
+# The contract writes "end of string" as a lookahead, which Go's regexp (RE2) lacks.
+ID_END = '(?![\\s\\S])'
+
+
+def id_segment():
+    """The contract's Id pattern as an RE2 fragment without anchors. Fails closed on any
+    other shape, so a changed Id definition must be looked at, not silently translated."""
+    pattern = json.loads(COMMON.read_text(encoding='utf-8'))['$defs']['Id']['pattern']
+    body = pattern[1:-len(ID_END)] if pattern.startswith('^') and pattern.endswith(ID_END) else None
+    if not body or any(c in body for c in '/()|^$.?*+\\'):
+        raise ValueError(f'contracts/common/v1.json: Id pattern {pattern!r} has an unexpected shape')
+    return body
+
+
 def recognition_rule(prefix):
-    """GET only: the list and the two read endpoints of the Recognition contract."""
-    return (f'Method(`GET`) && (Path(`{prefix}/jobs`) || PathPrefix(`{prefix}/jobs/`) '
-            f'|| PathPrefix(`{prefix}/results/`))')
+    """GET only: the list and the two read endpoints of the Recognition contract, each with
+    exactly one ID segment (deeper paths such as /jobs/a/b match nothing)."""
+    return (f'Method(`GET`) && (Path(`{prefix}/jobs`) '
+            f'|| PathRegexp(`^{prefix}/(jobs|results)/{id_segment()}$`))')
 
 
 def identity_rule():
