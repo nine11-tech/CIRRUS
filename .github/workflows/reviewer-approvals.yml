@@ -10,7 +10,9 @@ permissions:
   pull-requests: read
 jobs:
   reviewer-approval-gate:
-    if: github.event.pull_request.base.ref == 'dev' || github.event.pull_request.base.ref == 'main'
+    # The promotion PR bootstraps the checker onto dev; its base cannot contain
+    # the script yet. All subsequent PRs use the base-branch copy below.
+    if: (github.event.pull_request.base.ref == 'dev' || github.event.pull_request.base.ref == 'main') && github.event.pull_request.head.ref != 'promote/reviewer-gate-dev'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
