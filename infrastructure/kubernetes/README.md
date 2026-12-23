@@ -131,6 +131,14 @@ is not on the read-only, in-memory folder.
 kubectl -n cirrus create secret generic cirrus-postgres --from-file=password=<file outside the repo>
 ```
 
+The password file must not end in a newline (write it with `printf '%s'`, not `echo`). The
+postgres image sets the superuser password at `initdb` from a password file and drops the
+newline, while the hook Jobs send `PGPASSWORD` with it. In the
+[k3s rehearsal](../../docs/evidence/sprint-3/S03-21.md) this failed the migrations Job with
+`password authentication failed for user "cirrus"`. Install into the namespace `cirrus`, as
+these commands do: the recognition worker's `KAFKA_BOOTSTRAP_SERVERS` is the full name
+`cirrus-kafka.cirrus.svc.cluster.local`, which KEDA needs.
+
 **Settings follow the code.** The attendance, recognition and read API settings are the
 names their entry points read (`services/attendance/__main__.py`,
 `services/recognition/consumer.py` and `runtime.py`, `services/recognition/__main__.py`).
