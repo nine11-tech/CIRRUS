@@ -89,6 +89,17 @@ class SwiftAdapterTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             adapter.resolve({"container": "untrusted-container", "object_id": "x", "etag": etag})
 
+    def test_reader_instance_cannot_write_or_reconcile_uploads(self):
+        provider = FixedProvider([])
+        adapter = SwiftObjectAdapter(provider, container="cirrus-photos",
+                                     actor="recognition-worker", max_photo_bytes=128)
+        with self.assertRaises(PermissionError):
+            adapter.upload(container="cirrus-photos", object_id="synthetic-object",
+                           content=CONTENT, content_type="image/png", retention_seconds=10)
+        with self.assertRaises(PermissionError):
+            adapter.inspect(container="cirrus-photos", object_id="synthetic-object")
+        self.assertEqual(provider.calls, [])
+
     def test_fetch_stops_at_limit_plus_one_and_rejects_oversize_object(self):
         provider = FixedProvider((200, {}, b"x" * 11))
         adapter = SwiftObjectAdapter(provider, container="cirrus-photos",
