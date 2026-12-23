@@ -57,11 +57,12 @@ jobs:
       - name: Install existing hash-locked Python dependencies
         run: |
           python3 -m venv .venv
-          .venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock -r services/students/requirements.lock
+          .venv/bin/python -m pip install --require-hashes -r tests/contracts/requirements.lock -r services/students/requirements.lock -r services/attendance/requirements.lock
           echo "$GITHUB_WORKSPACE/.venv/bin" >> "$GITHUB_PATH"
       - name: PostgreSQL integration as non-root user
         run: |
           chmod -R a+rX "$GITHUB_WORKSPACE"
+          runuser -u postgres -- env PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH" python3 -c 'import cv2, numpy'
           runuser -u postgres -- env PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH" make test-postgresql
       - run: make observability-check
   ci-fixtures:
