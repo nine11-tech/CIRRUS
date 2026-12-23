@@ -10,6 +10,11 @@ SCAFFOLDED: five service boundaries, web client and infrastructure ownership doc
 PLANNED: application, local cloud provisioning, containers, CI/CD deployment and observability.
 NOT VERIFIED: DevStack/Kubernetes, recognition accuracy, full flow, final-host performance and clean-deployment repeatability.
 
+S03-01 adds a [runnable Attendance service](services/attendance/README.md) with
+PostgreSQL review drafts, explicit human P/A decisions, protected CSV export and
+a durable attendance.generated outbox. Live identity, Recognition result serving
+and Swift upload integration remain dependencies; see its local test evidence.
+
 Mandatory stack: local OpenStack DevStack (Keystone, Nova, Neutron, Glance, Swift, Heat), PostgreSQL,
 Kafka, Docker, Kubernetes, Terraform, Hugging Face facial recognition, REST APIs and web UI.
 Each teammate develops and tests owned issues independently on their PC. The full system integrates on one designated powerful PC at the Sprint 2 and 3 checkpoints and for the final DevStack deployment. Never commit student photos or embeddings.

@@ -15,7 +15,7 @@ from scripts.checks.postgresql import TemporaryPostgres
 from services.attendance.retention import worker as attendance_worker
 from services.students.retention import worker as students_worker
 from services.students.store import postgres_connector
-from retention_fixtures import Clock, SwiftHTTPFake, Validator
+from tests.retention_fixtures import Clock, SwiftHTTPFake, Validator
 
 
 ENABLED = os.environ.get('CIRRUS_POSTGRES_TESTS') == '1'
@@ -455,6 +455,138 @@ class AttendanceRetentionTests(RetentionScenarios, unittest.TestCase):
     owner = 'attendance'
     factory = staticmethod(attendance_worker)
 
+    def test_finalized_evidence_survives_photo_cleanup(self):
+        from tests.test_postgresql_schema import FINALIZE
+
+        fixtures = ROOT / 'tests/fixtures/postgresql'
+        base = (fixtures / 'base.sql').read_text().replace(
+            'FROM attendance.roster_rows;', "FROM attendance.roster_rows WHERE snapshot_id='synthetic-roster';")
+        with self.connect() as db:
+            db.execute(base + (fixtures / 'review.sql').read_text() + FINALIZE)
+            db.execute("INSERT INTO attendance.selected_photos VALUES ('synthetic-session','synthetic-photo')")
+            db.execute("INSERT INTO attendance.audit_log (session_id,actor_id,correlation_id,action,finalization_id,reason) "
+                       "VALUES ('synthetic-session','synthetic-finalizer','synthetic-correlation',"
+                       "'finalized','synthetic-final','Synthetic review')")
+        self.resource_id = 'synthetic-photo'
+        self.fake.etag = '0' * 32
+        tables = ('finalizations', 'reviews', 'review_decisions', 'review_resolutions', 'recognition_results', 'audit_log')
+        before = {table: self.rows(f'SELECT * FROM attendance.{table} ORDER BY 1') for table in tables}
+        job = self.plan()
+        self.run_job(job)
+        self.expire()
+        self.assertEqual(self.run_job(job), 'metadata_deleted')
+        self.assertEqual({table: self.rows(f'SELECT * FROM attendance.{table} ORDER BY 1') for table in tables}, before)
+        self.assertEqual(self.rows("SELECT * FROM attendance.selected_photos WHERE session_id='synthetic-session'"), [])
+        self.assertIn('api_absence_observed', self.events(job))
+
+    def test_delete_requires_current_transaction_absence_proof(self):
+        from psycopg.errors import CheckViolation
+
+        job = self.plan()
+        self.run_job(job)
+        self.expire()
+        with self.assertRaises(CheckViolation), self.connect() as db:
+            db.execute('DELETE FROM attendance.photo_objects WHERE photo_id=%s', (self.resource_id,))
+        # A committed observation from another transaction cannot authorize deletion.
+        with self.connect() as db:
+            self.worker._audit(db, job, 'old-absence', 'api_absence_observed',
+                               'synthetic-retention-worker', 'synthetic-trace')
+        with self.assertRaises(CheckViolation), self.connect() as db:
+            db.execute('DELETE FROM attendance.photo_objects WHERE photo_id=%s', (self.resource_id,))
+        self.assertTrue(self.metadata_exists())
+
+    def test_synthetic_upload_retention_preserves_outbox_and_replay(self):
+        from psycopg.errors import CheckViolation
+        from types import SimpleNamespace
+        from infrastructure.swift.http_adapter import WireObjectRef
+        from services.attendance import store
+
+        # Only the test adapter supplies the synthetic object name. The normal
+        # uploader's random IDs are deliberately ineligible for this worker.
+        photo = 'synthetic-photo-' + uuid4().hex
+        obj = 'synthetic-object-' + uuid4().hex
+        args = dict(requester_id='synthetic-teacher', session_id=self.scope_id,
+                    idempotency_key='synthetic-key', request_digest='b' * 64,
+                    expected_etag='a' * 32, correlation_id='synthetic-trace',
+                    container='synthetic-private', content_type='image/png',
+                    retention_seconds=60, delete_at=int(self.clock()) + 60, now_epoch=int(self.clock()))
+        with patch('services.attendance.store.uuid4', side_effect=[SimpleNamespace(hex=photo), SimpleNamespace(hex=obj)]):
+            reservation = store.reserve_upload(self.connect, **args)
+        ref = WireObjectRef(reservation.container, obj, reservation.expected_etag)
+        event = 'synthetic-event-' + uuid4().hex
+        store.complete_upload(self.connect, reservation, ref, now=lambda: '2027-01-15T08:00:00Z',
+                              make_id=lambda: event)
+        self.assertEqual(store.reserve_upload(self.connect, **args).photo_id, photo)
+        self.resource_id = photo
+        job = self.plan()
+        self.assertEqual(self.run_job(job), 'schedule_verified')
+        self.expire()
+        self.assertEqual(self.run_job(job), 'metadata_deleted')
+        self.assertEqual(self.rows('SELECT photo_id, published_at FROM attendance.outbox WHERE event_id=%s',
+                                   (event,)), [{'photo_id': photo, 'published_at': None}])
+        for statement, value in (
+            ("UPDATE attendance.photo_upload_requests SET object_id='synthetic-other' WHERE photo_id=%s", photo),
+            ('DELETE FROM attendance.photo_upload_requests WHERE photo_id=%s', photo),
+            ("UPDATE attendance.outbox SET occurred_at='changed' WHERE event_id=%s", event),
+            ('DELETE FROM attendance.outbox WHERE event_id=%s', event),
+        ):
+            with self.assertRaises(CheckViolation), self.connect() as db:
+                db.execute(statement, (value,))
+        for table in ('photo_upload_requests', 'outbox'):
+            with self.assertRaises(CheckViolation), self.connect() as db:
+                db.execute(f'TRUNCATE attendance.{table} CASCADE')
+        with self.assertRaises(store.ServiceError) as replay:
+            store.reserve_upload(self.connect, **args)
+        self.assertEqual(replay.exception.status, 409)
+        with self.assertRaises(store.ServiceError) as completion:
+            store.complete_upload(self.connect, reservation, ref)
+        self.assertEqual(completion.exception.status, 409)
+        self.assertEqual(self.rows('SELECT photo_id FROM attendance.selected_photos WHERE session_id=%s',
+                                   (self.scope_id,)), [])
+        store.mark_published(self.connect, [event])
+        self.assertIsNotNone(self.rows('SELECT published_at FROM attendance.outbox WHERE event_id=%s',
+                                       (event,))[0]['published_at'])
+        with self.assertRaises(CheckViolation), self.connect() as db:
+            db.execute('UPDATE attendance.outbox SET published_at=NULL WHERE event_id=%s', (event,))
+        self.assertEqual(self.events(job).count('api_absence_observed'), 1)
+
+    def test_normal_upload_object_name_is_not_eligible(self):
+        with self.connect() as db:
+            db.execute('INSERT INTO attendance.photo_objects '
+                       '(photo_id, session_id, container, object_id, etag, stored_at, stored_by, correlation_id) '
+                       "VALUES (%s,%s,'synthetic-private',%s,%s,to_timestamp(%s),'synthetic-teacher','synthetic-trace')",
+                       ('regular-photo', self.scope_id, uuid4().hex, 'a' * 32, self.clock()))
+        with self.assertRaisesRegex(RetentionError, 'synthetic_scope'):
+            self.worker.plan('regular-photo', credential='synthetic-credential', correlation_id='synthetic-plan')
+
+    def test_selected_and_replaced_photo_cleanup(self):
+        replaced = 'synthetic-' + uuid4().hex
+        with self.connect() as db:
+            db.execute('INSERT INTO attendance.selected_photos (session_id, photo_id) VALUES (%s, %s)',
+                       (self.scope_id, self.resource_id))
+            db.execute('INSERT INTO attendance.photo_objects '
+                       '(photo_id, session_id, container, object_id, etag, stored_at, stored_by, correlation_id) '
+                       "VALUES (%s, %s, 'synthetic-private', %s, %s, to_timestamp(%s), 'synthetic-teacher', 'synthetic-trace')",
+                       (replaced, self.scope_id, replaced, 'a' * 32, self.clock()))
+            db.execute('UPDATE attendance.selected_photos SET photo_id = %s WHERE session_id = %s',
+                       (replaced, self.scope_id))
+        job = self.plan()
+        self.run_job(job)
+        self.expire()
+        self.assertEqual(self.run_job(job), 'metadata_deleted')
+        self.assertEqual(self.rows('SELECT photo_id FROM attendance.selected_photos WHERE session_id = %s',
+                                   (self.scope_id,)), [{'photo_id': replaced}])
+        self.resource_id = replaced
+        self.fake = SwiftHTTPFake(self.clock)
+        self.swift = SwiftExpiry(self.fake, container='synthetic-private', clock=self.clock)
+        self.worker.swift = self.swift
+        job = self.plan()
+        self.run_job(job)
+        self.expire()
+        self.assertEqual(self.run_job(job), 'metadata_deleted')
+        self.assertEqual(self.rows('SELECT photo_id FROM attendance.selected_photos WHERE session_id = %s',
+                                   (self.scope_id,)), [])
+
 
 @unittest.skipUnless(ENABLED, 'PostgreSQL opt-in: make test-postgresql')
 class RetentionMigrationTests(unittest.TestCase):
@@ -463,14 +595,14 @@ class RetentionMigrationTests(unittest.TestCase):
             cluster.sql('CREATE DATABASE retention_upgrade')
             cluster.env['PGDATABASE'] = 'retention_upgrade'
             with patch.dict(os.environ, cluster.env, clear=True):
-                migrate.apply('retention_upgrade', cluster.bins['psql'], migrate.MIGRATIONS[:5])
+                migrate.apply('retention_upgrade', cluster.bins['psql'], migrate.MIGRATIONS[:8])
             cluster.sql("BEGIN;\n\\ir '" + str(ROOT / 'tests/fixtures/postgresql/base.sql') + "'\nCOMMIT;")
             prior = cluster.sql('SELECT * FROM cirrus_migrations.history ORDER BY event_id')
             original = migrate.file_sql
 
             def broken(name):
                 sql, checksum = original(name)
-                return (sql + '\nSELECT missing_column;', checksum) if name == migrate.MIGRATIONS[5] else (sql, checksum)
+                return (sql + '\nSELECT missing_column;', checksum) if name == migrate.MIGRATIONS[8] else (sql, checksum)
 
             with patch.dict(os.environ, cluster.env, clear=True), patch.object(migrate, 'file_sql', side_effect=broken):
                 with self.assertRaisesRegex(RuntimeError, '005_synthetic_retention'):
@@ -480,11 +612,11 @@ class RetentionMigrationTests(unittest.TestCase):
             with patch.dict(os.environ, cluster.env, clear=True):
                 migrate.apply('retention_upgrade', cluster.bins['psql'])
                 migrate.apply('retention_upgrade', cluster.bins['psql'])
-            self.assertEqual(cluster.sql('SELECT * FROM cirrus_migrations.history WHERE event_id <= 5 ORDER BY event_id'), prior)
+            self.assertEqual(cluster.sql('SELECT * FROM cirrus_migrations.history WHERE event_id <= 8 ORDER BY event_id'), prior)
             for owner, table in (('students', 'reference_objects'), ('attendance', 'photo_objects')):
                 self.assertEqual(cluster.sql(f'SELECT count(*) FROM {owner}.{table}').strip(), '1')
                 self.assertEqual(cluster.sql(f'SELECT count(*) FROM {owner}.retention_jobs').strip(), '0')
-            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history').strip(), '7')
+            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history').strip(), str(len(migrate.MIGRATIONS)))
 
     def test_owner_roles_and_public_cannot_touch_other_service(self):
         with TemporaryPostgres() as cluster:

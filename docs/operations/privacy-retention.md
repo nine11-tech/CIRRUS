@@ -67,9 +67,24 @@ as a claim of live Swift deletion.
 
 ## Database migration and grants
 
+Attendance's normal uploader assigns opaque random object names, which are not
+eligible for this synthetic-only worker. Synthetic integration fixtures explicitly
+assign `synthetic-` names; the prefix is not a means to classify real photographs
+as synthetic. Operators must not rename or register real objects to use this flow.
+The uploader's idempotency reservation and photo outbox remain durable when photo
+metadata expires. A pending event may therefore refer to an expired object; a
+consumer must handle an absent Swift object rather than treating publication as
+proof that the object remains available. Upload replay returns a conflict once
+the photo metadata is gone; the original reservation and event remain intact.
+Attendance 004 protects receipt identity and photo outbox evidence against
+rewrites, deletion and truncation; reserved uploads may still become stored or
+expired, and an outbox event may still be acknowledged once.
+The selected-photo foreign key cascades
+on cleanup, so subsequent reconciliation must not accept the expired selection.
+
 Use the existing approved migration runner on an explicitly selected isolated
 database. The additive files students/005_synthetic_retention.sql and
-attendance/002_synthetic_retention.sql follow students/004. Published migrations
+attendance/004_synthetic_retention.sql follow the published Attendance 003 migration. Published migrations
 and database/apply.sql remain unchanged. The repository's local runner applies
 the combined test schema; production service owners must deploy only their own
 ordered schema migrations through their reviewed provisioning process. No

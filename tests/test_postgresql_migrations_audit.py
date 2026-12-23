@@ -271,7 +271,7 @@ class PostgreSQLMigrationsAuditTests(unittest.TestCase):
             with patch.dict(os.environ, cluster.env, clear=True):
                 migrate.apply('cirrus_audit_test', cluster.bins['psql'])
             self.assertEqual(cluster.sql("SELECT to_regclass('students.sensitive_audit') IS NOT NULL;").strip(), 't')
-            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), str(len(migrate.MIGRATIONS) + 4))
+            self.assertEqual(cluster.sql('SELECT count(*) FROM cirrus_migrations.history;').strip(), str(4 + len(migrate.MIGRATIONS)))
 
     def test_later_receipts_migration_blocks_audit_rollback(self):
         with postgresql.TemporaryPostgres() as cluster:

@@ -116,3 +116,35 @@ END;
 $$;
 CREATE TRIGGER guard_photo_delete BEFORE DELETE ON attendance.photo_objects
     FOR EACH ROW EXECUTE FUNCTION attendance.guard_expired_photo_delete();
+
+-- Upload receipts and pending/published outbox records outlive photo metadata.
+-- The uploader may only complete or expire a reserved receipt.
+CREATE FUNCTION attendance.guard_photo_upload_receipt() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND
+        (to_jsonb(NEW) - ARRAY['state','stored_at']) = (to_jsonb(OLD) - ARRAY['state','stored_at'])
+        AND OLD.state = 'reserved' AND NEW.state IN ('stored', 'expired') THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'Upload receipt cannot be rewritten or removed' USING ERRCODE = '23514';
+END;
+$$;
+CREATE TRIGGER guard_photo_upload_receipt BEFORE UPDATE OR DELETE ON attendance.photo_upload_requests
+    FOR EACH ROW EXECUTE FUNCTION attendance.guard_photo_upload_receipt();
+CREATE TRIGGER guard_photo_upload_receipt_truncate BEFORE TRUNCATE ON attendance.photo_upload_requests
+    FOR EACH STATEMENT EXECUTE FUNCTION attendance.guard_photo_upload_receipt();
+
+CREATE FUNCTION attendance.guard_photo_outbox_evidence() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    IF TG_OP = 'UPDATE' AND
+        (to_jsonb(NEW) - 'published_at') = (to_jsonb(OLD) - 'published_at')
+        AND OLD.published_at IS NULL AND NEW.published_at IS NOT NULL THEN
+        RETURN NEW;
+    END IF;
+    RAISE EXCEPTION 'Photo outbox evidence cannot be rewritten or removed' USING ERRCODE = '23514';
+END;
+$$;
+CREATE TRIGGER guard_photo_outbox_evidence BEFORE UPDATE OR DELETE ON attendance.outbox
+    FOR EACH ROW EXECUTE FUNCTION attendance.guard_photo_outbox_evidence();
+CREATE TRIGGER guard_photo_outbox_truncate BEFORE TRUNCATE ON attendance.outbox
+    FOR EACH STATEMENT EXECUTE FUNCTION attendance.guard_photo_outbox_evidence();

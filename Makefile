@@ -1,7 +1,8 @@
-.PHONY: setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
+.PHONY: ha-postgresql ha-kafka setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
-	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check clean up-data up-events up-full down smoke-data \
-	smoke-events smoke-full check-kafka-host tls-check
+	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-config \
+	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
+	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check tls-check observability-check
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -26,7 +27,10 @@ devstack-bootstrap-check:
 	python3 scripts/bootstrap/devstack.py --check
 devstack-bootstrap:
 	python3 scripts/bootstrap/devstack.py
-validate: lint pins heat-template architecture-plan swift-contract devstack-config network-image-plan swift-container-plan
+gateway-config:
+	python3 -B scripts/gateway/manifests.py
+validate: lint pins heat-template architecture-plan swift-contract devstack-config network-image-plan swift-container-plan \
+	gateway-config
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 	python3 scripts/kafka/events.py
@@ -34,6 +38,10 @@ test:
 	python3 -m unittest discover -s tests -v
 test-postgresql:
 	python3 -B scripts/checks/postgresql.py
+ha-postgresql:
+	python3 -B scripts/checks/ha_postgresql.py
+ha-kafka:
+	python3 -B scripts/checks/ha_kafka.py
 ci:
 	python3 scripts/checks/ci_gate.py
 ci-fixtures:
@@ -44,8 +52,33 @@ notifications-check:
 	python3 services/notifications/broker_check.py
 storage-kafka-ai-check:
 	python3 tests/integration/storage_kafka_ai.py
+kafka-reliability-check:
+	python3 tests/integration/kafka_reliability.py
+gateway-check:
+	python3 scripts/gateway/gateway_check.py
+autoscaling-check:
+	python3 -B scripts/checks/recognition_autoscaling.py --schema
+keda-live-check:
+	bash scripts/kubernetes/keda_live_check.sh
+# Run as root (sudo). PYTHON names the interpreter with the Kafka client (e.g. .venv/bin/python);
+# -I -S: no PYTHONPATH, user site or .pth files; the launcher checks every file before root runs it.
+PYTHON ?= python3
+checkpoint1:
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py
+checkpoint1-swift:
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.saio.json
+checkpoint1-real:
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.saio-real.json
+checkpoint1-devstack:
+	$(if $(CREDENTIALS),,$(error CREDENTIALS=<delivered credentials folder> is required))
+	$(if $(VALIDATOR),,$(error VALIDATOR=<folder holding only validator.json> is required))
+	$(PYTHON) -I -S -B tests/integration/checkpoint1_launch.py --config tests/integration/checkpoint1.devstack.json --credentials "$(CREDENTIALS)" --validator "$(VALIDATOR)"
 tls-check:
 	python3 -B scripts/tls/tls_check.py
+k8s-render:
+	python3 -B scripts/checks/k8s_render.py --self-test
+observability-check:
+	python3 -B -m scripts.observability.rehearsal
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 up-data up-events up-full:

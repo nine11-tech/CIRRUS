@@ -24,3 +24,11 @@ temporary real PostgreSQL, not live Swift/Keystone. A 404 is API absence, not
 physical or backup erasure. Real ingestion, production retention, audit/tombstone
 durations and backup erasure remain blocked pending institutional approval and
 verified deployment procedures. The original experiment is preserved separately.
+
+S03-14 adds a closed [synthetic telemetry boundary](../../contracts/observability-v1.md).
+It accepts fixed operational metadata and hashed opaque resource references, not
+photos, embeddings, rosters, credentials, signed URLs or exception bodies. Metric
+labels contain no resource/correlation IDs. Correlation and hashed references are
+restricted linkage metadata; production collection/retention requires institutional
+approval. Telemetry cannot authorize processing or finalize attendance. See the
+[runbook](../operations/observability.md) and [actual evidence](../evidence/sprint-3/S03-14.md).

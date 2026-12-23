@@ -1,0 +1,163 @@
+{{- /*
+S03-11 release Jobs: Kafka topics and PostgreSQL migrations. Helm runs both as post-install and
+post-upgrade hooks and waits for them, so `helm install` fails if either fails. They retry
+until the broker or the database answers (backoffLimit, activeDeadlineSeconds). Services start
+at the same time and fail their own startup checks until the schema and topics exist.
+*/ -}}
+{{- if .Values.kafkaTopics.enabled }}
+{{- $component := "cirrus-kafka-topics" }}
+{{- $ctx := dict "root" $ "component" $component }}
+---
+# The S02-11 catalogue (infrastructure/kafka/topics.json), one "name partitions" line per
+# topic. make k8s-render checks it against that file, so the two cannot drift apart.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $component }}
+  labels:
+    {{- include "cirrus.labels" $ctx | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "-1"
+    helm.sh/hook-delete-policy: before-hook-creation
+data:
+  topics.txt: |
+    {{- range .Values.kafkaTopics.topics }}
+    {{ required "kafkaTopics: topic name is required" .name }} {{ required "kafkaTopics: partitions are required" .partitions }}
+    {{- end }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $component }}
+  labels:
+    {{- include "cirrus.labels" $ctx | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .Values.kafkaTopics.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.kafkaTopics.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "cirrus.labels" $ctx | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      {{- include "cirrus.noApiCredential" $ | nindent 6 }}
+      enableServiceLinks: false
+      {{- include "cirrus.podSecurity" (dict "uid" .Values.kafka.uid) | nindent 6 }}
+      {{- include "cirrus.placement" (dict "root" $ "component" $component "pool" .Values.kafka.pool) | nindent 6 }}
+      containers:
+        - name: kafka-topics
+          image: {{ include "cirrus.image" (dict "component" $component "image" .Values.kafka.image) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["sh", "-c"]
+          # Create each topic if missing, then require the expected partition count: an
+          # existing topic with other partitions fails the Job instead of passing silently.
+          args:
+            - |
+              set -eu
+              bin=/opt/kafka/bin/kafka-topics.sh
+              while read -r name partitions; do
+                [ -n "$name" ] || continue
+                "$bin" --bootstrap-server "$BOOTSTRAP" --create --if-not-exists --topic "$name" \
+                  --partitions "$partitions" --replication-factor {{ .Values.kafkaTopics.replicationFactor }}
+                  {{- range $key, $value := .Values.kafkaTopics.config }} --config {{ printf "%s=%s" $key (toString $value) | quote }}{{ end }}
+                found=$("$bin" --bootstrap-server "$BOOTSTRAP" --describe --topic "$name" | grep -c 'Partition: ')
+                if [ "$found" != "$partitions" ]; then
+                  echo "topic $name has $found partitions, expected $partitions" >&2
+                  exit 1
+                fi
+                echo "topic $name partitions=$found"
+              done < /etc/cirrus/topics/topics.txt
+          env:
+            - name: BOOTSTRAP
+              value: {{ .Values.kafkaTopics.bootstrap | quote }}
+            # The Kafka scripts write their log directory; keep it on the in-memory /tmp.
+            - name: LOG_DIR
+              value: /tmp/kafka-logs
+            - name: KAFKA_HEAP_OPTS
+              value: {{ .Values.kafkaTopics.heapOpts | quote }}
+          resources:
+            {{- toYaml .Values.kafkaTopics.resources | nindent 12 }}
+          {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: topics
+              mountPath: /etc/cirrus/topics
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: topics
+          configMap:
+            name: {{ $component }}
+{{- end }}
+{{- if .Values.migrations.enabled }}
+{{- $component := "cirrus-migrations" }}
+{{- $ctx := dict "root" $ "component" $component }}
+---
+# database/migrate.py apply, as the PostgreSQL bootstrap user: the migrations create schemas,
+# tables and triggers. The image is a release input (versions.toml images.cirrus-migrations):
+# Python 3, the psql client and the repository's database/ folder in workingDir.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $component }}
+  labels:
+    {{- include "cirrus.labels" $ctx | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "cirrus.labels" $ctx | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      {{- include "cirrus.noApiCredential" $ | nindent 6 }}
+      enableServiceLinks: false
+      {{- include "cirrus.podSecurity" (dict "uid" .Values.serviceSecurity.runAsUser "gid" .Values.serviceSecurity.runAsGroup "fsGroup" .Values.serviceSecurity.fsGroup) | nindent 6 }}
+      {{- include "cirrus.placement" (dict "root" $ "component" $component "pool" .Values.postgres.pool) | nindent 6 }}
+      containers:
+        - name: migrate
+          image: {{ include "cirrus.image" (dict "component" $component "image" .Values.migrations.image) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          workingDir: {{ .Values.migrations.workingDir }}
+          command: ["python3", "-B", "database/migrate.py", "apply", "--database", {{ .Values.postgres.database | quote }}]
+          env:
+            # libpq settings for the psql client that migrate.py runs.
+            - name: PGHOST
+              value: cirrus-postgres
+            - name: PGPORT
+              value: "5432"
+            - name: PGUSER
+              value: {{ .Values.postgres.user | quote }}
+            - name: PGCONNECT_TIMEOUT
+              value: "10"
+            - name: HOME
+              value: /tmp
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.superuserPasswordRef.name }}
+                  key: {{ .Values.postgres.superuserPasswordRef.key }}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+{{- end }}

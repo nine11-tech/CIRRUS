@@ -161,13 +161,13 @@ class ExpiryTests(unittest.TestCase):
 
 class PrivateHTTPTests(unittest.TestCase):
     def test_expiry_post_preserves_image_content_type(self):
-        for mode in ('at', 'after'):
-            with self.subTest(mode=mode):
+        for mode, content_type in ((mode, kind) for mode in ('at', 'after') for kind in ('image/png', 'image/jpeg')):
+            with self.subTest(mode=mode, content_type=content_type):
                 clock = Clock()
                 ref = Ref('synthetic-private', 'synthetic-object', 'a' * 32)
                 transport = HTTPSwiftTransport('https://swift.invalid/v1/AUTH_test',
                                                lambda: 'synthetic-credential')
-                state = {'content_type': 'image/png', 'delete_at': None}
+                state = {'content_type': content_type, 'delete_at': None}
                 sent = []
 
                 def open_request(request, timeout):
@@ -203,7 +203,7 @@ class PrivateHTTPTests(unittest.TestCase):
                 self.assertNotIn('content-type', post[2])
                 expiry = 'x-delete-at' if mode == 'at' else 'x-delete-after'
                 self.assertEqual(post[2][expiry], str(target if mode == 'at' else 60 + CLOCK_GUARD))
-                self.assertEqual(state['content_type'], 'image/png')
+                self.assertEqual(state['content_type'], content_type)
                 self.assertEqual(actual, state['delete_at'])
 
     def test_only_tls_scoped_account_endpoints(self):
