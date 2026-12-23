@@ -72,8 +72,45 @@ GRANTS = {
 }
 
 
+# What PostgreSQL itself says the Attendance login may do with the retention ledger, whatever
+# grants led there: direct, column, PUBLIC or inherited. A role membership is listed too, because
+# SET ROLE could use it even when it is not inherited.
+ATTENDANCE_RETENTION_RIGHTS = ('retention_jobs SELECT',)
+RETENTION_RIGHTS_SQL = """
+    WITH ledger(name) AS (VALUES ('retention_jobs'), ('retention_audit')),
+    held(item) AS (
+        SELECT name || ' ' || privilege FROM ledger, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE',
+            'TRUNCATE', 'REFERENCES', 'TRIGGER', 'MAINTAIN']) AS privilege
+        WHERE has_table_privilege('attendance_api', 'attendance.' || name, privilege)
+        UNION
+        SELECT name || ' ' || privilege FROM ledger,
+            unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS privilege
+        WHERE has_any_column_privilege('attendance_api', 'attendance.' || name, privilege)
+        UNION
+        SELECT 'retention_audit_audit_id_seq ' || privilege FROM unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) AS privilege
+        WHERE has_sequence_privilege('attendance_api', 'attendance.retention_audit_audit_id_seq', privilege)
+        UNION
+        SELECT 'member of ' || roleid::regrole FROM pg_auth_members WHERE member = 'attendance_api'::regrole
+    )
+    SELECT item FROM held ORDER BY item;
+"""
+
+
 class MigrationSetupError(RuntimeError):
     """Names migration files only, so the runner may print it."""
+
+
+class GrantSetupError(RuntimeError):
+    """Names tables and privileges only, so the runner may print it."""
+
+
+def check_retention_rights(query):
+    """Fail unless the Attendance login can read retention_jobs and nothing else in the ledger."""
+    held = tuple(query(RETENTION_RIGHTS_SQL).splitlines())
+    if held != ATTENDANCE_RETENTION_RIGHTS:
+        raise GrantSetupError(f'attendance_api retention rights are {list(held)}, '
+                              f'expected {list(ATTENDANCE_RETENTION_RIGHTS)}')
+    return list(held)
 
 
 def load_migrate(checkout):
@@ -250,6 +287,8 @@ def main():
             key = secrets.token_hex(24)
             migrate.run(pg.DATABASE, f"CREATE ROLE {role} LOGIN PASSWORD '{key}';" + grants, psql)
             roles[role] = pg.dsn(address, role, key)
+        record['database']['attendance_retention_rights'] = check_retention_rights(
+            lambda sql: migrate.run(pg.DATABASE, sql, psql))
         reader_dsn = roles['recognition_api']
         tls = run_dir / 'attendance-tls'
         tls.mkdir()
@@ -376,7 +415,7 @@ def main():
             raise RuntimeError('The photo dispatcher left photo.stored rows unpublished')
     except Exception as error:
         record['error'] = type(error).__name__
-        if isinstance(error, MigrationSetupError):
+        if isinstance(error, (MigrationSetupError, GrantSetupError)):
             record['error_detail'] = str(error)
     finally:
         for name, process in stack.processes.items():

@@ -53,7 +53,9 @@ releases A: Attendance refuses A's result with 409 and the second tab continues 
 
 Students and Attendance use separate schema-scoped logins. Attendance may update
 only its photo selection and the outbox published timestamp beyond its runtime grants. It can
-read but not write the retention ledger (S03-07); the harness runs no retention cleanup.
+read `retention_jobs` and has no other right on the retention ledger (S03-07). After creating
+the logins, the runner asks PostgreSQL for the effective rights and stops if they differ.
+The harness runs no retention cleanup.
 The worker has no Attendance database login. The administrator performs setup
 and final checks only. Browser reports keep route templates with IDs replaced by {id}.
 Processes still share a private run directory and OS user. This rehearsal

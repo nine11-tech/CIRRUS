@@ -35,11 +35,12 @@ class RuntimeAccessTests(unittest.TestCase):
         for role, sql in grants.items():
             self.assertNotRegex(sql, r'DELETE|TRUNCATE|ALL PRIVILEGES|UPDATE ON', role)
 
-    def test_attendance_cannot_write_the_retention_ledger(self):
-        sql = r1_stack.GRANTS['attendance_api']
-        for revoke in ('REVOKE INSERT ON attendance.retention_jobs FROM attendance_api;',
-                       'REVOKE ALL ON attendance.retention_audit FROM attendance_api;'):
-            self.assertGreater(sql.find(revoke), sql.find('ON ALL TABLES IN SCHEMA attendance'), revoke)
+    def test_the_runner_stops_unless_attendance_only_reads_retention_jobs(self):
+        # tests/test_postgresql_r1_rest_roles.py checks the query itself against PostgreSQL.
+        self.assertEqual(r1_stack.check_retention_rights(lambda sql: 'retention_jobs SELECT'), ['retention_jobs SELECT'])
+        for held in ('', 'retention_jobs INSERT\nretention_jobs SELECT', 'retention_audit SELECT\nretention_jobs SELECT'):
+            with self.subTest(held), self.assertRaises(r1_stack.GrantSetupError):
+                r1_stack.check_retention_rights(lambda sql: held)
 
     def test_application_roles_do_not_cross_schemas(self):
         own = {'students_api': 'students', 'attendance_api': 'attendance',
