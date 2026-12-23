@@ -14,6 +14,7 @@ export type DemoOperation =
   | "roster.read"
   | "recognition.submit"
   | "recognition.read"
+  | "attendance.upload"
   | "attendance.review"
   | "attendance.finalize"
   | "attendance.export"

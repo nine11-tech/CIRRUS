@@ -1,7 +1,9 @@
 """Run the notifications consumers: python3 -m notifications --bootstrap HOST:PORT --db PATH."""
 import argparse
+import os
 
 from . import runner, store
+from services.observability.config import from_environment
 
 
 def main(argv=None):
@@ -18,7 +20,7 @@ def main(argv=None):
         conn = store.connect(args.db)
     except store.IncompatibleDatabase as error:
         raise SystemExit(f'FAIL: {args.db}: {error}')
-    runner.run(kafka, args.bootstrap, conn)
+    runner.run(kafka, args.bootstrap, conn, telemetry=from_environment('notifications', os.environ))
 
 
 if __name__ == '__main__':

@@ -94,14 +94,17 @@ startup commands.
 
 ## 3. Verify the frontend
 
-Run from `apps/web` after installation.
+Run from `apps/web` after installation. On 2026-12-21 at `8c59717`, all
+80 Vitest tests across 5 files and all 45 Playwright tests passed.
+[`make validate` also passed](../../docs/evidence/sprint-3/S03-03.md#verification)
+from the repository root.
 
 | Command | Expected result |
 | --- | --- |
 | `npm run typecheck` | Both TypeScript configurations pass. |
-| `npm run test:unit` | 60 tests pass across 4 files. |
+| `npm run test:unit` | 80 tests pass across 5 files. |
 | `npm run build` | Vite writes `dist/`. The existing JavaScript chunk-size warning is non-fatal. |
-| `npm run test:e2e` | 24 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
+| `npm run test:e2e` | 45 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
 
 ## 4. Launch and walk through the synthetic session
 
@@ -189,6 +192,23 @@ usual runtime selection.
   confirmation, and finalization requires a separate reason. If the export
   differs, check that you compared the new download and used the mixed sample
   and all fixture decisions in official-roster order.
+
+## Classroom photo mock
+
+On the session roster, select **Choose a classroom photo** to upload a synthetic
+JPEG or PNG image of up to 10 MiB. The mock returns a photo receipt while
+the browser discovers and polls the recognition job. Once recognition completes,
+open human review to continue through the existing finalization and CSV flow.
+
+**Retry** preserves the chosen file and upload key when the photo receipt is
+unconfirmed. After the receipt appears, **Retry** resumes discovery or job
+polling using the stored photo. While the job remains pending, the photo step
+hides **Back to roster** and **Choose another photo**, including after a status
+error. Use **Retry** when polling stops. **Reset demo** starts a new replay and
+clears the receipt and pending job. Failed and incomplete results offer a new
+file selection. The mock keeps its state in the current page and uses a stored
+synthetic recognition scenario for the uploaded file. A deployed workflow
+still needs navigation and recovery for long-running jobs.
 
 ## Recovery and HTTP contract
 

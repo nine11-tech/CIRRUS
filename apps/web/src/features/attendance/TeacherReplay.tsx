@@ -1,15 +1,17 @@
 import { useEffect, useRef, useState } from "react";
 import { createDemoClient } from "../../api/demo-client.js";
 import type { ReviewSubmission } from "../../api/demo-contract.js";
+import type { PhotoJob } from "../../api/photo-contract.js";
 import type { ScopedIdentity } from "../../api/teacher-setup-contract.js";
 import type { DemoApiError, FinalizedAttendance } from "../../api/types.js";
 import { ExportStep } from "./ExportStep.js";
 import { FinalizationStep } from "./FinalizationStep.js";
+import { PhotoStep } from "./PhotoStep.js";
 import { RecognitionStep } from "./RecognitionStep.js";
 import { ReviewStep } from "./ReviewStep.js";
 import { CurrentRosterStep, ModuleStep, RosterStep, SampleStep, SignInStep } from "./TeacherSetup.js";
 import { initialDraft, ReplayRequestError, responseData } from "./replay-state.js";
-import type { ModuleScreen, ReplayScreen } from "./replay-state.js";
+import type { ModuleScreen, PhotoScreen, ReplayScreen } from "./replay-state.js";
 
 const headings: Record<ReplayScreen["step"], string> = {
   "sign-in": "Teacher sign-in",
@@ -17,6 +19,7 @@ const headings: Record<ReplayScreen["step"], string> = {
   "current-roster": "Current official roster",
   roster: "Session and official roster",
   sample: "Synthetic sample submission",
+  photo: "Classroom photo upload",
   recognition: "Recognition processing",
   review: "Human attendance review",
   finalization: "Attendance finalization",
@@ -59,6 +62,8 @@ export function TeacherReplay() {
     if (error) errorSummary.current?.focus();
   }, [error]);
 
+  useEffect(() => () => running.current?.controller.abort(), []);
+
   function showSignIn() {
     setIdentity(null);
     setCompleted(null);
@@ -68,6 +73,7 @@ export function TeacherReplay() {
 
   async function run<T>(
     label: string, action: (signal: AbortSignal) => Promise<T>, setup = false, retryAction?: () => void,
+    canRetry?: (code: DemoApiError["code"]) => boolean,
   ): Promise<T | undefined> {
     if (running.current) return;
     const request = new AbortController();
@@ -98,7 +104,9 @@ export function TeacherReplay() {
         ? "No current official roster is available for this module."
         : setupMessages[failure.code] ?? "The selected identity or resource could not be used.";
       setError({ ...failure, message: setup || failure.code === "unauthenticated" ? setupMessage : failure.message });
-      if (retryAction && failure.code === "unavailable") setRetry(() => retryAction);
+      if (retryAction && (failure.code === "unavailable" || canRetry?.(failure.code))) {
+        setRetry(() => retryAction);
+      }
     } finally {
       if (running.current?.controller === request) {
         running.current = null;
@@ -186,9 +194,63 @@ export function TeacherReplay() {
     }, true, () => openSessionRoster(sessionId, moduleId, listing));
   }
 
-  async function openReview(sessionId: string) {
+  async function openReview(sessionId: string, expectedJob?: PhotoJob) {
     const view = responseData(await api.review(sessionId));
+    const { result } = view;
+    if (expectedJob && (result.sessionId !== sessionId || result.snapshotId !== expectedJob.snapshot_id ||
+        result.rosterVersion !== expectedJob.roster_version || result.id !== expectedJob.result_id ||
+        result.outcome !== "completed")) {
+      throw new ReplayRequestError({ code: "stale_review", message: "The completed photo result is no longer current." });
+    }
     setScreen({ step: "review", view, draft: initialDraft(view) });
+  }
+
+  function processPhoto(current: PhotoScreen, file: File) {
+    const session = current.context.session;
+    const attempt = current.attempt ?? { key: crypto.randomUUID(), correlation: crypto.randomUUID() };
+    let progress: PhotoScreen = { ...current, file, attempt };
+    void run(progress.photo ? "Checking recognition status…" : "Uploading the photo…", async (signal) => {
+      setScreen(progress);
+      const photo = progress.photo ?? responseData(
+        await api.uploadPhoto(session.sessionId, file, attempt.key, attempt.correlation, signal),
+      );
+      signal.throwIfAborted();
+      progress = { ...progress, photo };
+      setScreen(progress);
+
+      for (let read = 0; read < 8; read++) {
+        const previous = progress.job;
+        const reply = previous
+          ? await api.readPhotoJob(photo, session, previous.job_id, signal)
+          : await api.discoverPhotoJob(photo, session, signal);
+        signal.throwIfAborted();
+        if (previous && !reply.ok && reply.error.code === "not_found") {
+          // Retry discovery using the acknowledged photo after a missing job lookup.
+          progress = { ...progress, job: undefined };
+          setScreen(progress);
+        }
+        const job = responseData(reply);
+        if (job) {
+          progress = { ...progress, job };
+          setScreen(progress);
+          if (job.result_id !== null) return;
+        }
+        if (read < 7) {
+          await new Promise((resolve) => window.setTimeout(resolve, Math.min(250 * 2 ** read, 1000)));
+          signal.throwIfAborted();
+        }
+      }
+      throw new ReplayRequestError({
+        code: "unavailable", message: "Recognition is still pending. Retry to check the stored photo.",
+      });
+    }, false, () => processPhoto(progress, file), (code) =>
+      code === "invalid_response" || (progress.photo !== undefined && (code === "not_found" || code === "invalid_input")),
+    );
+  }
+
+  function openPhotoReview(job: PhotoJob) {
+    void run("Loading human review…", () => openReview(job.session_id, job),
+      false, () => openPhotoReview(job));
   }
 
   function saveReview(input: ReviewSubmission, current: Extract<ReplayScreen, { step: "review" }>) {
@@ -267,6 +329,7 @@ export function TeacherReplay() {
         <RosterStep context={screen.context} busy={isBusy}
           canViewFinal={completed?.sessionId === screen.context.session.sessionId}
           onBack={reloadModules}
+          onPhoto={() => navigate({ step: "photo", context: screen.context, file: null })}
           onContinue={() => {
             if (screen.context.session.state !== "finalized") {
               navigate({ step: "sample", context: screen.context });
@@ -283,6 +346,14 @@ export function TeacherReplay() {
             const job = responseData(await api.submitJob(screen.context.session.sessionId, { caseName }));
             setScreen({ step: "recognition", context: screen.context, caseName, job });
           })} />
+      )}
+      {screen.step === "photo" && (
+        <PhotoStep screen={screen} busy={isBusy} canReselect={!screen.photo && error?.code === "invalid_input"}
+          onSelect={(file) => navigate({ ...screen, file })}
+          onUpload={(file) => processPhoto(screen, file)}
+          onReview={openPhotoReview}
+          onBack={() => navigate({ step: "roster", context: screen.context })}
+          onReselect={() => navigate({ step: "photo", context: screen.context, file: null })} />
       )}
       {screen.step === "recognition" && (
         <RecognitionStep job={screen.job} busy={isBusy}
