@@ -93,6 +93,13 @@ def reserve_upload(connect, *, requester_id, session_id, idempotency_key,
             reservation = _reservation(existing)
             if reservation.request_digest != request_digest:
                 raise ServiceError(409)
+            if reservation.state == "stored" and db.execute(
+                "SELECT 1 FROM attendance.photo_objects WHERE photo_id = %s",
+                (reservation.photo_id,),
+            ).fetchone() is None:
+                # Retention may remove metadata while preserving the receipt.
+                # Never report an expired upload as available or select it again.
+                raise ServiceError(409)
             if reservation.state == "expired":
                 return reservation
             if reservation.state == "reserved" and context["finalized"]:
@@ -136,6 +143,9 @@ def complete_upload(connect, reservation, ref, *, now=events.utc_now, make_id=ev
         if current is None:
             raise ServiceError(503)
         if current["state"] == "stored":
+            if db.execute("SELECT 1 FROM attendance.photo_objects WHERE photo_id = %s",
+                          (current["photo_id"],)).fetchone() is None:
+                raise ServiceError(409)
             return current["photo_id"], current["correlation_id"]
         if current["expected_etag"] != ref.etag:
             raise ServiceError(503)
