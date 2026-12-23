@@ -6,8 +6,8 @@ rehearsal does not establish designated-host acceptance.
 | Component | What runs |
 | --- | --- |
 | Auth and Students | Current checkout. Seed the roster through Students HTTP. |
-| Attendance | **Temporary substitute for merged dev**. The separate #147 checkout supplies its real CLI and attendance/003 migration. |
-| PostgreSQL and Swift | Pinned S02-19 PostgreSQL and TLS SAIO with TempAuth. Apply current migrations, then the extra #147 SQL in the disposable database. |
+| Attendance | The real #147 CLI. Until #147 is in dev, `--tree` points to a separate checkout of it (**temporary substitute for merged dev**). Afterwards leave `--tree` out. |
+| PostgreSQL and Swift | Pinned S02-19 PostgreSQL and TLS SAIO with TempAuth. The migration chain is applied once by `database/migrate.py`, from whichever checkout has the longer chain. |
 | Recognition | Current checkout's `python -m services.recognition`. The API reads recognition.results with SELECT. The worker uses SELECT and INSERT. AttendanceBindings verifies the local TLS proxy and checks session and photo via REST. |
 | Browser gateway | Local static server and same-origin proxies, independent of production ingress. |
 | Keystone and authorization | **Stand-ins** for /identity/v3 issuance and revocation, teacher role and service grants. Per-run tokens with fixed permissions. DELETE acknowledges without invalidating tokens. |
@@ -23,13 +23,17 @@ contract requirements for OpenCV decoding in both Attendance and the worker.
 The example assumes the local image and #147 Git object already exist.
 
 ```bash
-git worktree add --detach .local/pr147-runtime c851a419060214034084fb55ffd5728d19497ad9
+git worktree add --detach .local/pr147-runtime 50a72b9788b819673d26911d9f35ce478465114b
 (cd apps/web && VITE_API_MODE=rest npm run build -- --outDir ../../.local/dist-rest)
 export CIRRUS_CHROMIUM_PATH="$(command -v chromium)"
 python3 -B tests/integration/r1_rest/r1_stack.py --tree .local/pr147-runtime \
   --ui-dist .local/dist-rest --attendance-image cirrus-r1-py312:local -- \
   sh -c 'cd apps/web && R1_REPORT="$PWD/../../.local/rest.json" node_modules/.bin/playwright test -c playwright.rest.config.ts'
 ```
+
+Once #147 is in dev, skip the worktree and drop `--tree`: this checkout supplies
+Attendance and all migrations. The runner stops if the two migration chains diverge,
+if a shared file differs, or if the history does not list each migration exactly once.
 
 The runner supplies R1_BASE_URL, R1_USERNAME, R1_PASSWORD, R1_PROJECT_ID and
 R1_BROKER_URL to the child command. `POST R1_BROKER_URL/control/hold` makes the

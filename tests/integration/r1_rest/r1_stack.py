@@ -7,11 +7,14 @@ database/migrate.py) and checkpoint1_swift.py (pinned Swift all-in-one, TLS, Tem
     python -B tests/integration/r1_rest/r1_stack.py --tree PATH_TO_PR147_CHECKOUT \
         --ui-dist apps/web/dist-rest -- CMD...
 
+Leave out --tree once #147 is part of this checkout.
+
 CMD runs with R1_BASE_URL, R1_USERNAME, R1_PASSWORD, R1_PROJECT_ID and R1_BROKER_URL set. Synthetic
 data only. Not S03 evidence and not a DevStack deployment: Keystone, Kafka delivery
-and inference are simulated. Only Attendance comes from the separate checkout.
+and inference are simulated. Only Attendance, and the migrations it adds, come from --tree.
 """
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -27,6 +30,7 @@ from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
 MODULE = 'synthetic-module'
+ATTENDANCE_RUNTIME = 'attendance/003_service_runtime.sql'
 # The Students contract example roster, in official order.
 ROSTER = [('SYN-003', 'Synthetic Student Gamma'), ('SYN-001', 'Synthetic Student Alpha'),
           ('SYN-006', 'Synthetic Student Zeta'), ('SYN-002', 'Synthetic Student Beta'),
@@ -65,6 +69,46 @@ GRANTS = {
         GRANT SELECT, INSERT ON recognition.results TO recognition_worker;
     """,
 }
+
+
+class MigrationSetupError(RuntimeError):
+    """Names migration files only, so the runner may print it."""
+
+
+def load_migrate(checkout):
+    """That checkout's own database/migrate.py; it reads the SQL files next to it."""
+    spec = importlib.util.spec_from_file_location('r1_migrate', Path(checkout) / 'database/migrate.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def migration_runner(root, tree):
+    """The one runner that covers this checkout and the Attendance checkout.
+
+    Before #147 merges its checkout has the longer chain; afterwards this checkout does, or
+    both are equal. The shorter chain must be the start of the longer one with identical
+    files. Anything else would need SQL outside the runner's history, so it is an error.
+    """
+    ours, theirs = load_migrate(root), load_migrate(tree)
+    longer, shorter = (theirs, ours) if len(theirs.MIGRATIONS) > len(ours.MIGRATIONS) else (ours, theirs)
+    for position, name in enumerate(shorter.MIGRATIONS):
+        if longer.MIGRATIONS[position] != name:
+            raise MigrationSetupError(f'Migration chains diverge at {name}')
+        if longer.file_sql(name)[1] != shorter.file_sql(name)[1]:
+            raise MigrationSetupError(f'Migration differs between checkouts: {name}')
+    if ATTENDANCE_RUNTIME not in longer.MIGRATIONS:
+        raise MigrationSetupError(f'{ATTENDANCE_RUNTIME} is in neither checkout; pass --tree with #147')
+    return longer
+
+
+def apply_migrations(runner, database, psql):
+    """Apply the chain through the runner only, then prove each file ran exactly once."""
+    runner.apply(database, psql=psql)
+    applied = [(name, operation) for name, _checksum, operation in runner.history(database, psql)]
+    if applied != [(name, 'apply') for name in runner.MIGRATIONS]:
+        raise MigrationSetupError('Migration history does not list each migration exactly once')
+    return [name for name, _operation in applied]
 
 
 def connections(process, roles):
@@ -160,7 +204,8 @@ class Stack:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--tree', required=True, type=Path, help='checkout providing services/ (PR #147)')
+    parser.add_argument('--tree', type=Path, default=HERE.parents[2],
+                        help='checkout providing the #147 Attendance runtime (default: this checkout)')
     parser.add_argument('--ui-dist', required=True, type=Path, help='VITE_API_MODE=rest build output')
     parser.add_argument('--python', default=sys.executable)
     parser.add_argument('--attendance-image',
@@ -173,7 +218,6 @@ def main():
     sys.path[:0] = [str(root / 'tests/integration'), str(root / 'database'), str(root)]
     import checkpoint1_postgres as pg
     import checkpoint1_swift as swift
-    import migrate
 
     run_dir = Path(tempfile.mkdtemp(prefix='cirrus-r1-rest-'))
     logs = run_dir / 'logs'
@@ -184,6 +228,7 @@ def main():
                               'started_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
     status = 1
     try:
+        migrate = migration_runner(root, tree)
         project = uuid4().hex   # also the Swift account, as in the S02-19 rehearsal
         bearers = {name: secrets.token_urlsafe(32) for name in
                    ('teacher', 'admin', 'attendance-service', 'recognition-service')}
@@ -198,10 +243,7 @@ def main():
         if not pg.wait_ready(db_name):
             raise RuntimeError('PostgreSQL did not become ready')
         psql = pg.psql_wrapper(run_dir, db_name)
-        migrate.apply(pg.DATABASE, psql=psql)
-        extra = 'attendance/003_service_runtime.sql'
-        migrate.run(pg.DATABASE, (tree / 'database/migrations' / extra).read_text(), psql)
-        record['database'] = {'image': pg.image(), 'migrations': [*migrate.MIGRATIONS, extra]}
+        record['database'] = {'image': pg.image(), 'migrations': apply_migrations(migrate, pg.DATABASE, psql)}
 
         roles = {}
         for role, grants in GRANTS.items():
@@ -291,7 +333,7 @@ def main():
                 wait_port(port, process, seconds=60)
         record['services'] = {name: 'real' for name in ('auth', 'students', 'recognition')}
         record['services'].update({
-            'attendance': 'unmerged #147 runtime',
+            'attendance': 'real #147 runtime from ' + ('this checkout' if tree == root else 'a separate checkout'),
             'worker': 'real worker, STAND-IN inference',
             'photo.stored': '#147 dispatcher, STAND-IN producer and broker (local HTTP hand-off, no Kafka)',
             'keystone': 'STAND-IN /identity/v3, token validation and grants',
@@ -334,6 +376,8 @@ def main():
             raise RuntimeError('The photo dispatcher left photo.stored rows unpublished')
     except Exception as error:
         record['error'] = type(error).__name__
+        if isinstance(error, MigrationSetupError):
+            record['error_detail'] = str(error)
     finally:
         for name, process in stack.processes.items():
             if process.poll() is not None:

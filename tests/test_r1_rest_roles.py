@@ -1,4 +1,6 @@
 """R1 synthetic stack database boundaries."""
+from pathlib import Path
+import tempfile
 import unittest
 
 from tests.integration.r1_rest import r1_stack
@@ -26,7 +28,7 @@ class RuntimeAccessTests(unittest.TestCase):
             'GRANT UPDATE(revision, current_result_id) ON attendance.sessions TO attendance_api;',
             'GRANT UPDATE(row_count) ON attendance.roster_snapshots TO attendance_api;',
             'GRANT UPDATE(state, stored_at) ON attendance.photo_upload_requests TO attendance_api;',
-            # New for #147 c851a41: photo selection and the dispatcher's published timestamp.
+            # New for #147 50a72b9: photo selection and the dispatcher's published timestamp.
             'GRANT UPDATE(photo_id) ON attendance.selected_photos TO attendance_api;',
             'GRANT UPDATE(published_at) ON attendance.outbox TO attendance_api;',
         })
@@ -55,3 +57,72 @@ class RuntimeAccessTests(unittest.TestCase):
                 r1_stack.api('http://127.0.0.1', 'GET', '/modules/private-id', 'synthetic')
         self.assertIn('403', str(error.exception))
         self.assertNotIn('private-', str(error.exception))
+
+
+STUB = """import hashlib
+from pathlib import Path
+MIGRATIONS = {names!r}
+def file_sql(name):
+    data = (Path(__file__).resolve().parent / 'migrations' / name).read_bytes()
+    return data.decode(), hashlib.sha256(data).hexdigest()
+"""
+BASE = ('students/001_initial.sql', 'recognition/001_results.sql')
+RUNTIME = r1_stack.ATTENDANCE_RUNTIME
+
+
+class MigrationChainTests(unittest.TestCase):
+    def checkout(self, *names, changed=None):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        database = Path(folder.name) / 'database'
+        for name in names:
+            path = database / 'migrations' / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text('-- changed' if name == changed else f'-- {name}')
+        (database / 'migrate.py').write_text(STUB.format(names=names))
+        return Path(folder.name)
+
+    def test_before_147_merges_its_checkout_supplies_the_whole_chain(self):
+        runner = r1_stack.migration_runner(self.checkout(*BASE), self.checkout(*BASE, RUNTIME))
+        self.assertEqual(runner.MIGRATIONS, (*BASE, RUNTIME))
+
+    def test_after_147_merges_the_runtime_migration_is_not_added_again(self):
+        merged = self.checkout(*BASE, RUNTIME)
+        for tree in (merged, self.checkout(*BASE, RUNTIME)):
+            self.assertEqual(r1_stack.migration_runner(merged, tree).MIGRATIONS, (*BASE, RUNTIME))
+
+    def test_later_migrations_in_this_checkout_are_kept(self):
+        later = (*BASE, RUNTIME, 'attendance/004_retention.sql')
+        runner = r1_stack.migration_runner(self.checkout(*later), self.checkout(*BASE, RUNTIME))
+        self.assertEqual(runner.MIGRATIONS, later)
+
+    def test_diverging_changed_or_missing_migrations_are_refused(self):
+        cases = {
+            'diverge': (self.checkout(*BASE, 'students/005_other.sql'),
+                        self.checkout(*BASE, RUNTIME, 'attendance/004_retention.sql')),
+            'differs': (self.checkout(*BASE), self.checkout(*BASE, RUNTIME, changed=BASE[1])),
+            'in neither checkout': (self.checkout(*BASE), self.checkout(*BASE)),
+        }
+        for message, (root, tree) in cases.items():
+            with self.subTest(message), self.assertRaisesRegex(r1_stack.MigrationSetupError, message):
+                r1_stack.migration_runner(root, tree)
+
+    def test_history_must_list_each_migration_exactly_once(self):
+        class Runner:
+            MIGRATIONS = (*BASE, RUNTIME)
+
+            def __init__(self, applied):
+                self.applied, self.calls = applied, 0
+
+            def apply(self, database, psql):
+                self.calls += 1
+
+            def history(self, database, psql):
+                return [[name, 'checksum', 'apply'] for name in self.applied]
+
+        good = Runner((*BASE, RUNTIME))
+        self.assertEqual(r1_stack.apply_migrations(good, 'synthetic', 'psql'), [*BASE, RUNTIME])
+        self.assertEqual(good.calls, 1)
+        for applied in (BASE, (*BASE, RUNTIME, RUNTIME), (RUNTIME, *BASE)):
+            with self.subTest(applied), self.assertRaisesRegex(r1_stack.MigrationSetupError, 'exactly once'):
+                r1_stack.apply_migrations(Runner(applied), 'synthetic', 'psql')
