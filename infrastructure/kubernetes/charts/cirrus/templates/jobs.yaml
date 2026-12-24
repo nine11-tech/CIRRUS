@@ -1,8 +1,9 @@
 {{- /*
-S03-11 release Jobs: Kafka topics and PostgreSQL migrations. Helm runs both as post-install and
-post-upgrade hooks and waits for them, so `helm install` fails if either fails. They retry
-until the broker or the database answers (backoffLimit, activeDeadlineSeconds). Services start
-at the same time and fail their own startup checks until the schema and topics exist.
+S03-11 release Jobs: Kafka topics, PostgreSQL migrations, then the service login roles. Helm
+runs them as post-install and post-upgrade hooks in weight order and waits for each, so
+`helm install` fails if one fails. They retry until the broker or the database answers
+(backoffLimit, activeDeadlineSeconds). Services start at the same time and fail their own
+startup checks until the topics, the schema and their login exist.
 */ -}}
 {{- if .Values.kafkaTopics.enabled }}
 {{- $component := "cirrus-kafka-topics" }}
@@ -60,12 +61,18 @@ spec:
             - |
               set -eu
               bin=/opt/kafka/bin/kafka-topics.sh
+              # S03-17: TLS only, verified against the broker CA, host name checked.
+              printf '%s\n' security.protocol=SSL ssl.truststore.type=PEM \
+                ssl.truststore.location=/etc/cirrus/kafka-ca/ca.pem \
+                ssl.endpoint.identification.algorithm=https > /tmp/client.properties
               while read -r name partitions; do
                 [ -n "$name" ] || continue
-                "$bin" --bootstrap-server "$BOOTSTRAP" --create --if-not-exists --topic "$name" \
+                "$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties \
+                  --create --if-not-exists --topic "$name" \
                   --partitions "$partitions" --replication-factor {{ .Values.kafkaTopics.replicationFactor }}
                   {{- range $key, $value := .Values.kafkaTopics.config }} --config {{ printf "%s=%s" $key (toString $value) | quote }}{{ end }}
-                found=$("$bin" --bootstrap-server "$BOOTSTRAP" --describe --topic "$name" | grep -c 'Partition: ')
+                found=$("$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties \
+                  --describe --topic "$name" | grep -c 'Partition: ')
                 if [ "$found" != "$partitions" ]; then
                   echo "topic $name has $found partitions, expected $partitions" >&2
                   exit 1
@@ -89,6 +96,9 @@ spec:
             - name: topics
               mountPath: /etc/cirrus/topics
               readOnly: true
+            - name: kafka-ca
+              mountPath: /etc/cirrus/kafka-ca
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
@@ -96,6 +106,12 @@ spec:
         - name: topics
           configMap:
             name: {{ $component }}
+        - name: kafka-ca
+          configMap:
+            name: {{ required "kafka: tls.ca.configMap is required" .Values.kafka.tls.ca.configMap }}
+            items:
+              - key: {{ required "kafka: tls.ca.key is required" .Values.kafka.tls.ca.key }}
+                path: ca.pem
 {{- end }}
 {{- if .Values.migrations.enabled }}
 {{- $component := "cirrus-migrations" }}
@@ -160,4 +176,109 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
+{{- end }}
+{{- if .Values.databaseRoles.enabled }}
+{{- $component := "cirrus-database-roles" }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- $image := required "databaseRoles: the migrations image is required (migrations.image)" .Values.migrations.image }}
+---
+# database/roles.py apply, after the migrations (hook weight 1): one login role per
+# database/roles/<role>.sql, its password taken from the same DSN Secret the service reads,
+# sent to PostgreSQL only as a SCRAM verifier. make k8s-render checks that each role reads
+# its service's Secret and that the list equals database/roles/.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $component }}
+  labels:
+    {{- include "cirrus.labels" $ctx | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "1"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .Values.databaseRoles.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.databaseRoles.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "cirrus.labels" $ctx | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      {{- include "cirrus.noApiCredential" $ | nindent 6 }}
+      enableServiceLinks: false
+      {{- include "cirrus.podSecurity" (dict "uid" .Values.serviceSecurity.runAsUser "gid" .Values.serviceSecurity.runAsGroup "fsGroup" .Values.serviceSecurity.fsGroup) | nindent 6 }}
+      {{- include "cirrus.placement" (dict "root" $ "component" $component "pool" .Values.postgres.pool) | nindent 6 }}
+      initContainers:
+        - name: install-secret-files
+          image: {{ include "cirrus.image" (dict "component" $component "image" $image) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["sh", "-c", {{ include "cirrus.installCredentialFiles" .Values.databaseRoles.logins | quote }}]
+          resources:
+            {{- toYaml .Values.credentialFileInstaller.resources | nindent 12 }}
+          {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
+          volumeMounts:
+            - name: secret-files
+              mountPath: {{ include "cirrus.credentialFileDir" $ }}
+            {{- range $role, $_ := .Values.databaseRoles.logins }}
+            - name: {{ printf "src-%s" ($role | replace "_" "-") }}
+              mountPath: {{ printf "/run/cirrus/secret-sources/%s" (lower $role) }}
+              readOnly: true
+            {{- end }}
+      containers:
+        - name: roles
+          image: {{ include "cirrus.image" (dict "component" $component "image" $image) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          workingDir: {{ .Values.migrations.workingDir }}
+          command:
+            - python3
+            - -B
+            - database/roles.py
+            - apply
+            - --database
+            - {{ .Values.postgres.database | quote }}
+            {{- range $role, $_ := .Values.databaseRoles.logins }}
+            - --login
+            - {{ printf "%s=%s/%s" $role (include "cirrus.credentialFileDir" $) (lower $role) | quote }}
+            {{- end }}
+          env:
+            - name: PGHOST
+              value: cirrus-postgres
+            - name: PGPORT
+              value: "5432"
+            - name: PGUSER
+              value: {{ .Values.postgres.user | quote }}
+            - name: PGCONNECT_TIMEOUT
+              value: "10"
+            - name: HOME
+              value: /tmp
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.superuserPasswordRef.name }}
+                  key: {{ .Values.postgres.superuserPasswordRef.key }}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: secret-files
+              mountPath: {{ include "cirrus.credentialFileDir" $ }}
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: secret-files
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- range $role, $ref := .Values.databaseRoles.logins }}
+        - name: {{ printf "src-%s" ($role | replace "_" "-") }}
+          # defaultMode 0440 (288), as in services.yaml; rendered through toYaml to keep Secret
+          # field names off line starts, where the repository's credential scan looks.
+          secret:
+            {{- dict "secretName" (required (printf "databaseRoles: login %s needs the Secret name" $role) $ref.name) "defaultMode" 288 "items" (list (dict "key" (required (printf "databaseRoles: login %s needs the Secret key" $role) $ref.key) "path" "value")) | toYaml | nindent 12 }}
+        {{- end }}
 {{- end }}

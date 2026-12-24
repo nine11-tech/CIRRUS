@@ -3,7 +3,7 @@
   "title": "CIRRUS release values (S03-11)",
   "type": "object",
   "required": ["pools", "services", "postgres", "kafka", "serviceSecurity", "credentialFileInstaller",
-               "kafkaTopics", "migrations", "reservations"],
+               "kafkaTopics", "migrations", "databaseRoles", "reservations"],
   "definitions": {
     "image": {
       "type": "string",
@@ -148,6 +148,18 @@
         "resources": {"$ref": "#/definitions/resources"}
       }
     },
+    "databaseRoles": {
+      "type": "object",
+      "required": ["enabled", "backoffLimit", "activeDeadlineSeconds", "logins"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "backoffLimit": {"type": "integer", "minimum": 0},
+        "activeDeadlineSeconds": {"type": "integer", "minimum": 60},
+        "logins": {"type": "object", "minProperties": 1,
+                   "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,62}$"},
+                   "additionalProperties": {"$ref": "#/definitions/keyReference"}}
+      }
+    },
     "reservations": {
       "type": "object",
       "additionalProperties": {
@@ -171,13 +183,22 @@
     },
     "kafka": {
       "type": "object",
-      "required": ["enabled", "image", "pool", "clusterId", "heapOpts", "uid", "storage", "resources"],
+      "required": ["enabled", "image", "pool", "clusterId", "heapOpts", "uid", "tls", "storage", "resources"],
       "properties": {
         "enabled": {"type": "boolean"},
         "image": {"$ref": "#/definitions/image"},
         "pool": {"$ref": "#/definitions/pool"},
         "clusterId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{22}$"},
         "uid": {"type": "integer", "minimum": 1},
+        "tls": {
+          "type": "object",
+          "required": ["keystoreRef", "ca"],
+          "additionalProperties": false,
+          "properties": {
+            "keystoreRef": {"$ref": "#/definitions/keyReference"},
+            "ca": {"$ref": "#/definitions/configReference"}
+          }
+        },
         "storage": {"$ref": "#/definitions/storage"},
         "resources": {"$ref": "#/definitions/resources"}
       }

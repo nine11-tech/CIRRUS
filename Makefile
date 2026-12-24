@@ -2,7 +2,7 @@
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
 	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-config \
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
-	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check tls-check observability-check \
+	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check burst-check tls-check observability-check \
 	web-image-config web-image web-image-release
 setup:
 	bash scripts/bootstrap/setup.sh
@@ -63,6 +63,8 @@ autoscaling-check:
 	python3 -B scripts/checks/recognition_autoscaling.py --schema
 keda-live-check:
 	bash scripts/kubernetes/keda_live_check.sh
+burst-check:
+	python3 -B scripts/checks/burst_evidence.py
 # Run as root (sudo). PYTHON names the interpreter with the Kafka client (e.g. .venv/bin/python);
 # -I -S: no PYTHONPATH, user site or .pth files; the launcher checks every file before root runs it.
 PYTHON ?= python3

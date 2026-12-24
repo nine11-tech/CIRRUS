@@ -24,6 +24,8 @@ The manifests are then checked:
              path (scripts/checks/web_image.py), and a Service for the gateway
   topics     the Kafka topic Job creates exactly the S02-11 catalogue (topics.json): each
              topic and its DLQ with their partitions, the replication factor and the config
+  roles      the database roles Job sets exactly the roles in database/roles/, each from the
+             DSN Secret its service mounts, and runs after the migrations
   autoscale  the S03-13 ScaledObject's target exists, has requests = limits = its per-pod
              budget, and names a fully qualified Kafka address of a rendered Service; placement
              budgets the target at maxReplicaCount
@@ -55,6 +57,7 @@ CONVERTER = 'scripts/checks/k8s_yaml2json'
 MANIFEST = 'infrastructure/versions.toml'
 PLAN = 'infrastructure/architecture/single-host-plan.json'
 TOPICS = 'infrastructure/kafka/topics.json'
+ROLES_DIR = 'database/roles'
 NAMESPACE = 'cirrus'
 POOL_LABEL = 'cirrus.nine11.tech/pool'
 # Memory kept free on each worker VM for Ubuntu and the k3s agent.
@@ -67,6 +70,14 @@ CHART_PLACEMENT = {
     'cirrus-recognition-api': 'general',  # the Recognition read API: HTTP only, no model
     'cirrus-kafka-topics': 'general',     # release Job, next to Kafka
     'cirrus-migrations': 'general',       # release Job, next to PostgreSQL
+    'cirrus-database-roles': 'general',   # release Job, next to PostgreSQL
+}
+ROLES_JOB = 'cirrus-database-roles'
+# The database role each service logs in as, and the setting naming its DSN file.
+ROLE_LOGINS = {
+    'attendance_api': ('cirrus-attendance', 'CIRRUS_DATABASE_DSN_FILE'),
+    'recognition_worker': ('cirrus-recognition', 'CIRRUS_RECOGNITION_DSN_FILE'),
+    'recognition_api': ('cirrus-recognition-api', 'CIRRUS_RECOGNITION_DSN_FILE'),
 }
 RESERVATIONS = 'cirrus-capacity-reservations'
 TEACHER_WEB = 'cirrus-teacher-web'
@@ -83,6 +94,13 @@ CREDENTIAL_FILE_DIR = '/run/cirrus/secrets'
 # Settings the runnable services read at startup, besides the optional CIRRUS_SAIO_REHEARSAL
 # and CIRRUS_RECOGNITION_FACTORY. tests/test_k8s_render.py compares these with the sources.
 SCALED_OBJECT = 'infrastructure/kubernetes/autoscaling/recognition-scaledobject.yaml'
+TRIGGER_AUTH = 'infrastructure/kubernetes/autoscaling/recognition-kafka-triggerauthentication.yaml'
+KAFKA = 'cirrus-kafka'
+# Settings that make a workload a Kafka client; each such client must verify the broker (S03-17).
+KAFKA_BOOTSTRAP_SETTINGS = ('KAFKA_BOOTSTRAP_SERVERS', 'CIRRUS_KAFKA_BOOTSTRAP')
+KAFKA_CA_SETTING = 'CIRRUS_KAFKA_CA_FILE'
+LOOPBACK = ('localhost', '127.0.0.1', '[::1]')
+TLS_VERSIONS = {'TLSv1.2', 'TLSv1.3'}
 SERVICE_SETTINGS = {
     'cirrus-attendance': {  # services/attendance/__main__.py
         'CIRRUS_ATTENDANCE_AUTH_FACTORY', 'CIRRUS_ATTENDANCE_BIND_HOST', 'CIRRUS_ATTENDANCE_PORT',
@@ -90,12 +108,13 @@ SERVICE_SETTINGS = {
         'CIRRUS_SWIFT_CA_FILE', 'CIRRUS_SWIFT_CONTAINER', 'CIRRUS_SWIFT_CREDENTIAL_FILE',
         'CIRRUS_SWIFT_PROJECT_ID', 'CIRRUS_SWIFT_RETENTION_SECONDS', 'CIRRUS_SWIFT_STORAGE_URL',
         'CIRRUS_UPLOAD_CONCURRENCY', 'KAFKA_BOOTSTRAP_SERVERS',
+        'CIRRUS_KAFKA_CA_FILE',  # services/kafka_tls.py (S03-17)
     },
     'cirrus-recognition': {  # services/recognition/consumer.py and runtime.py
         'CIRRUS_MAX_PHOTO_BYTES', 'CIRRUS_RECOGNITION_MODEL_CACHE',
         'CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD', 'CIRRUS_SWIFT_CA_FILE', 'CIRRUS_SWIFT_CONTAINER',
         'CIRRUS_SWIFT_CREDENTIAL_FILE', 'CIRRUS_SWIFT_PROJECT_ID', 'CIRRUS_SWIFT_STORAGE_URL',
-        'KAFKA_BOOTSTRAP_SERVERS',
+        'KAFKA_BOOTSTRAP_SERVERS', 'CIRRUS_KAFKA_CA_FILE',  # services/kafka_tls.py (S03-17)
         # Result persistence (docs/decisions/0007-recognition-read-model.md): the consumer
         # opens the store through __main__.results_store(), which reads the DSN file.
         'CIRRUS_RECOGNITION_PERSIST_RESULTS', 'CIRRUS_RECOGNITION_DSN_FILE',
@@ -428,6 +447,51 @@ def check_topics(root, docs):
     return problems
 
 
+def secret_sources(spec):
+    """{source mount folder name: Secret name} for a pod's credential-file volumes."""
+    volumes = {v['name']: (v.get('secret') or {}).get('secretName') for v in spec.get('volumes') or []
+               if v.get('secret')}
+    found = {}
+    for container in spec.get('initContainers') or []:
+        for mount in container.get('volumeMounts') or []:
+            if mount.get('name') in volumes and mount.get('mountPath', '').startswith('/run/cirrus/secret-sources/'):
+                found[mount['mountPath'].rsplit('/', 1)[1]] = volumes[mount['name']]
+    return found
+
+
+def check_roles(root, docs):
+    jobs = {name: spec for doc, name, spec in workloads(docs) if doc.get('kind') == 'Job'}
+    if ROLES_JOB not in jobs:
+        return [f'{ROLES_JOB}: the database roles Job must be rendered']
+    problems = []
+    catalogue = sorted(p.stem for p in (Path(root) / ROLES_DIR).glob('*.sql'))
+    spec = jobs[ROLES_JOB]
+    command = [a for c in spec.get('containers') or [] for a in (c.get('command') or [])]
+    logins = dict(command[i + 1].split('=', 1) for i, a in enumerate(command[:-1]) if a == '--login')
+    if sorted(logins) != catalogue:
+        problems.append(f'{ROLES_JOB}: logins {sorted(logins)} differ from {ROLES_DIR} {catalogue}')
+    if sorted(ROLE_LOGINS) != catalogue:
+        problems.append(f'k8s_render ROLE_LOGINS {sorted(ROLE_LOGINS)} differ from {ROLES_DIR} {catalogue}')
+    job_sources = secret_sources(spec)
+    services = {name: s for _, name, s in workloads(docs)}
+    for role, (service, setting) in sorted(ROLE_LOGINS.items()):
+        if role not in logins:
+            continue
+        if service not in services:
+            problems.append(f'{ROLES_JOB}: {role} is the login of {service}, which is not rendered')
+            continue
+        wanted = secret_sources(services[service]).get(setting.lower())
+        got = job_sources.get(role)
+        if not wanted or got != wanted:
+            problems.append(f'{ROLES_JOB}: {role} reads Secret {got!r}, but {service} reads its '
+                            f'{setting} from {wanted!r}')
+    weights = {doc['metadata']['name']: int((doc['metadata'].get('annotations') or {}).get('helm.sh/hook-weight', 0))
+               for doc in docs if doc.get('kind') == 'Job'}
+    if 'cirrus-migrations' not in weights or weights[ROLES_JOB] <= weights['cirrus-migrations']:
+        problems.append(f'{ROLES_JOB}: must run after cirrus-migrations (a higher hook weight)')
+    return problems
+
+
 def reservations(docs):
     """{name: (pool, memory MiB, CPU millicores)} from the capacity ConfigMap."""
     out = {}
@@ -519,6 +583,104 @@ def check_autoscaling_handoff(docs, scaled):
     return problems
 
 
+def mounted_from(spec, container, path):
+    """(kind, name, item keys) of the volume mounted at the folder holding `path`, else None."""
+    folder = path.rsplit('/', 1)[0] if path else ''
+    mounts = {m.get('mountPath'): m.get('name') for m in container.get('volumeMounts') or []}
+    volume = next((v for v in spec.get('volumes') or [] if v.get('name') == mounts.get(folder)), None)
+    if not volume:
+        return None
+    for kind, field in (('Secret', 'secret'), ('ConfigMap', 'configMap')):
+        if volume.get(field):
+            source = volume[field]
+            items = {i.get('path'): i.get('key') for i in source.get('items') or []}
+            return kind, source.get('secretName') or source.get('name'), items.get(path.rsplit('/', 1)[1])
+    return 'other', None, None
+
+
+def listeners(value):
+    """[(name, host, port)] from a Kafka listener list such as TLS://:9092,CONTROLLER://localhost:9093."""
+    found = []
+    for item in (value or '').split(','):
+        match = re.fullmatch(r'([A-Z_]+)://(\[[^]]*\]|[^:]*):([0-9]+)', item.strip())
+        found.append((match[1], match[2], match[3]) if match else (item, None, None))
+    return found
+
+
+def check_kafka_tls(root, docs):
+    """S03-17: the broker takes TLS only on the network, and every client verifies it against the
+    one CA ConfigMap (the services, the topic Job and the KEDA TriggerAuthentication)."""
+    brokers = [(pod, c) for doc, name, pod in workloads(docs) if name == KAFKA and doc.get('kind') == 'StatefulSet'
+               for c in (pod.get('containers') or [])[:1]]
+    if not brokers:
+        return []
+    pod, broker = brokers[0]
+    env = {e.get('name'): e.get('value') for e in broker.get('env') or []}
+    problems = []
+    protocols = dict(item.split(':', 1) for item in (env.get('KAFKA_LISTENER_SECURITY_PROTOCOL_MAP') or '').split(',')
+                     if ':' in item)
+    for name, host, port in listeners(env.get('KAFKA_LISTENERS')):
+        if host is None:
+            problems.append(f'{KAFKA}: listener {name!r} is not NAME://host:port')
+        elif protocols.get(name) != 'SSL' and host not in LOOPBACK:
+            problems.append(f'{KAFKA}: listener {name} is {protocols.get(name)} on {host or "every address"}:{port}; '
+                            'only TLS may be reachable from the network (S03-17)')
+    for name, _, _ in listeners(env.get('KAFKA_ADVERTISED_LISTENERS')):
+        if protocols.get(name) != 'SSL':
+            problems.append(f'{KAFKA}: advertised listener {name} is {protocols.get(name)}, not SSL')
+    if protocols.get(env.get('KAFKA_INTER_BROKER_LISTENER_NAME')) != 'SSL':
+        problems.append(f'{KAFKA}: the inter-broker listener must be SSL')
+    versions = set((env.get('KAFKA_SSL_ENABLED_PROTOCOLS') or '').split(','))
+    if not versions or not versions <= TLS_VERSIONS:
+        problems.append(f'{KAFKA}: KAFKA_SSL_ENABLED_PROTOCOLS must be a subset of {sorted(TLS_VERSIONS)}')
+    for setting, wanted in (('KAFKA_SSL_KEYSTORE_TYPE', 'PEM'), ('KAFKA_SSL_TRUSTSTORE_TYPE', 'PEM'),
+                            ('KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM', 'https')):
+        if env.get(setting) != wanted:
+            problems.append(f'{KAFKA}: {setting} must be {wanted!r}')
+    # The private key reaches the broker as the services' credential files do: copied from a
+    # Secret by the init container (check_credential_files checks that folder and its mount).
+    if not credential_file_path(env.get('KAFKA_SSL_KEYSTORE_LOCATION')):
+        problems.append(f'{KAFKA}: KAFKA_SSL_KEYSTORE_LOCATION must be in {CREDENTIAL_FILE_DIR}, copied '
+                        'from a Secret by the init container')
+    ca = mounted_from(pod, broker, env.get('KAFKA_SSL_TRUSTSTORE_LOCATION') or '')
+    if not ca or ca[0] != 'ConfigMap' or not ca[2]:
+        problems.append(f'{KAFKA}: KAFKA_SSL_TRUSTSTORE_LOCATION must be a key of a mounted ConfigMap (the CA)')
+        return problems
+    for doc, name, spec in workloads(docs):
+        if name == KAFKA:
+            continue
+        for container in spec.get('containers') or []:
+            values = {e.get('name'): e.get('value') for e in container.get('env') or []}
+            where = f'{name}/{container.get("name")}'
+            if name == TOPICS_JOB:
+                script = ' '.join(container.get('args') or [])
+                runs, secured = script.count('"$bin" '), script.count('--command-config /tmp/client.properties')
+                location = re.search(r'ssl\.truststore\.location=(\S+)', script)
+                if not runs or runs != secured or 'security.protocol=SSL' not in script:
+                    problems.append(f'{where}: every kafka-topics.sh run must use --command-config with '
+                                    'security.protocol=SSL')
+                if 'ssl.endpoint.identification.algorithm=https' not in script:
+                    problems.append(f'{where}: the topic client must check the broker host name (https)')
+                if not location or mounted_from(spec, container, location[1]) != ca:
+                    problems.append(f'{where}: ssl.truststore.location must be {ca[2]} of ConfigMap {ca[1]}')
+                continue
+            if not any(values.get(s) for s in KAFKA_BOOTSTRAP_SETTINGS):
+                continue
+            if KAFKA_CA_SETTING not in values:
+                problems.append(f'{where}: Kafka client without {KAFKA_CA_SETTING}; the broker accepts TLS only')
+            elif mounted_from(spec, container, values[KAFKA_CA_SETTING] or '') != ca:
+                problems.append(f'{where}: {KAFKA_CA_SETTING} must be key {ca[2]} of ConfigMap {ca[1]}, '
+                                'the broker CA')
+    path = Path(root) / TRIGGER_AUTH
+    if path.is_file():
+        refs = (json.loads(path.read_text(encoding='utf-8')).get('spec') or {}).get('configMapTargetRef') or []
+        given = [(r.get('name'), r.get('key')) for r in refs if r.get('parameter') == 'ca']
+        if given != [ca[1:]]:
+            problems.append(f'TriggerAuthentication ({TRIGGER_AUTH}): ca {given} must be key {ca[2]} of '
+                            f'ConfigMap {ca[1]}, the broker CA, or KEDA cannot read the lag')
+    return problems
+
+
 def check_placement(docs, placement, pools, scaled=None):
     """Per-pool budget. A ScaledObject target counts at maxReplicaCount, its scaled-out size.
     Reservations count like a workload; a plan component on a worker must be one or the other."""
@@ -581,7 +743,7 @@ def check_manifests(root, docs, release=False):
         return ['render produced no workload']
     return (check_images(docs, pinned, placeholders, release) + check_resources(docs)
             + check_credential_files(docs) + check_service_settings(docs) + check_teacher_web(docs)
-            + check_topics(root, docs)
+            + check_topics(root, docs) + check_roles(root, docs) + check_kafka_tls(root, docs)
             + check_autoscaling_handoff(docs, scaled)
             + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools, scaled))
 
@@ -685,6 +847,28 @@ MUTATIONS = (
      {'kafkaTopics': {'enabled': False}}),
     ('migrations without an image', 'helm', 'migrations',
      {'migrations': {'image': None}}),
+    ('a role left out', 'check', 'differ from database/roles',
+     {'databaseRoles': {'logins': {'recognition_api': None}}}),
+    ('a role not in the catalogue', 'check', 'differ from database/roles',
+     {'databaseRoles': {'logins': {'intruder': {'name': 'cirrus-intruder-db', 'key': 'dsn'}}}}),
+    ('a role from another Secret', 'check', 'recognition_api reads Secret',
+     {'databaseRoles': {'logins': {'recognition_api': {'name': 'cirrus-recognition-writer-db', 'key': 'dsn'}}}}),
+    ('a service DSN moved, not its role', 'check', 'attendance_api reads Secret',
+     {'services': {'attendance': {'credentialFiles': {'CIRRUS_DATABASE_DSN_FILE': {'name': 'cirrus-attendance-db-v2', 'key': 'dsn'}}}}}),
+    ('Kafka without TLS settings', 'helm', 'tls',
+     {'kafka': {'tls': None}}),
+    ('Kafka keystore without key', 'helm', 'kafka/tls/keystoreRef',
+     {'kafka': {'tls': {'keystoreRef': {'key': None}}}}),
+    ('a Kafka client without the CA', 'check', 'cirrus-notifications/notifications: Kafka client without',
+     {'services': {'notifications': {'configFiles': None}}}),
+    ('a Kafka client trusting another CA', 'check', 'CIRRUS_KAFKA_CA_FILE must be key ca.pem of ConfigMap cirrus-kafka-ca',
+     {'services': {'recognition': {'configFiles': {'CIRRUS_KAFKA_CA_FILE': {'configMap': 'cirrus-other-ca'}}}}}),
+    ('broker CA moved, KEDA left behind', 'check', 'TriggerAuthentication',
+     {'kafka': {'tls': {'ca': {'configMap': 'cirrus-kafka-ca-v2'}}},
+      'services': {s: {'configFiles': {'CIRRUS_KAFKA_CA_FILE': {'configMap': 'cirrus-kafka-ca-v2'}}}
+                   for s in ('attendance', 'notifications', 'recognition')}}),
+    ('roles Job turned off', 'check', 'the database roles Job must be rendered',
+     {'databaseRoles': {'enabled': False}}),
     # teacher-web (S03-24): rendered, so neither dropped nor reserved as well.
     ('teacher-web left out', 'check', 'cirrus-teacher-web: placed on cirrus-general',
      {'services': {'teacher-web': {'enabled': False}}}),
