@@ -55,6 +55,9 @@ class Stub:
                 stub.requests.append({'path': self.path, 'headers': self.headers, 'body': body,
                                       'at': stub.clock.monotonic()})
                 action = stub.script.pop(0) if stub.script else 201
+                if isinstance(action, tuple):          # ('slow', seconds): a 201 that takes time
+                    stub.clock.t += action[1]
+                    action = 201
                 key = self.headers['Idempotency-Key']
                 session = self.path.split('/')[-2]
                 if action in (201, 'drop'):
@@ -103,18 +106,21 @@ class BurstUploadTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_upload(self, stub, photos=5, rate=600, extra=()):
+    def run_upload(self, stub, photos=5, rate=600, extra=(), deadline='2030-01-03T20:00:00Z'):
         stdout, stderr = io.StringIO(), io.StringIO()
         argv = ['upload', '--base-url', stub.url, '--sessions', ','.join(SESSIONS),
                 '--photos', str(photos), '--rate', str(rate), '--photo-dir', str(self.photos),
                 '--uploads', str(self.out), '--auth-file', str(self.auth), '--run-id', 'r1',
-                '--retry-wait', '1', *extra]
+                '--retry-wait', '1', '--deadline', deadline, *extra]
         with redirect_stderr(stderr):
             code = uploader.main(argv, clock=self.clock, stdout=stdout)
         return code, stdout.getvalue() + stderr.getvalue()
 
+    def body(self):
+        return json.loads(self.out.read_text(encoding='utf-8'))
+
     def rows(self):
-        return json.loads(self.out.read_text(encoding='utf-8'))['uploads']
+        return self.body()['uploads']
 
     def test_happy_path_sends_exact_count_round_robin_with_contract_headers(self):
         with Stub(self.clock) as stub:
@@ -166,7 +172,9 @@ class BurstUploadTest(unittest.TestCase):
         self.assertEqual(len(stub.requests), 3)
         self.assertIn('upload 3/5 session burst-session-1: HTTP 409 conflict', output)
         self.assertEqual(len(self.rows()), 2)
-        self.assertEqual(len(burst_collect.read_uploads(self.out, set(SESSIONS))), 2)
+        self.assertFalse(self.body()['complete'])
+        with self.assertRaisesRegex(ValueError, 'not marked complete'):
+            burst_collect.read_uploads(self.out, set(SESSIONS))
 
     def test_retry_after_lost_reply_reuses_key_and_records_once(self):
         with Stub(self.clock, script=[201, 'drop', 201, 201]) as stub:
@@ -187,6 +195,61 @@ class BurstUploadTest(unittest.TestCase):
         self.assertEqual(len(stub.requests), 2)
         self.assertIn('giving up', output)
         self.assertEqual(self.rows(), [])
+
+    def test_only_a_finished_run_is_marked_complete_after_its_last_201(self):
+        with Stub(self.clock) as stub:
+            code, output = self.run_upload(stub, photos=3)
+        self.assertEqual(code, 0, output)
+        body = self.body()
+        self.assertIs(body['complete'], True)
+        self.assertGreaterEqual(body['completed_at'], body['uploads'][-1]['at'])
+        self.assertEqual(burst_collect.upload_completion(self.out),
+                         datetime.strptime(body['completed_at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc))
+
+    def test_the_deadline_stops_paced_uploads_and_keeps_the_partial_file(self):
+        # Each 201 takes 2 s; at 60/min the third upload would start at 6 s, past the 5 s deadline.
+        with Stub(self.clock, script=[('slow', 2), ('slow', 2), ('slow', 2)]) as stub:
+            code, output = self.run_upload(stub, photos=4, rate=60, deadline='2030-01-03T19:00:05Z')
+        self.assertEqual(code, 1)
+        self.assertEqual(len(stub.requests), 2)
+        self.assertIn('upload 3/4: deadline 2030-01-03T19:00:05Z reached; not sent; stopping', output)
+        self.assertEqual([r['at'] for r in self.rows()], ['2030-01-03T19:00:02Z', '2030-01-03T19:00:05Z'])
+        self.assertIs(self.body()['complete'], False)
+        self.assertIsNone(burst_collect.upload_completion(self.out))
+        self.assertLessEqual(self.clock.now(), datetime(2030, 1, 3, 19, 0, 5, tzinfo=timezone.utc))
+
+    def test_the_deadline_also_bounds_retries(self):
+        # Retries 1 s apart would go on to attempt 6; the deadline 3 s away leaves room for three.
+        with Stub(self.clock, script=['drop'] * 6) as stub:
+            code, output = self.run_upload(stub, photos=2, extra=('--retries', '5'),
+                                           deadline='2030-01-03T19:00:03Z')
+        self.assertEqual(code, 1)
+        self.assertEqual(len(stub.requests), 3)
+        self.assertIn('upload 1/2 session burst-session-1: deadline 2030-01-03T19:00:03Z reached', output)
+        self.assertEqual(self.rows(), [])
+        self.assertIs(self.body()['complete'], False)
+
+    def test_a_201_after_the_deadline_is_recorded_but_fails_the_run(self):
+        with Stub(self.clock, script=[201, ('slow', 9)]) as stub:
+            code, output = self.run_upload(stub, photos=3, deadline='2030-01-03T19:00:05Z')
+        self.assertEqual(code, 1)
+        self.assertEqual(len(stub.requests), 2)
+        self.assertIn('201 arrived after the deadline', output)
+        self.assertEqual(len(self.rows()), 2)
+        self.assertIs(self.body()['complete'], False)
+
+    def test_a_deadline_the_plan_cannot_meet_is_refused_before_sending(self):
+        with Stub(self.clock) as stub:
+            for deadline, message in (('2030-01-03T19:00:09Z', 'cannot finish before --deadline'),
+                                      ('2030-01-03T18:59:59Z', 'in the future'),
+                                      ('2030-01-05T19:00:00Z', 'at most 24 h'),
+                                      ('19:10', 'UTC time like')):
+                with self.subTest(deadline=deadline):
+                    code, output = self.run_upload(stub, photos=6, rate=30, deadline=deadline)
+                    self.assertEqual(code, 2)
+                    self.assertIn(message, output)
+            self.assertEqual(stub.requests, [])
+            self.assertFalse(self.out.exists())
 
     def test_token_never_appears_in_output_or_out_file(self):
         with Stub(self.clock, script=[201, 'drop', 401]) as stub:

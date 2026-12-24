@@ -94,6 +94,12 @@ class Clock:
 UPLOADS = [{'photo_id': f'burst-photo-{i:02d}', 'session_id': SESSION,
             'at': datetime.fromtimestamp(T0 + 30 + i - 1, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
            for i in range(1, 37)]
+def complete(rows, **body):
+    """An uploads file as a finished uploader run writes it: marked complete after its last 201."""
+    return {'uploads': rows, 'complete': True, 'completed_at': COMPLETED_AT, **body}
+
+
+COMPLETED_AT = datetime.fromtimestamp(T0 + 30 + 36, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 LAGS = [0, 0, 0, 14, 30, 33, 27, 18, 9, 3, 0, 0, 0, 0]
 READY = [1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3]
 
@@ -109,7 +115,7 @@ class BurstCollectTests(unittest.TestCase):
         self.write_uploads(UPLOADS)
 
     def write_uploads(self, rows):
-        self.uploads.write_text(json.dumps({'uploads': rows}), encoding='utf-8')
+        self.uploads.write_text(json.dumps(complete(rows)), encoding='utf-8')
 
     def argv(self, **extra):
         args = {'--sessions': SESSION, '--photos': '36', '--rate': '60', '--timeout': '600',
@@ -196,17 +202,25 @@ class BurstCollectTests(unittest.TestCase):
                       burst_evidence.check(capture)[0])
 
     def test_an_unusable_uploads_file_exits_2(self):
-        bad = [({'uploads': [dict(UPLOADS[0], session_id='another-session')]}, 'not a burst session'),
-               ({'uploads': [dict(UPLOADS[0], at='19:00')]}, 'UTC time'),
-               ({'uploads': [{'photo_id': 'p'}]}, 'missing session_id, at'),
-               ({'rows': []}, 'uploads must be list')]
+        late = datetime.fromtimestamp(T0 + 999, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+        bad = [(complete([dict(UPLOADS[0], session_id='another-session')]), 'not a burst session'),
+               (complete([dict(UPLOADS[0], at='19:00')]), 'UTC time'),
+               (complete([{'photo_id': 'p'}]), 'missing session_id, at'),
+               ({'rows': [], 'complete': True, 'completed_at': COMPLETED_AT}, 'uploads must be list'),
+               # The uploader stopped early (or is still sending): no completion signal.
+               ({'uploads': UPLOADS}, 'not marked complete'),
+               ({'uploads': UPLOADS, 'complete': False}, 'not marked complete'),
+               (complete(UPLOADS, completed_at='19:00'), 'completed_at must be a UTC time'),
+               (complete(UPLOADS + [dict(UPLOADS[0], photo_id='late', at=late)]),
+                'acknowledged after the run was marked complete')]
         for body, message in bad:
             with self.subTest(message=message):
                 self.uploads.write_text(json.dumps(body), encoding='utf-8')
                 out = io.StringIO()
                 with redirect_stdout(out):
-                    code = collector.main(self.argv(), cluster=FakeCluster(LAGS, READY), clock=Clock(),
-                                          sleep=lambda s: None)
+                    clock = Clock()     # advances, so a file never marked complete ends at the deadline
+                    code = collector.main(self.argv(), cluster=FakeCluster(LAGS, READY), clock=clock,
+                                          sleep=clock.sleep)
                 self.assertEqual(code, 2)
                 self.assertIn(message, out.getvalue())
 
@@ -238,10 +252,34 @@ class BurstCollectTests(unittest.TestCase):
         clock, said = Clock(), []
         lags = [0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0]
         cluster = FakeCluster(lags, [1])
-        samples, started = collector.sample_burst(cluster, 6, 15, 2, 4, 3600, 10, clock, clock.sleep, said.append)
+        samples, started = collector.sample_burst(cluster, 6, 15, 2, 4, 3600, 10, clock, clock.sleep, said.append,
+                                                  completed=lambda: True)
         self.assertEqual([s['lag'] for s in samples], lags)
         self.assertEqual(started, datetime(2030, 1, 3, 19, 0, 15, tzinfo=timezone.utc))
         self.assertTrue(any(m.startswith('START UPLOADS now: started_at=2030-01-03T19:00:15Z') for m in said))
+
+    def test_a_dip_to_zero_while_the_uploader_is_still_sending_does_not_end_sampling(self):
+        # Lag rises, drains to 0 for five samples (more than --settle) while uploads continue, then
+        # rises again. Sampling must go on until the uploader marks its run complete and the final
+        # drain after that is observed.
+        clock, said = Clock(), []
+        lags = [0, 0, 6, 0, 0, 0, 0, 0, 14, 3, 0, 0, 0, 0]
+        cluster = FakeCluster(lags, [1])
+        finished = T0 + 8 * 15        # the uploader writes "complete" just before sample 8
+        samples, _ = collector.sample_burst(cluster, 6, 15, 2, 4, 3600, 10, clock, clock.sleep, said.append,
+                                            completed=lambda: clock() >= finished, timeout=600)
+        self.assertEqual([s['lag'] for s in samples], lags)
+        self.assertEqual(samples[-1]['at'], '2030-01-03T19:03:15Z')
+        self.assertIn('uploader marked its run complete; waiting for the final drain', said)
+        self.assertTrue(any(m.endswith('latest uploader --deadline 2030-01-03T19:10:15Z') for m in said))
+
+    def test_without_a_completion_signal_sampling_runs_to_the_deadline(self):
+        clock, said = Clock(), []
+        cluster = FakeCluster([0, 0, 6, 0], [1])
+        samples, _ = collector.sample_burst(cluster, 6, 15, 2, 4, 300, 10, clock, clock.sleep, said.append,
+                                            completed=lambda: False)
+        self.assertEqual(len(samples), 300 // 15 + 2)
+        self.assertEqual(said[-1], 'deadline reached before the queue settled')
 
 
 class ParseTests(unittest.TestCase):

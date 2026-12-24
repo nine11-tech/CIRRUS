@@ -6,7 +6,8 @@
     python3 -B scripts/kubernetes/burst_upload.py upload --base-url https://HOST \
         --sessions S1,S2 --photos 36 --rate 60 --photo-dir .local/s03-24/photos \
         --auth-file .local/s03-24/teacher.token --uploads .local/s03-24/uploads.json \
-        [--ca-file CA.pem] [--run-id ID] [--retries 2] [--retry-wait 2] [--request-timeout 30]
+        --deadline 2027-01-03T19:10:00Z [--ca-file CA.pem] [--run-id ID] [--retries 2] \
+        [--retry-wait 2] [--request-timeout 30]
 
 `synthesize` writes faceless PNGs (diagonal stripes from a SHA-256 of the file name; no person).
 `upload` only sends files that are byte-for-byte what `synthesize` makes for that name, so no
@@ -19,15 +20,23 @@ retry after a network error recovers the original photo instead of storing a sec
 (contracts/http/v1/attendance.openapi.json). An upload starts no sooner than 60/--rate seconds
 after the previous 201 arrived, so the acknowledgements are never faster than the rate.
 
+Nothing is sent at or after --deadline (UTC; the collector prints it with START UPLOADS): no
+upload or retry starts once it is reached, and no request is allowed to run past it. The run
+is refused up front if the paced plan cannot fit before it.
+
 It writes --uploads, the file scripts/kubernetes/burst_collect.py reads:
 {"uploads": [{"photo_id", "session_id", "at"}, ...]}, one row per 201, photo_id and session_id
 from the response body, "at" the UTC time the response arrived. The file is rewritten after
-every 201, so it lists every 201 received even if the run stops early.
+every 201, so it lists every 201 received even if the run stops early, with "complete": false.
+Only a run that got every planned 201, with no error and before the deadline, writes it a
+last time with "complete": true and "completed_at". That is the completion signal: the
+collector does not settle before it sees it, and refuses a file without it.
 
 Any status other than 201 stops the run. A network error is retried with the same key up to
---retries times, then stops the run. Either one is reported and the exit is 1, also when a
-retry recovered. Exit 0 = exactly --photos 201s and no error, 1 = an upload failed, 2 = bad
-arguments or inputs (nothing was sent).
+--retries times, then stops the run. So does reaching --deadline. Each one is reported and
+the exit is 1, also when a retry recovered. Exit 0 = exactly --photos 201s, no error, file
+marked complete; 1 = an upload failed or the deadline was reached; 2 = bad arguments or
+inputs (nothing was sent).
 
 The teacher's Keystone token is read from --auth-file and is sent only in the Authorization
 header. It is never printed, logged or written. Plain http is allowed only to a loopback host
@@ -209,10 +218,11 @@ def multipart(photo, name, correlation):
 
 class Uploader:
     def __init__(self, *, base_url, sessions, photos, rate, files, credential, out, run_id,
-                 ca_file='', retries=2, retry_wait=2.0, request_timeout=30.0, clock=Clock,
-                 stdout=sys.stdout):
+                 deadline, ca_file='', retries=2, retry_wait=2.0, request_timeout=30.0,
+                 clock=Clock, stdout=sys.stdout):
         self.scheme, self.host, self.port, self.prefix, self.context = target(base_url, ca_file)
         self.sessions, self.photos, self.rate, self.files = sessions, photos, rate, files
+        self.deadline = deadline
         self.credential, self.out, self.run_id = credential, Path(out), run_id
         self.retries, self.retry_wait, self.request_timeout = retries, retry_wait, request_timeout
         self.clock, self.stdout = clock, stdout
@@ -221,16 +231,33 @@ class Uploader:
     def say(self, message):
         print(message, file=self.stdout, flush=True)
 
-    def write(self):
+    def write(self, completed_at=None):
+        """Rewrite --uploads atomically. "complete" is true only in the final write of a run that
+        received every planned 201 with no error and before the deadline."""
+        body = {'uploads': self.rows, 'complete': completed_at is not None}
+        if completed_at is not None:
+            body['completed_at'] = utc(completed_at)
         tmp = self.out.with_name(self.out.name + '.tmp')
-        tmp.write_text(json.dumps({'uploads': self.rows}, indent=2) + '\n', encoding='utf-8')
+        tmp.write_text(json.dumps(body, indent=2) + '\n', encoding='utf-8')
         os.replace(tmp, self.out)
 
-    def send(self, session, content_type, body, key):
+    def remaining(self):
+        """Seconds left before --deadline (wall clock, as the collector's plan window)."""
+        return (self.deadline - self.clock.now()).total_seconds()
+
+    def past_deadline(self, label, wait):
+        """True (and an error recorded) when waiting `wait` seconds would pass the deadline."""
+        if self.remaining() - wait > 0:
+            return False
+        self.errors.append(f'{label}: deadline {utc(self.deadline)} reached; not sent')
+        self.say(self.errors[-1] + '; stopping')
+        return True
+
+    def send(self, session, content_type, body, key, timeout):
         """(status, parsed JSON or None). Raises OSError or HTTPException on a network error."""
         cls = http.client.HTTPSConnection if self.scheme == 'https' else http.client.HTTPConnection
         extra = {'context': self.context} if self.scheme == 'https' else {}
-        conn = cls(self.host, self.port, timeout=self.request_timeout, **extra)
+        conn = cls(self.host, self.port, timeout=timeout, **extra)
         try:
             conn.request('POST', self.prefix + API.format(quote(session, safe='')), body=body, headers={
                 'Authorization': 'Bearer ' + self.credential, 'Content-Type': content_type,
@@ -255,9 +282,17 @@ class Uploader:
         label = f'upload {n}/{self.photos} session {session}'
         for attempt in range(self.retries + 1):
             if attempt:
+                if self.past_deadline(label, self.retry_wait):
+                    return False
                 self.clock.sleep(self.retry_wait)
+            elif self.past_deadline(label, 0):
+                return False
             try:
-                status, payload = self.send(session, content_type, body, key)
+                # A request never outlives the deadline. One cut short may still have been stored;
+                # the collector then sees it published but not acknowledged, and the check fails.
+                # (Never below 10 ms: the clock may pass the deadline just after the check.)
+                timeout = max(0.01, min(self.request_timeout, self.remaining()))
+                status, payload = self.send(session, content_type, body, key, timeout)
             except (OSError, http.client.HTTPException) as error:
                 self.errors.append(f'{label}: network error on attempt {attempt + 1} '
                                    f'({type(error).__name__}: {str(error)[:200]})')
@@ -290,6 +325,10 @@ class Uploader:
                 self.say(self.errors[-1])
                 return False
             self.say(f'{label}: 201 photo {photo_id} at {utc(arrived)}')
+            if arrived > self.deadline:
+                self.errors.append(f'{label}: 201 arrived after the deadline {utc(self.deadline)}')
+                self.say(self.errors[-1] + '; recorded, stopping')
+                return False
             return True
         return False
 
@@ -305,21 +344,48 @@ class Uploader:
         last_ack = None
         for n in range(1, self.photos + 1):
             if last_ack is not None:
-                wait = last_ack + interval - self.clock.monotonic()
-                if wait > 0:
+                wait = max(0.0, last_ack + interval - self.clock.monotonic())
+                if self.past_deadline(f'upload {n}/{self.photos}', wait):
+                    break
+                if wait:
                     self.clock.sleep(wait)
             if not self.upload_one(n):
                 break
             last_ack = self.clock.monotonic()
         self.say(f'{len(self.rows)} of {self.photos} upload(s) acknowledged with 201; '
                  f'{self.out} lists them')
-        if self.errors:
-            self.say(f'FAIL: {len(self.errors)} error(s); see above')
+        if self.errors or len(self.rows) != self.photos:
+            self.say(f'FAIL: {len(self.errors)} error(s); see above. {self.out} is not marked complete')
             return 1
-        return 0 if len(self.rows) == self.photos else 1
+        # The completion signal the collector waits for: written once, after the last 201.
+        completed_at = self.clock.now()
+        try:
+            self.write(completed_at)
+        except OSError as error:
+            self.say(f'FAIL: {self.out} could not be marked complete ({error.strerror})')
+            return 1
+        self.say(f'complete at {utc(completed_at)}: {self.out} is marked complete')
+        return 0
 
 
 # ------------------------------------------------------------------ command line
+
+def parse_deadline(value, now, photos, rate):
+    """--deadline as an aware UTC time. It must be ahead, at most a day away, and leave room for
+    the paced plan: the last upload starts (photos - 1) * 60 / rate seconds after the first."""
+    if not isinstance(value, str) or not re.fullmatch(r'\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ', value):
+        raise InputError('--deadline must be a UTC time like 2027-01-03T19:10:00Z')
+    try:
+        deadline = datetime.strptime(value, '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc)
+    except ValueError:
+        raise InputError('--deadline must be a UTC time like 2027-01-03T19:10:00Z') from None
+    left = (deadline - now).total_seconds()
+    if left <= 0 or left > 86400:
+        raise InputError('--deadline must be in the future and at most 24 h away')
+    if (photos - 1) * 60 / rate >= left:
+        raise InputError(f'{photos} uploads at {rate}/min cannot finish before --deadline')
+    return deadline
+
 
 def session_list(value):
     sessions = [s for s in value.split(',')]
@@ -349,6 +415,8 @@ def parser():
     u.add_argument('--retries', type=int, default=2)
     u.add_argument('--retry-wait', type=float, default=2.0)
     u.add_argument('--request-timeout', type=float, default=30.0)
+    u.add_argument('--deadline', required=True,
+                   help='UTC time no upload may pass, e.g. 2027-01-03T19:10:00Z (the collector prints it)')
     return p
 
 
@@ -367,6 +435,7 @@ def main(argv=None, clock=Clock, stdout=sys.stdout):
             raise InputError('--retries must be 0..5 and --retry-wait 0..60 seconds')
         if not 0 < args.request_timeout <= 300:
             raise InputError('--request-timeout must be 0..300 seconds')
+        deadline = parse_deadline(args.deadline, clock.now(), args.photos, args.rate)
         run_id = args.run_id or secrets.token_hex(8)
         if not RUN_ID.fullmatch(run_id):
             raise InputError('--run-id must be 1-32 lowercase letters or digits')
@@ -379,9 +448,9 @@ def main(argv=None, clock=Clock, stdout=sys.stdout):
         credential = read_credential(args.auth_file)
         uploader = Uploader(base_url=args.base_url, sessions=sessions, photos=args.photos,
                             rate=args.rate, files=files, credential=credential, out=args.uploads,
-                            run_id=run_id, ca_file=args.ca_file, retries=args.retries,
-                            retry_wait=args.retry_wait, request_timeout=args.request_timeout,
-                            clock=clock, stdout=stdout)
+                            run_id=run_id, deadline=deadline, ca_file=args.ca_file,
+                            retries=args.retries, retry_wait=args.retry_wait,
+                            request_timeout=args.request_timeout, clock=clock, stdout=stdout)
     except InputError as error:
         print(f'error: {error}', file=sys.stderr)
         return 2

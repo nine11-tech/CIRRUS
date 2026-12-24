@@ -155,7 +155,10 @@ The accepted uploads come from the uploader, independently of Kafka, in a file p
 `--uploads`: `{"uploads": [{"photo_id", "session_id", "at"}, ...]}`, one row per 201
 response, with `photo_id` and `session_id` from the response body and `at` the UTC time
 the response arrived. Every row must name a burst session. The collector does not make
-this file; `scripts/kubernetes/burst_upload.py` sends the photos and writes it.
+this file; `scripts/kubernetes/burst_upload.py` sends the photos and writes it. The
+uploader adds `"complete": true` and `"completed_at"` only after its last planned 201, with
+no error and before its deadline. That is its completion signal: the collector does not
+settle before it sees it, and refuses (exit 2) a file without it.
 
 1. Do the golden workflow first and keep its reviewed export (criterion 1 of S03-24).
 2. Create fresh burst sessions that are used for nothing else, and agree the photo count,
@@ -187,14 +190,16 @@ this file; `scripts/kubernetes/burst_upload.py` sends the photos and writes it.
    Use `--tls-ca` once Kafka takes TLS only; the tools then verify the broker against the
    chart's CA.
 5. When it prints `START UPLOADS`, start the uploader in a second shell with the same
-   sessions, count and rate. It must finish before the queue settles. Don't finalize the
-   sessions.
+   sessions, count and rate. Give it a `--deadline` no later than the one the collector
+   prints (`started_at` + `--timeout`), and earlier by the time the queue needs to drain:
+   the outcomes must also arrive within the timeout. Don't finalize the sessions.
 
    ```sh
    python3 -B scripts/kubernetes/burst_upload.py upload --base-url https://<attendance-host> \
      --sessions <id>[,<id>...] --photos <n> --rate <per-minute> \
      --photo-dir .local/s03-24/photos --auth-file .local/s03-24/teacher.token \
-     --uploads .local/s03-24/uploads.json [--ca-file <ca.pem>]
+     --uploads .local/s03-24/uploads.json --deadline <YYYY-MM-DDTHH:MM:SSZ> \
+     [--ca-file <ca.pem>]
    ```
 
    It sends exactly `--photos` uploads, one at a time, round-robin over the sessions, and
@@ -203,17 +208,26 @@ this file; `scripts/kubernetes/burst_upload.py` sends the photos and writes it.
    same bytes, so a retry after a network error (up to `--retries`, default 2) recovers the
    original photo instead of storing a second one. It rewrites `--uploads` after every
    201, so the file lists every 201 received even if the run stops. Any other status stops
-   the run; so does a network error that the retries don't recover. Exit 0 = exactly
-   `--photos` 201s and no error; 1 = an error happened, also one a retry recovered (the
-   output says which upload); 2 = bad arguments or inputs, nothing sent. It refuses an
+   the run; so does a network error that the retries don't recover. No upload or retry
+   starts at or after `--deadline`, no request may run past it, and the run is refused up
+   front if the paced plan cannot fit before it. A 201 that still arrives after the
+   deadline is recorded, and the run fails. Exit 0 = exactly `--photos` 201s, no error,
+   file marked complete; 1 = an error happened or the deadline was reached, also after a
+   retry recovered (the output says which upload; the file is not marked complete); 2 =
+   bad arguments or inputs, nothing sent. It refuses an
    existing `--uploads` file. Plain `http` is accepted only to a loopback address (for
    example through `kubectl port-forward`); otherwise use `https`, verified against
    `--ca-file` or the system CAs.
 
 Every `--interval` seconds (default 15) it samples the lag of group `recognition` on
 `photo.stored` and the Ready replicas. A partition with no committed offset counts its
-whole log, as the ScaledObject's `offsetResetPolicy: earliest` does. It stops once lag
-has risen and then stayed at 0 for `--settle` samples, or at the timeout. It then reads
+whole log, as the ScaledObject's `offsetResetPolicy: earliest` does. It stops once the
+uploader has marked `--uploads` complete and, after that, lag has risen and stayed at 0
+for `--settle` samples, or at the timeout. So a short drain to 0 while photos are still
+being sent does not end the capture; the final drain is always observed after the last
+upload. If the uploader never marks the file complete, the collector samples to the
+timeout and then exits 2: that burst cannot be checked, so start again with fresh
+sessions. It then reads
 these topics from the beginning, keeping only the burst sessions:
 
 - `photo.stored`: what the Attendance outbox published. A repeated record for the same photo is reported, not

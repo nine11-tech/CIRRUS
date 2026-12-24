@@ -6,11 +6,13 @@
 
 1. Samples consumer-group lag of `recognition` on photo.stored (kafka-consumer-groups in the broker
    pod) and Ready replicas of the cirrus-recognition Deployment every --interval seconds.
-2. After --baseline idle samples it prints "START UPLOADS" with the start time. The operator then
-   sends the authorized photos into the named burst sessions through the Attendance API with
-   scripts/kubernetes/burst_upload.py, which records every 201 response in --uploads;
-   this script uploads nothing.
-3. It stops once lag has risen and then stayed at zero for --settle samples, or at the timeout.
+2. After --baseline idle samples it prints "START UPLOADS" with the start time and the latest
+   uploader --deadline (start + --timeout). The operator then sends the authorized photos into
+   the named burst sessions through the Attendance API with scripts/kubernetes/burst_upload.py,
+   which records every 201 response in --uploads; this script uploads nothing.
+3. It stops once the uploader has marked --uploads complete and, after that, lag has risen and
+   stayed at zero for --settle samples; or at the timeout. A lag that drains to zero while the
+   uploader is still sending does not end it.
 4. It reads --uploads, the acknowledged uploads, independently of Kafka. Then it reads back, from
    the start of each topic: photo.stored (what the Attendance outbox published for the burst
    sessions), recognition.completed (outcomes; job_id is derived from photo_id exactly as
@@ -26,10 +28,13 @@ Exit codes are burst_evidence.py's: 0 PASS, 1 FAIL, 2 the cluster or --uploads c
 
 --uploads is a JSON object {"uploads": [{"photo_id", "session_id", "at"}, ...]}: one row per 201
 response, with photo_id and session_id from the response body and "at" the UTC time the response
-arrived (like 2027-01-03T19:00:31Z). Every row must name a burst session.
+arrived (like 2027-01-03T19:00:31Z). Every row must name a burst session. "complete": true and
+"completed_at" (no earlier than any row) are the uploader's completion signal, written only after
+its last planned 201. A file without them (the uploader stopped early or is still sending) is
+refused with exit 2.
 """
 import argparse
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -173,10 +178,28 @@ def parse_records(text, topic):
     return records
 
 
+def upload_completion(path):
+    """completed_at of a finished uploader run, or None while it runs, failed or the file is
+    missing. The uploader replaces the file atomically, so a half-written file is not expected;
+    anything unreadable simply counts as not finished yet."""
+    try:
+        body = json.loads(Path(path).read_text(encoding='utf-8'))
+        if isinstance(body, dict) and body.get('complete') is True:
+            return burst_evidence.moment(body.get('completed_at'), 'uploads.completed_at')
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def read_uploads(path, sessions):
     """The acknowledged uploads from the uploader's --uploads file, independent of Kafka.
-    Raises ValueError (exit 2) on a bad shape or a row outside the burst sessions."""
+    Raises ValueError (exit 2) on a bad shape, a row outside the burst sessions, or a file the
+    uploader did not mark complete (it stopped early or is still sending)."""
     rows = burst_evidence.need(json.loads(Path(path).read_text(encoding='utf-8')), dict, 'uploads file')
+    if rows.get('complete') is not True:
+        raise ValueError('the uploads file is not marked complete: the uploader stopped early or '
+                         'is still sending, so this burst cannot be checked')
+    completed_at = burst_evidence.moment(rows.get('completed_at'), 'uploads.completed_at')
     uploads = []
     for i, row in enumerate(burst_evidence.need(rows.get('uploads'), list, 'uploads')):
         burst_evidence.fields(row, f'uploads[{i}]', 'photo_id session_id at')
@@ -184,7 +207,10 @@ def read_uploads(path, sessions):
         if session not in sessions:
             raise ValueError(f'uploads[{i}] names session {session}, which is not a burst session')
         photo = burst_evidence.ident(row['photo_id'], f'uploads[{i}].photo_id')
-        uploads.append({'photo_id': photo, 'at': utc(burst_evidence.moment(row['at'], f'uploads[{i}].at'))})
+        at = burst_evidence.moment(row['at'], f'uploads[{i}].at')
+        if at > completed_at:
+            raise ValueError(f'uploads[{i}] was acknowledged after the run was marked complete')
+        uploads.append({'photo_id': photo, 'at': utc(at)})
     return uploads
 
 
@@ -229,22 +255,30 @@ def reconcile(sessions, stored, results, dlq, generated, started_at, ended_at):
 
 
 def sample_burst(cluster, partitions, interval, baseline, settle, deadline_seconds, threshold,
-                 clock=time.time, sleep=time.sleep, say=print):
-    """Sample until lag has risen and stayed at zero for `settle` samples, or past the deadline.
+                 clock=time.time, sleep=time.sleep, say=print, *, completed, timeout=None):
+    """Sample until the uploader has marked its run complete and, after that, lag has risen and
+    stayed at zero for `settle` samples; or past the deadline. completed() is read before each
+    sample, so every quiet sample that ends the run was taken after the completion signal:
+    a lag that briefly reaches zero while the uploader is still sending never ends it.
     Returns (samples, started_at)."""
-    samples, started_at, rose, quiet = [], None, False, 0
+    samples, started_at, rose, quiet, done = [], None, False, 0, False
     begin = clock()
     while True:
+        if started_at is not None and not done and completed():
+            done = True
+            say('uploader marked its run complete; waiting for the final drain')
         now = datetime.fromtimestamp(clock(), timezone.utc)
         lag, ready = cluster.lag(partitions), cluster.ready()
         samples.append({'at': utc(now), 'lag': lag, 'ready_replicas': ready})
         say(f'{utc(now)} lag={lag} ready={ready}')
         if started_at is None and len(samples) >= baseline:
             started_at = datetime.fromtimestamp(clock(), timezone.utc).replace(microsecond=0)
-            say(f'START UPLOADS now: started_at={utc(started_at)} (lag threshold {threshold})')
+            end = (f'; latest uploader --deadline {utc(started_at + timedelta(seconds=timeout))}'
+                   if timeout else '')
+            say(f'START UPLOADS now: started_at={utc(started_at)} (lag threshold {threshold}){end}')
         elif started_at is not None:
             rose = rose or lag > 0
-            quiet = quiet + 1 if rose and lag == 0 else 0
+            quiet = quiet + 1 if done and rose and lag == 0 else 0
             if quiet >= settle:
                 return samples, started_at
         if clock() - begin > deadline_seconds:
@@ -261,7 +295,8 @@ def collect(args, cluster, clock=time.time, sleep=time.sleep, say=print):
     samples, started_at = sample_burst(
         cluster, photo['partitions'], args.interval, args.baseline, args.settle,
         args.baseline * args.interval + args.timeout + args.interval * (args.settle + 1),
-        scaler['lag_threshold'], clock, sleep, say)
+        scaler['lag_threshold'], clock, sleep, say,
+        completed=lambda: upload_completion(args.uploads) is not None, timeout=args.timeout)
     published, outcomes, finalized, repeats = reconcile(
         sessions, cluster.records(PHOTO_TOPIC), cluster.records(RESULT_TOPIC),
         cluster.records(photo['dlq']), cluster.records(FINALIZED_TOPIC), started_at,
