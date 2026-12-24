@@ -134,6 +134,9 @@ A teacher needs a pure password token, not one from a Keystone trust, that holds
 and a group with the module's role on the module's project. All of it is read again on every request.
 Administrators receive no rights from these factories.
 
+A received service token needs the method `application_credential`, a user and project from the private map, and
+`worker` as its only role. With any other role, known to CIRRUS or not (for example `reader`), it gets no rights.
+
 | Variable | Meaning |
 |---|---|
 | `CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE` | Private file: the validation credential, role `service` |

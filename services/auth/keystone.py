@@ -502,9 +502,8 @@ class KeystoneValidator(KeystoneClient):
         """Rights of a reviewed service user, or none. Never a human."""
         denied = Identity(subject, project, role_names & _KNOWN_ROLES, False)
         grant = self.service_map.get(subject)
-        # `service` is the validation credential's role; it must never carry application rights.
-        if (grant is None or grant.project_id != project
-                or role_names & (_KNOWN_ROLES | {"service"}) != {"worker"}):
+        # Compare every role in the token: any role besides `worker`, known or not, gives no rights.
+        if grant is None or grant.project_id != project or role_names != {"worker"}:
             return denied
         permissions = grant.permissions & self.permissions
         if not permissions:
