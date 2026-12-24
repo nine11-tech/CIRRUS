@@ -164,6 +164,22 @@ def with_kafka_ca(doc):
     return mount_kafka_ca(doc, KAFKA_CA_PATH.rsplit('/', 1)[0], 'value', 'cfg-cirrus-kafka-ca-file')
 
 
+KEYSTONE_CA_PATH = '/etc/cirrus/config/cirrus_keystone_ca_file/value'
+
+
+def with_keystone_ca(doc, key='ca.crt', config_map='cirrus-keystone-ca'):
+    """CIRRUS_KEYSTONE_CA_FILE as the chart's configFiles render it (values.yaml: key ca.crt)."""
+    spec = doc['spec']['template']['spec']
+    main = spec['containers'][0]
+    main['env'] = [e for e in main['env'] if e['name'] != k8s.KEYSTONE_CA_SETTING] + [
+        {'name': k8s.KEYSTONE_CA_SETTING, 'value': KEYSTONE_CA_PATH}]
+    main['volumeMounts'] = main.get('volumeMounts', []) + [
+        {'name': 'cfg-cirrus-keystone-ca-file', 'mountPath': KEYSTONE_CA_PATH.rsplit('/', 1)[0], 'readOnly': True}]
+    spec['volumes'].append({'name': 'cfg-cirrus-keystone-ca-file', 'configMap': {
+        'name': config_map, 'items': [{'key': key, 'path': 'value'}]}})
+    return doc
+
+
 def kafka_broker():
     """The broker as kafka.yaml renders it (S03-17): TLS only on the network."""
     env = {'KAFKA_LISTENERS': 'TLS://:9092,CONTROLLER://localhost:9093',
@@ -225,14 +241,14 @@ def release():
         workload('cirrus-postgres', POSTGRES, 'general', kind='StatefulSet', memory='512Mi',
                  container='postgres'),
         kafka_broker(),
-        with_kafka_ca(service_with_settings('cirrus-attendance', {
+        with_keystone_ca(with_kafka_ca(service_with_settings('cirrus-attendance', {
             'CIRRUS_DATABASE_DSN_FILE': 'cirrus-attendance-db',
-            'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-attendance-swift', **KEYSTONE_FILES})),
-        service_with_settings('cirrus-recognition-api',
+            'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-attendance-swift', **KEYSTONE_FILES}))),
+        with_keystone_ca(service_with_settings('cirrus-recognition-api',
                               dict((('CIRRUS_RECOGNITION_DSN_FILE', 'cirrus-recognition-reader-db'),
                                     ('CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE', 'cirrus-recognition-keystone')),
                                    **KEYSTONE_FILES),
-                              CIRRUS_ATTENDANCE_BASE_URL=ATTENDANCE_URL),
+                              CIRRUS_ATTENDANCE_BASE_URL=ATTENDANCE_URL)),
         *topics(),
         migrations_job(),
         roles_job(),
@@ -494,6 +510,46 @@ class RenderCheckTests(unittest.TestCase):
         self.assertEqual(k8s.check_private_files([doc]), [])
         self.assertEqual(k8s.check_service_settings([doc]), [])
         self.assertEqual(k8s.check_credential_files([doc]), [])
+
+    def keystone_ca(self, key='ca.crt', config_map='cirrus-keystone-ca'):
+        return with_keystone_ca(self.keystone_api(), key, config_map)
+
+    def test_keystone_ca_from_key_ca_crt_passes(self):
+        self.assertEqual(k8s.check_keystone_ca([self.keystone_ca()]), [])
+
+    def test_keystone_ca_from_another_key_fails(self):
+        for key in ('ca.pem', 'tls.ca', 'ca.crt '):
+            problems = k8s.check_keystone_ca([self.keystone_ca(key=key)])
+            self.assertTrue(any('reads ConfigMap cirrus-keystone-ca with keys' in p for p in problems), (key, problems))
+            self.assertTrue(any('must be key ca.crt of ConfigMap cirrus-keystone-ca' in p for p in problems), key)
+
+    def test_keystone_ca_config_map_mounted_whole_or_projected_fails(self):
+        doc = self.keystone_ca()
+        volume = doc['spec']['template']['spec']['volumes'][-1]
+        del volume['configMap']['items']
+        self.assertTrue(any("with keys all" in p for p in k8s.check_keystone_ca([doc])))
+        doc = self.keystone_ca()
+        doc['spec']['template']['spec']['volumes'].append({'name': 'extra', 'projected': {'sources': [
+            {'configMap': {'name': 'cirrus-keystone-ca', 'items': [{'key': 'ca.pem', 'path': 'ca.pem'}]}}]}})
+        self.assertTrue(any('volume "extra" reads ConfigMap cirrus-keystone-ca' in p for p in k8s.check_keystone_ca([doc])))
+
+    def test_keystone_ca_from_another_config_map_fails(self):
+        problems = k8s.check_keystone_ca([self.keystone_ca(config_map='cirrus-other-ca')])
+        self.assertEqual(len(problems), 1)
+        self.assertIn('CIRRUS_KEYSTONE_CA_FILE must be key ca.crt of ConfigMap cirrus-keystone-ca', problems[0])
+
+    def test_keystone_ca_is_the_gateway_config_map_and_the_chart_uses_ca_crt(self):
+        import re
+        spec = importlib.util.spec_from_file_location('gateway_manifests', ROOT / 'scripts/gateway/manifests.py')
+        manifests = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(manifests)
+        self.assertEqual(manifests.KEYSTONE_CA, k8s.KEYSTONE_CA)
+        self.assertIn('--from-file=ca.crt=', (ROOT / 'infrastructure/kubernetes/gateway/README.md').read_text())
+        values = (ROOT / 'infrastructure/kubernetes/charts/cirrus/values.yaml').read_text()
+        keys = re.findall(r'configMap: cirrus-keystone-ca\n\s+key: (\S+)', values)
+        self.assertEqual(keys, ['ca.crt', 'ca.crt'])  # attendance and the read API
+        readme = (ROOT / 'infrastructure/kubernetes/README.md').read_text()
+        self.assertIn('create configmap cirrus-keystone-ca --from-file=ca.crt=<DevStack CA bundle>', readme)
 
     def test_keystone_private_file_from_a_config_map_fails(self):
         for name in ('CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE', 'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE',

@@ -165,6 +165,9 @@ PRIVATE_FILES = {
 # The worker loads the pinned models from this folder (services/recognition/runtime.py).
 MODEL_WORKLOAD = 'cirrus-recognition'
 MODEL_SETTING = 'CIRRUS_RECOGNITION_MODEL_CACHE'
+# The Keystone CA: one ConfigMap for the services and the gateway's keystone-transport, and
+# Traefik reads only the key tls.ca or ca.crt of it (infrastructure/kubernetes/gateway/README.md).
+KEYSTONE_CA, KEYSTONE_CA_KEY, KEYSTONE_CA_SETTING = 'cirrus-keystone-ca', 'ca.crt', 'CIRRUS_KEYSTONE_CA_FILE'
 
 ATTENDANCE_PATH = '/api/v1/attendance'
 
@@ -479,6 +482,29 @@ def check_model_cache(docs):
                 problems.append(f'{name}/{container.get("name")}: {MODEL_SETTING}={path} must be a read-only '
                                 'mount of a read-only PersistentVolumeClaim holding the pinned models '
                                 '(modelCache.claimName)')
+    return problems
+
+
+def check_keystone_ca(docs):
+    """Every read of the Keystone CA ConfigMap uses key ca.crt, the key the gateway also reads,
+    and CIRRUS_KEYSTONE_CA_FILE comes from that key."""
+    problems = []
+    for _, name, spec in workloads(docs):
+        for volume in spec.get('volumes') or []:
+            sources = [volume.get('configMap') or {}] + [s.get('configMap') or {}
+                                                         for s in (volume.get('projected') or {}).get('sources') or []]
+            for source in sources:
+                if source.get('name') != KEYSTONE_CA:
+                    continue
+                keys = [item.get('key') for item in source.get('items') or []]
+                if not keys or set(keys) != {KEYSTONE_CA_KEY}:
+                    problems.append(f'{name}: volume "{volume.get("name")}" reads ConfigMap {KEYSTONE_CA} with keys '
+                                    f'{keys or "all"}; only {KEYSTONE_CA_KEY}, the key the gateway reads too')
+        for container in containers(spec):
+            path = next((e.get('value') for e in container.get('env') or [] if e.get('name') == KEYSTONE_CA_SETTING), None)
+            if path is not None and mounted_from(spec, container, path) != ('ConfigMap', KEYSTONE_CA, KEYSTONE_CA_KEY):
+                problems.append(f'{name}/{container.get("name")}: {KEYSTONE_CA_SETTING} must be key {KEYSTONE_CA_KEY} '
+                                f'of ConfigMap {KEYSTONE_CA} (configFiles)')
     return problems
 
 
@@ -844,7 +870,7 @@ def check_manifests(root, docs, release=False):
         return ['render produced no workload']
     return (check_images(docs, pinned, placeholders, release) + check_resources(docs)
             + check_credential_files(docs) + check_private_files(docs) + check_service_settings(docs)
-            + check_model_cache(docs) + check_teacher_web(docs)
+            + check_model_cache(docs) + check_keystone_ca(docs) + check_teacher_web(docs)
             + check_topics(root, docs) + check_roles(root, docs) + check_kafka_tls(root, docs)
             + check_autoscaling_handoff(docs, scaled)
             + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools, scaled))
@@ -1038,6 +1064,12 @@ MUTATIONS = (
     ('attendance without the Keystone CA', 'check',
      'cirrus-attendance: missing settings its entry point reads: CIRRUS_KEYSTONE_CA_FILE',
      {'services': {'attendance': {'configFiles': {'CIRRUS_KEYSTONE_CA_FILE': None}}}}),
+    ('Keystone CA from key ca.pem', 'check',
+     'cirrus-attendance: volume "cfg-cirrus-keystone-ca-file" reads ConfigMap cirrus-keystone-ca with keys',
+     {'services': {'attendance': {'configFiles': {'CIRRUS_KEYSTONE_CA_FILE': {'key': 'ca.pem'}}}}}),
+    ('Keystone CA from another ConfigMap', 'check',
+     'cirrus-recognition-api/recognition-api: CIRRUS_KEYSTONE_CA_FILE must be key ca.crt of ConfigMap cirrus-keystone-ca',
+     {'services': {'recognition-api': {'configFiles': {'CIRRUS_KEYSTONE_CA_FILE': {'configMap': 'cirrus-other-ca'}}}}}),
     ('Keystone service project left empty', 'helm',
      'env CIRRUS_KEYSTONE_SERVICE_PROJECT_ID is a deployment input',
      {'services': {'recognition-api': {'env': {'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID': ''}}}}),

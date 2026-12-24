@@ -146,10 +146,11 @@ services:
       CIRRUS_SWIFT_CA_FILE:
         configMap: cirrus-swift-ca
         key: ca.pem
-      # CA bundle for Keystone; not secret, read by the TLS context.
+      # CA bundle for Keystone; not secret, read by the TLS context. Key ca.crt: the gateway
+      # (Traefik) reads the same ConfigMap and only its tls.ca or ca.crt key.
       CIRRUS_KEYSTONE_CA_FILE:
         configMap: cirrus-keystone-ca
-        key: ca.pem
+        key: ca.crt
       # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
       CIRRUS_KAFKA_CA_FILE:
         configMap: cirrus-kafka-ca
@@ -299,9 +300,10 @@ services:
       CIRRUS_ATTENDANCE_CA_FILE:
         configMap: cirrus-gateway-ca
         key: ca.pem
+      # The same Keystone CA, key ca.crt (see attendance).
       CIRRUS_KEYSTONE_CA_FILE:
         configMap: cirrus-keystone-ca
-        key: ca.pem
+        key: ca.crt
     probes:
       readinessProbe:
         httpGet: {path: /healthz, port: http}

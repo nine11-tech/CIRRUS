@@ -229,11 +229,18 @@ Every factory reads the same settings, so both workloads get all of them
 | Setting | From | Notes |
 | --- | --- | --- |
 | `CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE` | `credentialFiles`, `cirrus-keystone-validation` | the one validation user, role `service` |
-| `CIRRUS_KEYSTONE_CA_FILE` | `configFiles`, ConfigMap `cirrus-keystone-ca` (key `ca.pem`) | not secret; read by the TLS context, which follows the ConfigMap's symlink |
+| `CIRRUS_KEYSTONE_CA_FILE` | `configFiles`, ConfigMap `cirrus-keystone-ca` (key `ca.crt`) | not secret; read by the TLS context, which follows the ConfigMap's symlink. The gateway's `keystone-transport` reads the same ConfigMap, and Traefik takes only its `tls.ca` or `ca.crt` key, so the chart uses `ca.crt` and the render check refuses any other key |
 | `CIRRUS_KEYSTONE_SERVICE_PROJECT_ID` | `env`, deployment input | project of the validation credential |
 | `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE` | `credentialFiles`, `cirrus-module-scopes` | required: the live factories stop without module scopes |
 | `CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE` | `credentialFiles`, `cirrus-service-identities` | without it no service identity has rights: Attendance would refuse the read API's calls |
 | `CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE` | `credentialFiles`, `cirrus-recognition-keystone` | read API only: the recognition-service user, role `worker` |
+
+The deployer creates the Keystone CA once per environment, as the
+[gateway README](gateway/README.md) also says; the services and the gateway share it:
+
+```bash
+kubectl -n cirrus create configmap cirrus-keystone-ca --from-file=ca.crt=<DevStack CA bundle>
+```
 
 The read API gets its Attendance bearer from `CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE` and
 renews it before expiry (`services/auth/service_token.py`). It refuses to start with that and
@@ -379,8 +386,8 @@ log, bad inputs); it runs with the other PostgreSQL tests.
 **Install and removal order.** Create the Secrets and ConfigMaps the values reference first
 (the chart creates none): `cirrus-postgres`, the per-service credential Secrets including
 `cirrus-recognition-writer-db` and `cirrus-recognition-reader-db`, the four Keystone Secrets
-above, the `cirrus-gateway-ca`, `cirrus-swift-ca` and `cirrus-keystone-ca` ConfigMaps, and the
-filled `cirrus-recognition-models` claim. The read API no longer reads a
+above, the `cirrus-gateway-ca`, `cirrus-swift-ca` and `cirrus-keystone-ca` (key `ca.crt`)
+ConfigMaps, and the filled `cirrus-recognition-models` claim. The read API no longer reads a
 `cirrus-recognition-attendance-token` Secret; delete it once the new release runs. Each DSN
 Secret names its role as the user (`attendance_api`, `recognition_worker`,
 `recognition_api`) with a 16-128 character URL-safe password; the roles Job creates the roles
@@ -425,6 +432,8 @@ same helm container and turns each manifest into JSON. The check covers:
   scopes and service map, the DSNs and the Swift credentials) is a `credentialFiles` copy,
   never a ConfigMap;
 - the worker's model folder is a read-only mount of a read-only PersistentVolumeClaim;
+- every read of the `cirrus-keystone-ca` ConfigMap uses key `ca.crt`, the key the gateway reads
+  too, and `CIRRUS_KEYSTONE_CA_FILE` comes from it;
 - teacher-web is static files only: one container, no env, no init container, no Secret or
   ConfigMap volume, the image's user (10001:10001) and port (8080), a readiness probe on
   `/healthz` and a Service with a port named `http` for the gateway
@@ -450,7 +459,7 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 67 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 69 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
@@ -464,8 +473,9 @@ without the CA or trusting another CA, the broker CA moved without KEDA's, teach
 left out, also reserved, without an image or limits, over budget, on the recognition guest,
 with a setting, a Secret, a credential file or a ConfigMap, on another port, without a
 readiness probe, or as another user, a Keystone credential, module scopes or service map
-from a ConfigMap, a Keystone setting left out, the test-only token file next to the service
-credential, and a model cache that is missing or not a claim.
+from a ConfigMap, a Keystone setting left out, the Keystone CA from key `ca.pem` or from
+another ConfigMap, the test-only token file next to the service credential, and a model cache
+that is missing or not a claim.
 It passes only if each copy fails at the expected stage (helm or the check) for the expected
 reason. [tests/test_k8s_render.py](../../tests/test_k8s_render.py) runs under `make ci` with no
 Docker. It mutates manifests one rule at a time, for the rules values cannot reach (for
