@@ -165,7 +165,8 @@ membership. These are read-only Keystone APIs. The service credential therefore
 needs reviewed permission for these two grant reads in addition to token
 validation. Its existing token-validation-only access policy is insufficient.
 No broad admin credential or policy bypass is substituted when a read is denied.
-The host operator must configure least-privilege policy and verify those reads
+The host operator must configure the
+[policy override](../auth/README.md#keystone-policy-for-the-two-group-lookups) and verify those reads
 against the deployed release. User listing and Swift access must remain denied.
 
 The checkpoint evidence limit is 15 seconds, with no grant cache. Every upload

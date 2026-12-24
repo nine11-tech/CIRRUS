@@ -163,12 +163,49 @@ project, and renews it before expiry. A failure becomes 503. Attendance passes i
 
 Keystone setup for the operator:
 
-- one dedicated user per calling service, with only the role `worker` on the CIRRUS project, and one
-  application credential each. Keep both apart from the validation and Swift credentials;
+- one dedicated user per calling service, and one application credential each. Keep both apart from the
+  validation and Swift credentials;
+- each service user holds exactly one role on the CIRRUS project, `worker`, and the validation user exactly
+  one on its service project, `service`. Count roles from groups and implied roles too: any extra role,
+  also a harmless one such as `reader`, makes the token unusable and the calls fail with 503;
 - create these application credentials without access rules. The validator does not send the header Keystone
   asks for when a token has them (not verified on the host);
 - the validation credential must be allowed to validate tokens, read `/users/{id}/groups` and read
-  `/projects/{id}/groups/{id}/roles`.
+  `/projects/{id}/groups/{id}/roles`. Keystone's defaults allow only the first; see below.
+
+### Keystone policy for the two group lookups
+
+**NOT VERIFIED on a real Keystone**; checked only with the `oslo.policy` rule engine. In the defaults of Keystone `stable/2026.1`, the release line of our
+DevStack pin, the role `service` satisfies `identity:validate_token` but neither `identity:list_groups_for_user` nor
+`identity:list_grants`. Both answer 403, and every teacher request then ends in 503. Do not give the validation
+user `admin` or `reader`: it must hold exactly `service`. Instead, add this user, and no one else, to the two rules in
+Keystone's `policy.yaml`:
+
+```yaml
+# Each rule is the unchanged stable/2026.1 default, plus the last line.
+"identity:list_groups_for_user": >-
+  (rule:admin_required)
+  or (role:reader and system_scope:all)
+  or (role:reader and domain_id:%(target.user.domain_id)s)
+  or user_id:%(user_id)s
+  or (role:service and user_id:VALIDATION_USER_ID)
+"identity:list_grants": >-
+  (rule:admin_required)
+  or ((role:reader and system_scope:all)
+  or (role:reader and domain_id:%(target.user.domain_id)s and domain_id:%(target.project.domain_id)s)
+  or (role:reader and domain_id:%(target.user.domain_id)s and domain_id:%(target.domain.id)s)
+  or (role:reader and domain_id:%(target.group.domain_id)s and domain_id:%(target.project.domain_id)s)
+  or (role:reader and domain_id:%(target.group.domain_id)s and domain_id:%(target.domain.id)s))
+  or (role:service and user_id:VALIDATION_USER_ID)
+```
+
+- Replace `VALIDATION_USER_ID` with the ID of the validation user, not its name.
+- An override replaces the whole default. First compare the text with the host's own release
+  (`oslopolicy-policy-generator --namespace keystone`) and merge it into an existing `policy.yaml`.
+- These are the smallest rules Keystone offers, but they are wider than the two calls: the validation user can
+  then list the groups of any user, and the roles of any user or group on any project or domain. It can change nothing.
+- Check on the host: both lookups answer 200 for the validation user and 403 for another user with the
+  role `service`, and `GET /v3/users` stays refused.
 # S03-14 instrumentation
 
 auth_server accepts optional Telemetry for structured request observations,

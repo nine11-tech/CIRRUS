@@ -47,10 +47,19 @@ kept**: a removed membership or a revoked token is refused on the next request.
 - Administrators still have no rights through Keystone. Loading modules and rosters needs a reviewed seed.
 - If Keystone revokes a service's outbound token before it expires, that service's calls fail with 503 until
   the token is due for renewal or the process restarts.
-- Keystone must allow the validation credential to read a user's groups and a group's project roles.
+- Each service user must hold exactly one role on the CIRRUS project, `worker`, and the validation user exactly
+  `service` on its own project. An extra role, also through a group, makes the credential unusable.
+- Keystone's default policy lets `service` validate tokens, but not read a user's groups
+  (`identity:list_groups_for_user`) or a group's project roles (`identity:list_grants`). The host needs an
+  override of these two rules: the default text, plus `or (role:service and user_id:VALIDATION_USER_ID)`.
+  It names our validation user, not every user with the role `service`. The exact text and its reach are in the
+  [Auth README](../../services/auth/README.md#keystone-policy-for-the-two-group-lookups). **NOT VERIFIED on a
+  real Keystone.** Without it, every teacher request ends in 503.
 
 ## Rejected
 
+- The role `admin` or a system or domain `reader` for the validation user: far more access than two lookups.
+- Both lookups for everyone with the role `service`: Nova, Neutron and other OpenStack services hold it too.
 - Rights from the role name `worker`: every worker could then read every module.
 - One shared identity for all services: Recognition could then read rosters.
 - Remembering a teacher's rights for some seconds: a removed teacher would keep access.
