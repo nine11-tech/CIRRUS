@@ -1,5 +1,8 @@
 # S01-08 — Service boundaries and versioned contracts
 
+S03-07 defines an [internal synthetic retention contract](privacy-retention-v1.md)
+for owner-local maintenance. No public REST route or Kafka payload changes.
+
 S03-14 defines an [internal telemetry contract](observability-v1.md) for structured
 logs, metrics, context propagation and alert checks. Published HTTP/Kafka schemas
 are unchanged; traceparent uses optional transport headers, not new event fields.
@@ -178,7 +181,8 @@ team integration work. Create operations require `attendance.create`,
 `attendance.upload`, `attendance.reconcile`, `attendance.review`,
 `attendance.finalize`, or `students.manage` as appropriate. Recognition job and
 notification creation are restricted service operations with respectively
-`recognition.process` and `notifications.deliver`.
+`recognition.process` and
+otifications.deliver`.
 
 1. Select an authorized module from Students GET `/modules`. Call Students GET
    `/modules/{module_id}/rosters/current` with `students.roster.read`. Students
@@ -404,14 +408,16 @@ correlation gets a new generated safe correlation ID in its DLQ metadata.
 | [photo.stored](kafka/v1/photo.stored.schema.json) | attendance, after confirmed private Swift storage | recognition | Session/module/snapshot/photo IDs and private container/object/etag reference | `photo.stored.recognition.dlq` |
 | [recognition.completed](kafka/v1/recognition.completed.schema.json) | recognition | attendance | Job/result/session/snapshot IDs and completed/incomplete/failed outcome; retrieve protected proposals by REST | `recognition.completed.attendance.dlq` |
 | [attendance.generated](kafka/v1/attendance.generated.schema.json) | attendance, after human finalization | notifications-dispatch | Finalization/session/module/snapshot/review IDs, finalizer, time, finalized state and export version 1 | `attendance.generated.notifications-dispatch.dlq` |
-| [notification.requested](kafka/v1/notification.requested.schema.json) | notifications dispatch | notifications-delivery | Request/session/module/finalization/recipient IDs and proposed in_app channel | `notification.requested.notifications-delivery.dlq` |
+| [notification.requested](kafka/v1/notification.requested.schema.json) | notifications dispatch | notifications-delivery | Request/session/module/finalization/recipient IDs and proposed in_app channel |
+otification.requested.notifications-delivery.dlq` |
 
 | Business topic | Kafka record key | Reason |
 | --- | --- | --- |
 | `photo.stored` | `payload.photo_id` | Different photos in one session can reach different partitions and recognition workers. `payload.session_id` remains required for correlation and later reconciliation. |
 | `recognition.completed` | `payload.session_id` | Keep completion handling ordered within the session's partition. |
 | `attendance.generated` | `payload.session_id` | Preserve session ordering for finalized attendance. |
-| `notification.requested` | `payload.session_id` | Preserve session ordering for notification requests. |
+|
+otification.requested` | `payload.session_id` | Preserve session ordering for notification requests. |
 
 **Configuration proposal, not a deployed setting:** start `photo.stored` with
 **6 partitions**, subject to R5 sizing/CPU/load confirmation. Consumers in one
