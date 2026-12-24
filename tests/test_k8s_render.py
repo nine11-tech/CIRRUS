@@ -51,28 +51,66 @@ def workload(name, image, pool, kind='Deployment', memory='256Mi', cpu='100m', c
     }
 
 
-def with_secret_file(doc, env_name='CIRRUS_SWIFT_CREDENTIAL_FILE'):
-    """The chart's credentialFiles shape: Secret volume in the init container only, in-memory copy."""
+def with_secret_files(doc, sources, env=True):
+    """The chart's credentialFiles shape for several files: {file name: Secret}. With env, the
+    main container gets <NAME>=<in-memory path> for each (a service); without, it does not (the
+    roles Job passes paths as arguments)."""
     spec = doc['spec']['template']['spec']
     main = spec['containers'][0]
-    path = f'{k8s.CREDENTIAL_FILE_DIR}/{env_name.lower()}'
-    spec['initContainers'] = [dict(copy.deepcopy(main), name='install-secret-files', env=[],
-                                   volumeMounts=[{'name': 'secret-files', 'mountPath': k8s.CREDENTIAL_FILE_DIR},
-                                                 {'name': 'src', 'mountPath': '/run/cirrus/secret-sources/x',
-                                                  'readOnly': True}])]
-    main['env'] = main['env'] + [{'name': env_name, 'value': path}]
+    mounts = [{'name': 'secret-files', 'mountPath': k8s.CREDENTIAL_FILE_DIR}]
+    for index, (name, ref) in enumerate(sorted(sources.items())):
+        mounts.append({'name': f'src-{index}', 'mountPath': f'/run/cirrus/secret-sources/{name.lower()}',
+                       'readOnly': True})
+        items = [{'key': 'dsn', 'path': 'value'}]
+        spec['volumes'].append({'name': f'src-{index}', 'secret': {'secretName': ref, 'defaultMode': 288, 'items': items}})
+        if env:
+            main['env'] = main['env'] + [{'name': name, 'value': f'{k8s.CREDENTIAL_FILE_DIR}/{name.lower()}'}]
+    spec['initContainers'] = [dict(copy.deepcopy(main), name='install-secret-files', env=[], volumeMounts=mounts)]
     main['volumeMounts'] = [{'name': 'secret-files', 'mountPath': k8s.CREDENTIAL_FILE_DIR, 'readOnly': True}]
-    spec['volumes'] += [{'name': 'secret-files', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '1Mi'}},
-                        {'name': 'src', 'secret': {'secretName': 'cirrus-recognition-swift', 'defaultMode': 288,
-                                                   'items': [{'key': 'credential.json', 'path': 'value'}]}}]
+    spec['volumes'].append({'name': 'secret-files', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '1Mi'}})
     return doc
+
+
+def service_with_settings(name, files, **settings):
+    """A service with every SERVICE_SETTINGS entry: plain values, and `files` as credential files."""
+    env = [{'name': n, 'value': settings.get(n, 'synthetic')}
+           for n in sorted(k8s.SERVICE_SETTINGS[name] - set(files))]
+    image = PLACEHOLDER.replace('auth', name.removeprefix('cirrus-').removesuffix('-api'))  # the read API is the worker's image
+    doc = workload(name, image, 'general', env=env)
+    return with_secret_files(doc, files)
+
+
+ROLE_DSN_SOURCES = {'attendance_api': 'cirrus-attendance-db', 'recognition_worker': 'cirrus-recognition-writer-db',
+                    'recognition_api': 'cirrus-recognition-reader-db'}
+
+
+def roles_job(sources=None, weight='1'):
+    sources = sources or ROLE_DSN_SOURCES
+    job = workload(k8s.ROLES_JOB, PLACEHOLDER.replace('auth', 'migrations'), 'general', kind='Job',
+                   memory='128Mi', container='roles')
+    del job['spec']['replicas']
+    job['metadata']['annotations'] = {'helm.sh/hook-weight': weight}
+    command = ['python3', '-B', 'database/roles.py', 'apply', '--database', 'cirrus']
+    for role in sorted(sources):
+        command += ['--login', f'{role}={k8s.CREDENTIAL_FILE_DIR}/{role}']
+    job['spec']['template']['spec']['containers'][0]['command'] = command
+    return with_secret_files(job, sources, env=False)
+
+
+def migrations_job():
+    job = workload('cirrus-migrations', PLACEHOLDER.replace('auth', 'migrations'), 'general', kind='Job',
+                   memory='128Mi', container='migrate')
+    del job['spec']['replicas']
+    job['metadata']['annotations'] = {'helm.sh/hook-weight': '0'}
+    return job
 
 
 KAFKA_FQDN = 'cirrus-kafka.cirrus.svc.cluster.local:9092'
 
 
 def recognition():
-    settings = sorted(k8s.SERVICE_SETTINGS['cirrus-recognition'] - {'CIRRUS_SWIFT_CREDENTIAL_FILE'})
+    files = {'CIRRUS_SWIFT_CREDENTIAL_FILE', 'CIRRUS_RECOGNITION_DSN_FILE'}
+    settings = sorted(k8s.SERVICE_SETTINGS['cirrus-recognition'] - files)
     fixed = {'KAFKA_BOOTSTRAP_SERVERS': KAFKA_FQDN, 'CIRRUS_RECOGNITION_PERSIST_RESULTS': '1'}
     env = [{'name': name, 'value': fixed.get(name, 'synthetic')} for name in settings]
     doc = workload('cirrus-recognition', PLACEHOLDER.replace('auth', 'recognition'), 'recognition', env=env)
@@ -80,7 +118,8 @@ def recognition():
     budget = {'cpu': '1000m', 'memory': '1536Mi'}
     doc['spec']['template']['spec']['containers'][0]['resources'] = {'requests': dict(budget),
                                                                      'limits': dict(budget)}
-    return with_secret_file(doc)
+    return with_secret_files(doc, {'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-recognition-swift',
+                                   'CIRRUS_RECOGNITION_DSN_FILE': 'cirrus-recognition-writer-db'})
 
 
 def kafka_service():
@@ -101,8 +140,7 @@ def topics():
 
 def reserved(**entries):
     """The capacity ConfigMap. Plan components this synthetic release leaves out are reserved."""
-    data = {'attendance': 'pool=general cpu=100m memory=384Mi',
-            'notifications': 'pool=general cpu=50m memory=256Mi',
+    data = {'notifications': 'pool=general cpu=50m memory=256Mi',
             'teacher-web': 'pool=general cpu=50m memory=128Mi',
             'observability': 'pool=general cpu=100m memory=512Mi', **entries}
     return {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': k8s.RESERVATIONS},
@@ -123,7 +161,14 @@ def release():
                  container='postgres'),
         workload('cirrus-kafka', KAFKA, 'general', kind='StatefulSet', memory='1Gi',
                  container='kafka', writable=True),
+        service_with_settings('cirrus-attendance', {'CIRRUS_DATABASE_DSN_FILE': 'cirrus-attendance-db',
+                                                    'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-attendance-swift'}),
+        service_with_settings('cirrus-recognition-api',
+                              dict((('CIRRUS_RECOGNITION_DSN_FILE', 'cirrus-recognition-reader-db'),
+                                    ('CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE', 'cirrus-recognition-attendance-token')))),
         *topics(),
+        migrations_job(),
+        roles_job(),
         reserved(),
     ]
 
@@ -272,10 +317,12 @@ class RenderCheckTests(unittest.TestCase):
         self.assertEqual(k8s.check_secrets(release()), [])
 
     def test_secret_volume_mounted_in_the_service_fails(self):
+        name = next(v['name'] for v in pod(release(), 'cirrus-recognition')['volumes'] if v.get('secret'))
+
         def change(docs):
             container(docs, 'cirrus-recognition')['volumeMounts'].append(
-                {'name': 'src', 'mountPath': '/etc/cirrus/credential', 'readOnly': True})
-        self.assertRejects(self.mutate(change), 'mounts Secret volume "src" directly')
+                {'name': name, 'mountPath': '/etc/cirrus/credential', 'readOnly': True})
+        self.assertRejects(self.mutate(change), f'mounts Secret volume "{name}" directly')
 
     def test_secret_file_mount_must_be_read_only(self):
         def change(docs):
@@ -364,6 +411,26 @@ class RenderCheckTests(unittest.TestCase):
         env = find(docs, 'cirrus-recognition')['spec']['template']['spec']['containers'][0]['env']
         next(e for e in env if e['name'] == 'CIRRUS_RECOGNITION_PERSIST_RESULTS')['value'] = '0'
         self.assertTrue(any('CIRRUS_RECOGNITION_PERSIST_RESULTS' in p for p in k8s.check_service_settings(docs)))
+
+    def test_roles_follow_the_catalogue_and_the_services(self):
+        self.assertEqual(k8s.check_roles(ROOT, release()), [])
+        cases = {
+            'role left out': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
+                              + [roles_job({k: v for k, v in ROLE_DSN_SOURCES.items() if k != 'recognition_api'})],
+                              'differ from database/roles'),
+            'other Secret': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
+                             + [roles_job(dict(ROLE_DSN_SOURCES, recognition_api='cirrus-recognition-writer-db'))],
+                             'recognition_api reads Secret'),
+            'before the migrations': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
+                                      + [roles_job(weight='0')], 'must run after cirrus-migrations'),
+            'service gone': ([d for d in release() if d['metadata']['name'] != 'cirrus-recognition-api'],
+                             'cirrus-recognition-api, which is not rendered'),
+            'no roles Job': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB],
+                             'the database roles Job must be rendered'),
+        }
+        for name, (docs, message) in cases.items():
+            with self.subTest(name):
+                self.assertTrue(any(message in p for p in k8s.check_roles(ROOT, docs)), k8s.check_roles(ROOT, docs))
 
     def test_topics_follow_the_catalogue(self):
         lines, replication, config = k8s.expected_topics(ROOT)
