@@ -38,5 +38,7 @@ services:
       CIRRUS_RECOGNITION_PROJECT_ID: "11111111111111111111111111111111"
       CIRRUS_ATTENDANCE_BASE_URL: https://gateway.fixture.invalid
       CIRRUS_RECOGNITION_AUTH_FACTORY: fixture.not_deployable:build
+  teacher-web:
+    image: ghcr.io/nine11-tech/cirrus-teacher-web:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
 migrations:
   image: ghcr.io/nine11-tech/cirrus-migrations:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000

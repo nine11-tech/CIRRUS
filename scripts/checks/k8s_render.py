@@ -19,6 +19,9 @@ The manifests are then checked:
              value has a credential-like name; tracked fixtures hold no Secret
   settings   the attendance, recognition and recognition-api containers get every setting
              their entry points read at startup (SERVICE_SETTINGS)
+  web        teacher-web (S03-24) is static files only: one container, no setting, no
+             credential, no Secret or ConfigMap volume; the image's user, port and readiness
+             path (scripts/checks/web_image.py), and a Service for the gateway
   topics     the Kafka topic Job creates exactly the S02-11 catalogue (topics.json): each
              topic and its DLQ with their partitions, the replication factor and the config
   roles      the database roles Job sets exactly the roles in database/roles/, each from the
@@ -40,7 +43,11 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tomllib
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import web_image  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CHART = 'infrastructure/kubernetes/charts/cirrus'
@@ -73,6 +80,7 @@ ROLE_LOGINS = {
     'recognition_api': ('cirrus-recognition-api', 'CIRRUS_RECOGNITION_DSN_FILE'),
 }
 RESERVATIONS = 'cirrus-capacity-reservations'
+TEACHER_WEB = 'cirrus-teacher-web'
 TOPICS_JOB = 'cirrus-kafka-topics'
 TIMEOUT = int(os.environ.get('CIRRUS_CI_CHECK_TIMEOUT', '900'))
 
@@ -370,6 +378,44 @@ def check_service_settings(docs):
         for (workload, setting), wanted in SETTING_VALUES.items():
             if workload == name and setting in values and values[setting] != wanted:
                 problems.append(f'{name}: {setting}={values[setting]!r}, expected {wanted!r}')
+    return problems
+
+
+def check_teacher_web(docs):
+    """teacher-web serves the static REST build: it must hold nothing the browser should not
+    see, and it must match its image (scripts/checks/web_image.py) and the gateway route."""
+    found = [(doc, spec) for doc, name, spec in workloads(docs) if name == TEACHER_WEB]
+    if not found:
+        return []  # check_placement reports a plan component that is neither rendered nor reserved
+    (doc, spec), problems = found[0], []
+    if doc.get('kind') != 'Deployment':
+        problems.append(f'{TEACHER_WEB}: must be a Deployment')
+    if spec.get('initContainers') or len(spec.get('containers') or []) != 1:
+        problems.append(f'{TEACHER_WEB}: exactly one container and no init container (no credential file)')
+    for volume in spec.get('volumes') or []:
+        if set(volume) - {'name', 'emptyDir'}:
+            problems.append(f'{TEACHER_WEB}: volume "{volume.get("name")}" must be an emptyDir '
+                            '(no Secret, ConfigMap or other source)')
+    pod = spec.get('securityContext') or {}
+    user = f'{pod.get("runAsUser")}:{pod.get("runAsGroup")}'
+    if user != web_image.USER:
+        problems.append(f'{TEACHER_WEB}: runs as {user}, but the image is built for {web_image.USER}')
+    for container in spec.get('containers') or []:
+        where = f'{TEACHER_WEB}/{container.get("name")}'
+        names = [env.get('name') for env in container.get('env') or []]
+        if names or container.get('envFrom'):
+            problems.append(f'{where}: holds no setting or credential (env {", ".join(map(str, names)) or "envFrom"}); '
+                            'its settings are build arguments, visible to every browser')
+        ports = [(p.get('name'), p.get('containerPort')) for p in container.get('ports') or []]
+        if ports != [('http', web_image.PORT)]:
+            problems.append(f'{where}: ports {ports}, expected [("http", {web_image.PORT})] (the image listens there)')
+        get = ((container.get('readinessProbe') or {}).get('httpGet')) or {}
+        if (get.get('path'), get.get('port')) != (web_image.HEALTH_PATH, 'http'):
+            problems.append(f'{where}: needs a readinessProbe on GET {web_image.HEALTH_PATH} port http '
+                            '(the gateway sends traffic only to ready pods)')
+    services = [d for d in docs if d.get('kind') == 'Service' and d['metadata']['name'] == TEACHER_WEB]
+    if not services or [p.get('name') for p in services[0]['spec'].get('ports') or []] != ['http']:
+        problems.append(f'{TEACHER_WEB}: needs a Service with one port named http (gateway route)')
     return problems
 
 
@@ -696,8 +742,8 @@ def check_manifests(root, docs, release=False):
     if not any(True for _ in workloads(docs)):
         return ['render produced no workload']
     return (check_images(docs, pinned, placeholders, release) + check_resources(docs)
-            + check_credential_files(docs) + check_service_settings(docs) + check_topics(root, docs)
-            + check_roles(root, docs) + check_kafka_tls(root, docs)
+            + check_credential_files(docs) + check_service_settings(docs) + check_teacher_web(docs)
+            + check_topics(root, docs) + check_roles(root, docs) + check_kafka_tls(root, docs)
             + check_autoscaling_handoff(docs, scaled)
             + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools, scaled))
 
@@ -823,8 +869,33 @@ MUTATIONS = (
                    for s in ('attendance', 'notifications', 'recognition')}}),
     ('roles Job turned off', 'check', 'the database roles Job must be rendered',
      {'databaseRoles': {'enabled': False}}),
-    ('teacher-web reservation dropped', 'check', 'cirrus-teacher-web: placed on cirrus-general',
-     {'reservations': {'teacher-web': None}}),
+    # teacher-web (S03-24): rendered, so neither dropped nor reserved as well.
+    ('teacher-web left out', 'check', 'cirrus-teacher-web: placed on cirrus-general',
+     {'services': {'teacher-web': {'enabled': False}}}),
+    ('teacher-web reserved and rendered', 'check', 'teacher-web is reserved and also rendered',
+     {'reservations': {'teacher-web': {'pool': 'general', 'cpu': '50m', 'memory': '128Mi'}}}),
+    ('teacher-web without an image', 'helm', 'services/teacher-web',
+     {'services': {'teacher-web': {'image': None}}}),
+    ('teacher-web without limits', 'helm', 'services/teacher-web/resources/limits',
+     {'services': {'teacher-web': {'resources': {'limits': {'cpu': None}}}}}),
+    ('teacher-web over budget', 'check', 'pool general: memory limits',
+     {'services': {'teacher-web': {'resources': {'limits': {'memory': '5Gi'}}}}}),
+    ('teacher-web on the recognition guest', 'check', 'cirrus-teacher-web: nodeSelector',
+     {'services': {'teacher-web': {'pool': 'recognition'}}}),
+    ('teacher-web with a runtime setting', 'check', 'cirrus-teacher-web/teacher-web: holds no setting',
+     {'services': {'teacher-web': {'env': {'VITE_KEYSTONE_PROJECT_ID': 'x'}}}}),
+    ('teacher-web with a Secret', 'check', 'cirrus-teacher-web/teacher-web: holds no setting',
+     {'services': {'teacher-web': {'secretEnv': {'CIRRUS_DB_PASSWORD': {'name': 'cirrus-x', 'key': 'k'}}}}}),
+    ('teacher-web with a credential file', 'check', 'cirrus-teacher-web: exactly one container',
+     {'services': {'teacher-web': {'credentialFiles': {'CIRRUS_X_FILE': {'name': 'cirrus-x', 'key': 'k'}}}}}),
+    ('teacher-web with a ConfigMap', 'check', 'must be an emptyDir',
+     {'services': {'teacher-web': {'configFiles': {'CIRRUS_X_FILE': {'configMap': 'cirrus-x', 'key': 'k'}}}}}),
+    ('teacher-web on another port', 'check', 'cirrus-teacher-web/teacher-web: ports',
+     {'services': {'teacher-web': {'port': 80}}}),
+    ('teacher-web without a readiness probe', 'check', 'needs a readinessProbe on GET /healthz',
+     {'services': {'teacher-web': {'probes': None}}}),
+    ('teacher-web as another user', 'check', 'cirrus-teacher-web: runs as 10002:10001',
+     {'serviceSecurity': {'runAsUser': 10002}}),
     ('reservation over budget', 'check', 'pool general: memory limits',
      {'reservations': {'observability': {'pool': 'general', 'cpu': '100m', 'memory': '2Gi'}}}),
 )

@@ -517,6 +517,42 @@ class RenderCheckTests(unittest.TestCase):
         over = placement_problems(base + [reserved(observability='pool=general cpu=100m memory=4Gi')])
         self.assertTrue(any('pool general: memory limits' in p for p in over))
 
+    def test_teacher_web_holds_nothing_and_matches_its_image(self):
+        def teacher_web():
+            doc = workload(k8s.TEACHER_WEB, PLACEHOLDER.replace('auth', 'teacher-web'), 'general',
+                           memory='64Mi', container='teacher-web')
+            spec = doc['spec']['template']['spec']
+            spec['securityContext'].update(runAsGroup=10001)
+            spec['containers'][0].update(ports=[{'name': 'http', 'containerPort': 8080}], readinessProbe={
+                'httpGet': {'path': '/healthz', 'port': 'http'}})
+            service = {'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': k8s.TEACHER_WEB},
+                       'spec': {'ports': [{'name': 'http', 'port': 8080, 'targetPort': 'http'}]}}
+            return [doc, service]
+
+        def problems(change=None):
+            docs = teacher_web()
+            if change:
+                change(docs[0]['spec']['template']['spec'], docs)
+            return k8s.check_teacher_web(docs)
+
+        self.assertEqual(problems(), [])
+        self.assertEqual(k8s.check_teacher_web(release()), [])  # not rendered: placement reports it
+        cases = {
+            'holds no setting': lambda s, _: s['containers'][0]['env'].append({'name': 'X', 'value': 'y'}),
+            'holds no setting or credential (env envFrom)':
+                lambda s, _: s['containers'][0].update(envFrom=[{'secretRef': {'name': 'x'}}]),
+            'exactly one container': lambda s, _: s.update(initContainers=[copy.deepcopy(s['containers'][0])]),
+            'must be an emptyDir': lambda s, _: s['volumes'].append({'name': 'c', 'configMap': {'name': 'x'}}),
+            'ports': lambda s, _: s['containers'][0].update(ports=[{'name': 'http', 'containerPort': 80}]),
+            'needs a readinessProbe': lambda s, _: s['containers'][0].pop('readinessProbe'),
+            'runs as 0:10001': lambda s, _: s['securityContext'].update(runAsUser=0),
+            'needs a Service': lambda _, docs: docs.pop(),
+            'must be a Deployment': lambda _, docs: docs[0].update(kind='StatefulSet'),
+        }
+        for reason, change in cases.items():
+            with self.subTest(reason):
+                self.assertTrue(any(reason in p for p in problems(change)), problems(change))
+
     def test_persistence_value_is_checked(self):
         docs = release()
         env = find(docs, 'cirrus-recognition')['spec']['template']['spec']['containers'][0]['env']

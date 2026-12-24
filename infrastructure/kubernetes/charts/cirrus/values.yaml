@@ -263,6 +263,30 @@ services:
     autoscaling: {enabled: false}
     ingress: {enabled: false}
 
+  teacher-web:
+    # The teacher UI (S03-24): the REST build of apps/web served by nginx
+    # (infrastructure/docker/teacher-web, make web-image). Static files only: no settings, no
+    # credential, no API; the browser calls /api/v1 and /identity/v3 on the same gateway, which
+    # routes / to this Service (gateway/ingressroutes.yaml, cirrus-teacher-web).
+    enabled: true
+    pool: general
+    replicas: 1
+    port: 8080
+    args: []
+    env: {}
+    probes:
+      readinessProbe:
+        httpGet: {path: /healthz, port: http}
+        periodSeconds: 5
+        failureThreshold: 3
+    # nginx with one worker serving a few hundred KiB; the limit leaves room for keep-alive
+    # connections from a classroom.
+    resources:
+      requests: {cpu: 25m, memory: 32Mi}
+      limits: {cpu: 250m, memory: 64Mi}
+    autoscaling: {enabled: false}
+    ingress: {enabled: false}
+
 # The init container that installs credentialFiles: copies a few small files, then exits.
 credentialFileInstaller:
   resources:
@@ -346,10 +370,9 @@ databaseRoles:
 
 # Capacity held on a pool for planned workloads the chart does not render yet, counted by the
 # placement budget so the services cannot spend it. Planning figures, not measurements:
-#   teacher-web    the static teacher UI (S03-24), built with the release images
 #   observability  a metrics backend; S03-14 telemetry is in-process today (loopback /metrics)
+# teacher-web is rendered now (services.teacher-web), so it holds no reservation.
 reservations:
-  teacher-web: {pool: general, cpu: 50m, memory: 128Mi}
   observability: {pool: general, cpu: 100m, memory: 512Mi}
 
 kafka:
