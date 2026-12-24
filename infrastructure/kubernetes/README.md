@@ -253,8 +253,9 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`).
   verifies the pinned model in it yet.
 - The observability workload: the chart holds its reservation only.
 - A published teacher-web image: `make web-image` builds and checks it locally
-  ([infrastructure/docker/teacher-web](../docker/teacher-web/README.md)); the release digest
-  is pinned with the other release images.
+  ([infrastructure/docker/teacher-web](../docker/teacher-web/README.md)). The release build,
+  `make web-image-release VITE_KEYSTONE_PROJECT_ID=<id>`, needs the deployment's Keystone
+  project ID and fixes it in the image. Its digest is pinned with the other release images.
 - A production identity factory for attendance (`CIRRUS_ATTENDANCE_AUTH_FACTORY`): dev has
   only the checkpoint's test factory.
 - NetworkPolicies, TLS on the Kafka listener and PodDisruptionBudgets.

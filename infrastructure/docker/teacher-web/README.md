@@ -7,9 +7,10 @@ gateway routes `/` to it ([ingressroutes.yaml](../../kubernetes/gateway/ingressr
 `cirrus-teacher-web`), next to `/api/v1` and `/identity/v3` on the same origin.
 
 ```bash
-make web-image      # build linux/amd64 + linux/arm64 with the pinned BuildKit, then check both
-python3 -B scripts/checks/web_image.py --image <ref> [--platform linux/arm64]   # check an image
-python3 -B scripts/checks/web_image.py --dist apps/web/dist                    # check a dist/ folder
+make web-image      # local or test build: linux/amd64 + linux/arm64 with the pinned BuildKit, then check both
+make web-image-release VITE_KEYSTONE_PROJECT_ID=<Keystone project ID>    # release build
+python3 -B scripts/checks/web_image.py --image <ref> [--platform linux/arm64] [--project-id <id>]   # check an image
+python3 -B scripts/checks/web_image.py --dist apps/web/dist [--project-id <id>]                    # check a dist/ folder
 ```
 
 `make web-image` needs Docker only and downloads the base images, npm and the npm packages
@@ -49,15 +50,37 @@ These end up in the JavaScript every browser downloads. **Never put a secret in 
 | `VITE_API_BASE` | build argument | `/api/v1` (same origin) |
 | `VITE_KEYSTONE_BASE` | build argument | `/identity/v3` (same origin) |
 | `VITE_KEYSTONE_USER_DOMAIN` | build argument | `Default` |
-| `VITE_KEYSTONE_PROJECT_ID` | build argument, optional | empty; no value is committed |
+| `VITE_KEYSTONE_PROJECT_ID` | build argument; `make web-image VITE_KEYSTONE_PROJECT_ID=<id>`; required for a release | empty; no value is committed |
 
 `vite.config.ts` reads `VITE_API_MODE` from the process environment. Without it the build
 silently produces the MSW demo, which is why it is an `ENV` line and why the result is
 checked twice. The REST entry also refuses any API base that is not on the page's origin.
 
-To set a build argument, pass `--opt build-arg:NAME=value` to the `buildctl` call in
+To set another build argument, pass `--opt build-arg:NAME=value` to the `buildctl` call in
 `web_image.py` (or `--build-arg` to `docker buildx build -f infrastructure/docker/teacher-web/Dockerfile .`).
-`make web-image` uses the defaults.
+`make web-image` uses the defaults for the bases and the user domain.
+
+### The Keystone project
+
+The teacher's Keystone token is scoped to one project, the one CIRRUS's grants belong to.
+The image fixes that project at build time, so each deployment's project needs its own build:
+
+| Build | Command | `VITE_KEYSTONE_PROJECT_ID` |
+| --- | --- | --- |
+| Local or test | `make web-image [VITE_KEYSTONE_PROJECT_ID=<id>]` | optional; when empty the sign-in form asks for it. The local images are tagged `cirrus-teacher-web:local-<arch>` |
+| Release | `make web-image-release VITE_KEYSTONE_PROJECT_ID=<id>` | required; the images are tagged `cirrus-teacher-web:release-<arch>` |
+
+- The value must be the shape Keystone gives project IDs: 32 lowercase hex digits
+  (`openstack project show -f value -c id <project>`). A release build stops before anything
+  is built when it is empty or has another shape. Any build stops on a value with the wrong
+  shape.
+- The make variable reaches `web_image.py` through the environment, never through a shell
+  command line. The script passes it to `buildctl` as `--opt build-arg:VITE_KEYSTONE_PROJECT_ID=<id>`.
+- Whenever a value is given, the image check also requires the built JavaScript to contain
+  it. An image built without the ID, or for another project, fails.
+- The DevStack project ID is supplied at release time by whoever provisions the project. It
+  is not a secret, but every browser can see it, and it belongs to one deployment. Do not
+  commit it.
 
 ## No mocks, no demo
 
@@ -67,9 +90,9 @@ To set a build argument, pass `--opt build-arg:NAME=value` to the `buildctl` cal
    (`mockServiceWorker`, `[MSW]`, `INTEGRITY_CHECK_REQUEST`), or lacks the REST client's
    Keystone call (`/auth/tokens`).
 3. `web_image.py` checks the files copied out of the built image again: only `index.html`
-   and `assets/<file>` (the layout the gateway routes), no MSW file or marker
-  , no source map, no inline script, every reference in
-   `index.html` present, and the REST marker present. A demo build fails this check.
+   and `assets/<file>` (the layout the gateway routes), no MSW file or marker, no source map,
+   no inline script, every reference in `index.html` present, and the REST marker present. A
+   demo build fails this check.
 
 ## Image and server rules
 
@@ -112,7 +135,7 @@ was tested on an arm64 CPU. The designated host for the release is x86_64 (#89).
 ## Not yet
 
 - Publishing: `images.cirrus-teacher-web` stays `tbd` with a placeholder until the release
-  images are pushed and pinned.
+  images are built with `make web-image-release`, pushed and pinned.
 - A browser test of the built image against the real services: the R1 REST harness
   ([tests/integration/r1_rest](../../../tests/integration/r1_rest/README.md)) serves `dist/`
   with its own server.

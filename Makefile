@@ -3,7 +3,7 @@
 	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-config \
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
 	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check tls-check observability-check \
-	web-image-config web-image
+	web-image-config web-image web-image-release
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -81,8 +81,15 @@ tls-check:
 k8s-render:
 	python3 -B scripts/checks/k8s_render.py --self-test
 # S03-24: build the teacher-web image (linux/amd64, linux/arm64) with the pinned BuildKit and check it.
+# VITE_KEYSTONE_PROJECT_ID=<id> fixes the Keystone project in the image (browser-visible, not a
+# secret, never committed). web-image may leave it empty; web-image-release stops without it.
+# It reaches the script through the environment, never through the shell command line.
+web-image web-image-release: export VITE_KEYSTONE_PROJECT_ID := $(VITE_KEYSTONE_PROJECT_ID)
 web-image:
 	python3 -B scripts/checks/web_image.py --build
+web-image-release:
+	$(if $(VITE_KEYSTONE_PROJECT_ID),,$(error VITE_KEYSTONE_PROJECT_ID=<Keystone project ID> is required for a release build))
+	python3 -B scripts/checks/web_image.py --build --release
 observability-check:
 	python3 -B -m scripts.observability.rehearsal
 sample-repro:

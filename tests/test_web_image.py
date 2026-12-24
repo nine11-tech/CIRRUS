@@ -3,16 +3,21 @@
 `make web-image` builds the image and runs the same dist/ rules on its files, then probes the
 running server. These tests use synthetic dist/ folders and copies of the recipe; no Docker.
 """
+from contextlib import redirect_stderr, redirect_stdout
 import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
+import uuid
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('web_image', ROOT / 'scripts/checks/web_image.py')
@@ -202,6 +207,131 @@ class Image(unittest.TestCase):
         top, found = web.oci_digests(archive)
         self.assertEqual(top, index)
         self.assertEqual(found['linux/arm64'], (manifests[1]['digest'], 'sha256:' + 'b' * 64))
+
+
+class ProjectId(unittest.TestCase):
+    """The Keystone project fixed in the image: optional locally, required for a release."""
+
+    def setUp(self):
+        # Generated per run: no project ID, real or synthetic, is committed.
+        self.project = uuid.uuid4().hex
+        environ = mock.patch.dict(os.environ)
+        environ.start()
+        self.addCleanup(environ.stop)
+        os.environ.pop(web.PROJECT_SETTING, None)
+
+    BAD = ('default', 'ABCDEF0123456789ABCDEF0123456789', 'abc', '0' * 31, '0' * 33,
+           '12345678-1234-1234-1234-123456789abc', ' ' + '0' * 32, '0' * 32 + '\n', "0'; touch x; '")
+
+    def test_shape(self):
+        self.assertEqual(web.project_id_problems(self.project, release=True), [])
+        self.assertEqual(web.project_id_problems(self.project, release=False), [])
+        self.assertEqual(web.project_id_problems('', release=False), [])
+        self.assertIn('is empty', web.project_id_problems('', release=True)[0])
+        for value in self.BAD:
+            for release in (True, False):
+                with self.subTest(value=value, release=release):
+                    self.assertIn('not a Keystone project ID', web.project_id_problems(value, release)[0])
+
+    def builder_reached(self):
+        reached = []
+
+        class Builder:
+            def __init__(self, root, project_id=''):
+                reached.append(project_id)
+
+            def __enter__(self):
+                raise RuntimeError('builder reached')
+
+            def __exit__(self, *_):
+                return False
+        patcher = mock.patch.object(web, 'Builder', Builder)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return reached
+
+    def test_release_build_stops_before_building(self):
+        reached = self.builder_reached()
+        for value in ('', *self.BAD):
+            with self.subTest(value=value):
+                problems = web.build(ROOT, project_id=value, release=True)
+                self.assertTrue(problems and web.PROJECT_SETTING in problems[0], problems)
+        self.assertEqual(reached, [])
+
+    def test_release_build_with_a_project_id_goes_on(self):
+        reached = self.builder_reached()
+        with self.assertRaisesRegex(RuntimeError, 'builder reached'):
+            web.build(ROOT, project_id=self.project, release=True)
+        self.assertEqual(reached, [self.project])
+
+    def test_local_build_runs_without_it(self):
+        reached = self.builder_reached()
+        with self.assertRaisesRegex(RuntimeError, 'builder reached'):
+            web.build(ROOT)
+        self.assertEqual(reached, [''])
+        self.assertTrue(web.build(ROOT, project_id='default'))
+        self.assertEqual(reached, [''])
+
+    def test_cli_reads_the_environment(self):
+        reached = self.builder_reached()
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(web.main(['--build', '--release']), 1)
+        self.assertIn('is empty', out.getvalue())
+        os.environ[web.PROJECT_SETTING] = 'ABC'
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(web.main(['--build']), 1)
+        self.assertEqual(reached, [])
+        os.environ[web.PROJECT_SETTING] = self.project
+        with redirect_stdout(io.StringIO()):
+            self.assertEqual(web.main(['--build', '--release']), 2)
+        self.assertEqual(reached, [self.project])
+        with redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+            web.main(['--config', '--release'])
+
+    def buildctl_args(self, project_id):
+        calls = []
+
+        def docker(*args, **_):
+            calls.append(args)
+            return mock.Mock(returncode=0, stdout='', stderr='')
+        with mock.patch.object(web, 'docker', docker), mock.patch.object(web, 'pinned', lambda *_: 'buildkit'):
+            web.Builder(ROOT, project_id).build(['linux/amd64'], 'type=oci,dest=/out/x.tar')
+        return calls[-1]
+
+    def test_build_argument_only_when_set(self):
+        args = self.buildctl_args(self.project)
+        self.assertIn(f'build-arg:{web.PROJECT_SETTING}={self.project}', args)
+        self.assertFalse(any(web.PROJECT_SETTING in a for a in self.buildctl_args('')))
+
+    def test_built_javascript_must_contain_it(self):
+        dist = Dist.make(self, {'assets/index-AbC_1.js': REST_JS + f'const p="{self.project}";'})
+        self.assertEqual(web.dist_problems(dist, self.project), [])
+        self.assertEqual(web.dist_problems(dist), [])
+        problems = web.dist_problems(Dist.make(self), self.project)
+        self.assertTrue(any('no JavaScript contains the project ID' in p for p in problems), problems)
+
+    @unittest.skipUnless(shutil.which('make'), 'make is not installed')
+    def test_make_targets(self):
+        env = {k: v for k, v in os.environ.items() if k not in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL')}
+
+        def dry(*args):
+            return subprocess.run(['make', '-s', '-n', '-C', str(ROOT), *args], env=env,
+                                  capture_output=True, text=True, timeout=60)
+        release = dry('web-image-release')
+        self.assertNotEqual(release.returncode, 0)
+        self.assertIn('required for a release build', release.stderr)
+        release = dry('web-image-release', f'{web.PROJECT_SETTING}={self.project}')
+        self.assertEqual(release.returncode, 0, release.stderr)
+        self.assertIn('web_image.py --build --release', release.stdout)
+        local = dry('web-image')
+        self.assertEqual(local.returncode, 0, local.stderr)
+        self.assertIn('web_image.py --build', local.stdout)
+        # The value goes through the environment, never into a shell command line.
+        self.assertNotIn(self.project, release.stdout)
+        for line in (ROOT / 'Makefile').read_text().splitlines():
+            if line.startswith('\t') and '$(VITE_KEYSTONE_PROJECT_ID)' in line:
+                self.assertTrue(line.startswith('\t$(if $(VITE_KEYSTONE_PROJECT_ID),,$(error '), line)
 
 
 class ChartAndGateway(unittest.TestCase):

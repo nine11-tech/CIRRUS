@@ -4,8 +4,9 @@
     python3 -B scripts/checks/web_image.py --dist DIR       a built apps/web dist/ folder
     python3 -B scripts/checks/web_image.py --image REF [--platform P]
                                                             the dist/ inside an image, then the image run
-    python3 -B scripts/checks/web_image.py --build [--rebuild]
-                                                            make web-image: build and check (needs Docker)
+    python3 -B scripts/checks/web_image.py --build [--release] [--rebuild]
+                                                            make web-image / make web-image-release:
+                                                            build and check (needs Docker)
 
 --dist and --image reject a demo build: no mockServiceWorker.js and no Mock Service Worker
 (MSW) code anywhere, only index.html and assets/<file>, no source map, no inline script (the
@@ -24,7 +25,16 @@ needs Docker only. It builds linux/amd64 and linux/arm64 into .local/teacher-web
 (OCI), loads each platform into Docker from the same build, checks that the loaded image is
 the one in the index, and runs --image on each. A platform that is not the host's runs under
 emulation: that is not a test on the target CPU. --rebuild builds again without cache and
-compares the digests. Downloads: the base images, npm and the npm packages of the lockfile.
+compares the digests.
+
+The Keystone project the teacher signs in to is fixed in the image at build time: --build
+reads VITE_KEYSTONE_PROJECT_ID from the environment (make web-image VITE_KEYSTONE_PROJECT_ID=<id>)
+and passes it as the build argument of the same name. It is visible to every browser, so it
+is never a secret, but no real value is committed. A local or test build (make web-image) may
+leave it empty: the sign-in form then asks for it. A release build (--release, make
+web-image-release) stops before anything is built when it is empty or not the shape Keystone
+gives project IDs (32 lowercase hex digits). Whenever a value is given, it must have that
+shape and the built JavaScript must contain it. Downloads: the base images, npm and the npm packages of the lockfile.
 Exit 0 = PASS, 1 = FAIL, 2 = usage or Docker problem.
 """
 import argparse
@@ -69,6 +79,9 @@ MSW_MARKERS = ('mockServiceWorker', '[MSW]', 'INTEGRITY_CHECK_REQUEST')
 # The REST client's Keystone sign-in call (apps/web/src/api/rest-client.ts). A demo build
 # does not contain it.
 REST_MARKER = '/auth/tokens'
+# Keystone's project IDs: uuid4().hex, 32 lowercase hex digits (as in swift_container_plan.py).
+PROJECT_ID = re.compile(r'[0-9a-f]{32}', re.ASCII)
+PROJECT_SETTING = 'VITE_KEYSTONE_PROJECT_ID'
 CSP_REQUIRED = ("default-src 'none'", "script-src 'self'", "connect-src 'self'", "worker-src 'none'",
                 "object-src 'none'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'")
 HEADERS_REQUIRED = {'x-content-type-options': 'nosniff', 'referrer-policy': 'no-referrer',
@@ -79,9 +92,20 @@ VITE_SETTINGS = ('VITE_API_BASE', 'VITE_KEYSTONE_BASE', 'VITE_KEYSTONE_USER_DOMA
 
 # --- dist/ ---------------------------------------------------------------------------------
 
-def dist_problems(dist):
+def project_id_problems(value, release):
+    """Problems with the project ID for a build. Empty is allowed only outside a release."""
+    if not value:
+        return [f'{PROJECT_SETTING} is empty: a release build needs the Keystone project '
+                '(make web-image-release VITE_KEYSTONE_PROJECT_ID=<id>)'] if release else []
+    if not PROJECT_ID.fullmatch(value):
+        return [f'{PROJECT_SETTING} is not a Keystone project ID (32 lowercase hex digits): {value!r}']
+    return []
+
+
+def dist_problems(dist, project_id=''):
     """Problems with a built dist/ folder: anything that is not the REST build."""
     dist = Path(dist)
+    project_seen = False
     if not (dist / 'index.html').is_file():
         return [f'{dist}: no index.html']
     problems, scripts, rest = [], [], False
@@ -101,11 +125,15 @@ def dist_problems(dist):
         if rel.endswith('.js'):
             scripts.append(rel)
             rest = rest or REST_MARKER in text
+            project_seen = project_seen or bool(project_id) and project_id in text
     if not scripts:
         problems.append('no JavaScript under assets/')
     elif not rest:
         problems.append(f'no JavaScript contains the REST client ({REST_MARKER!r}): '
                         'built without VITE_API_MODE=rest?')
+    if project_id and scripts and not project_seen:
+        problems.append(f'no JavaScript contains the project ID {project_id}: '
+                        f'built without the {PROJECT_SETTING} build argument?')
     index = (dist / 'index.html').read_text(encoding='utf-8', errors='replace')
     for tag in re.findall(r'<script\b[^>]*>', index, re.I):
         if not re.search(r'\ssrc=', tag, re.I):
@@ -340,14 +368,14 @@ def extract_dist(ref, platform, into):
     return Path(into) / PurePosixPath(HTML_ROOT).name, owned
 
 
-def check_image(ref, platform, root=ROOT):
+def check_image(ref, platform, root=ROOT, project_id=''):
     info = json.loads(docker('image', 'inspect', ref, text=True).stdout)[0]
     arch = f'{info.get("Os")}/{info.get("Architecture")}'
     problems = [] if arch == platform else [f'{ref}: platform {arch}, expected {platform}']
     problems += [f'{ref}: {p}' for p in image_config_problems(info)]
     with tempfile.TemporaryDirectory() as temp:
         folder, owned = extract_dist(ref, platform, temp)
-        problems += [f'{ref} dist: {p}' for p in dist_problems(folder)]
+        problems += [f'{ref} dist: {p}' for p in dist_problems(folder, project_id)]
         problems += [f'{ref} dist: {name} is not owned by root:root' for name in owned]
     prefix = f'cirrus-web-{uuid.uuid4().hex[:10]}'
     network, web, client = f'{prefix}-net', f'{prefix}-web', f'{prefix}-probe'
@@ -393,7 +421,8 @@ def oci_digests(archive):
 class Builder:
     """A throwaway buildkitd from the pinned BuildKit image, driven with its own buildctl."""
 
-    def __init__(self, root):
+    def __init__(self, root, project_id=''):
+        self.project_id = project_id
         self.root, self.out = Path(root).resolve(), Path(root).resolve() / OUT
         self.name = f'cirrus-web-buildkit-{uuid.uuid4().hex[:10]}'
         self.image = pinned('buildkit', root)
@@ -416,18 +445,22 @@ class Builder:
                 '--local', 'context=/src', '--local', f'dockerfile=/src/{RECIPE}',
                 '--opt', 'filename=Dockerfile', '--opt', f'platform={",".join(platforms)}',
                 '--opt', f'build-arg:SOURCE_DATE_EPOCH={SOURCE_DATE_EPOCH}', '--output', output]
+        if self.project_id:
+            args += ['--opt', f'build-arg:{PROJECT_SETTING}={self.project_id}']
         result = docker(*args, *(['--no-cache'] if no_cache else []), check=False, text=True)
         if result.returncode:
             raise RuntimeError(f'buildctl build failed:\n{result.stderr[-6000:]}')
 
 
-def build(root=ROOT, rebuild=False):
+def build(root=ROOT, rebuild=False, project_id='', release=False):
     root = Path(root).resolve()
-    problems = config_problems(root)
+    problems = project_id_problems(project_id, release) + config_problems(root)
     if problems:
         return problems
-    with Builder(root) as builder:
-        print(f'buildkit={builder.image}\nplatforms={",".join(PLATFORMS)}\nSOURCE_DATE_EPOCH={SOURCE_DATE_EPOCH}')
+    kind = 'release' if release else 'local'
+    with Builder(root, project_id) as builder:
+        print(f'buildkit={builder.image}\nplatforms={",".join(PLATFORMS)}\nSOURCE_DATE_EPOCH={SOURCE_DATE_EPOCH}'
+              f'\nbuild={kind}\n{PROJECT_SETTING}={project_id or "(empty: the sign-in form asks for it)"}')
         builder.build(PLATFORMS, 'type=oci,dest=/out/image.tar,rewrite-timestamp=true')
         index, manifests = oci_digests(builder.out / 'image.tar')
         print(f'index digest: {index}')
@@ -436,7 +469,7 @@ def build(root=ROOT, rebuild=False):
                 problems.append(f'{platform}: not in the image index')
                 continue
             arch = platform.split('/')[1]
-            tag = f'cirrus-teacher-web:local-{arch}'
+            tag = f'cirrus-teacher-web:{kind}-{arch}'
             builder.build([platform], f'type=docker,name={tag},dest=/out/{arch}.tar,rewrite-timestamp=true')
             docker('load', '-i', str(builder.out / f'{arch}.tar'))
             loaded = docker('image', 'inspect', '--format', '{{.Id}}', tag, text=True).stdout.strip()
@@ -444,7 +477,7 @@ def build(root=ROOT, rebuild=False):
             print(f'{platform}: manifest {manifest} config {config} loaded as {tag}')
             if loaded != config:
                 problems.append(f'{platform}: loaded image {loaded} is not the indexed one ({config})')
-            problems += check_image(tag, platform, root)
+            problems += check_image(tag, platform, root, project_id)
         if rebuild:
             builder.build(PLATFORMS, 'type=oci,dest=/out/rebuild.tar,rewrite-timestamp=true', no_cache=True)
             again, _ = oci_digests(builder.out / 'rebuild.tar')
@@ -464,9 +497,20 @@ def main(argv=None):
     mode.add_argument('--probe', help=argparse.SUPPRESS)
     parser.add_argument('--platform', default=PLATFORMS[0])
     parser.add_argument('--rebuild', action='store_true', help='with --build: rebuild without cache, compare')
+    parser.add_argument('--release', action='store_true',
+                        help=f'with --build: a release build; {PROJECT_SETTING} must be a Keystone project ID')
+    parser.add_argument('--project-id', default='',
+                        help='with --dist or --image: the project ID the build must contain')
     parser.add_argument('--wait', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('--root', type=Path, default=ROOT)
     args = parser.parse_args(argv)
+    if args.release and not args.build:
+        parser.error('--release goes with --build')
+    if args.project_id and not (args.dist or args.image):
+        parser.error(f'--project-id goes with --dist or --image; --build reads {PROJECT_SETTING}')
+    project_id = os.environ.get(PROJECT_SETTING, '') if args.build else args.project_id
+    if not args.build and project_id_problems(project_id, False):
+        parser.error(project_id_problems(project_id, False)[0])
     if args.probe:
         if args.wait:
             host, _, port = args.probe.removeprefix('http://').partition(':')
@@ -486,11 +530,11 @@ def main(argv=None):
         if args.config:
             found = config_problems(args.root)
         elif args.dist:
-            found = dist_problems(args.dist)
+            found = dist_problems(args.dist, project_id)
         elif args.image:
-            found = config_problems(args.root) + check_image(args.image, args.platform, args.root)
+            found = config_problems(args.root) + check_image(args.image, args.platform, args.root, project_id)
         else:
-            found = build(args.root, args.rebuild)
+            found = build(args.root, args.rebuild, project_id, args.release)
     except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
         print(f'FAIL: {error}')
         return 2
