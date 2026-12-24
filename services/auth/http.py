@@ -3,6 +3,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 import re
 from uuid import uuid4
 
@@ -10,7 +11,10 @@ from scripts.checks import contracts
 from services.observability.context import bind
 from services.observability.telemetry import begin_http, observe_http
 
+from .keystone import log_identity_failure
 from .policy import Identity, Scope, allows, authenticate
+
+LOGGER = logging.getLogger(__name__)
 
 MAX_BODY = 16 * 1024
 ERROR_CODES = {
@@ -259,8 +263,9 @@ def make_handler(validator, operations, telemetry=None):
                 except RequestError as exc:
                     status = exc.status
                     payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
-                except Exception:
+                except Exception as error:
                     # Validator and dependency failures must fail closed without exposing exception text.
+                    log_identity_failure(LOGGER, error)
                     status = 503
                     payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
             self.respond(status, payload, correlation)

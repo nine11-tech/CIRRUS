@@ -9,6 +9,7 @@ from uuid import uuid4
 
 from scripts.checks import contracts
 from services.auth.http import RequestError, verified_identity
+from services.auth.keystone import log_identity_failure
 from services.auth.policy import Identity
 from services.observability.context import bind
 from services.observability.telemetry import begin_http, observe_http
@@ -310,6 +311,7 @@ def students_server(address, connect, token_validator: TokenValidator, *, projec
                     status = error.status
                     payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}
                 except Exception as error:
+                    log_identity_failure(LOGGER, error)
                     sqlstate = getattr(error, 'sqlstate', None)
                     # Driver errors can have no SQLSTATE (for example a lost connection).
                     # Keep unknown values out of diagnostics while classifying them.

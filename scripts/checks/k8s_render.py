@@ -18,7 +18,8 @@ The manifests are then checked:
              a read-only, in-memory /run/cirrus/secrets for the service; no other plain env
              value has a credential-like name; tracked fixtures hold no Secret
   settings   the attendance, notifications, recognition and recognition-api containers get
-             every setting their entry points read at startup (SERVICE_SETTINGS)
+             every setting their entry points read at startup (SERVICE_SETTINGS), with the
+             values or shape they require (SETTING_VALUES, SETTING_RULES)
   web        teacher-web (S03-24) is static files only: one container, no setting, no
              credential, no Secret or ConfigMap volume; the image's user, port and readiness
              path (scripts/checks/web_image.py), and a Service for the gateway
@@ -46,6 +47,7 @@ import re
 import subprocess
 import sys
 import tomllib
+import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import web_image  # noqa: E402
@@ -144,6 +146,27 @@ SERVICE_COMMANDS = {
 }
 # Values a setting must have where the chart sets it.
 SETTING_VALUES = {('cirrus-recognition', 'CIRRUS_RECOGNITION_PERSIST_RESULTS'): '1'}
+ATTENDANCE_PATH = '/api/v1/attendance'
+
+
+def attendance_base_url_problem(value):
+    """Why AttendanceBindings (services/recognition/bindings.py) would refuse this URL, or None."""
+    try:
+        parts = urllib.parse.urlsplit(value or '')
+        hostname = parts.hostname
+    except ValueError:
+        return 'is not a URL'
+    if parts.scheme != 'https' or not hostname:
+        return 'must be an https:// URL with a host'
+    if parts.username or parts.password or parts.query or parts.fragment:
+        return 'must carry no credentials, query or fragment'
+    if parts.path.rstrip('/') != ATTENDANCE_PATH:
+        return f'must end in {ATTENDANCE_PATH}'
+    return None
+
+
+# Settings whose shape the entry point checks at startup: (workload, setting) -> problem or None.
+SETTING_RULES = {('cirrus-recognition-api', 'CIRRUS_ATTENDANCE_BASE_URL'): attendance_base_url_problem}
 
 HELM_SCRIPT = r'''set -eu
 export HELM_CACHE_HOME=/tmp/helm/cache HELM_CONFIG_HOME=/tmp/helm/config HELM_DATA_HOME=/tmp/helm/data
@@ -399,6 +422,9 @@ def check_service_settings(docs):
         for (workload, setting), wanted in SETTING_VALUES.items():
             if workload == name and setting in values and values[setting] != wanted:
                 problems.append(f'{name}: {setting}={values[setting]!r}, expected {wanted!r}')
+        for (workload, setting), rule in SETTING_RULES.items():
+            if workload == name and setting in values and (why := rule(values[setting])):
+                problems.append(f'{name}: {setting}={values[setting]!r} {why}')
     return problems
 
 
@@ -864,6 +890,8 @@ MUTATIONS = (
      {'services': {'recognition': {'credentialFiles': {'CIRRUS_RECOGNITION_DSN_FILE': None}}}}),
     ('read API without its Attendance CA', 'check', 'cirrus-recognition-api: missing settings',
      {'services': {'recognition-api': {'configFiles': None}}}),
+    ('Attendance URL without its path', 'check', 'CIRRUS_ATTENDANCE_BASE_URL=\'https://gateway.fixture.invalid\' must end in',
+     {'services': {'recognition-api': {'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://gateway.fixture.invalid'}}}}),
     ('read API on the recognition guest', 'check', 'cirrus-recognition-api: nodeSelector',
      {'services': {'recognition-api': {'pool': 'recognition'}}}),
     ('a topic left out', 'check', 'differ from infrastructure/kafka/topics.json',

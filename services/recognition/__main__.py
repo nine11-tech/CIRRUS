@@ -3,6 +3,7 @@ import os
 import re
 import stat
 
+from services.auth.service_token import service_token_provider
 from services.recognition.api import recognition_server
 from services.recognition.bindings import AttendanceBindings
 from services.recognition.consumer import load_factory
@@ -43,8 +44,14 @@ def results_store():
     return PostgresResults(lambda: psycopg.connect(dsn, connect_timeout=5))
 
 
-def main():
+def attendance_bearer(project_id):
+    """The bearer source for Attendance reads: a renewable token, or a fixed file in tests."""
     bearer_path = os.environ.get('CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE')
+    if (bearer_path is None) == (os.environ.get('CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE') is None):
+        raise ValueError('Exactly one of CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE and the test-only '
+                         'CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE is required')
+    if bearer_path is None:
+        return service_token_provider(project_id)
 
     def token():
         value = private_text(bearer_path)
@@ -52,8 +59,13 @@ def main():
             raise ValueError('Invalid Attendance service bearer')
         return value
 
+    return token
+
+
+def main():
+    bearer = attendance_bearer(os.environ['CIRRUS_RECOGNITION_PROJECT_ID'])
     bindings = AttendanceBindings(os.environ['CIRRUS_ATTENDANCE_BASE_URL'],
-                                  cafile=os.environ['CIRRUS_ATTENDANCE_CA_FILE'], bearer_source=token)
+                                  cafile=os.environ['CIRRUS_ATTENDANCE_CA_FILE'], bearer_source=bearer)
     validator = load_factory(os.environ['CIRRUS_RECOGNITION_AUTH_FACTORY'])()
     server = recognition_server((os.environ.get('CIRRUS_RECOGNITION_BIND_HOST', '127.0.0.1'),
                                  int(os.environ.get('CIRRUS_RECOGNITION_PORT', '8003'))), token_validator=validator,

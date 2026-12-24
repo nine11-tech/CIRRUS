@@ -7,6 +7,7 @@ import urllib.request
 
 from scripts.checks import contracts
 from services.auth.http import valid_id
+from services.auth.keystone import IdentityUnavailable
 from .api import APIError
 
 
@@ -48,6 +49,8 @@ class AttendanceBindings:
             status = error.code
             error.close()
             raise APIError(404 if status == 404 else 503) from None
+        except IdentityUnavailable:
+            raise  # Already sanitized. The API logs it and answers 503.
         except Exception:
             raise APIError(503) from None
 
