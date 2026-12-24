@@ -300,8 +300,9 @@ class KeystoneClient:
                 status = response.status
                 response_headers = response.headers
                 body = response.read(_LIMIT + 1)
-            if len(body) > _LIMIT or 300 <= status < 400:
+            if len(body) > _LIMIT:
                 raise ValueError
+            # A redirect is never followed; callers refuse every status they do not expect.
             return status, response_headers, body
         except Exception:
             raise IdentityUnavailable("Keystone identity dependency unavailable") from None
@@ -451,6 +452,8 @@ class KeystoneValidator(KeystoneClient):
                 return Identity(subject, project, names, False)
             return Identity(subject, project, names, True, TEACHER_SELF & self.permissions,
                             module_permissions=modules)
+        except IdentityUnavailable:
+            raise  # Already sanitized: fixed text, at most with an HTTP status.
         except Exception:
             raise IdentityUnavailable("Keystone identity response or grants invalid") from None
 
@@ -498,7 +501,7 @@ class KeystoneGroupResolver:
     def _collection(self, path, key):
         status, body = self.validator._get(path)
         if status != 200:
-            raise IdentityUnavailable("Keystone grant lookup unavailable")
+            raise IdentityUnavailable(f"Keystone grant lookup failed with HTTP {status:d}")
         data = _json(body)
         if (type(data) is not dict or type(data.get(key)) is not list
                 or type(data.get("links")) is not dict

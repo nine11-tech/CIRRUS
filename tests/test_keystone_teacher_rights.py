@@ -176,6 +176,21 @@ class TeacherRightsTests(unittest.TestCase):
             self.assertNotIn('synthetic detail', str(error.exception))
             self.keystone.fault = None
 
+    def test_a_refused_lookup_names_only_the_http_status(self):
+        credential = self.keystone.login()
+        lookups = {'user groups': f'/users/{TEACHER}/groups',
+                   'group roles': f'/projects/{PROJECT}/groups/{GROUP}/roles'}
+        for name, refused in lookups.items():
+            for status in (302, 401, 403, 404, 500):
+                self.keystone.fault = lambda _method, path, refused=refused, status=status: (
+                    Reply(status, {'error': {'message': 'synthetic detail'}}) if path == refused else None)
+                with self.subTest(lookup=name, status=status), \
+                        self.assertRaises(subject.IdentityUnavailable) as error:
+                    self.validator('attendance').validate(credential)
+                # The whole message, so no ID, token, URL or response text can be in it.
+                self.assertEqual(str(error.exception), f'Keystone grant lookup failed with HTTP {status}')
+                self.assertIsNone(error.exception.__cause__)
+
     def test_the_evidence_window_is_short(self):
         for service in factories():
             self.assertLessEqual(self.validator(service).max_evidence_age, timedelta(seconds=15))
