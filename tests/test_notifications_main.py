@@ -197,15 +197,25 @@ class MalformedDsnTests(FromEnvironmentTests):
 
 @unittest.skipUnless(importlib.util.find_spec('psycopg'), 'needs psycopg (services/notifications/requirements.lock)')
 class WholeDsnTests(FromEnvironmentTests):
-    """libpq fills any field the DSN leaves out from PG* variables, ~/.pgpass (PGPASSFILE) and the
-    service file (PGSERVICE, PGSERVICEFILE). The start refuses all of these, naming the variable or
-    key, never its value."""
+    """libpq fills any field the DSN leaves out from its PG* variables, ~/.pgpass (PGPASSFILE) and
+    the service file (PGSERVICE, PGSERVICEFILE). The start refuses all of these, naming the
+    variable or key, never its value. PG* names libpq never reads (the postgres image sets PGDATA,
+    PG_MAJOR and PG_VERSION) are allowed."""
     MARKER = 'synthetic-marker-ZQX8'
     WHOLE = 'host=/nonexistent-cirrus dbname=cirrus user=notifications_worker password=synthetic-login-key'
-    # libpq's variables (PostgreSQL 18 libpq-envars), plus a made-up one: the rule is the PG prefix.
-    VARIABLES = ('PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGPASSWORD', 'PGPASSFILE',
-                 'PGSERVICE', 'PGSERVICEFILE', 'PGSYSCONFDIR', 'PGOPTIONS', 'PGAPPNAME', 'PGSSLMODE',
-                 'PGSSLROOTCERT', 'PGCONNECT_TIMEOUT', 'PGTARGETSESSIONATTRS', 'PGTZ', 'PGSYNTHETIC')
+    # Copied from the PostgreSQL 18 docs, libpq-envars.html (32.15), all 42 names.
+    DOCUMENTED = frozenset({
+        'PGHOST', 'PGSSLNEGOTIATION', 'PGHOSTADDR', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGPASSWORD',
+        'PGPASSFILE', 'PGREQUIREAUTH', 'PGCHANNELBINDING', 'PGSERVICE', 'PGSERVICEFILE', 'PGOPTIONS',
+        'PGAPPNAME', 'PGSSLMODE', 'PGREQUIRESSL', 'PGSSLCOMPRESSION', 'PGSSLCERT', 'PGSSLKEY',
+        'PGSSLCERTMODE', 'PGSSLROOTCERT', 'PGSSLCRL', 'PGSSLCRLDIR', 'PGSSLSNI', 'PGREQUIREPEER',
+        'PGSSLMINPROTOCOLVERSION', 'PGSSLMAXPROTOCOLVERSION', 'PGGSSENCMODE', 'PGKRBSRVNAME', 'PGGSSLIB',
+        'PGGSSDELEGATION', 'PGCONNECT_TIMEOUT', 'PGCLIENTENCODING', 'PGTARGETSESSIONATTRS',
+        'PGLOADBALANCEHOSTS', 'PGMINPROTOCOLVERSION', 'PGMAXPROTOCOLVERSION',
+        'PGDATESTYLE', 'PGTZ', 'PGGEQO', 'PGSYSCONFDIR', 'PGLOCALEDIR'})
+    # What the official postgres image sets (the hosted CI job runs in it), and a made-up name.
+    IGNORED = {'PGDATA': '/var/lib/postgresql/data', 'PG_MAJOR': '18', 'PG_VERSION': '18.1',
+               'PGSYNTHETIC': 'synthetic'}
 
     for _name in [n for n in dir(FromEnvironmentTests) if n.startswith('test_')]:
         locals()[_name] = None
@@ -225,22 +235,45 @@ class WholeDsnTests(FromEnvironmentTests):
             self.assertIn(name, str(error))
         self.assertNotIn(self.MARKER, shown)
 
+    def test_the_list_is_the_documented_one_and_covers_this_libpq(self):
+        from psycopg import pq
+        self.assertEqual(len(self.DOCUMENTED), 42)
+        self.assertEqual(postgres.LIBPQ_VARIABLES - self.DOCUMENTED, {'PGOAUTHCAFILE'})
+        self.assertLessEqual(self.DOCUMENTED, postgres.LIBPQ_VARIABLES)
+        # A newer libpq that reads another variable for a connection option fails here.
+        reported = {option.envvar.decode() for option in pq.Conninfo.get_defaults() if option.envvar}
+        self.assertLessEqual(reported, postgres.LIBPQ_VARIABLES, f'libpq {pq.version()}')
+
     def test_each_libpq_variable_stops_the_start_before_kafka(self):
-        for name in self.VARIABLES:
+        for name in sorted(postgres.LIBPQ_VARIABLES):
             with self.subTest(variable=name):
                 fake = Fake()
                 with self.assertRaises(SystemExit) as caught:
-                    entry.main(['--from-environment'], self.environ(**{name: self.MARKER}),
+                    entry.main(['--from-environment'], self.environ(**{name: self.MARKER}, **self.IGNORED),
                                kafka=object(), connect_postgres=fake.connect, run=fake.run)
                 self.assertRefused(caught.exception, name, 'FAIL: PostgreSQL environment variables are set')
+                # Exactly this variable is named: the ignored ones set alongside it are not.
+                self.assertIn(f'are set ({name}):', str(caught.exception))
                 self.assertEqual(fake.calls, [])
 
     def test_each_libpq_variable_is_refused_by_the_adapter(self):
-        for name in self.VARIABLES:
+        for name in sorted(postgres.LIBPQ_VARIABLES):
             with self.subTest(variable=name), mock.patch.dict(os.environ, {name: self.MARKER}):
                 with self.assertRaises(postgres.IncompleteDsn) as caught:
                     postgres.connect(self.WHOLE, lock_timeout_seconds=1)
                 self.assertRefused(caught.exception, name)
+
+    def test_variables_libpq_never_reads_do_not_block_the_start(self):
+        # The hosted CI failure at fd95b1e: the postgres image's PGDATA, PG_MAJOR and PG_VERSION.
+        fake = Fake()
+        entry.main(['--from-environment'], self.environ(**self.IGNORED), kafka=object(),
+                   connect_postgres=fake.connect, run=fake.run)
+        self.assertEqual([call[0] for call in fake.calls], ['connect', 'run'])
+        import psycopg
+        with mock.patch.dict(os.environ, self.IGNORED):
+            # Past every check: the connection itself fails, as /nonexistent-cirrus has no server.
+            with self.assertRaises(psycopg.OperationalError):
+                postgres.connect(self.WHOLE, lock_timeout_seconds=1)
 
     def test_each_missing_field_is_refused(self):
         from psycopg.conninfo import conninfo_to_dict, make_conninfo

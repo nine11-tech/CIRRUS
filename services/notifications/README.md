@@ -217,9 +217,11 @@ A DSN that does not parse stops the start with a fixed message (`FAIL: the file 
 CIRRUS_NOTIFICATIONS_DSN_FILE must hold a PostgreSQL DSN`) and no traceback: psycopg's own
 error can quote part of the DSN, a password included.
 
-The DSN file must hold the whole connection: libpq fills any field a DSN leaves out from `PG*`
-variables, `~/.pgpass` and the service file. The start refuses any `PG*` variable in its
-environment (by name, never its value), a DSN that does not name `host`, `dbname`, `user` and
+The DSN file must hold the whole connection: libpq fills any field a DSN leaves out from its
+environment variables, `~/.pgpass` and the service file. The start refuses every variable libpq
+reads (`postgres.LIBPQ_VARIABLES`: the PostgreSQL 18 list, plus `PGOAUTHCAFILE` from libpq 19),
+naming it and never its value. Other `PG*` names, such as the postgres image's `PGDATA`,
+`PG_MAJOR` and `PG_VERSION`, mean nothing to libpq and are allowed. It also refuses a DSN that does not name `host`, `dbname`, `user` and
 `password` itself, and a DSN with a `service` or `passfile` key. With the password given, libpq
 never opens a password file, and with no service named it never reads a service file
 (`tests/test_notifications_main.py` shows both).

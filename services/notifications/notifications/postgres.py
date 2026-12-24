@@ -105,15 +105,33 @@ class IncompleteDsn(ValueError):
     variables, never values."""
 
 
-# libpq fills any field the DSN leaves out from PG* variables, ~/.pgpass (PGPASSFILE) and the
+# libpq fills any field the DSN leaves out from its PG* variables, ~/.pgpass (PGPASSFILE) and the
 # service file (PGSERVICE, PGSERVICEFILE). The service's DSN must be the whole connection.
 REQUIRED_KEYS = ('host', 'dbname', 'user', 'password')
 FORBIDDEN_KEYS = ('service', 'passfile')
 
 
+# The variables libpq reads: every name in the PostgreSQL 18 docs (libpq-envars.html, 32.15),
+# plus PGOAUTHCAFILE, which libpq 19's PQconndefaults() reports. Other PG* names (PGDATA,
+# PG_MAJOR, PG_VERSION in the postgres image) mean nothing to libpq and are allowed.
+# tests/test_notifications_main.py fails if the installed libpq reports a variable not listed.
+LIBPQ_VARIABLES = frozenset({
+    # Connection parameters.
+    'PGHOST', 'PGSSLNEGOTIATION', 'PGHOSTADDR', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGPASSWORD',
+    'PGPASSFILE', 'PGREQUIREAUTH', 'PGCHANNELBINDING', 'PGSERVICE', 'PGSERVICEFILE', 'PGOPTIONS',
+    'PGAPPNAME', 'PGSSLMODE', 'PGREQUIRESSL', 'PGSSLCOMPRESSION', 'PGSSLCERT', 'PGSSLKEY',
+    'PGSSLCERTMODE', 'PGSSLROOTCERT', 'PGSSLCRL', 'PGSSLCRLDIR', 'PGSSLSNI', 'PGREQUIREPEER',
+    'PGSSLMINPROTOCOLVERSION', 'PGSSLMAXPROTOCOLVERSION', 'PGGSSENCMODE', 'PGKRBSRVNAME', 'PGGSSLIB',
+    'PGGSSDELEGATION', 'PGCONNECT_TIMEOUT', 'PGCLIENTENCODING', 'PGTARGETSESSIONATTRS',
+    'PGLOADBALANCEHOSTS', 'PGMINPROTOCOLVERSION', 'PGMAXPROTOCOLVERSION', 'PGOAUTHCAFILE',
+    # Session defaults, and libpq's own files.
+    'PGDATESTYLE', 'PGTZ', 'PGGEQO', 'PGSYSCONFDIR', 'PGLOCALEDIR',
+})
+
+
 def libpq_variables(environ):
-    """The PG* variables set, by name: libpq reads them for whatever the DSN leaves out."""
-    return sorted(name for name in environ if name.startswith('PG'))
+    """The libpq variables set, by name: libpq reads them for whatever the DSN leaves out."""
+    return sorted(name for name in environ if name in LIBPQ_VARIABLES)
 
 
 def require_whole_dsn(params, environ):
@@ -140,7 +158,7 @@ def connect(dsn, *, lock_timeout_seconds, connect_timeout=5):
         # from None: neither this message nor a chained traceback carries any part of the DSN.
         raise MalformedDsn('the PostgreSQL DSN does not parse (its text is not shown)') from None
     # The process environment is what libpq reads. With the password given, libpq never opens
-    # a password file; with no service named and no PG* variable, it never reads a service file.
+    # a password file; with no service named and no libpq variable, it never reads a service file.
     require_whole_dsn(params, os.environ)
 
     raw = psycopg.connect(dsn, autocommit=True, row_factory=row_factory, connect_timeout=connect_timeout)
