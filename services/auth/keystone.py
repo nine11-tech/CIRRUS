@@ -401,6 +401,10 @@ class KeystoneValidator(KeystoneClient):
             methods_set = frozenset(methods)
             role_names = frozenset(r["name"] for r in roles)
             names = role_names & _KNOWN_ROLES
+            # A trust acts for somebody else: with impersonation the token names the teacher, while
+            # a colleague logged in with their own password. CIRRUS has no delegation.
+            if "OS-TRUST:trust" in token:
+                return Identity(subject, project, names, False)
             if methods_set == {"application_credential"}:
                 return self._service_identity(subject, project, role_names)
             # Only a pure password login that holds teacher and no other CIRRUS role can be a

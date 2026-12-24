@@ -127,6 +127,15 @@ class TeacherRightsTests(unittest.TestCase):
             with self.subTest(methods=methods):
                 self.assert_no_rights(self.keystone.token(methods=methods))
 
+    def test_a_trust_token_never_acts_as_the_teacher(self):
+        # With impersonation, a colleague's own password login yields a token naming the teacher.
+        for trust in ({'id': 'synthetic-trust', 'impersonation': True,
+                       'trustor_user': {'id': TEACHER}, 'trustee_user': {'id': 'synthetic-colleague'}}, {}):
+            with self.subTest(trust=trust):
+                credential = self.keystone.token()
+                self.keystone.tokens[credential].trust = trust
+                self.assert_no_rights(credential)
+
     def test_validator_and_group_lookup_each_refuse_on_their_own(self):
         validator = self.validator('attendance')
         lookup = validator.grant_resolver

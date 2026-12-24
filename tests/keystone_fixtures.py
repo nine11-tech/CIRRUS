@@ -68,6 +68,7 @@ class Token:
     methods: list
     expires_at: datetime
     revoked: bool = False
+    trust: dict | None = None
 
 
 class FakeKeystone:
@@ -183,7 +184,8 @@ class FakeKeystone:
     def _document(token):
         return {'token': {'user': {'id': token.subject}, 'project': {'id': token.project},
                           'roles': [{'name': name} for name in token.roles], 'methods': token.methods,
-                          'expires_at': token.expires_at.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z')}}
+                          'expires_at': token.expires_at.astimezone(timezone.utc).isoformat().replace('+00:00', 'Z'),
+                          **({} if token.trust is None else {'OS-TRUST:trust': token.trust})}}
 
     @staticmethod
     def _collection(key, items):

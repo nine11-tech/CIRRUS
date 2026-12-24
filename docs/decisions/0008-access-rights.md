@@ -15,7 +15,8 @@ another one. The missing part was the grants, so no `x-authorization` rule chang
 **Teachers.** One set of permissions is defined in `services/auth/keystone.py`. A caller receives it for a
 module only when all of these are true, checked with Keystone on every request:
 
-1. the token methods are exactly `password`;
+1. the token methods are exactly `password`, and the token does not come from a Keystone trust
+   (a trust lets a colleague's own login act under the teacher's user ID);
 2. of `teacher`, `admin`, `student` and `worker`, the token holds only `teacher`;
 3. the user is in a group that has the module's role on the module's project.
 

@@ -130,7 +130,7 @@ Each service uses its own factory and receives only its own permissions:
 | `live_attendance_validator` | Attendance | `attendance.create`, `.read`, `.upload`, `.reconcile`, `.review`, `.finalize`, `.export` | from the private map |
 | `recognition_validator` | Recognition | `recognition.read` | from the private map |
 
-A teacher needs a pure password token that holds `teacher` and none of `admin`, `student` or `worker`,
+A teacher needs a pure password token, not one from a Keystone trust, that holds `teacher` and none of `admin`, `student` or `worker`,
 and a group with the module's role on the module's project. All of it is read again on every request.
 Administrators receive no rights from these factories.
 
