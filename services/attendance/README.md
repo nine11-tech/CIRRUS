@@ -28,6 +28,10 @@ service has no local-user fallback. `/healthz` checks database connectivity.
 
 ### Keystone validation and the unresolved grant boundary
 
+This section describes the baseline factory, which grants nothing. For real teachers and
+services use `services.auth.keystone:live_attendance_validator`; its rights and settings
+are in the [Auth README](../auth/README.md#keystone-integration).
+
 Set `CIRRUS_ATTENDANCE_AUTH_FACTORY=services.auth.keystone:attendance_validator`,
 `CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE` to a separate owner-only file,
 `CIRRUS_KEYSTONE_CA_FILE` to the trusted CA bundle, and
@@ -63,8 +67,9 @@ the service token's project, expiry, application-credential method and single
 that the deployed policy actually permits GET for this identity and, where
 Keystone enforces application-credential access rules on Identity, restrict it
 to GET on `/v3/auth/tokens`; verify user listing and Swift access are denied.
-No admin or Swift access is required. Authentication is repeated for each
-validation; no secret or token is logged. Invalid/revoked tokens are denied;
+No admin or Swift access is required. The validation service reuses its own token
+until shortly before expiry; every caller is checked again on each request. No
+secret or token is logged. Invalid/revoked tokens are denied;
 Keystone/TLS errors fail closed as dependency failures.
 
 **This factory deliberately provides no resolver and cannot
@@ -145,7 +150,9 @@ including resolution of its review flags.
 
 For the S02-19 checkpoint, explicitly select
 `services.auth.keystone:live_attendance_validator` as the auth factory. It loads
-exactly the same private credential, CA and module map as `attendance_validator`.
+the same private credential, CA and module map as `attendance_validator`, and optionally
+the service map in `CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE`. A verified teacher receives
+every `attendance.*` permission on the assigned modules, no longer only the upload.
 The original factory remains available for deployments that have not enabled live
 lookups. The Phase C example now selects the live factory and the literal
 `teacher` role. The synthetic teacher group is assigned that role on the CIRRUS

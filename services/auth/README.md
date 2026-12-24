@@ -117,13 +117,58 @@ make test
 
 ## Keystone integration
 
-The real adapter will validate the subject credential and resolve current
-role/action assignments through Keystone and trusted resource metadata.
-Its scoped service credentials belong in server-side environment variables or
-the deployment secret store and must never be forwarded to clients. Configure
-the least-privilege Keystone access, project and module bindings, TLS and
-sanitized operational logging with R2 before deployment. This MVP requires
-neither a running Keystone installation nor PostgreSQL.
+[keystone.py](keystone.py) validates every bearer with Keystone and decides its rights.
+The decision and its limits are in [ADR 0008](../../docs/decisions/0008-access-rights.md).
+The standalone command above still runs only the synthetic validator.
+
+Each service uses its own factory and receives only its own permissions:
+
+| Factory in `services.auth.keystone` | Service | Teacher permissions | Service identities |
+|---|---|---|---|
+| `auth_validator` | Auth | self rights and the whole teacher set, for `/me` and access checks | none |
+| `students_validator` | Students | `students.read`, `students.roster.read` | from the private map |
+| `live_attendance_validator` | Attendance | `attendance.create`, `.read`, `.upload`, `.reconcile`, `.review`, `.finalize`, `.export` | from the private map |
+| `recognition_validator` | Recognition | `recognition.read` | from the private map |
+
+A teacher needs a pure password token that holds `teacher` and none of `admin`, `student` or `worker`,
+and a group with the module's role on the module's project. All of it is read again on every request.
+Administrators receive no rights from these factories.
+
+| Variable | Meaning |
+|---|---|
+| `CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE` | Private file: the validation credential, role `service` |
+| `CIRRUS_KEYSTONE_CA_FILE` | CA bundle for Keystone |
+| `CIRRUS_KEYSTONE_SERVICE_PROJECT_ID` | Project of the validation credential |
+| `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE` | Private file: module to project and role. Used by all four factories |
+| `CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE` | Private file: the service map below. Without it, no service identity has rights |
+| `CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE` | Private file: this service's own credential, role `worker`, for its calls to other services |
+
+Private files are regular files owned by the service's user, mode 0400 or 0600, with one link and at most
+16384 bytes. A ConfigMap or Secret volume mounted directly is refused, because Kubernetes mounts it through symlinks.
+
+The service map lists Keystone user IDs. Permissions other than these three, unknown fields, repeated
+values and modules missing from the module scopes file stop the process at startup:
+
+```json
+{"ATTENDANCE_USER_ID":  {"project_id": "PROJECT_ID", "modules": ["synthetic-module"],
+                         "permissions": ["students.roster.read", "recognition.read"]},
+ "RECOGNITION_USER_ID": {"project_id": "PROJECT_ID", "modules": ["synthetic-module"],
+                         "permissions": ["attendance.read"]}}
+```
+
+[service_token.py](service_token.py) gives a service the bearer for its own calls. It uses the same JSON
+fields as the validation credential file, requires a token with exactly the role `worker` on the CIRRUS
+project, and renews it before expiry. A failure becomes 503. Attendance passes it to
+`RestClient(origin, provider)` and Recognition to `AttendanceBindings(..., bearer_source=provider)`.
+
+Keystone setup for the operator:
+
+- one dedicated user per calling service, with only the role `worker` on the CIRRUS project, and one
+  application credential each. Keep both apart from the validation and Swift credentials;
+- create these application credentials without access rules. The validator does not send the header Keystone
+  asks for when a token has them (not verified on the host);
+- the validation credential must be allowed to validate tokens, read `/users/{id}/groups` and read
+  `/projects/{id}/groups/{id}/roles`.
 # S03-14 instrumentation
 
 auth_server accepts optional Telemetry for structured request observations,

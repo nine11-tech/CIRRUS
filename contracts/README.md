@@ -148,7 +148,8 @@ Students are academic records, not identity accounts. `student_id` and Keystone
 `subject_id` are different identifiers; this contract creates no login mapping.
 Teachers access only assigned modules; admins use scoped administrative rights;
 workers use action-specific service credentials. `x-authorization` documents
-proposed roles, never implements permission enforcement. The service must derive
+proposed roles, never implements permission enforcement. The rights a verified teacher
+or service receives are in [ADR 0008](../docs/decisions/0008-access-rights.md). The service must derive
 module ownership from the resource, not trust a supplied module ID. Students are
 visible only through authorized enrollment. For notification status, teachers
 must also be the recipient or have explicitly delegated scope. Worker access

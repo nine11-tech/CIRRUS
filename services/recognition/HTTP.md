@@ -36,16 +36,19 @@ Configure:
 | --- | --- |
 | `CIRRUS_RECOGNITION_DSN_FILE` | Absolute private file containing the API read-only DSN |
 | `CIRRUS_RECOGNITION_PROJECT_ID` | Trusted project configured by deployment |
-| `CIRRUS_RECOGNITION_AUTH_FACTORY` | `services.auth.keystone:recognition_validator` for the verified teacher group; separately reviewed factory for service readers |
+| `CIRRUS_RECOGNITION_AUTH_FACTORY` | `services.auth.keystone:recognition_validator`: teachers through their verified group, Attendance through the private service map |
 | `CIRRUS_ATTENDANCE_BASE_URL` | Verified HTTPS URL ending in `/api/v1/attendance` |
 | `CIRRUS_ATTENDANCE_CA_FILE` | CA bundle for that service endpoint |
-| `CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE` | Protected, current Keystone service bearer with Attendance session/photo read access |
+| `CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE` | Private application credential of the recognition-service user (role `worker`). The bearer for Attendance reads is obtained with it and renewed before expiry |
+| `CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE` | Tests only: a fixed bearer file, never renewed. Set exactly one of these two variables |
 | `CIRRUS_RECOGNITION_BIND_HOST` / `CIRRUS_RECOGNITION_PORT` | Default `127.0.0.1:8003`; expose only through approved TLS networking |
 
-The teacher factory also uses the existing `CIRRUS_KEYSTONE_*` credential/CA/
-project settings and `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE` from #168/#169.
-It grants only recognition.read on verified teacher modules. It does not add
-Auth/Students/other Attendance permissions.
+The factory also uses the other `CIRRUS_KEYSTONE_*` settings and
+`CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE`; see the
+[Auth README](../auth/README.md#keystone-integration). It grants only `recognition.read`.
+
+**Known limit:** reads are authorized per module. Recognition does not know who created
+a session, so every teacher of a module can read that module's recognition results.
 
 Run `python -m services.recognition`. `/healthz` checks database connectivity.
 No model cache or image bytes are needed in the API process. The deployment must
