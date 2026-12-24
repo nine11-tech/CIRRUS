@@ -36,6 +36,13 @@ def build(*, max_photo_bytes):
         # S02-19 records job completion only. Embeddings and candidate identity
         # never leave this process; later review/finalization remains human-owned.
         result = model.infer(frame)
+        if os.environ.get("CIRRUS_RECOGNITION_PERSIST_RESULTS") == "1":
+            from services.recognition.worker import RecognitionOutput
+            # No enrolled identity backend is configured here. Detect real faces
+            # but do not invent identity matches or produce automatic absences.
+            detections = [{"detection_id": f"face-{i}", "assessment": "unknown", "candidates": []}
+                          for i, _face in enumerate(result.faces)]
+            return RecognitionOutput("completed" if result.faces else "incomplete", detections)
         return "completed" if result.faces else "incomplete"
 
     return reader, recognize

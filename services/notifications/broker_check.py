@@ -14,6 +14,9 @@ Runs a throwaway broker from the pinned image (the S02-11 helper) and a fresh da
 After each run there must be exactly one request (status `sent`), one inbox entry with the
 expected title and body (S03-15), one `notification.requested` record on the broker, and
 none of the recognition fields or values anywhere in the database, the logs or that record.
+The changed-content conflict is quarantined (no DLQ event), and since S03-05 the replay
+does not send a poison record to the DLQ again, so the DLQ holds the invalid event and the
+face embedding after every run.
 """
 from copy import deepcopy
 import json
@@ -144,11 +147,11 @@ def check(kafka, bootstrap):
     with tempfile.TemporaryDirectory() as tmp:
         conn = store.connect(str(Path(tmp) / 'notifications.db'))
         expected_runs = {
-            'first run': {'created': 2, 'duplicate': 3, 'conflict': 1, 'rejected': 2},
-            'restart': {'created': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0},
-            'replay from the beginning': {'created': 0, 'duplicate': 5, 'conflict': 1, 'rejected': 2},
+            'first run': {'created': 2, 'duplicate': 3, 'conflict': 1, 'rejected': 2, 'exhausted': 0},
+            'restart': {'created': 0, 'duplicate': 0, 'conflict': 0, 'rejected': 0, 'exhausted': 0},
+            'replay from the beginning': {'created': 0, 'duplicate': 5, 'conflict': 1, 'rejected': 2, 'exhausted': 0},
         }
-        expected_dlq = {'first run': 2, 'restart': 2, 'replay from the beginning': 4}
+        expected_dlq = {'first run': 2, 'restart': 2, 'replay from the beginning': 2}
         for name, expected in expected_runs.items():
             started = time.monotonic()
             lines = []

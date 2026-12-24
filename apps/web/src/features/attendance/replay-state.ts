@@ -5,6 +5,7 @@ import type {
   AttendanceSession, AttendanceStatus, DemoApiError, DemoApiResponse, DetectionResolution,
   FinalizedAttendance, HumanReviewDecision, Student,
 } from "../../api/types.js";
+import type { PhotoJob, PhotoReceipt } from "../../api/photo-contract.js";
 import type { CurrentOfficialRoster } from "../../api/teacher-setup-contract.js";
 import type { StoredRecognitionCaseName } from "../../mocks/fixtures.js";
 
@@ -15,6 +16,15 @@ export interface ModuleScreen {
   selection?: { moduleId: string; sessions: readonly AttendanceSession[] };
 }
 
+export interface PhotoScreen {
+  step: "photo";
+  context: SessionRoster;
+  file: File | null;
+  attempt?: { key: string; correlation: string };
+  photo?: PhotoReceipt;
+  job?: PhotoJob;
+}
+
 export type ReplayScreen =
   | { step: "sign-in" }
   | ModuleScreen
@@ -22,7 +32,8 @@ export type ReplayScreen =
   | { step: "roster"; context: SessionRoster }
   | { step: "sample"; context: SessionRoster; caseName?: StoredRecognitionCaseName }
   | { step: "recognition"; context: SessionRoster; caseName: StoredRecognitionCaseName; job: RecognitionJob }
-  | { step: "review"; view: ReviewView; draft: ReviewDraft }
+  | PhotoScreen
+  | { step: "review"; view: ReviewView; draft: ReviewDraft; draftSaved?: boolean }
   | { step: "finalization"; view: ReviewView; draft: ReviewDraft; saved: SavedReview }
   | { step: "export"; attendance: FinalizedAttendance };
 
@@ -124,19 +135,24 @@ function collectDecision(student: Student, draft: DecisionDraft, issues: ReviewI
 export function reviewSubmission(
   view: ReviewView,
   draft: ReviewDraft,
+  partial = false,
 ): { ok: true; input: ReviewSubmission } | { ok: false; issues: readonly ReviewIssue[] } {
   const issues: ReviewIssue[] = [];
   const result = view.result;
   const zeroFaces = result.detections.length === 0;
   const students = view.rows.map(({ student }) => student);
-  if (zeroFaces && !draft.zeroFacesReason.trim()) {
+  if (zeroFaces && !draft.zeroFacesReason.trim() && !partial) {
     issues.push({ field: "zero-faces-reason", message: "Enter the session’s manual verification reason." });
   }
   const resolutions = view.flags.flatMap(({ detectionId }) => {
+    const entry = draft.resolutions[detectionId];
+    if (partial && !entry.selection && !entry.reason) return [];
     const resolution = collectResolution(detectionId, draft.resolutions[detectionId], students, issues);
     return resolution ? [resolution] : [];
   });
   const decisions = students.flatMap((student) => {
+    const entry = draft.decisions[student.id];
+    if (partial && !entry.status && !entry.reason) return [];
     const decision = collectDecision(student, draft.decisions[student.id], issues);
     return decision ? [decision] : [];
   });
@@ -155,7 +171,7 @@ export function reviewSubmission(
   };
   return {
     ok: true,
-    input: zeroFaces
+    input: zeroFaces && draft.zeroFacesReason.trim()
       ? { ...details, verification: "manual_no_faces", zeroFacesReason: draft.zeroFacesReason }
       : { ...details, verification: "recognition_review" },
   };

@@ -330,11 +330,14 @@ class IdentifierBoundaryTests(base.StoreCase):
         self.assertEqual([p['session_id'] for p in self.requested_payloads()], ['session-face-01'])
 
     def test_an_id_outside_the_contract_pattern_is_refused_before_anything_is_kept(self):
-        for value in ('not an id', 'x' * 65, '-leading-dash', 'a/b'):
+        for n, value in enumerate(('not an id', 'x' * 65, '-leading-dash', 'a/b'), start=1):
             with self.subTest(value=value):
                 _, outcome = self.finalize(session_id=value)
                 self.assertEqual((outcome.kind, outcome.dlq.failure_code), ('rejected', 'schema_invalid'))
-                self.assertEqual(set(self.counts().values()), {0})
+                # Only the DLQ letter is kept (S03-05 dead_letters), and it carries no body.
+                counts = self.counts()
+                self.assertEqual(counts.pop('dead_letters'), n)
+                self.assertEqual(set(counts.values()), {0})
                 self.assertNotIn(value, '\n'.join(self.conn.iterdump()))
 
 
@@ -364,8 +367,11 @@ class PrivacyTests(base.StoreCase):
             with self.subTest(name):
                 outcome = self.handle(handlers.DISPATCH, b'synthetic-session', with_extra(name, value, f'synthetic-bad-{i}'))
                 self.assertEqual((outcome.kind, outcome.dlq.failure_code), ('rejected', 'schema_invalid'))
-                dlq.append(events.compact(outcome.dlq.dlq_event).decode() + outcome.dlq.reason)
-        self.assertEqual(set(self.counts().values()), {0})
+                # The exact bytes sent to the DLQ and stored in dead_letters (S03-05).
+                dlq.append(outcome.dlq.value.decode())
+        counts = self.counts()
+        self.assertEqual(counts.pop('dead_letters'), len(REFUSED))
+        self.assertEqual(set(counts.values()), {0})
         self.assert_nowhere(('dlq', '\n'.join(dlq)))
 
     def test_runner_logs_and_produced_records_carry_no_biometric_data(self):

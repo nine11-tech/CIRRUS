@@ -6,7 +6,9 @@ from hashlib import md5
 import zlib
 
 from scripts.kafka import events
-from infrastructure.swift.local_adapter import ObjectNotFound, SwiftAdapterError
+from infrastructure.swift.local_adapter import (AccessDenied, InvalidObject, ObjectNotFound, RetentionExpired,
+                                                SwiftAdapterError)
+from infrastructure.swift.http_adapter import SwiftObjectMissing, SwiftObjectTooLarge, SwiftTransportError
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from services.recognition.worker import (
     DeliveryNotConfirmed,
@@ -59,6 +61,20 @@ class Adapter:
         self.calls.append((object_ref, actor))
         if self.error:
             raise self.error
+        return self.content
+
+
+class FlakyAdapter(Adapter):
+    """Storage that raises ConnectionError for the first `failures` reads (None: always)."""
+    def __init__(self, failures):
+        super().__init__()
+        self.failures = failures
+    def fetch(self, object_ref, *, actor):
+        self.calls.append((object_ref, actor))
+        if self.failures is None or self.failures > 0:
+            if self.failures is not None:
+                self.failures -= 1
+            raise ConnectionError("synthetic storage outage")
         return self.content
 
 
@@ -147,6 +163,119 @@ class RecognitionWorkerTests(unittest.TestCase):
         self.assertEqual(dlq["correlation_id"], "synthetic-correlation")
         self.assertEqual(dlq["payload"]["failure_code"], "dependency_unavailable")
 
+    def test_storage_failure_is_retried_with_backoff_then_recognized(self):
+        adapter = FlakyAdapter(failures=2)
+        worker = self.worker(adapter, lambda image: "completed", make_id=ids())
+        key, value = self.record()
+        broker, waits = Broker(), []
+        decision = process_message(worker, broker, Message(key, value), sleep=waits.append, rand=lambda: 0.5)
+        self.assertEqual((decision.kind, decision.failure_code), ("completed", None))
+        self.assertEqual(waits, [1.0, 5.0])
+        self.assertEqual(len(adapter.calls), 3)
+        self.assertEqual([r[0] for r in broker.published], [RESULT_TOPIC])
+        self.assertEqual(len(broker.committed), 1)
+
+    def test_storage_failure_replayed_before_the_fix_keeps_its_dlq_event_id(self):
+        key, value = self.record()
+        letters = []
+        for worker_ids in (ids(), ids()):  # A restart: a fresh worker and ID source.
+            worker = self.worker(FlakyAdapter(failures=None), lambda image: "completed", make_id=worker_ids)
+            broker = Broker()
+            process_message(worker, broker, Message(key, value), sleep=lambda s: None)
+            (_, _, dlq_value), = broker.published
+            letters.append(json.loads(dlq_value))
+        self.assertEqual(letters[0]["event_id"], letters[1]["event_id"])
+        self.assertFalse(letters[0]["event_id"].startswith("synthetic-id-"))
+        other = self.worker(FlakyAdapter(failures=None), lambda image: "completed", make_id=ids())
+        broker = Broker()
+        process_message(other, broker, Message(key, value, offset=8), sleep=lambda s: None)
+        self.assertNotEqual(json.loads(broker.published[0][2])["event_id"], letters[0]["event_id"])
+
+    def test_storage_failure_after_every_retry_reaches_the_dlq_with_the_real_attempt_count(self):
+        worker = self.worker(FlakyAdapter(failures=None), lambda image: "completed", make_id=ids())
+        key, value = self.record()
+        broker, waits = Broker(), []
+        decision = process_message(worker, broker, Message(key, value), sleep=waits.append, rand=lambda: 0.5)
+        (topic, _, dlq_value), = broker.published
+        failed = json.loads(dlq_value)
+        events.contracts.validate_producer_event("delivery.failed", failed)
+        self.assertEqual((topic, decision.kind), ("photo.stored.recognition.dlq", "rejected"))
+        self.assertEqual((failed["payload"]["failure_code"], failed["payload"]["attempt"]),
+                         ("dependency_unavailable", 4))
+        self.assertEqual(failed["correlation_id"], "synthetic-correlation")
+        self.assertEqual(waits, [1.0, 5.0, 25.0])
+        self.assertEqual(worker.jobs, {})  # Not remembered: a replay after the fix is recognized.
+        replayed = process_message(self.worker(Adapter(), lambda image: "completed", make_id=ids()),
+                                   Broker(), Message(key, value), sleep=waits.append)
+        self.assertEqual(replayed.kind, "completed")
+
+    def test_broken_telemetry_does_not_change_exhaustion_or_commit(self):
+        class BrokenTelemetry:
+            def __getattr__(self, name):
+                raise RuntimeError('synthetic telemetry failure')
+
+        key, value = self.record()
+        letters = []
+        for confirmed in (False, True):
+            adapter = FlakyAdapter(failures=None)
+            worker = self.worker(adapter, lambda image: 'completed', make_id=ids(), telemetry=BrokenTelemetry())
+            broker, waits = Broker(confirmed=confirmed), []
+            if confirmed:
+                process_message(worker, broker, Message(key, value), sleep=waits.append, rand=lambda: 0.5)
+            else:
+                with self.assertRaises(DeliveryNotConfirmed):
+                    process_message(worker, broker, Message(key, value), sleep=waits.append, rand=lambda: 0.5)
+            letter = json.loads(broker.published[0][2])
+            letters.append(letter['event_id'])
+            self.assertEqual(letter['payload']['attempt'], 4)
+            self.assertEqual((len(adapter.calls), waits), (4, [1.0, 5.0, 25.0]))
+            self.assertEqual(len(broker.committed), int(confirmed))
+        self.assertEqual(letters[0], letters[1])
+
+    def test_permanent_storage_failures_go_to_the_dlq_without_retries(self):
+        for error in (SwiftObjectTooLarge('synthetic'), InvalidObject('synthetic'), RetentionExpired('synthetic'),
+                      AccessDenied('synthetic'), PermissionError('synthetic'), ValueError('synthetic')):
+            with self.subTest(error=type(error).__name__):
+                adapter = Adapter(error=error)
+                worker = self.worker(adapter, lambda image: "completed", make_id=ids())
+                key, value = self.record()
+                broker, waits = Broker(), []
+                decision = process_message(worker, broker, Message(key, value), sleep=waits.append)
+                (topic, _, dlq_value), = broker.published
+                failed = json.loads(dlq_value)
+                self.assertEqual((topic, waits, len(adapter.calls)), ("photo.stored.recognition.dlq", [], 1))
+                self.assertEqual((failed["payload"]["failure_code"], failed["payload"]["attempt"]),
+                                 ("dependency_unavailable", 1))
+                self.assertEqual(len(broker.committed), 1)
+                self.assertEqual(decision.kind, "rejected")
+
+        class BadReference(Adapter):
+            def resolve(self, object_ref):
+                raise ValueError("synthetic invalid container")
+        adapter, waits = BadReference(), []
+        process_message(self.worker(adapter, lambda image: "completed", make_id=ids()), Broker(),
+                        Message(*self.record()), sleep=waits.append)
+        self.assertEqual((waits, adapter.calls), ([], []))
+
+    def test_transient_storage_failures_use_the_shared_policy_only(self):
+        # A missing object stays retryable (Swift is eventually consistent), like a lost
+        # connection. The production worker has no inner retries, so one attempt is one fetch.
+        for error in (SwiftObjectMissing('synthetic'), SwiftTransportError('synthetic'), OSError('synthetic'),
+                      ObjectNotFound('synthetic')):
+            with self.subTest(error=type(error).__name__):
+                adapter = Adapter(error=error)
+                worker = self.worker(adapter, lambda image: "completed", make_id=ids())
+                broker, waits = Broker(), []
+                process_message(worker, broker, Message(*self.record()), sleep=waits.append, rand=lambda: 0.5)
+                self.assertEqual((len(adapter.calls), waits), (4, [1.0, 5.0, 25.0]))
+                self.assertEqual(json.loads(broker.published[0][2])["payload"]["attempt"], 4)
+
+    def test_poison_records_are_not_retried(self):
+        worker = RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids())
+        waits = []
+        decision = process_message(worker, Broker(), Message(b"wrong-photo", b"not-json"), sleep=waits.append)
+        self.assertEqual((decision.failure_code, waits), ("malformed", []))
+
     def test_swift_authentication_failure_stops_without_dlq_or_offset_commit(self):
         self.assertTrue(issubclass(ServiceAuthenticationRequired, RuntimeError))
         self.assertFalse(issubclass(ServiceAuthenticationRequired, (SwiftAdapterError, OSError)))
@@ -196,6 +325,7 @@ class RecognitionWorkerTests(unittest.TestCase):
         changed_key, changed_value = self.record(changed)
         conflict = process_message(worker, broker, Message(changed_key, changed_value))
         self.assertEqual((duplicate.kind, conflict.kind), ("duplicate", "conflict"))
+        self.assertEqual(conflict.failure_code, "schema_invalid")  # No v1 code for a conflict.
         self.assertEqual(broker.published, [*first.records, *conflict.records])
         self.assertEqual(conflict.records[0][0], "photo.stored.recognition.dlq")
         failed = json.loads(conflict.records[0][2])
