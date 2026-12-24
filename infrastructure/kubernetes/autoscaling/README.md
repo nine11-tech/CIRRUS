@@ -98,6 +98,49 @@ the burst does not reach the cap, or if the return to the minimum falls outside 
 expected window. It is not part of `make ci`: it needs network access, about 2 GiB of
 RAM and about 8 minutes.
 
+## S03-24 burst evidence
+
+S03-24 (#61) needs a real burst on the designated host: lag rising, Ready replicas
+increasing within the cap, and lag returning to zero with no lost jobs.
+`scripts/checks/burst_evidence.py` (`make burst-check`) checks one capture of that burst
+and, with `--record FILE`, writes the `burst` object of the S04-15 release report
+([release acceptance](../../../docs/operations/release-acceptance.md)). Without
+`--capture` it reads the synthetic
+[fixture](../../../tests/fixtures/autoscaling/burst-capture.json), which proves the checker,
+not a deployment. Exit 0 = PASS, 1 = FAIL, 2 = the capture cannot be read.
+
+A capture is one JSON object, `schema_version` 1, `kind` `cirrus-s03-24-burst-capture`:
+
+| Field | Content |
+| --- | --- |
+| `origin`, `commit`, `host_id` | `designated-host` or `fixture`, the full candidate commit, the sanitized host ID |
+| `plan` | The authorized, bounded workload: `photos`, `rate_per_minute`, `started_at` (UTC), `timeout_seconds` |
+| `scaler` | `topic`, `consumer_group`, `lag_threshold`, `min_replicas`, `max_replicas` as deployed |
+| `samples` | `{at, lag, ready_replicas}` for the `recognition` group on `photo.stored`, from before the first upload through the drain, at most 60 s apart |
+| `accepted` | `{photo_id, at}` for every upload Attendance accepted |
+| `outcomes` | `{photo_id, outcome, at}` for every terminal outcome seen: `completed`, `failed` or `dlq`, repeats included |
+| `finalized_sessions` | Sessions finalized during the burst window. Must be empty |
+| `export_sha256` | SHA-256 of the reviewed P/A export |
+
+It fails unless:
+
+- the scaler is this ScaledObject;
+- the accepted uploads match the plan's count, rate and window;
+- lag starts at 0 with `minReplicaCount` Ready, rises above `lagThreshold`, Ready replicas
+  rise while lag is still queued and never pass `maxReplicaCount`, and lag ends at 0
+  within the timeout;
+- every accepted photo has exactly one kind of outcome, `completed`, within the timeout,
+  and no outcome names a photo that wasn't accepted. A repeated `completed` is counted as
+  a duplicate, not a loss;
+- no session was finalized;
+- the export is the tracked golden CSV.
+
+The checker shows that a capture is complete and consistent. It cannot show that the
+capture came from the deployment; the release reviewer confirms that. There is no
+collector for the designated host yet, so the capture is assembled from the deployment's
+own records: consumer-group lag, Ready replicas of `cirrus-recognition`, Attendance upload
+receipts, and the recognition results and DLQ.
+
 ## Pins and vendored files
 
 `infrastructure/versions.toml` pins KEDA (`kubernetes.keda`, its three images) and the
