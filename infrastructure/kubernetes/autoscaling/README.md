@@ -155,12 +155,26 @@ The accepted uploads come from the uploader, independently of Kafka, in a file p
 `--uploads`: `{"uploads": [{"photo_id", "session_id", "at"}, ...]}`, one row per 201
 response, with `photo_id` and `session_id` from the response body and `at` the UTC time
 the response arrived. Every row must name a burst session. The collector does not make
-this file; whatever sends the photos must write it.
+this file; `scripts/kubernetes/burst_upload.py` sends the photos and writes it.
 
 1. Do the golden workflow first and keep its reviewed export (criterion 1 of S03-24).
 2. Create fresh burst sessions that are used for nothing else, and agree the photo count,
    rate and timeout with the owner of #61.
-3. Start the collector:
+3. Make the synthetic photo set. The uploader sends nothing else: every file must be
+   byte-for-byte what `synthesize` writes for its name (faceless grey stripes, no person).
+   Nothing in `.local/` is committed. Not yet shown on the cluster: that recognition reports
+   these faceless photos as `completed`, and that their inference cost builds lag above
+   `lagThreshold` at the agreed rate. Check both in a rehearsal before the evidence run.
+
+   ```sh
+   python3 -B scripts/kubernetes/burst_upload.py synthesize \
+     --out-dir .local/s03-24/photos --count <n> [--width 640 --height 480]
+   ```
+
+   Put the burst teacher's Keystone token in a file only you can read
+   (`chmod 600 .local/s03-24/teacher.token`). It is never passed on the command line and
+   the uploader never prints or writes it.
+4. Start the collector:
 
    ```sh
    python3 -B scripts/kubernetes/burst_collect.py --sessions <id>[,<id>...] \
@@ -172,9 +186,29 @@ this file; whatever sends the photos must write it.
 
    Use `--tls-ca` once Kafka takes TLS only; the tools then verify the broker against the
    chart's CA.
-4. When it prints `START UPLOADS`, send exactly the authorized photos into the burst
-   sessions through the Attendance API and record every 201 response in the `--uploads`
-   file. Finish it before the queue settles. Don't finalize the sessions.
+5. When it prints `START UPLOADS`, start the uploader in a second shell with the same
+   sessions, count and rate. It must finish before the queue settles. Don't finalize the
+   sessions.
+
+   ```sh
+   python3 -B scripts/kubernetes/burst_upload.py upload --base-url https://<attendance-host> \
+     --sessions <id>[,<id>...] --photos <n> --rate <per-minute> \
+     --photo-dir .local/s03-24/photos --auth-file .local/s03-24/teacher.token \
+     --uploads .local/s03-24/uploads.json [--ca-file <ca.pem>]
+   ```
+
+   It sends exactly `--photos` uploads, one at a time, round-robin over the sessions, and
+   starts each one no sooner than 60/`--rate` seconds after the previous 201 arrived.
+   Upload *n* always has the Idempotency-Key and X-Correlation-ID `burst-<run>-<n>` and the
+   same bytes, so a retry after a network error (up to `--retries`, default 2) recovers the
+   original photo instead of storing a second one. It rewrites `--uploads` after every
+   201, so the file lists every 201 received even if the run stops. Any other status stops
+   the run; so does a network error that the retries don't recover. Exit 0 = exactly
+   `--photos` 201s and no error; 1 = an error happened, also one a retry recovered (the
+   output says which upload); 2 = bad arguments or inputs, nothing sent. It refuses an
+   existing `--uploads` file. Plain `http` is accepted only to a loopback address (for
+   example through `kubectl port-forward`); otherwise use `https`, verified against
+   `--ca-file` or the system CAs.
 
 Every `--interval` seconds (default 15) it samples the lag of group `recognition` on
 `photo.stored` and the Ready replicas. A partition with no committed offset counts its

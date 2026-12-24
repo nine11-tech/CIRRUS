@@ -1,0 +1,392 @@
+"""S03-24 burst uploader: send an authorized, bounded burst of synthetic photos. Python 3.12+, stdlib.
+
+    python3 -B scripts/kubernetes/burst_upload.py synthesize --out-dir .local/s03-24/photos \
+        --count 36 [--width 640 --height 480]
+
+    python3 -B scripts/kubernetes/burst_upload.py upload --base-url https://HOST \
+        --sessions S1,S2 --photos 36 --rate 60 --photo-dir .local/s03-24/photos \
+        --auth-file .local/s03-24/teacher.token --uploads .local/s03-24/uploads.json \
+        [--ca-file CA.pem] [--run-id ID] [--retries 2] [--retry-wait 2] [--request-timeout 30]
+
+`synthesize` writes faceless PNGs (diagonal stripes from a SHA-256 of the file name; no person).
+`upload` only sends files that are byte-for-byte what `synthesize` makes for that name, so no
+other image (and no student photograph) can be sent by mistake.
+
+`upload` sends exactly --photos uploads to POST /api/v1/attendance/sessions/{session_id}/photos,
+one at a time, round-robin over --sessions and over the files. Each upload n has a stable
+Idempotency-Key and X-Correlation-ID, burst-<run>-<n>, and the same bytes on every attempt, so a
+retry after a network error recovers the original photo instead of storing a second one
+(contracts/http/v1/attendance.openapi.json). An upload starts no sooner than 60/--rate seconds
+after the previous 201 arrived, so the acknowledgements are never faster than the rate.
+
+It writes --uploads, the file scripts/kubernetes/burst_collect.py reads:
+{"uploads": [{"photo_id", "session_id", "at"}, ...]}, one row per 201, photo_id and session_id
+from the response body, "at" the UTC time the response arrived. The file is rewritten after
+every 201, so it lists every 201 received even if the run stops early.
+
+Any status other than 201 stops the run. A network error is retried with the same key up to
+--retries times, then stops the run. Either one is reported and the exit is 1, also when a
+retry recovered. Exit 0 = exactly --photos 201s and no error, 1 = an upload failed, 2 = bad
+arguments or inputs (nothing was sent).
+
+The teacher's Keystone token is read from --auth-file and is sent only in the Authorization
+header. It is never printed, logged or written. Plain http is allowed only to a loopback host
+(e.g. kubectl port-forward); anything else needs https, verified against --ca-file or the
+system CAs.
+"""
+import argparse
+from datetime import datetime, timezone
+from hashlib import sha256
+import http.client
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import ssl
+import struct
+import sys
+import time
+from urllib.parse import quote, urlsplit
+import zlib
+
+# contracts/common/v1.json Id.
+ID = re.compile(r'[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+RUN_ID = re.compile(r'[a-z0-9]{1,32}')
+# services/auth/policy.py: one Bearer credential, header at most 8192 characters.
+CREDENTIAL = re.compile(r'[A-Za-z0-9._~+/\-]+=*')
+MAX_AUTHORIZATION = 8192
+API = '/api/v1/attendance/sessions/{}/photos'
+MAX_PHOTOS = 1000
+MAX_RATE = 600
+MAX_PHOTO_BYTES = 10 * 1024 * 1024
+MAX_SIDE = 4096
+PHOTO_NAME = re.compile(r'synthetic-(\d{5})\.png')
+PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+
+
+class InputError(ValueError):
+    """Bad arguments or inputs: exit 2, nothing sent."""
+
+
+# ------------------------------------------------------------------ synthetic photos
+
+def synthetic_png(name, width, height):
+    """A faceless PNG: diagonal grey stripes from SHA-256(name). Deterministic for its inputs."""
+    shade = sha256(name.encode('utf-8')).digest()
+    cycle = bytes(v for v in shade for _ in range(3))  # pixel k of the cycle is grey shade[k]
+    span = width * 3
+    reps = span // len(cycle) + 2
+    rows = []
+    for y in range(height):
+        start = (y % len(shade)) * 3
+        rows.append(b'\x00' + (cycle[start:] + cycle * reps)[:span])
+
+    def chunk(kind, data):
+        return struct.pack('>I', len(data)) + kind + data + struct.pack('>I', zlib.crc32(kind + data))
+    header = struct.pack('>IIBBBBB', width, height, 8, 2, 0, 0, 0)
+    return (PNG_SIGNATURE + chunk(b'IHDR', header) + chunk(b'IDAT', zlib.compress(b''.join(rows), 9))
+            + chunk(b'IEND', b''))
+
+
+def side(value, where):
+    if not 16 <= value <= MAX_SIDE:
+        raise InputError(f'{where} must be 16..{MAX_SIDE}')
+    return value
+
+
+def synthesize(out_dir, count, width, height):
+    side(width, '--width'), side(height, '--height')
+    if not 1 <= count <= MAX_PHOTOS:
+        raise InputError(f'--count must be 1..{MAX_PHOTOS}')
+    out = Path(out_dir)
+    out.mkdir(parents=True, exist_ok=True)
+    if any(out.iterdir()):
+        raise InputError(f'{out} is not empty')
+    for n in range(1, count + 1):
+        name = f'synthetic-{n:05d}.png'
+        (out / name).write_bytes(synthetic_png(name, width, height))
+    return count
+
+
+def load_photos(photo_dir):
+    """[(name, bytes)] of the folder, each verified to be exactly what synthesize makes."""
+    folder = Path(photo_dir)
+    if not folder.is_dir():
+        raise InputError(f'--photo-dir {folder} is not a folder')
+    photos = []
+    for path in sorted(folder.iterdir()):
+        if not PHOTO_NAME.fullmatch(path.name) or not path.is_file():
+            raise InputError(f'{path.name}: not a synthetic photo from "synthesize"; remove it')
+        data = path.read_bytes()
+        if len(data) > MAX_PHOTO_BYTES or len(data) < 33 or data[:8] != PNG_SIGNATURE:
+            raise InputError(f'{path.name}: not a synthetic photo from "synthesize"')
+        width, height = struct.unpack('>II', data[16:24])
+        if (not 16 <= width <= MAX_SIDE or not 16 <= height <= MAX_SIDE
+                or data != synthetic_png(path.name, width, height)):
+            raise InputError(f'{path.name}: not a synthetic photo from "synthesize"')
+        photos.append((path.name, data))
+    if not photos:
+        raise InputError(f'--photo-dir {folder} has no synthetic photos')
+    return photos
+
+
+# ------------------------------------------------------------------ plan and transport
+
+def read_credential(path):
+    """The token from --auth-file. Errors never quote the file's content."""
+    try:
+        raw = Path(path).read_bytes()
+    except OSError as error:
+        raise InputError(f'--auth-file cannot be read ({error.strerror})') from None
+    try:
+        value = raw.decode('ascii').strip()
+    except UnicodeDecodeError:
+        raise InputError('--auth-file does not hold one token') from None
+    if not CREDENTIAL.fullmatch(value) or len('Bearer ' + value) > MAX_AUTHORIZATION:
+        raise InputError('--auth-file does not hold one token')
+    try:
+        if os.stat(path).st_mode & 0o077:
+            print('warning: --auth-file is readable by other users; chmod 600 it', file=sys.stderr)
+    except OSError:
+        pass
+    return value
+
+
+def target(base_url, ca_file):
+    """(scheme, host, port, prefix, ssl context) for --base-url."""
+    parts = urlsplit(base_url)
+    if parts.scheme not in ('http', 'https') or not parts.hostname or parts.username or parts.password:
+        raise InputError('--base-url must be http(s)://host[:port][/prefix] with no user info')
+    if parts.query or parts.fragment:
+        raise InputError('--base-url must have no query or fragment')
+    try:
+        port = parts.port
+    except ValueError:
+        raise InputError('--base-url has a bad port') from None
+    host = parts.hostname
+    if parts.scheme == 'http':
+        try:
+            loopback = host == 'localhost' or ipaddress.ip_address(host).is_loopback
+        except ValueError:
+            loopback = False
+        if not loopback:
+            raise InputError('plain http is allowed only to a loopback host; use https')
+        if ca_file:
+            raise InputError('--ca-file needs an https --base-url')
+        context = None
+    else:
+        try:
+            context = ssl.create_default_context(cafile=ca_file or None)
+        except (OSError, ssl.SSLError) as error:
+            raise InputError(f'--ca-file cannot be used ({error})') from None
+    return parts.scheme, host, port, parts.path.rstrip('/'), context
+
+
+class Clock:
+    """Wall time for "at", a monotonic clock for spacing. Tests inject a fake one."""
+    monotonic = staticmethod(time.monotonic)
+    sleep = staticmethod(time.sleep)
+
+    @staticmethod
+    def now():
+        return datetime.now(timezone.utc)
+
+
+def utc(moment):
+    return moment.astimezone(timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def multipart(photo, name, correlation):
+    boundary = 'cirrus-burst-' + secrets.token_hex(12)
+    body = (f'--{boundary}\r\nContent-Disposition: form-data; name="file"; filename="{name}"\r\n'
+            'Content-Type: image/png\r\n\r\n').encode('ascii') + photo + (
+            f'\r\n--{boundary}\r\nContent-Disposition: form-data; name="correlation_id"\r\n'
+            f'Content-Type: text/plain\r\n\r\n{correlation}\r\n--{boundary}--\r\n').encode('ascii')
+    return f'multipart/form-data; boundary={boundary}', body
+
+
+class Uploader:
+    def __init__(self, *, base_url, sessions, photos, rate, files, credential, out, run_id,
+                 ca_file='', retries=2, retry_wait=2.0, request_timeout=30.0, clock=Clock,
+                 stdout=sys.stdout):
+        self.scheme, self.host, self.port, self.prefix, self.context = target(base_url, ca_file)
+        self.sessions, self.photos, self.rate, self.files = sessions, photos, rate, files
+        self.credential, self.out, self.run_id = credential, Path(out), run_id
+        self.retries, self.retry_wait, self.request_timeout = retries, retry_wait, request_timeout
+        self.clock, self.stdout = clock, stdout
+        self.rows, self.errors = [], []
+
+    def say(self, message):
+        print(message, file=self.stdout, flush=True)
+
+    def write(self):
+        tmp = self.out.with_name(self.out.name + '.tmp')
+        tmp.write_text(json.dumps({'uploads': self.rows}, indent=2) + '\n', encoding='utf-8')
+        os.replace(tmp, self.out)
+
+    def send(self, session, content_type, body, key):
+        """(status, parsed JSON or None). Raises OSError or HTTPException on a network error."""
+        cls = http.client.HTTPSConnection if self.scheme == 'https' else http.client.HTTPConnection
+        extra = {'context': self.context} if self.scheme == 'https' else {}
+        conn = cls(self.host, self.port, timeout=self.request_timeout, **extra)
+        try:
+            conn.request('POST', self.prefix + API.format(quote(session, safe='')), body=body, headers={
+                'Authorization': 'Bearer ' + self.credential, 'Content-Type': content_type,
+                'Content-Length': str(len(body)), 'X-Correlation-ID': key, 'Idempotency-Key': key,
+                'Accept': 'application/json'})
+            response = conn.getresponse()
+            raw = response.read(65536)
+            try:
+                payload = json.loads(raw)
+            except ValueError:
+                payload = None
+            return response.status, payload
+        finally:
+            conn.close()
+
+    def upload_one(self, n):
+        """Upload n (1-based). True when its 201 was recorded."""
+        session = self.sessions[(n - 1) % len(self.sessions)]
+        name, photo = self.files[(n - 1) % len(self.files)]
+        key = f'burst-{self.run_id}-{n:05d}'
+        content_type, body = multipart(photo, name, key)
+        label = f'upload {n}/{self.photos} session {session}'
+        for attempt in range(self.retries + 1):
+            if attempt:
+                self.clock.sleep(self.retry_wait)
+            try:
+                status, payload = self.send(session, content_type, body, key)
+            except (OSError, http.client.HTTPException) as error:
+                self.errors.append(f'{label}: network error on attempt {attempt + 1} '
+                                   f'({type(error).__name__}: {str(error)[:200]})')
+                self.say(self.errors[-1] + ('; retrying with the same Idempotency-Key'
+                                            if attempt < self.retries else '; giving up'))
+                continue
+            arrived = self.clock.now()
+            if status != 201:
+                code = payload.get('code') if isinstance(payload, dict) else None
+                self.errors.append(f'{label}: HTTP {status}' + (f' {code}' if isinstance(code, str)
+                                                                and ID.fullmatch(code) else ''))
+                self.say(self.errors[-1] + '; stopping')
+                return False
+            photo_id = payload.get('photo_id') if isinstance(payload, dict) else None
+            if (not isinstance(photo_id, str) or not ID.fullmatch(photo_id)
+                    or payload.get('session_id') != session):
+                self.errors.append(f'{label}: 201 without a valid photo_id for this session')
+                self.say(self.errors[-1] + '; stopping')
+                return False
+            if any(row['photo_id'] == photo_id for row in self.rows):
+                self.errors.append(f'{label}: 201 repeats photo {photo_id} of an earlier upload')
+                self.say(self.errors[-1] + '; stopping')
+                return False
+            self.rows.append({'photo_id': photo_id, 'session_id': session, 'at': utc(arrived)})
+            try:
+                self.write()
+            except OSError as error:
+                self.errors.append(f'{label}: 201 photo {photo_id} at {utc(arrived)}, but {self.out} '
+                                   f'could not be written ({error.strerror}); stopping')
+                self.say(self.errors[-1])
+                return False
+            self.say(f'{label}: 201 photo {photo_id} at {utc(arrived)}')
+            return True
+        return False
+
+    def run(self):
+        interval = 60 / self.rate
+        self.say(f'run {self.run_id}: {self.photos} upload(s) into {len(self.sessions)} session(s), '
+                 f'at most {self.rate}/min, from {len(self.files)} synthetic photo(s)')
+        try:
+            self.write()
+        except OSError as error:
+            self.say(f'FAIL: {self.out} cannot be written ({error.strerror}); nothing sent')
+            return 1
+        last_ack = None
+        for n in range(1, self.photos + 1):
+            if last_ack is not None:
+                wait = last_ack + interval - self.clock.monotonic()
+                if wait > 0:
+                    self.clock.sleep(wait)
+            if not self.upload_one(n):
+                break
+            last_ack = self.clock.monotonic()
+        self.say(f'{len(self.rows)} of {self.photos} upload(s) acknowledged with 201; '
+                 f'{self.out} lists them')
+        if self.errors:
+            self.say(f'FAIL: {len(self.errors)} error(s); see above')
+            return 1
+        return 0 if len(self.rows) == self.photos else 1
+
+
+# ------------------------------------------------------------------ command line
+
+def session_list(value):
+    sessions = [s for s in value.split(',')]
+    if not sessions or any(not ID.fullmatch(s) for s in sessions) or len(set(sessions)) != len(sessions):
+        raise InputError('--sessions must be distinct contract IDs, comma-separated')
+    return sessions
+
+
+def parser():
+    p = argparse.ArgumentParser(description=__doc__.split('\n')[0])
+    sub = p.add_subparsers(dest='command', required=True)
+    s = sub.add_parser('synthesize', help='write faceless synthetic PNGs into an empty folder')
+    s.add_argument('--out-dir', required=True)
+    s.add_argument('--count', type=int, required=True)
+    s.add_argument('--width', type=int, default=640)
+    s.add_argument('--height', type=int, default=480)
+    u = sub.add_parser('upload', help='send the burst through the Attendance API')
+    u.add_argument('--base-url', required=True)
+    u.add_argument('--sessions', required=True, help='burst session IDs, comma-separated')
+    u.add_argument('--photos', type=int, required=True, help='exact number of uploads')
+    u.add_argument('--rate', type=int, required=True, help='maximum uploads per minute')
+    u.add_argument('--photo-dir', required=True, help='folder written by "synthesize"')
+    u.add_argument('--uploads', required=True, help='out file for burst_collect.py --uploads')
+    u.add_argument('--auth-file', required=True, help="file holding the teacher's Keystone token")
+    u.add_argument('--ca-file', default='')
+    u.add_argument('--run-id', default='', help='reuse to replay a run with the same keys')
+    u.add_argument('--retries', type=int, default=2)
+    u.add_argument('--retry-wait', type=float, default=2.0)
+    u.add_argument('--request-timeout', type=float, default=30.0)
+    return p
+
+
+def main(argv=None, clock=Clock, stdout=sys.stdout):
+    args = parser().parse_args(argv)
+    try:
+        if args.command == 'synthesize':
+            count = synthesize(args.out_dir, args.count, args.width, args.height)
+            print(f'wrote {count} synthetic photo(s) to {args.out_dir}', file=stdout)
+            return 0
+        if not 1 <= args.photos <= MAX_PHOTOS:
+            raise InputError(f'--photos must be 1..{MAX_PHOTOS}')
+        if not 1 <= args.rate <= MAX_RATE:
+            raise InputError(f'--rate must be 1..{MAX_RATE} per minute')
+        if not 0 <= args.retries <= 5 or not 0 <= args.retry_wait <= 60:
+            raise InputError('--retries must be 0..5 and --retry-wait 0..60 seconds')
+        if not 0 < args.request_timeout <= 300:
+            raise InputError('--request-timeout must be 0..300 seconds')
+        run_id = args.run_id or secrets.token_hex(8)
+        if not RUN_ID.fullmatch(run_id):
+            raise InputError('--run-id must be 1-32 lowercase letters or digits')
+        sessions = session_list(args.sessions)
+        if Path(args.uploads).exists():
+            raise InputError(f'--uploads {args.uploads} exists; keep it and pick a new file')
+        if not Path(args.uploads).resolve().parent.is_dir():
+            raise InputError(f'--uploads {args.uploads}: its folder does not exist')
+        files = load_photos(args.photo_dir)
+        credential = read_credential(args.auth_file)
+        uploader = Uploader(base_url=args.base_url, sessions=sessions, photos=args.photos,
+                            rate=args.rate, files=files, credential=credential, out=args.uploads,
+                            run_id=run_id, ca_file=args.ca_file, retries=args.retries,
+                            retry_wait=args.retry_wait, request_timeout=args.request_timeout,
+                            clock=clock, stdout=stdout)
+    except InputError as error:
+        print(f'error: {error}', file=sys.stderr)
+        return 2
+    return uploader.run()
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -7,8 +7,9 @@
 1. Samples consumer-group lag of `recognition` on photo.stored (kafka-consumer-groups in the broker
    pod) and Ready replicas of the cirrus-recognition Deployment every --interval seconds.
 2. After --baseline idle samples it prints "START UPLOADS" with the start time. The operator then
-   sends the authorized photos into the named burst sessions through the Attendance API, and the
-   uploader records every 201 response in --uploads; this script uploads nothing.
+   sends the authorized photos into the named burst sessions through the Attendance API with
+   scripts/kubernetes/burst_upload.py, which records every 201 response in --uploads;
+   this script uploads nothing.
 3. It stops once lag has risen and then stayed at zero for --settle samples, or at the timeout.
 4. It reads --uploads, the acknowledged uploads, independently of Kafka. Then it reads back, from
    the start of each topic: photo.stored (what the Attendance outbox published for the burst
