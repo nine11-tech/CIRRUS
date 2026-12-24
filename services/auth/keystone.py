@@ -7,6 +7,7 @@ import os
 import re
 import ssl
 import stat
+from threading import Lock
 from types import MappingProxyType
 import urllib.error
 import urllib.parse
@@ -33,6 +34,8 @@ AUTH_PERMISSIONS = TEACHER_SELF | TEACHER_MODULE
 STUDENTS_PERMISSIONS = frozenset({"students.read", "students.roster.read"})
 RECOGNITION_PERMISSIONS = frozenset({"recognition.read"})
 ATTENDANCE_PERMISSIONS = TEACHER_MODULE - STUDENTS_PERMISSIONS - RECOGNITION_PERMISSIONS
+# The only rights the private service map may hand out: reads between CIRRUS services.
+SERVICE_PERMISSIONS = frozenset({"students.roster.read", "recognition.read", "attendance.read"})
 
 
 class IdentityUnavailable(Exception):
@@ -64,6 +67,15 @@ class ModuleMapping:
 
     project_id: str
     required_role: str
+
+
+@dataclass(frozen=True)
+class ServiceGrant:
+    """Reviewed rights of one service identity, keyed by its Keystone user ID."""
+
+    project_id: str
+    modules: frozenset[str]
+    permissions: frozenset[str]
 
 
 def _object(pairs):
@@ -131,37 +143,42 @@ def _credential(path):
         raise ValueError("invalid Keystone credential file") from None
 
 
-def _module_scopes(path):
-    """Read a private mapping without following symlinks in any path component."""
+def _private_object(path):
+    """Read a private JSON object without following symlinks in any path component."""
+    if (not isinstance(path, str) or not os.path.isabs(path)
+            or path != os.path.normpath(path) or path == os.path.sep):
+        raise ValueError
+    parts = path.split(os.path.sep)[1:]
+    directory = os.open(os.path.sep, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        if (not isinstance(path, str) or not os.path.isabs(path)
-                or path != os.path.normpath(path) or path == os.path.sep):
-            raise ValueError
-        parts = path.split(os.path.sep)[1:]
-        directory = os.open(os.path.sep, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW)
-        try:
-            for part in parts[:-1]:
-                child = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
-                os.close(directory)
-                directory = child
-            fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
-            try:
-                info = os.fstat(fd)
-                if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                        or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)
-                        or info.st_nlink != 1 or info.st_size > 16384):
-                    raise ValueError
-                with os.fdopen(fd, "rb", closefd=False) as stream:
-                    raw = stream.read(16385)
-            finally:
-                os.close(fd)
-        finally:
+        for part in parts[:-1]:
+            child = os.open(part, os.O_PATH | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
             os.close(directory)
-        if len(raw) > 16384:
-            raise ValueError
-        data = _json(raw)
-        if type(data) is not dict:
-            raise ValueError
+            directory = child
+        fd = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
+        try:
+            info = os.fstat(fd)
+            if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
+                    or stat.S_IMODE(info.st_mode) not in (0o400, 0o600)
+                    or info.st_nlink != 1 or info.st_size > 16384):
+                raise ValueError
+            with os.fdopen(fd, "rb", closefd=False) as stream:
+                raw = stream.read(16385)
+        finally:
+            os.close(fd)
+    finally:
+        os.close(directory)
+    if len(raw) > 16384:
+        raise ValueError
+    data = _json(raw)
+    if type(data) is not dict:
+        raise ValueError
+    return data
+
+
+def _module_scopes(path):
+    try:
+        data = _private_object(path)
         result = {}
         for module, entry in data.items():
             if (not isinstance(module, str) or not _ID.fullmatch(module)
@@ -175,41 +192,94 @@ def _module_scopes(path):
         raise ValueError("invalid Attendance module scopes file") from None
 
 
+def _names(values):
+    """A non-empty JSON list of distinct strings."""
+    if (type(values) is not list or not values or any(not isinstance(value, str) for value in values)
+            or len(set(values)) != len(values)):
+        raise ValueError
+    return frozenset(values)
+
+
+def _service_identities(path, module_map):
+    """Read the reviewed service map. It may only narrow to reviewed modules and read rights."""
+    try:
+        data = _private_object(path)
+        if not data:
+            raise ValueError
+        result = {}
+        for subject, entry in data.items():
+            if (not _ID.fullmatch(subject) or type(entry) is not dict
+                    or set(entry) != {"project_id", "modules", "permissions"}
+                    or not isinstance(entry["project_id"], str)):
+                raise ValueError
+            modules, permissions = _names(entry["modules"]), _names(entry["permissions"])
+            if (not permissions <= SERVICE_PERMISSIONS
+                    or any(module not in module_map or module_map[module].project_id != entry["project_id"]
+                           for module in modules)):
+                raise ValueError
+            result[subject] = ServiceGrant(entry["project_id"], modules, permissions)
+        return result
+    except (OSError, ValueError, TypeError, UnicodeError, RecursionError, AttributeError):
+        raise ValueError("invalid Keystone service identities file") from None
+
+
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *args, **kwargs):
         return None
 
 
-class KeystoneValidator:
-    def __init__(self, credential, *, cafile, service_project, grant_resolver=None, module_map=None,
-                 max_evidence_age=None, permissions=ATTENDANCE_PERMISSIONS,
-                 opener=None, clock=None):
+class RenewableToken:
+    """One bearer kept in memory and renewed shortly before it expires.
+
+    `issue` returns (bearer, expiry) or raises. Parallel callers share one renewal, and share
+    its failure. The failure is not remembered: the next caller tries again.
+    """
+
+    def __init__(self, issue, clock, *, margin=timedelta(seconds=60)):
+        self._issue, self._clock, self._margin = issue, clock, margin
+        self._lock = Lock()
+        self._current = None
+        self._finished = 0
+
+    def _usable(self, margin):
+        current = self._current
+        return current[0] if current is not None and self._clock() < current[1] - margin else None
+
+    def __call__(self):
+        bearer = self._usable(self._margin)
+        if bearer is not None:
+            return bearer
+        seen = self._finished
+        with self._lock:
+            waited = self._finished != seen
+            # A renewal that ended while this caller waited also answers this caller.
+            bearer = self._usable(timedelta(0) if waited else self._margin)
+            if bearer is not None:
+                return bearer
+            if waited:
+                raise IdentityUnavailable("Keystone service authentication failed")
+            self._current = None
+            try:
+                self._current = self._issue()
+            finally:
+                self._finished += 1
+            return self._current[0]
+
+    def discard(self, bearer):
+        """Forget a bearer Keystone no longer accepts, unless it was already replaced."""
+        with self._lock:
+            if self._current is not None and self._current[0] == bearer:
+                self._current = None
+
+
+class KeystoneClient:
+    """Verified HTTPS to one Keystone endpoint with one application credential."""
+
+    def __init__(self, credential, *, cafile, opener=None, clock=None):
         self.credential = credential
-        if type(permissions) is not frozenset or not permissions <= AUTH_PERMISSIONS:
-            raise ValueError("invalid service permissions")
-        self.permissions = permissions
         self.endpoint = _endpoint(credential["auth_url"])
-        if not isinstance(service_project, str) or not _ID.fullmatch(service_project):
-            raise ValueError("invalid Keystone service project")
         if not isinstance(cafile, str) or not cafile.strip():
             raise ValueError("Keystone CA file is required")
-        self.service_project = service_project
-        self.grant_resolver = grant_resolver
-        if ((max_evidence_age is not None and
-             (type(max_evidence_age) is not timedelta or max_evidence_age <= timedelta(0)))
-                or (grant_resolver is not None and max_evidence_age is None)):
-            raise ValueError("invalid maximum evidence age")
-        self.max_evidence_age = max_evidence_age
-        if module_map is None:
-            module_map = {}
-        if (type(module_map) is not dict or any(
-                not isinstance(module, str) or not _ID.fullmatch(module)
-                or type(mapping) is not ModuleMapping
-                or not isinstance(mapping.project_id, str) or not _ID.fullmatch(mapping.project_id)
-                or not isinstance(mapping.required_role, str) or not _ID.fullmatch(mapping.required_role)
-                for module, mapping in module_map.items())):
-            raise ValueError("invalid module mapping")
-        self.module_map = MappingProxyType(module_map.copy())
         self.clock = clock or (lambda: datetime.now(timezone.utc))
         if opener is None:
             context = ssl.create_default_context(cafile=cafile)
@@ -236,7 +306,8 @@ class KeystoneValidator:
         except Exception:
             raise IdentityUnavailable("Keystone identity dependency unavailable") from None
 
-    def _service_token(self):
+    def issue(self, project, role):
+        """Authenticate; accept only a token for exactly this project, method and role."""
         payload = {"auth": {"identity": {"methods": ["application_credential"],
                     "application_credential": {"id": self.credential["application_credential_id"],
                                                "secret": self.credential["application_credential_secret"]}}}}
@@ -244,23 +315,68 @@ class KeystoneValidator:
                                                payload=json.dumps(payload).encode())
         try:
             token = _json(body)["token"]
-            service_token = headers.get("X-Subject-Token")
-            if (status != 201 or not isinstance(service_token, str) or not _TOKEN.fullmatch(service_token)
-                    or token["project"]["id"] != self.service_project
+            bearer = headers.get("X-Subject-Token")
+            if (status != 201 or not isinstance(bearer, str) or not _TOKEN.fullmatch(bearer)
+                    or token["project"]["id"] != project
                     or token["methods"] != ["application_credential"]
-                    or [r["name"] for r in token["roles"]] != ["service"]
+                    or [r["name"] for r in token["roles"]] != [role]
                     or _expiry(token["expires_at"]) <= self.clock()):
                 raise ValueError
-            return service_token
+            return bearer, _expiry(token["expires_at"])
         except (ValueError, KeyError, TypeError, UnicodeError, RecursionError, AttributeError):
             raise IdentityUnavailable("Keystone service authentication failed") from None
+
+
+class KeystoneValidator(KeystoneClient):
+    def __init__(self, credential, *, cafile, service_project, grant_resolver=None, module_map=None,
+                 max_evidence_age=None, permissions=ATTENDANCE_PERMISSIONS, service_map=None,
+                 opener=None, clock=None):
+        super().__init__(credential, cafile=cafile, opener=opener, clock=clock)
+        if type(permissions) is not frozenset or not permissions <= AUTH_PERMISSIONS:
+            raise ValueError("invalid service permissions")
+        self.permissions = permissions
+        if not isinstance(service_project, str) or not _ID.fullmatch(service_project):
+            raise ValueError("invalid Keystone service project")
+        self.service_project = service_project
+        self.grant_resolver = grant_resolver
+        if ((max_evidence_age is not None and
+             (type(max_evidence_age) is not timedelta or max_evidence_age <= timedelta(0)))
+                or (grant_resolver is not None and max_evidence_age is None)):
+            raise ValueError("invalid maximum evidence age")
+        self.max_evidence_age = max_evidence_age
+        if module_map is None:
+            module_map = {}
+        if (type(module_map) is not dict or any(
+                not isinstance(module, str) or not _ID.fullmatch(module)
+                or type(mapping) is not ModuleMapping
+                or not isinstance(mapping.project_id, str) or not _ID.fullmatch(mapping.project_id)
+                or not isinstance(mapping.required_role, str) or not _ID.fullmatch(mapping.required_role)
+                for module, mapping in module_map.items())):
+            raise ValueError("invalid module mapping")
+        self.module_map = MappingProxyType(module_map.copy())
+        service_map = {} if service_map is None else service_map
+        if (type(service_map) is not dict or any(
+                type(grant) is not ServiceGrant or not grant.permissions <= SERVICE_PERMISSIONS
+                for grant in service_map.values())):
+            raise ValueError("invalid service identities")
+        self.service_map = MappingProxyType(service_map.copy())
+        # Only the validator's own token is reused. Callers are checked on every request.
+        self._service_token = RenewableToken(lambda: self.issue(self.service_project, "service"),
+                                             lambda: self.clock())
+
+    def _get(self, path, headers=None):
+        """GET as the validation service. Renew once if Keystone stopped accepting its token."""
+        for last in (False, True):
+            bearer = self._service_token()
+            status, _, body = self._request("GET", path=path, headers={**(headers or {}), "X-Auth-Token": bearer})
+            if status != 401 or last:
+                return status, body
+            self._service_token.discard(bearer)
 
     def validate(self, credential):
         if not isinstance(credential, str) or not _TOKEN.fullmatch(credential):
             return None
-        service_token = self._service_token()
-        status, _, body = self._request("GET", headers={"X-Auth-Token": service_token,
-                                                        "X-Subject-Token": credential})
+        status, body = self._get("/auth/tokens", {"X-Subject-Token": credential})
         if status == 404:
             return None
         if status != 200:
@@ -285,6 +401,8 @@ class KeystoneValidator:
             methods_set = frozenset(methods)
             role_names = frozenset(r["name"] for r in roles)
             names = role_names & _KNOWN_ROLES
+            if methods_set == {"application_credential"}:
+                return self._service_identity(subject, project, role_names)
             # Only a pure password login that holds teacher and no other CIRRUS role can be a
             # teacher. Neither fact establishes a module grant.
             if methods_set != {"password"} or names != {"teacher"}:
@@ -332,14 +450,30 @@ class KeystoneValidator:
         except Exception:
             raise IdentityUnavailable("Keystone identity response or grants invalid") from None
 
+    def _service_identity(self, subject, project, role_names):
+        """Rights of a reviewed service user, or none. Never a human."""
+        denied = Identity(subject, project, role_names & _KNOWN_ROLES, False)
+        grant = self.service_map.get(subject)
+        # `service` is the validation credential's role; it must never carry application rights.
+        if (grant is None or grant.project_id != project
+                or role_names & (_KNOWN_ROLES | {"service"}) != {"worker"}):
+            return denied
+        permissions = grant.permissions & self.permissions
+        if not permissions:
+            return denied
+        return Identity(subject, project, frozenset({"worker"}), False,
+                        module_permissions={module: permissions for module in grant.modules})
 
-def _configured_validator(permissions):
+
+def _configured_validator(permissions, *, services=False):
     credential = _credential(os.environ.get("CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE"))
     scopes_path = os.environ.get("CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE")
     module_map = _module_scopes(scopes_path) if scopes_path is not None else {}
+    services_path = os.environ.get("CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE") if services else None
+    service_map = _service_identities(services_path, module_map) if services_path is not None else {}
     return KeystoneValidator(credential, cafile=os.environ.get("CIRRUS_KEYSTONE_CA_FILE"),
                              service_project=os.environ.get("CIRRUS_KEYSTONE_SERVICE_PROJECT_ID"),
-                             module_map=module_map, permissions=permissions)
+                             module_map=module_map, permissions=permissions, service_map=service_map)
 
 
 def attendance_validator():
@@ -357,9 +491,8 @@ class KeystoneGroupResolver:
     def __init__(self, validator):
         self.validator = validator
 
-    def _collection(self, path, key, bearer):
-        status, _, body = self.validator._request(
-            "GET", path=path, headers={"X-Auth-Token": bearer})
+    def _collection(self, path, key):
+        status, body = self.validator._get(path)
         if status != 200:
             raise IdentityUnavailable("Keystone grant lookup unavailable")
         data = _json(body)
@@ -382,11 +515,10 @@ class KeystoneGroupResolver:
         if not any(m.project_id == project for m in self.validator.module_map.values()):
             return None
         observed = self.validator.clock()
-        bearer = self.validator._service_token()
-        groups = self._collection(f"/users/{subject}/groups", "groups", bearer)
+        groups = self._collection(f"/users/{subject}/groups", "groups")
         assignments = set()
         for group in groups:
-            values = self._collection(f"/projects/{project}/groups/{group}/roles", "roles", bearer)
+            values = self._collection(f"/projects/{project}/groups/{group}/roles", "roles")
             names = set()
             for role in values.values():
                 name = role.get("name")
@@ -398,16 +530,16 @@ class KeystoneGroupResolver:
                     assignments.add((group, project, name))
         # Membership must still exist after role lookup. A changed set invalidates
         # the observation; no atomic snapshot across Keystone endpoints is claimed.
-        if set(groups) != set(self._collection(f"/users/{subject}/groups", "groups", bearer)):
+        if set(groups) != set(self._collection(f"/users/{subject}/groups", "groups")):
             return None
         return TrustedGrants(subject, project, methods, roles, frozenset(groups),
                              frozenset(assignments), observed,
                              observed + self.validator.max_evidence_age, False)
 
 
-def _live_validator(permissions):
+def _live_validator(permissions, *, services=True):
     """Re-read Keystone grants for every request; nothing about a caller is remembered."""
-    validator = _configured_validator(permissions)
+    validator = _configured_validator(permissions, services=services)
     if not validator.module_map:
         raise ValueError("live validator requires module scopes")
     validator.max_evidence_age = timedelta(seconds=15)
@@ -431,5 +563,8 @@ def students_validator():
 
 
 def auth_validator():
-    """Self rights and the whole teacher set: /me and access checks answer for every service."""
-    return _live_validator(AUTH_PERMISSIONS)
+    """Self rights and the whole teacher set: /me and access checks answer for every service.
+
+    No CIRRUS service calls Auth, so service identities get no rights here.
+    """
+    return _live_validator(AUTH_PERMISSIONS, services=False)

@@ -225,3 +225,10 @@ def build(factory, folder, keystone, **settings):
         validator = factory()
     validator.clock = keystone.clock
     return validator
+
+
+def service_map(modules=(MODULE,), project=PROJECT):
+    """The reviewed private map: Keystone user ID -> project, modules and permissions."""
+    return {subject: {'project_id': project, 'modules': list(modules), 'permissions': permissions}
+            for subject, permissions in ((ATTENDANCE_SERVICE, ['students.roster.read', 'recognition.read']),
+                                         (RECOGNITION_SERVICE, ['attendance.read']))}
