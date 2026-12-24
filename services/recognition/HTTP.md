@@ -48,7 +48,8 @@ The factory also uses the other `CIRRUS_KEYSTONE_*` settings and
 [Auth README](../auth/README.md#keystone-integration). It grants only `recognition.read`.
 
 **Known limit:** reads are authorized per module. Recognition does not know who created
-a session, so every teacher of a module can read that module's recognition results.
+a session, so every teacher of a module can read that module's recognition results, even
+though Attendance refuses them the session itself.
 
 Run `python -m services.recognition`. `/healthz` checks database connectivity.
 No model cache or image bytes are needed in the API process. The deployment must

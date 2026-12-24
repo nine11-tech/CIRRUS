@@ -174,10 +174,12 @@ def attendance_server(address, connect, token_validator, dependencies=None, *, u
             with connect() as db:
                 context = store.session_context(db, session_id)
             scope = Scope(project_id=project_id, module_id=context["module_id"])
+            # Rights first: a caller without them must not learn that the session is finalized.
+            if (not allows(identity, OPERATION["x-authorization"], scope)
+                    or not runtime_store.owns(identity, context)):
+                raise store.ServiceError(403)
             if context["finalized"]:
                 raise store.ServiceError(409)
-            if not allows(identity, OPERATION["x-authorization"], scope):
-                raise store.ServiceError(403)
             return identity
 
         def _body(self, correlation):
