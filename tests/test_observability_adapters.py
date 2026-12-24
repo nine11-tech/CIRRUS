@@ -67,15 +67,21 @@ class HTTPInstrumentationTests(unittest.TestCase):
 
     def setUp(self):
         self.collector, self.observed = Collector(), threading.Event()
+        # students records its span after it has written its response, so auth can answer
+        # before that record arrives: requests through students also wait for it.
+        self.students_observed = threading.Event()
         def sink(line):
             self.collector(line)
-            if json.loads(line)['service'] == 'auth':
+            service = json.loads(line)['service']
+            if service == 'auth':
                 self.observed.set()
+            elif service == 'students':
+                self.students_observed.set()
         self.auth_telemetry.sink = self.students_telemetry.sink = sink
         self.auth_telemetry.metrics, self.students_telemetry.metrics = Metrics(), Metrics()
         self.db.reset_mock()
 
-    def request(self, path='/api/v1/auth/me', *, correlation=CORRELATION, extra=None):
+    def request(self, path='/api/v1/auth/me', *, correlation=CORRELATION, extra=None, students=False):
         headers = {'Authorization': 'Bearer ' + demo_credential('teacher'), 'X-Correlation-ID': correlation}
         headers.update(extra or {})
         with closing(HTTPConnection(*self.auth.server_address, timeout=3)) as client:
@@ -83,11 +89,14 @@ class HTTPInstrumentationTests(unittest.TestCase):
             response = client.getresponse()
             result = response.status, dict(response.headers), json.loads(response.read())
         self.assertTrue(self.observed.wait(timeout=2), 'HTTP telemetry did not reach the sink')
+        if students:
+            self.assertTrue(self.students_observed.wait(timeout=2), 'students telemetry did not reach the sink')
         return result
 
     def test_public_http_starts_new_trace_at_each_untrusted_boundary(self):
         parent = '00-' + '1' * 32 + '-' + '2' * 16 + '-01'
-        status, headers, payload = self.request('/api/v1/students/modules', extra={'traceparent': parent})
+        status, headers, payload = self.request('/api/v1/students/modules', extra={'traceparent': parent},
+                                                students=True)
         self.assertEqual(status, 200)
         self.assertEqual(headers['X-Correlation-ID'], CORRELATION)
         self.assertEqual(payload, {'items': [{'module_id': MODULE, 'module_name': 'Synthetic Module'}]})
@@ -148,7 +157,7 @@ class HTTPInstrumentationTests(unittest.TestCase):
         self.db.execute.side_effect = error
         try:
             with self.assertLogs('services.students.http', level='ERROR') as logs:
-                status, _, _ = self.request('/api/v1/students/modules')
+                status, _, _ = self.request('/api/v1/students/modules', students=True)
             self.assertEqual(status, 503)
             self.assertIn('40P01', str(logs.output))
             self.assertNotIn('synthetic-secret-sql', str(logs.output))
@@ -163,12 +172,13 @@ class HTTPInstrumentationTests(unittest.TestCase):
             with self.subTest(state=state):
                 self.collector = Collector()
                 self.observed.clear()
+                self.students_observed.clear()
                 error = RuntimeError('private exception body')
                 if state != 'unrelated':
                     error.sqlstate = state
                 self.db.execute.side_effect = error
                 try:
-                    status, _, _ = self.request('/api/v1/students/modules')
+                    status, _, _ = self.request('/api/v1/students/modules', students=True)
                     self.assertEqual(status, 503)
                     record = next(r for r in self.collector.records() if r['service'] == 'students')
                     self.assertEqual(record['error_category'], category)

@@ -16,6 +16,7 @@ from services.attendance.outbox import run as run_outbox
 from services.attendance.photos import PhotoUploadService
 from services.attendance.store import postgres_connector
 from services.attendance.finalization_outbox import dispatch_one as dispatch_finalization
+from services import kafka_tls
 
 
 LOGGER = logging.getLogger(__name__)
@@ -115,7 +116,7 @@ def main():
             or not 1 <= port <= 65535):
         raise ValueError("invalid attendance bind address")
     producer = Producer({"bootstrap.servers": bootstrap, "acks": "all",
-                         "enable.idempotence": True})
+                         "enable.idempotence": True, **kafka_tls.client_settings()})
     server = attendance_server(
         (bind_host, port), connect=connect, token_validator=identity_validator,
         upload_service=upload_service, project_id=project_id,

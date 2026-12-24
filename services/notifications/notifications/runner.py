@@ -34,6 +34,7 @@ import time
 
 from . import handlers, store
 from .handlers import events, ROOT
+from services import kafka_tls
 from services.observability.context import carrier_headers
 from services.observability.telemetry import safe_drop
 
@@ -101,7 +102,8 @@ def check_retry_seconds(value):
 
 
 def producer(kafka, bootstrap):
-    return kafka.Producer({'bootstrap.servers': bootstrap, 'acks': 'all', 'enable.idempotence': True, **QUIET})
+    return kafka.Producer({'bootstrap.servers': bootstrap, 'acks': 'all', 'enable.idempotence': True, **QUIET,
+                           **kafka_tls.client_settings()})
 
 
 def poll_interval_ms(policy, groups=1):
@@ -122,7 +124,7 @@ def consumer(kafka, bootstrap, group, *, from_beginning=False, on_assigned=None,
     c = kafka.Consumer({'bootstrap.servers': bootstrap, 'group.id': group, 'enable.auto.commit': False,
                         'auto.offset.reset': 'earliest',
                         'max.poll.interval.ms': poll_interval_ms(policy, groups),
-                        **QUIET})
+                        **QUIET, **kafka_tls.client_settings()})
 
     def assigned(cons, partitions):
         if from_beginning:  # Replay: re-read everything this group already committed.

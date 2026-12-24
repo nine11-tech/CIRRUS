@@ -11,11 +11,12 @@ const flagLabels: Record<FlagReason, string> = {
   outside_roster: "Candidate outside the official roster",
 };
 
-export function ReviewStep({ view, draft, busy, onDraft, onSave }: {
+export function ReviewStep({ view, draft, busy, onDraft, onSave, onSaveDraft }: {
   view: ReviewView;
   draft: ReviewDraft;
   busy: boolean;
   onDraft: (draft: ReviewDraft) => void;
+  onSaveDraft?: (input: ReviewSubmission) => void;
   onSave: (input: ReviewSubmission) => void;
 }) {
   const [issues, setIssues] = useState<readonly ReviewIssue[]>([]);
@@ -41,13 +42,15 @@ export function ReviewStep({ view, draft, busy, onDraft, onSave }: {
     <form className="demo-form demo-review" noValidate onSubmit={(event) => {
       event.preventDefault();
       if (busy) return;
-      const prepared = reviewSubmission(view, draft);
+      const partial = (event.nativeEvent as SubmitEvent).submitter?.id === "save-draft";
+      const prepared = reviewSubmission(view, draft, partial);
       if (!prepared.ok) {
         setIssues(prepared.issues);
         return;
       }
       setIssues([]);
-      onSave(prepared.input);
+      if (partial && onSaveDraft) onSaveDraft(prepared.input);
+      else onSave(prepared.input);
     }}>
       <p>Result {view.result.id} · Snapshot {view.result.snapshotId} v{view.result.rosterVersion}</p>
       {issues.length > 0 && (
@@ -149,7 +152,12 @@ export function ReviewStep({ view, draft, busy, onDraft, onSave }: {
       <label htmlFor="review-reason">Session review reason</label>
       <textarea id="review-reason" rows={2} required disabled={busy} aria-invalid={invalid("review-reason")}
         value={draft.reason} onChange={(event) => onDraft({ ...draft, reason: event.target.value })} />
-      <div className="demo-actions"><button disabled={busy}>Review final decisions</button></div>
+      {onSaveDraft && <p>To save a draft, give a session reason and finish each entry you started.
+        You can leave other entries blank.</p>}
+      <div className="demo-actions">
+        <button disabled={busy}>Review final decisions</button>
+        {onSaveDraft && <button id="save-draft" disabled={busy}>Save draft</button>}
+      </div>
     </form>
   );
 }

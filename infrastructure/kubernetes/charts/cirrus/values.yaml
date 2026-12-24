@@ -126,6 +126,10 @@ services:
       CIRRUS_SWIFT_CA_FILE:
         configMap: cirrus-swift-ca
         key: ca.pem
+      # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
+      CIRRUS_KAFKA_CA_FILE:
+        configMap: cirrus-kafka-ca
+        key: ca.pem
     probes: {}
     resources:
       requests: {cpu: 100m, memory: 128Mi}
@@ -149,6 +153,11 @@ services:
       CIRRUS_DB_PASSWORD:
         name: cirrus-notifications-db
         key: password
+    configFiles:
+      # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
+      CIRRUS_KAFKA_CA_FILE:
+        configMap: cirrus-kafka-ca
+        key: ca.pem
     probes: {}
     resources:
       requests: {cpu: 50m, memory: 96Mi}
@@ -192,6 +201,10 @@ services:
     configFiles:
       CIRRUS_SWIFT_CA_FILE:
         configMap: cirrus-swift-ca
+        key: ca.pem
+      # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
+      CIRRUS_KAFKA_CA_FILE:
+        configMap: cirrus-kafka-ca
         key: ca.pem
     probes: {}
     modelCache:
@@ -349,6 +362,17 @@ kafka:
   heapOpts: -Xms256m -Xmx512m
   # Official image user (appuser).
   uid: 1000
+  # TLS only (S03-17). The broker has no plaintext listener on the network: clients connect to
+  # 9092 over TLS 1.2+ and verify the broker against `ca`; the KRaft controller listener is bound
+  # to the pod's loopback. Both objects must already exist in the namespace (the chart creates
+  # neither). The certificate must name cirrus-kafka, cirrus-kafka.<namespace>.svc.cluster.local
+  # and cirrus-kafka-0.cirrus-kafka.<namespace>.svc.cluster.local (infrastructure/kubernetes/README.md).
+  tls:
+    # Secret: the broker's PEM private key (unencrypted) followed by its certificate chain.
+    keystoreRef: {name: cirrus-kafka-tls, key: keystore.pem}
+    # ConfigMap: the PEM CA bundle. The services, the topics Job and the S03-13 ScaledObject
+    # verify the broker against it, and the broker uses it as its own truststore.
+    ca: {configMap: cirrus-kafka-ca, key: ca.pem}
   storage:
     storageClassName: local-path
     size: 5Gi

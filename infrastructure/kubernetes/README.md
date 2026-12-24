@@ -111,9 +111,45 @@ Secrets are created out of band in the `cirrus` namespace, from files that never
 | `cirrus-attendance-db` | `dsn` | attendance's PostgreSQL DSN file (`CIRRUS_DATABASE_DSN_FILE`) |
 | `cirrus-attendance-swift` | `credential.json` | Keystone application credential, uploader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
 | `cirrus-recognition-swift` | `credential.json` | Keystone application credential, reader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
+| `cirrus-kafka-tls` | `keystore.pem` | the Kafka broker's private key (unencrypted PKCS#8) followed by its certificate chain (`kafka.tls.keystoreRef`) |
 
 The Swift CA bundle is not secret: it comes from the ConfigMap `cirrus-swift-ca` (key
-`ca.pem`), mounted read-only (`configFiles`).
+`ca.pem`), mounted read-only (`configFiles`). The Kafka CA bundle comes the same way from the
+ConfigMap `cirrus-kafka-ca` (key `ca.pem`, `kafka.tls.ca`), described below.
+
+**Kafka takes TLS only.** These are the [S03-17 settings](../../scripts/tls/README.md) carried into
+the chart, as groundwork for S03-22. The broker's one network listener, `cirrus-kafka:9092`,
+is TLS 1.3 or 1.2. The KRaft controller listener is plaintext, but it is bound to the pod's
+loopback, so the pod network cannot reach it. The listener is named `TLS`, not `SSL`, because
+the image's start script wants a password-protected JKS keystore for any advertised `SSL://`
+listener, and this broker uses a PEM keystore. The keystore is a credential file like the services' files: the
+init container copies it, mode 0400, into the in-memory `/run/cirrus/secrets`. The broker trusts
+the CA ConfigMap as its truststore.
+Every client verifies the broker against the same ConfigMap and checks its host name:
+
+- attendance, notifications and recognition get `CIRRUS_KAFKA_CA_FILE` (`configFiles`). Their Kafka
+  clients merge `services/kafka_tls.py`'s settings: `security.protocol=ssl`, that CA,
+  certificate verification and `https` host-name checking. The settings are added after the
+  rest of the client config, so they cannot be overridden. With the variable unset (local
+  Compose, tests) the clients stay plaintext. With it set to an unusable file they refuse to
+  start;
+- the topic Job passes `--command-config` with the same settings to every `kafka-topics.sh` run;
+- the S03-13 ScaledObject reads the lag with `tls: enable` and the TriggerAuthentication
+  `cirrus-recognition-kafka`, which gives KEDA that ConfigMap's `ca.pem` and nothing else.
+
+The broker certificate must name `cirrus-kafka`, `cirrus-kafka.cirrus.svc.cluster.local` and
+`cirrus-kafka-0.cirrus-kafka.cirrus.svc.cluster.local`, and be valid for `serverAuth`. The CA
+private key never enters the cluster. With a key and certificate made outside the repo:
+
+```bash
+cat broker.key broker.pem > keystore.pem   # broker.key: PKCS#8, unencrypted
+kubectl -n cirrus create secret generic cirrus-kafka-tls --from-file=keystore.pem=keystore.pem
+kubectl -n cirrus create configmap cirrus-kafka-ca --from-file=ca.pem=ca.pem
+kubectl apply -n cirrus -f infrastructure/kubernetes/autoscaling/recognition-kafka-triggerauthentication.yaml
+```
+
+The chart does not issue or rotate the certificate. A new keystore takes effect when the broker
+restarts.
 
 **Credential files are copied, not mounted.** The attendance and recognition services read
 their DSN and Swift credential from files, and refuse a file that is a symlink, has more than
@@ -130,6 +166,14 @@ is not on the read-only, in-memory folder.
 ```bash
 kubectl -n cirrus create secret generic cirrus-postgres --from-file=password=<file outside the repo>
 ```
+
+The password file must not end in a newline (write it with `printf '%s'`, not `echo`). The
+postgres image sets the superuser password at `initdb` from a password file and drops the
+newline, while the hook Jobs send `PGPASSWORD` with it. In the
+[k3s rehearsal](../../docs/evidence/sprint-3/S03-21.md) this failed the migrations Job with
+`password authentication failed for user "cirrus"`. Install into the namespace `cirrus`, as
+these commands do: the recognition worker's `KAFKA_BOOTSTRAP_SERVERS` is the full name
+`cirrus-kafka.cirrus.svc.cluster.local`, which KEDA needs.
 
 **Settings follow the code.** The attendance, recognition and read API settings are the
 names their entry points read (`services/attendance/__main__.py`,
@@ -248,6 +292,13 @@ same helm container and turns each manifest into JSON. The check covers:
 - attendance, recognition and the read API get every setting their entry points read, and
   the worker persists results; the read API's Attendance URL ends in `/api/v1/attendance`;
 - the topic Job creates exactly the `topics.json` catalogue;
+- Kafka is TLS only: every listener reachable from the pod network maps to `SSL`. A plaintext
+  listener must be bound to loopback. The advertised and inter-broker listeners are `SSL`, TLS
+  1.2 and 1.3 only, PEM stores, and `https` host-name checking. The keystore is a copied
+  credential file and the truststore is a mounted ConfigMap key. Every workload with a Kafka
+  bootstrap setting sets `CIRRUS_KAFKA_CA_FILE` from that same key. Every `kafka-topics.sh` run
+  uses `--command-config` with `security.protocol=SSL`, host-name checking and that CA. The
+  TriggerAuthentication names the same ConfigMap and key;
 - the roles Job sets exactly the `database/roles/` roles, each from its service's DSN Secret,
   after the migrations;
 - the S03-13 ScaledObject's target is rendered with requests and limits equal to its per-pod
@@ -261,7 +312,7 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 37 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 42 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
@@ -269,12 +320,14 @@ VM budget, recognition sized apart from S03-13, a short Kafka name KEDA cannot r
 persistence off or without its DSN, the read API without its CA, with an Attendance URL
 missing its path or on the recognition guest,
 a topic left out or resized, changed retention, no migration image, a role left out, unknown
-or read from another Secret, a service DSN moved without its role, the roles Job off, and a
-reservation dropped or over budget.
+or read from another Secret, a service DSN moved without its role, the roles Job off, a
+reservation dropped or over budget, Kafka without its TLS settings or keystore key, a Kafka
+client without the CA or trusting another CA, and the broker CA moved without KEDA's.
 It passes only if each copy fails at the expected stage (helm or the check) for the expected
 reason. [tests/test_k8s_render.py](../../tests/test_k8s_render.py) runs under `make ci` with no
 Docker. It mutates manifests one rule at a time, for the rules values cannot reach (for
-example privileged containers, hostPath, a rendered Secret, `envFrom`).
+example privileged containers, hostPath, a rendered Secret, `envFrom`, a plaintext or
+`0.0.0.0` controller listener, TLS 1.1, or one `kafka-topics.sh` run without TLS).
 
 ## Not yet
 
@@ -297,7 +350,14 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`).
 - The teacher-web and observability workloads: the chart holds their reservations only.
 - A production identity factory for attendance (`CIRRUS_ATTENDANCE_AUTH_FACTORY`): dev has
   only the checkpoint's test factory.
-- NetworkPolicies, TLS on the Kafka listener and PodDisruptionBudgets.
+- NetworkPolicies and PodDisruptionBudgets.
+- TLS for PostgreSQL and the services' HTTP in the chart: only Kafka is done.
+- KEDA reading the lag over TLS has not been run. The live check now uses a TLS broker,
+  the TriggerAuthentication and the CA ConfigMap, but it needs the KEDA release download.
+  The TriggerAuthentication is not validated against a schema, because only KEDA's ScaledObject
+  schema is vendored.
+- Issuing and rotating the Kafka certificate (cert-manager, as `scripts/tls/README.md`
+  describes). With more than one broker, the controller listener must also move to TLS.
 - Validation of the chart against the Kubernetes API schemas. kubeconform is pinned in
   `versions.toml` (S03-13 uses it for the ScaledObject), but the chart check needs a pinned
   Kubernetes schema bundle, because it runs without network access.
