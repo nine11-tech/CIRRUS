@@ -205,8 +205,8 @@ from an existing PersistentVolumeClaim, `modelCache.claimName` (default
 `cirrus-recognition-models`), in every worker replica, and the render check refuses an empty,
 writable or missing model volume. No model weights are in Git, the chart or its values.
 Fill the claim once per model pin, from the same image the worker runs, so the lock that
-fills it is the lock that checks it (written for this chart, **not yet run on a
-cluster**):
+fills it is the lock that checks it (**rehearsed in local Linux containers, not yet run on a
+cluster**; see below):
 
 ```bash
 kubectl -n cirrus apply -f - <<'EOF'
@@ -250,6 +250,33 @@ the image's working directory, which must hold the repository's `services/` fold
 read API's `python3 -B -m services.recognition` assumes the same). When the lock changes, fill a
 new claim and point `modelCache.claimName` at it, so running workers keep a matching folder.
 `ReadWriteOnce` on `local-path` serves every replica, because the worker pool is one node.
+
+**Rehearsal of the fill Job, local containers only.** On 2026-12-24, in Docker on Linux, with
+no network and no model weights:
+
+```bash
+python3 -B scripts/checks/model_fill_rehearsal.py --image cirrus-rehearsal/cirrus-recognition:rh2
+```
+
+[model_fill_rehearsal.py](../../scripts/checks/model_fill_rehearsal.py) reads the Job above
+from this README and runs its exact command as its user and group (10001), with the volume's
+group set as fsGroup 10001 would set it, a read-only root, no writable `/tmp`, a 128 MiB limit
+(memory and swap) and the claim at `/models`. The image was a local rehearsal build of the
+recognition image (repository in `/app`, user 10001), because no release image exists yet;
+this branch's `feasibility.py` was mounted over the image's. The upstream files were random
+bytes with the pinned sizes (about 39 MB), listed in a synthetic copy of `models.lock.json`
+and served for the exact pinned Hugging Face URLs by a test shim. All eight checks passed:
+the Job filled the claim with the four files at their pinned size and SHA-256, owned by 10001;
+a rerun with every download refused passed by verifying only; a corrupt download failed the
+Job and left no file or partial file; and a container with the claim mounted read-only at
+`/var/cache/cirrus-models` verified all four files the way the worker does at startup, then
+could not write there. A copy whose command writes to `/tmp` fails it.
+
+It does not prove the real download from Hugging Face, the release image, k3s, the kubelet's
+fsGroup handling or the `local-path` provisioner, and the worker's models were not loaded
+(synthetic files are not models). `tests/test_model_fill_rehearsal.py` checks, without Docker,
+that the Job this rehearsal reads still uses the chart's user, a read-only root and 128 MiB,
+and downloads into the folder it mounts.
 
 **Release Jobs.** `helm install` and `helm upgrade` run two hooks after the release resources
 exist, and wait for them:
@@ -343,8 +370,9 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`).
 - The hook Jobs on k3s: the measurements above ran in plain containers, not a cluster.
 - Database login roles and their grants as a Job: the DSN Secrets assume they exist.
 - Probes for the other services: only the read API has a health endpoint (`probes` takes them).
-- The recognition model claim on k3s: the fill Job above has not run on a cluster. The
-  worker's startup check against `models.lock.json` is the verification.
+- The recognition model claim on k3s: the fill Job is rehearsed in local containers with
+  synthetic files only, not run on a cluster or against Hugging Face. The worker's startup
+  check against `models.lock.json` is the verification.
 - Keystone for Students and Auth: their factories exist (`students_validator`,
   `auth_validator`), but no entry point loads one yet, so the chart sets no Keystone setting
   for them. Attendance's own service credential (`CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE`)
