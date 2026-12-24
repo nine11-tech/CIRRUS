@@ -74,6 +74,37 @@ class BurstEvidenceTests(unittest.TestCase):
         self.capture['accepted'][1]['photo_id'] = self.capture['accepted'][0]['photo_id']
         self.assertFails('an accepted photo ID appears more than once')
 
+    def test_an_acknowledged_upload_missing_from_photo_stored_fails(self):
+        # Attendance answered 201 but its outbox never published: invisible to a Kafka-only count.
+        self.capture['published'] = [p for p in self.capture['published'] if p['photo_id'] != 'burst-photo-20']
+        self.capture['outcomes'] = [o for o in self.capture['outcomes'] if o['photo_id'] != 'burst-photo-20']
+        self.assertFails('1 acknowledged upload(s) never reached photo.stored, e.g. burst-photo-20')
+        self.assertFails('1 accepted photo(s) have no terminal outcome (lost), e.g. burst-photo-20')
+
+    def test_a_published_photo_without_an_acknowledged_upload_fails(self):
+        self.capture['published'].append({'photo_id': 'never-acknowledged', 'at': '2030-01-03T19:01:10Z'})
+        self.assertFails('1 photo.stored record(s) have no acknowledged upload, e.g. never-acknowledged')
+
+    def test_a_repeated_published_id_fails(self):
+        self.capture['published'][1]['photo_id'] = self.capture['published'][0]['photo_id']
+        self.assertFails('a published photo ID appears more than once')
+
+    def test_sampling_that_ends_before_the_workload_fails(self):
+        # Each event stays inside the plan and the timeout; only the sampling stops too early.
+        last = self.capture['samples'][-1]['at']
+        self.assertEqual(last, '2030-01-03T19:04:00Z')
+        for name, what in (('accepted', 'upload'), ('published', 'publication'), ('outcomes', 'outcome')):
+            with self.subTest(what=what):
+                self.capture = capture()
+                self.capture[name][-1]['at'] = '2030-01-03T19:04:01Z'
+                problems = self.problems()
+                self.assertIn(f'sampling ended at 19:04:00, before the last {what} at 19:04:01', problems)
+                self.assertEqual(len(problems), 1, problems)
+
+    def test_sampling_that_ends_with_the_last_event_passes(self):
+        self.capture['outcomes'][-1]['at'] = self.capture['samples'][-1]['at']
+        self.assertEqual(self.problems(), [])
+
     def test_no_baseline_fails(self):
         self.capture['samples'] = self.capture['samples'][3:]
         self.assertFails('no baseline')
@@ -166,7 +197,8 @@ class BurstEvidenceTests(unittest.TestCase):
 
     def test_unreadable_captures_are_refused(self):
         cases = (
-            (('schema_version',), 2, 'schema_version must be 1'),
+            (('schema_version',), 1, 'schema_version must be 2'),
+            (('published', 0, 'at'), '19:00', 'published[0].at must be a UTC time'),
             (('origin',), 'laptop', 'origin must be one of'),
             (('commit',), 'abc', 'full 40-character candidate commit'),
             (('plan', 'started_at'), '2030-01-03 19:00', 'must be a UTC time'),

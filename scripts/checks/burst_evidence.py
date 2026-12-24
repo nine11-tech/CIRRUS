@@ -4,16 +4,21 @@
 
 The capture is what the operator collects on the designated host during the bounded burst of
 issue #61: the authorized plan, timestamped consumer-group lag and Ready recognition replicas
-from the baseline through scale-up and drain, the photo IDs Attendance accepted, every terminal
-outcome seen for them (recognition.completed, failure or DLQ), the sessions finalized during the
-window, and the SHA-256 of the reviewed export. The format is in
+from the baseline through scale-up and drain, the uploads Attendance acknowledged (from the
+uploader's own record of each 201 response, not from Kafka), the photo.stored records published
+for them, every terminal outcome seen (recognition.completed, failure or DLQ), the sessions
+finalized during the window, and the SHA-256 of the reviewed export. The format is in
 infrastructure/kubernetes/autoscaling/README.md ("S03-24 burst evidence").
 
 The checker fails unless:
   - the scaler in the capture is the reviewed ScaledObject (topic, group, threshold, min, max);
   - the uploads stay inside the authorized plan: photo count, rate and timeout;
+  - every acknowledged upload was published to photo.stored, and every burst photo.stored record
+    belongs to an acknowledged upload (an outbox that never publishes is a loss);
   - lag starts at zero with the minimum Ready replicas, rises above the threshold, Ready replicas
     rise while lag is still queued, never pass the cap, and lag is back to zero inside the timeout;
+  - the samples cover the whole workload: the last one is no earlier than the last upload,
+    publication and outcome;
   - every accepted photo has exactly one terminal outcome kind, it is "completed", and no outcome
     names a photo that was not accepted (repeats of the same outcome are counted as duplicates);
   - no session was finalized during the burst (finalization stays with a human reviewer);
@@ -38,6 +43,7 @@ MANIFEST = ROOT / 'infrastructure/kubernetes/autoscaling/recognition-scaledobjec
 GOLDEN = ROOT / 'tests/fixtures/attendance/expected-reviewed.csv'
 CAPTURE = ROOT / 'tests/fixtures/autoscaling/burst-capture.json'
 KIND = 'cirrus-s03-24-burst-capture'
+SCHEMA_VERSION = 2
 ORIGINS = ('fixture', 'designated-host')
 OUTCOMES = ('completed', 'failed', 'dlq')
 # A gap longer than this between two samples could hide a replica count above the cap or a
@@ -102,9 +108,9 @@ def golden_sha256(path=GOLDEN):
 def read(capture):
     """Parse the capture into plain values, or raise Unreadable."""
     fields(capture, 'capture', 'schema_version kind origin commit host_id plan scaler samples '
-                               'accepted outcomes finalized_sessions export_sha256')
-    if capture['schema_version'] != 1 or capture['kind'] != KIND:
-        raise Unreadable(f'schema_version must be 1 and kind "{KIND}"')
+                               'accepted published outcomes finalized_sessions export_sha256')
+    if capture['schema_version'] != SCHEMA_VERSION or capture['kind'] != KIND:
+        raise Unreadable(f'schema_version must be {SCHEMA_VERSION} and kind "{KIND}"')
     if capture['origin'] not in ORIGINS:
         raise Unreadable(f'origin must be one of {", ".join(ORIGINS)}')
     if not HEX40.fullmatch(need(capture['commit'], str, 'commit')):
@@ -124,10 +130,11 @@ def read(capture):
         fields(s, f'samples[{i}]', 'at lag ready_replicas')
         samples.append((moment(s['at'], f'samples[{i}].at'), count(s['lag'], f'samples[{i}].lag'),
                         count(s['ready_replicas'], f'samples[{i}].ready_replicas')))
-    accepted = []
-    for i, a in enumerate(need(capture['accepted'], list, 'accepted')):
-        fields(a, f'accepted[{i}]', 'photo_id at')
-        accepted.append((ident(a['photo_id'], f'accepted[{i}].photo_id'), moment(a['at'], f'accepted[{i}].at')))
+    accepted, published = [], []
+    for name, out in (('accepted', accepted), ('published', published)):
+        for i, a in enumerate(need(capture[name], list, name)):
+            fields(a, f'{name}[{i}]', 'photo_id at')
+            out.append((ident(a['photo_id'], f'{name}[{i}].photo_id'), moment(a['at'], f'{name}[{i}].at')))
     outcomes = []
     for i, o in enumerate(need(capture['outcomes'], list, 'outcomes')):
         fields(o, f'outcomes[{i}]', 'photo_id outcome at')
@@ -137,7 +144,7 @@ def read(capture):
                          moment(o['at'], f'outcomes[{i}].at')))
     finalized = [ident(s, f'finalized_sessions[{i}]')
                  for i, s in enumerate(need(capture['finalized_sessions'], list, 'finalized_sessions'))]
-    return plan, scaler, samples, accepted, outcomes, finalized
+    return plan, scaler, samples, accepted, published, outcomes, finalized
 
 
 def check(capture, scaler_reviewed=None, golden=None):
@@ -145,7 +152,7 @@ def check(capture, scaler_reviewed=None, golden=None):
     failure; the summary holds the reconciled counts for the report."""
     scaler_reviewed = reviewed_scaler() if scaler_reviewed is None else scaler_reviewed
     golden = golden_sha256() if golden is None else golden
-    plan, scaler, samples, accepted, outcomes, finalized = read(capture)
+    plan, scaler, samples, accepted, published, outcomes, finalized = read(capture)
     problems = []
     end = plan['started_at'] + plan['timeout']
 
@@ -168,6 +175,19 @@ def check(capture, scaler_reviewed=None, golden=None):
         rate = (len(times) - 1) * 60 / span if span else float('inf')
         if rate > plan['rate_per_minute'] * RATE_SLACK:
             problems.append(f'uploads ran at {rate:.1f}/min; the plan authorized {plan["rate_per_minute"]}/min')
+
+    # Acknowledged uploads against photo.stored: the outbox must publish every one, and nothing else.
+    stored = [photo for photo, _ in published]
+    if len(set(stored)) != len(stored):
+        problems.append('a published photo ID appears more than once')
+    unpublished = [p for p in dict.fromkeys(ids) if p not in set(stored)]
+    if unpublished:
+        problems.append(f'{len(unpublished)} acknowledged upload(s) never reached photo.stored, '
+                        f'e.g. {unpublished[0]}')
+    unacknowledged = sorted(set(stored) - set(ids))
+    if unacknowledged:
+        problems.append(f'{len(unacknowledged)} photo.stored record(s) have no acknowledged upload, '
+                        f'e.g. {unacknowledged[0]}')
 
     # Lag and Ready replicas from the baseline through scale-up and drain.
     if len(samples) < 3:
@@ -198,6 +218,13 @@ def check(capture, scaler_reviewed=None, golden=None):
         problems.append('lag did not return to zero')
     elif at[drained] > end:
         problems.append(f'lag reached zero at {at[drained]:%H:%M:%S}, after the {int(plan["timeout"].total_seconds())} s timeout')
+    # The samples must cover the whole workload, or the final zero lag could predate work still to come.
+    events = ([('upload', w) for _, w in accepted] + [('publication', w) for _, w in published]
+              + [('outcome', w) for _, _, w in outcomes])
+    if events:
+        what, latest = max(events, key=lambda e: e[1])
+        if latest > at[-1]:
+            problems.append(f'sampling ended at {at[-1]:%H:%M:%S}, before the last {what} at {latest:%H:%M:%S}')
 
     # Reconcile accepted IDs to terminal outcomes.
     seen = {}

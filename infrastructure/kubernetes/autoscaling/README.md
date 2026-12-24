@@ -109,7 +109,7 @@ and, with `--record FILE`, writes the `burst` object of the S04-15 release repor
 [fixture](../../../tests/fixtures/autoscaling/burst-capture.json), which proves the checker,
 not a deployment. Exit 0 = PASS, 1 = FAIL, 2 = the capture cannot be read.
 
-A capture is one JSON object, `schema_version` 1, `kind` `cirrus-s03-24-burst-capture`:
+A capture is one JSON object, `schema_version` 2, `kind` `cirrus-s03-24-burst-capture`:
 
 | Field | Content |
 | --- | --- |
@@ -117,7 +117,8 @@ A capture is one JSON object, `schema_version` 1, `kind` `cirrus-s03-24-burst-ca
 | `plan` | The authorized, bounded workload: `photos`, `rate_per_minute`, `started_at` (UTC), `timeout_seconds` |
 | `scaler` | `topic`, `consumer_group`, `lag_threshold`, `min_replicas`, `max_replicas` as deployed |
 | `samples` | `{at, lag, ready_replicas}` for the `recognition` group on `photo.stored`, from before the first upload through the drain, at most 60 s apart |
-| `accepted` | `{photo_id, at}` for every upload Attendance accepted |
+| `accepted` | `{photo_id, at}` for every upload Attendance acknowledged with 201, from the uploader's own record, not from Kafka |
+| `published` | `{photo_id, at}` for every `photo.stored` record of the burst sessions (first one per photo) |
 | `outcomes` | `{photo_id, outcome, at}` for every terminal outcome seen: `completed`, `failed` or `dlq`, repeats included |
 | `finalized_sessions` | Sessions finalized during the burst window. Must be empty |
 | `export_sha256` | SHA-256 of the reviewed P/A export |
@@ -126,9 +127,13 @@ It fails unless:
 
 - the scaler is this ScaledObject;
 - the accepted uploads match the plan's count, rate and window;
+- every accepted upload was published to `photo.stored`, and every published photo was
+  accepted. An upload acknowledged but never published by the outbox is a loss;
 - lag starts at 0 with `minReplicaCount` Ready, rises above `lagThreshold`, Ready replicas
   rise while lag is still queued and never pass `maxReplicaCount`, and lag ends at 0
   within the timeout;
+- the samples cover the whole workload: the last one is no earlier than the last
+  upload, publication and outcome;
 - every accepted photo has exactly one kind of outcome, `completed`, within the timeout,
   and no outcome names a photo that wasn't accepted. A repeated `completed` is counted as
   a duplicate, not a loss;
@@ -146,6 +151,12 @@ reads: `kubectl get` of the `cirrus-recognition` Deployment and ScaledObject, an
 `kubectl exec` of the Kafka CLI tools in `cirrus-kafka-0`. It has no database access, uploads
 nothing, and never sees a photograph.
 
+The accepted uploads come from the uploader, independently of Kafka, in a file passed as
+`--uploads`: `{"uploads": [{"photo_id", "session_id", "at"}, ...]}`, one row per 201
+response, with `photo_id` and `session_id` from the response body and `at` the UTC time
+the response arrived. Every row must name a burst session. The collector does not make
+this file; whatever sends the photos must write it.
+
 1. Do the golden workflow first and keep its reviewed export (criterion 1 of S03-24).
 2. Create fresh burst sessions that are used for nothing else, and agree the photo count,
    rate and timeout with the owner of #61.
@@ -154,14 +165,16 @@ nothing, and never sees a photograph.
    ```sh
    python3 -B scripts/kubernetes/burst_collect.py --sessions <id>[,<id>...] \
      --photos <n> --rate <per-minute> --timeout <seconds> --commit <candidate> \
-     --host-id <host> --export <reviewed.csv> --out .local/s03-24/burst-capture.json \
+     --host-id <host> --export <reviewed.csv> --uploads .local/s03-24/uploads.json \
+     --out .local/s03-24/burst-capture.json \
      --record .local/s03-24/burst-record.json [--tls-ca /etc/kafka/ca/ca.pem]
    ```
 
    Use `--tls-ca` once Kafka takes TLS only; the tools then verify the broker against the
    chart's CA.
 4. When it prints `START UPLOADS`, send exactly the authorized photos into the burst
-   sessions. Don't finalize them.
+   sessions through the Attendance API and record every 201 response in the `--uploads`
+   file. Finish it before the queue settles. Don't finalize the sessions.
 
 Every `--interval` seconds (default 15) it samples the lag of group `recognition` on
 `photo.stored` and the Ready replicas. A partition with no committed offset counts its
@@ -169,7 +182,7 @@ whole log, as the ScaledObject's `offsetResetPolicy: earliest` does. It stops on
 has risen and then stayed at 0 for `--settle` samples, or at the timeout. It then reads
 these topics from the beginning, keeping only the burst sessions:
 
-- `photo.stored`: accepted photos. A repeated record for the same photo is reported, not
+- `photo.stored`: what the Attendance outbox published. A repeated record for the same photo is reported, not
   counted twice.
 - `recognition.completed`: outcomes. `job_id` is mapped back to the photo the way
   `services/recognition/worker.py` derives it. `incomplete` is recorded as `failed`.
@@ -179,7 +192,7 @@ these topics from the beginning, keeping only the burst sessions:
 An outcome of a burst session that names no accepted photo is kept, so the check fails. So
 is a DLQ record that names no known `photo.stored` event, if it is inside the capture window
 (from `started_at` to the last sample); one from before or after is unrelated and ignored.
-A DLQ record of a burst photo is kept whatever its time, so a late one fails the timeout rule. Exit codes are the checker's; 2 also means the cluster could not be read.
+A DLQ record of a burst photo is kept whatever its time, so a late one fails the timeout rule. Exit codes are the checker's; 2 also means the cluster or the `--uploads` file could not be read.
 Use `--origin fixture` for a rehearsal anywhere else.
 
 ## Pins and vendored files

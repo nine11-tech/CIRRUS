@@ -40,9 +40,11 @@ def line(ms, body):
 class FakeCluster:
     """Lag and Ready replicas follow a script; topics hold a burst of `photos` photos."""
 
-    def __init__(self, lags, ready, photos=36, drop=(), dlq=(), finalized=False, other_session=True, stray=()):
+    def __init__(self, lags, ready, photos=36, drop=(), dlq=(), finalized=False, other_session=True, stray=(),
+                 unpublished=()):
         self.lags, self.readies, self.calls = list(lags), list(ready), 0
         self.photos, self.drop, self.dlq, self.finalized, self.other = photos, set(drop), set(dlq), finalized, other_session
+        self.unpublished = set(unpublished)   # acknowledged by Attendance, never published by its outbox
         self.stray = stray    # ms after started_at of DLQ records that name no photo.stored event
 
     def lag(self, partitions):
@@ -60,7 +62,7 @@ class FakeCluster:
         ids = [f'burst-photo-{i:02d}' for i in range(1, self.photos + 1)]
         if topic == 'photo.stored':
             rows = [(base + i * 1000, event(f'ev-{p}', {'session_id': SESSION, 'photo_id': p}))
-                    for i, p in enumerate(ids)]
+                    for i, p in enumerate(ids) if p not in self.unpublished]
             if self.other:
                 rows.append((base - 99_000, event('ev-old', {'session_id': 'earlier', 'photo_id': 'old-1'})))
             return rows
@@ -88,6 +90,10 @@ class Clock:
         self.now += seconds
 
 
+# The uploader's record of the 201 responses: one per photo, a second apart from started_at.
+UPLOADS = [{'photo_id': f'burst-photo-{i:02d}', 'session_id': SESSION,
+            'at': datetime.fromtimestamp(T0 + 30 + i - 1, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')}
+           for i in range(1, 37)]
 LAGS = [0, 0, 0, 14, 30, 33, 27, 18, 9, 3, 0, 0, 0, 0]
 READY = [1, 1, 1, 1, 1, 3, 3, 3, 3, 3, 3, 3, 3, 3]
 
@@ -99,11 +105,16 @@ class BurstCollectTests(unittest.TestCase):
         self.folder = Path(folder.name)
         self.export = self.folder / 'export.csv'
         self.export.write_bytes(burst_evidence.GOLDEN.read_bytes())
+        self.uploads = self.folder / 'uploads.json'
+        self.write_uploads(UPLOADS)
+
+    def write_uploads(self, rows):
+        self.uploads.write_text(json.dumps({'uploads': rows}), encoding='utf-8')
 
     def argv(self, **extra):
         args = {'--sessions': SESSION, '--photos': '36', '--rate': '60', '--timeout': '600',
                 '--commit': 'e' * 40, '--host-id': 'designated-host-1', '--export': str(self.export),
-                '--out': str(self.folder / 'capture.json'), '--baseline': '3'}
+                '--uploads': str(self.uploads), '--out': str(self.folder / 'capture.json'), '--baseline': '3'}
         args.update(extra)
         return [part for pair in args.items() for part in pair]
 
@@ -168,6 +179,36 @@ class BurstCollectTests(unittest.TestCase):
                 self.assertEqual(code, 1)
                 self.assertEqual([o['photo_id'] for o in capture['outcomes'] if o['outcome'] == 'dlq'],
                                  [f'unknown-dlq-{int((T0 + 30) * 1000) + ms}'])
+
+    def test_an_acknowledged_upload_that_never_reaches_kafka_fails(self):
+        code, capture = self.collect(FakeCluster(LAGS, READY, unpublished={'burst-photo-07'}))
+        self.assertEqual(code, 1)
+        self.assertEqual(len(capture['accepted']), 36)       # from the uploader, not from Kafka
+        self.assertNotIn('burst-photo-07', {p['photo_id'] for p in capture['published']})
+        problems = burst_evidence.check(capture)[0]
+        self.assertIn('1 acknowledged upload(s) never reached photo.stored, e.g. burst-photo-07', problems)
+
+    def test_a_published_photo_without_an_acknowledged_upload_fails(self):
+        self.write_uploads(UPLOADS[:-1])
+        code, capture = self.collect(FakeCluster(LAGS, READY), **{'--photos': '35'})
+        self.assertEqual(code, 1)
+        self.assertIn('1 photo.stored record(s) have no acknowledged upload, e.g. burst-photo-36',
+                      burst_evidence.check(capture)[0])
+
+    def test_an_unusable_uploads_file_exits_2(self):
+        bad = [({'uploads': [dict(UPLOADS[0], session_id='another-session')]}, 'not a burst session'),
+               ({'uploads': [dict(UPLOADS[0], at='19:00')]}, 'UTC time'),
+               ({'uploads': [{'photo_id': 'p'}]}, 'missing session_id, at'),
+               ({'rows': []}, 'uploads must be list')]
+        for body, message in bad:
+            with self.subTest(message=message):
+                self.uploads.write_text(json.dumps(body), encoding='utf-8')
+                out = io.StringIO()
+                with redirect_stdout(out):
+                    code = collector.main(self.argv(), cluster=FakeCluster(LAGS, READY), clock=Clock(),
+                                          sleep=lambda s: None)
+                self.assertEqual(code, 2)
+                self.assertIn(message, out.getvalue())
 
     def test_a_finalized_burst_session_fails(self):
         code, capture = self.collect(FakeCluster(LAGS, READY, finalized=True))

@@ -1,16 +1,17 @@
 """S03-24 burst collector: record one bounded burst on the cluster as a capture. Python 3.12+, stdlib + kubectl.
 
     python3 -B scripts/kubernetes/burst_collect.py --sessions S1,S2 --photos 36 --rate 60 \
-        --timeout 600 --commit SHA --host-id HOST --export reviewed.csv --out capture.json \
-        [--namespace cirrus] [--tls-ca /etc/kafka/ca/ca.pem] [--record burst.json]
+        --timeout 600 --commit SHA --host-id HOST --export reviewed.csv --uploads uploads.json \
+        --out capture.json [--namespace cirrus] [--tls-ca /etc/kafka/ca/ca.pem] [--record burst.json]
 
 1. Samples consumer-group lag of `recognition` on photo.stored (kafka-consumer-groups in the broker
    pod) and Ready replicas of the cirrus-recognition Deployment every --interval seconds.
 2. After --baseline idle samples it prints "START UPLOADS" with the start time. The operator then
-   sends the authorized photos into the named burst sessions (teacher UI or API); this script
-   uploads nothing.
+   sends the authorized photos into the named burst sessions through the Attendance API, and the
+   uploader records every 201 response in --uploads; this script uploads nothing.
 3. It stops once lag has risen and then stayed at zero for --settle samples, or at the timeout.
-4. It reads back, from the start of each topic: photo.stored (accepted photos of the burst
+4. It reads --uploads, the acknowledged uploads, independently of Kafka. Then it reads back, from
+   the start of each topic: photo.stored (what the Attendance outbox published for the burst
    sessions), recognition.completed (outcomes; job_id is derived from photo_id exactly as
    services/recognition/worker.py does), the photo.stored DLQ (mapped back by source_event_id)
    and attendance.generated (finalizations of the burst sessions).
@@ -20,7 +21,11 @@
 It only reads: kubectl get, and kubectl exec of the Kafka CLI tools in the broker pod. It needs
 no database access and never sees photographs. With --tls-ca (the chart's CA path once Kafka
 takes TLS only) the tools connect over verified TLS.
-Exit codes are burst_evidence.py's: 0 PASS, 1 FAIL, 2 the cluster could not be read.
+Exit codes are burst_evidence.py's: 0 PASS, 1 FAIL, 2 the cluster or --uploads could not be read.
+
+--uploads is a JSON object {"uploads": [{"photo_id", "session_id", "at"}, ...]}: one row per 201
+response, with photo_id and session_id from the response body and "at" the UTC time the response
+arrived (like 2027-01-03T19:00:31Z). Every row must name a burst session.
 """
 import argparse
 from datetime import datetime, timezone
@@ -167,20 +172,35 @@ def parse_records(text, topic):
     return records
 
 
+def read_uploads(path, sessions):
+    """The acknowledged uploads from the uploader's --uploads file, independent of Kafka.
+    Raises ValueError (exit 2) on a bad shape or a row outside the burst sessions."""
+    rows = burst_evidence.need(json.loads(Path(path).read_text(encoding='utf-8')), dict, 'uploads file')
+    uploads = []
+    for i, row in enumerate(burst_evidence.need(rows.get('uploads'), list, 'uploads')):
+        burst_evidence.fields(row, f'uploads[{i}]', 'photo_id session_id at')
+        session = burst_evidence.ident(row['session_id'], f'uploads[{i}].session_id')
+        if session not in sessions:
+            raise ValueError(f'uploads[{i}] names session {session}, which is not a burst session')
+        photo = burst_evidence.ident(row['photo_id'], f'uploads[{i}].photo_id')
+        uploads.append({'photo_id': photo, 'at': utc(burst_evidence.moment(row['at'], f'uploads[{i}].at'))})
+    return uploads
+
+
 def reconcile(sessions, stored, results, dlq, generated, started_at, ended_at):
-    """Turn topic records into the capture's accepted, outcomes and finalized_sessions.
+    """Turn topic records into the capture's published, outcomes and finalized_sessions.
     [started_at, ended_at] is the capture window, from the upload start to the last sample."""
-    accepted, by_event, by_job, repeats = {}, {}, {}, 0
+    published, by_event, by_job, repeats = {}, {}, {}, 0
     for ms, event in stored:
         payload = event.get('payload', {})
         photo = payload.get('photo_id')
         by_event[event.get('event_id')] = (payload.get('session_id'), photo)
         if payload.get('session_id') not in sessions:
             continue
-        if photo in accepted:
+        if photo in published:
             repeats += 1      # the Attendance outbox may publish the same photo again
             continue
-        accepted[photo] = {'photo_id': photo, 'at': utc(from_ms(ms))}
+        published[photo] = {'photo_id': photo, 'at': utc(from_ms(ms))}
         by_job[stable_id('job', photo)] = photo
     outcomes = []
     for ms, event in results:
@@ -204,7 +224,7 @@ def reconcile(sessions, stored, results, dlq, generated, started_at, ended_at):
             outcomes.append({'photo_id': f'unknown-dlq-{ms}', 'outcome': 'dlq', 'at': utc(from_ms(ms))})
     finalized = sorted({e.get('payload', {}).get('session_id') for _, e in generated
                         if e.get('payload', {}).get('session_id') in sessions})
-    return list(accepted.values()), outcomes, finalized, repeats
+    return list(published.values()), outcomes, finalized, repeats
 
 
 def sample_burst(cluster, partitions, interval, baseline, settle, deadline_seconds, threshold,
@@ -241,19 +261,21 @@ def collect(args, cluster, clock=time.time, sleep=time.sleep, say=print):
         cluster, photo['partitions'], args.interval, args.baseline, args.settle,
         args.baseline * args.interval + args.timeout + args.interval * (args.settle + 1),
         scaler['lag_threshold'], clock, sleep, say)
-    accepted, outcomes, finalized, repeats = reconcile(
+    published, outcomes, finalized, repeats = reconcile(
         sessions, cluster.records(PHOTO_TOPIC), cluster.records(RESULT_TOPIC),
         cluster.records(photo['dlq']), cluster.records(FINALIZED_TOPIC), started_at,
         burst_evidence.moment(samples[-1]['at'], 'last sample'))
     if repeats:
-        say(f'{repeats} repeated photo.stored record(s) for already accepted photos (outbox redelivery)')
+        say(f'{repeats} repeated photo.stored record(s) for already published photos (outbox redelivery)')
+    accepted = read_uploads(args.uploads, sessions)
     return {
         '$comment': 'S03-24 burst capture written by scripts/kubernetes/burst_collect.py.',
-        'schema_version': 1, 'kind': burst_evidence.KIND, 'origin': args.origin,
+        'schema_version': burst_evidence.SCHEMA_VERSION, 'kind': burst_evidence.KIND, 'origin': args.origin,
         'commit': args.commit, 'host_id': args.host_id,
         'plan': {'photos': args.photos, 'rate_per_minute': args.rate, 'started_at': utc(started_at),
                  'timeout_seconds': args.timeout},
-        'scaler': scaler, 'samples': samples, 'accepted': accepted, 'outcomes': outcomes,
+        'scaler': scaler, 'samples': samples, 'accepted': accepted, 'published': published,
+        'outcomes': outcomes,
         'finalized_sessions': finalized, 'export_sha256': sha256(args.export.read_bytes()).hexdigest(),
     }
 
@@ -270,6 +292,8 @@ def parse_args(argv=None):
     parser.add_argument('--origin', choices=burst_evidence.ORIGINS, default='designated-host',
                         help='"fixture" for a rehearsal anywhere but the designated host')
     parser.add_argument('--export', required=True, type=Path, help='reviewed P/A export CSV')
+    parser.add_argument('--uploads', required=True, type=Path,
+                        help="the uploader's record of every 201 response (see the module docstring)")
     parser.add_argument('--out', required=True, type=Path, help='capture file to write')
     parser.add_argument('--record', type=Path, help='also write the release burst record on PASS')
     parser.add_argument('--namespace', default='cirrus')
@@ -293,7 +317,7 @@ def main(argv=None, cluster=None, clock=time.time, sleep=time.sleep):
     try:
         capture = collect(args, cluster, clock, sleep)
     except (ClusterError, KeyError, ValueError, OSError) as error:
-        print(f'FAIL could not collect the burst: {error}')
+        print(f'FAIL could not collect the burst: {error}')   # Unreadable is a ValueError
         return 2
     args.out.write_text(json.dumps(capture, indent=2) + '\n', encoding='utf-8')
     print(f'capture written to {args.out}')
