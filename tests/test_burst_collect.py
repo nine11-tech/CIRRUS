@@ -40,9 +40,10 @@ def line(ms, body):
 class FakeCluster:
     """Lag and Ready replicas follow a script; topics hold a burst of `photos` photos."""
 
-    def __init__(self, lags, ready, photos=36, drop=(), dlq=(), finalized=False, other_session=True):
+    def __init__(self, lags, ready, photos=36, drop=(), dlq=(), finalized=False, other_session=True, stray=()):
         self.lags, self.readies, self.calls = list(lags), list(ready), 0
         self.photos, self.drop, self.dlq, self.finalized, self.other = photos, set(drop), set(dlq), finalized, other_session
+        self.stray = stray    # ms after started_at of DLQ records that name no photo.stored event
 
     def lag(self, partitions):
         self.calls += 1
@@ -68,7 +69,9 @@ class FakeCluster:
                                                                   'job_id': collector.stable_id('job', p)}))
                     for i, p in enumerate(ids) if p not in self.drop and p not in self.dlq]
         if topic == 'photo.stored.recognition.dlq':
-            return [(base + 20_000, event(f'dl-{p}', {'source_event_id': f'ev-{p}'})) for p in sorted(self.dlq)]
+            return ([(base + 20_000, event(f'dl-{p}', {'source_event_id': f'ev-{p}'})) for p in sorted(self.dlq)]
+                    + [(base + ms, event(f'dl-stray-{ms}', {'source_event_id': 'not-a-burst-event'}))
+                       for ms in self.stray])
         if topic == 'attendance.generated':
             return [(base + 60_000, event('ag-1', {'session_id': SESSION}))] if self.finalized else []
         raise AssertionError(topic)
@@ -151,6 +154,21 @@ class BurstCollectTests(unittest.TestCase):
         self.assertIn({'photo_id': 'burst-photo-09', 'outcome': 'dlq', 'at': '2030-01-03T19:00:50Z'},
                       capture['outcomes'])
 
+    # LAGS settles at the 14th sample, at 19:03:15Z: 165 s after started_at.
+    def test_an_unrelated_dlq_record_after_the_last_sample_is_ignored(self):
+        code, capture = self.collect(FakeCluster(LAGS, READY, stray=[166_000, 900_000]))
+        self.assertEqual(capture['samples'][-1]['at'], '2030-01-03T19:03:15Z')
+        self.assertEqual(code, 0)
+        self.assertEqual([o for o in capture['outcomes'] if o['outcome'] == 'dlq'], [])
+
+    def test_an_unknown_dlq_record_inside_the_window_fails(self):
+        for ms in (100_000, 165_400):    # mid-burst, and within the last sample's second
+            with self.subTest(ms=ms):
+                code, capture = self.collect(FakeCluster(LAGS, READY, stray=[ms]))
+                self.assertEqual(code, 1)
+                self.assertEqual([o['photo_id'] for o in capture['outcomes'] if o['outcome'] == 'dlq'],
+                                 [f'unknown-dlq-{int((T0 + 30) * 1000) + ms}'])
+
     def test_a_finalized_burst_session_fails(self):
         code, capture = self.collect(FakeCluster(LAGS, READY, finalized=True))
         self.assertEqual((code, capture['finalized_sessions']), (1, [SESSION]))
@@ -218,6 +236,7 @@ class ParseTests(unittest.TestCase):
 
 class ReconcileTests(unittest.TestCase):
     START = datetime(2030, 1, 3, 19, 0, 30, tzinfo=timezone.utc)
+    END = datetime(2030, 1, 3, 19, 10, 0, tzinfo=timezone.utc)
 
     def test_outcomes_are_mapped_and_unknowns_are_kept(self):
         sessions = {SESSION}
@@ -232,15 +251,19 @@ class ReconcileTests(unittest.TestCase):
                    (7000, event('r3', {'session_id': SESSION, 'job_id': 'f' * 32, 'outcome': 'completed'})),
                    (7500, event('r9', {'session_id': 'other', 'job_id': 'x', 'outcome': 'completed'}))]
         late = int(self.START.timestamp() * 1000) + 1000
+        after = int(self.END.timestamp() * 1000) + 1000
         dlq = [(8000, event('d1', {'source_event_id': 'e9'})),            # another session: ignored
                (late, event('d2', {'source_event_id': 'gone'})),          # unknown, inside the window
-               (9000, event('d3', {'source_event_id': 'older'}))]         # unknown, before the burst
-        accepted, outcomes, finalized, repeats = collector.reconcile(sessions, stored, results, dlq, [], self.START)
+               (9000, event('d3', {'source_event_id': 'older'})),         # unknown, before the burst
+               (after, event('d4', {'source_event_id': 'later'})),        # unknown, after the window
+               (after, event('d5', {'source_event_id': 'e2'}))]           # a burst photo, late: kept
+        accepted, outcomes, finalized, repeats = collector.reconcile(
+            sessions, stored, results, dlq, [], self.START, self.END)
         self.assertEqual([a['photo_id'] for a in accepted], ['p1', 'p2'])
         self.assertEqual(repeats, 1)
         self.assertEqual([(o['photo_id'], o['outcome']) for o in outcomes],
                          [('p1', 'completed'), ('p2', 'failed'), ('unknown-job-' + 'f' * 16, 'completed'),
-                          (f'unknown-dlq-{late}', 'dlq')])
+                          (f'unknown-dlq-{late}', 'dlq'), ('p2', 'dlq')])
         self.assertEqual(finalized, [])
 
     def test_kafka_tools_use_the_non_deprecated_tls_flags(self):

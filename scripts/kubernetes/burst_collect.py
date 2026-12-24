@@ -167,8 +167,9 @@ def parse_records(text, topic):
     return records
 
 
-def reconcile(sessions, stored, results, dlq, generated, started_at):
-    """Turn topic records into the capture's accepted, outcomes and finalized_sessions."""
+def reconcile(sessions, stored, results, dlq, generated, started_at, ended_at):
+    """Turn topic records into the capture's accepted, outcomes and finalized_sessions.
+    [started_at, ended_at] is the capture window, from the upload start to the last sample."""
     accepted, by_event, by_job, repeats = {}, {}, {}, 0
     for ms, event in stored:
         payload = event.get('payload', {})
@@ -195,9 +196,11 @@ def reconcile(sessions, stored, results, dlq, generated, started_at):
         source = event.get('payload', {}).get('source_event_id')
         session, photo = by_event.get(source, (None, None))
         if session in sessions:
+            # Kept whatever its time, so a late DLQ of a burst photo still fails the timeout check.
             outcomes.append({'photo_id': photo, 'outcome': 'dlq', 'at': utc(from_ms(ms))})
-        elif source not in by_event and from_ms(ms) >= started_at:
-            # A DLQ record of the burst window that names no known photo.stored event.
+        elif source not in by_event and started_at <= from_ms(ms).replace(microsecond=0) <= ended_at:
+            # A DLQ record of the capture window that names no known photo.stored event. One from
+            # before the burst or after the last sample (the topics are read afterwards) is unrelated.
             outcomes.append({'photo_id': f'unknown-dlq-{ms}', 'outcome': 'dlq', 'at': utc(from_ms(ms))})
     finalized = sorted({e.get('payload', {}).get('session_id') for _, e in generated
                         if e.get('payload', {}).get('session_id') in sessions})
@@ -240,7 +243,8 @@ def collect(args, cluster, clock=time.time, sleep=time.sleep, say=print):
         scaler['lag_threshold'], clock, sleep, say)
     accepted, outcomes, finalized, repeats = reconcile(
         sessions, cluster.records(PHOTO_TOPIC), cluster.records(RESULT_TOPIC),
-        cluster.records(photo['dlq']), cluster.records(FINALIZED_TOPIC), started_at)
+        cluster.records(photo['dlq']), cluster.records(FINALIZED_TOPIC), started_at,
+        burst_evidence.moment(samples[-1]['at'], 'last sample'))
     if repeats:
         say(f'{repeats} repeated photo.stored record(s) for already accepted photos (outbox redelivery)')
     return {

@@ -176,8 +176,10 @@ these topics from the beginning, keeping only the burst sessions:
 - `photo.stored.recognition.dlq`: mapped back by `source_event_id`.
 - `attendance.generated`: finalizations of the burst sessions.
 
-An outcome or DLQ record of the burst window that names no accepted photo is kept, so the
-check fails. Exit codes are the checker's; 2 also means the cluster could not be read.
+An outcome of a burst session that names no accepted photo is kept, so the check fails. So
+is a DLQ record that names no known `photo.stored` event, if it is inside the capture window
+(from `started_at` to the last sample); one from before or after is unrelated and ignored.
+A DLQ record of a burst photo is kept whatever its time, so a late one fails the timeout rule. Exit codes are the checker's; 2 also means the cluster could not be read.
 Use `--origin fixture` for a rehearsal anywhere else.
 
 ## Pins and vendored files
