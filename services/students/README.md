@@ -107,7 +107,7 @@ one line that names the problem and never the value. Identities come only from K
 
 | Setting | Meaning | Private file |
 |---|---|---|
-| `CIRRUS_STUDENTS_BIND_HOST` | Address to listen on, for example `0.0.0.0` in a container | no |
+| `CIRRUS_STUDENTS_BIND_HOST` | Address to listen on, for example `0.0.0.0` in a container. Accepts an IPv4 address or a host name only, never IPv6. | no |
 | `CIRRUS_STUDENTS_PORT` | Port, 1 to 65535 | no |
 | `CIRRUS_STUDENTS_PROJECT_ID` | The CIRRUS project of this deployment and its database | no |
 | `CIRRUS_STUDENTS_DSN_FILE` | One line: the PostgreSQL DSN of the Students login | yes |
@@ -122,9 +122,27 @@ one line that names the problem and never the value. Identities come only from K
 - The service speaks plain HTTP. Expose it only through the approved TLS gateway.
 - `GET /healthz` needs no token. It answers `{"status": "ok"}` when the database answers, otherwise 503. It
   does not ask Keystone. The service starts without its database and becomes ready when it answers.
+  Use it for readiness only, with a probe timeout above 5 s (the database call's own `connect_timeout`);
+  it is not a liveness check, and a database outage alone must never restart the process.
 - SIGTERM stops new requests, finishes those in progress and exits with 0. With a very slow Keystone this can
   take longer than the usual 30 s grace period.
 - `CIRRUS_OBSERVABILITY_ENABLED=true` is optional and needs `CIRRUS_DATA_MODE=synthetic`.
+
+### The DSN
+
+The database connection comes only from `CIRRUS_STUDENTS_DSN_FILE`. `services/students/__main__.py`
+enforces this before any connection is attempted, and never prints the DSN or a part of it:
+
+- The start is refused if any environment variable whose name starts with `PG` is set. The message
+  names the variable, never its value.
+- The parsed DSN must set non-empty `host`, `dbname`, `user` and `password`. The message names
+  whichever of these is missing. A DSN that gives only something like `connect_timeout=5` is refused
+  for a missing `host`, not silently filled in from libpq's own defaults.
+- The DSN must not set `service`, `servicefile` or `passfile`: each names another source of connection
+  parameters (`pg_service.conf` or a service file) instead of the DSN itself.
+- Together these rules mean `.pgpass` and `pg_service.conf` are never consulted: a missing password is
+  refused outright instead of falling back to `.pgpass`, and `PGSERVICEFILE`/`PGPASSFILE` can never be
+  set (they start with `PG`) while `service`/`passfile` can never appear in the DSN itself.
 
 ### SQL rights of the Students login
 
@@ -141,7 +159,9 @@ Every operation needs `USAGE ON SCHEMA students`. On top of that, exactly:
 | set an enrollment | SELECT and UPDATE(`created_at`) on `modules`; SELECT on `students`; SELECT, INSERT and UPDATE(`state`, `updated_at`) on `enrollments` |
 | import a roster | SELECT and UPDATE(`created_at`) on `modules`; SELECT on `enrollments`; SELECT, INSERT and UPDATE(`row_count`) on `roster_snapshots`; SELECT and INSERT on `roster_rows` |
 
-UPDATE on `created_at` and `row_count` only allows the row locks; the service never changes these columns.
+UPDATE on `created_at` and `row_count` is there for the row locks; the service never changes these columns.
+The grant alone would still allow a change of `modules.created_at`. The guard against that comes with the
+`students_api` role in #197.
 No Keystone identity holds `students.manage` today, so a deployment can only reach the reads.
 `tests/test_postgresql_service_start.py` proves this table by removing one right at a time.
 

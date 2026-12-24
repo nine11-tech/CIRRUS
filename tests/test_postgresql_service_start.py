@@ -50,8 +50,11 @@ class StudentsProcessTests(ServiceProcessCase):
         from psycopg.conninfo import make_conninfo
 
         def dsn(user):
+            # The cluster authenticates locally by trust (ignores any password), but the
+            # service's own startup rules require one present in the DSN regardless.
             return make_conninfo(host=cls.cluster.env['PGHOST'], port=cls.cluster.env['PGPORT'],
-                                 dbname=cls.cluster.env['PGDATABASE'], user=user)
+                                 dbname=cls.cluster.env['PGDATABASE'], user=user,
+                                 password='NOT_SET')
 
         cls.dsn = dsn(ROLE)
         cls.cluster.sql(f'CREATE ROLE {ROLE} LOGIN;')

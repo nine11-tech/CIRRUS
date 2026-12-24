@@ -93,7 +93,7 @@ one line that names the problem and never the value. Identities come only from K
 
 | Setting | Meaning | Private file |
 |---|---|---|
-| `CIRRUS_AUTH_BIND_HOST` | Address to listen on, for example `0.0.0.0` in a container | no |
+| `CIRRUS_AUTH_BIND_HOST` | Address to listen on, for example `0.0.0.0` in a container. Accepts an IPv4 address or a host name only, never IPv6. | no |
 | `CIRRUS_AUTH_PORT` | Port, 1 to 65535 | no |
 | `CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE` | See [Keystone integration](#keystone-integration) | yes |
 | `CIRRUS_KEYSTONE_CA_FILE` | CA bundle for Keystone | no |

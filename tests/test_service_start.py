@@ -25,7 +25,7 @@ class ServiceStartTests(ServiceProcessCase):
         self.students = {**self.settings, 'CIRRUS_STUDENTS_BIND_HOST': '127.0.0.1',
                          'CIRRUS_STUDENTS_PORT': str(self.port), 'CIRRUS_STUDENTS_PROJECT_ID': PROJECT,
                          'CIRRUS_STUDENTS_DSN_FILE': self.private(
-                             'dsn', 'host=127.0.0.1 port=1 user=synthetic password=' + DSN_VALUE)}
+                             'dsn', 'host=127.0.0.1 port=1 dbname=synthetic-db user=synthetic password=' + DSN_VALUE)}
 
     def test_auth_answers_from_keystone(self):
         process = self.start(AUTH, self.auth, self.port)
@@ -132,6 +132,17 @@ class ServiceStartTests(ServiceProcessCase):
             (dsn, self.private('two-lines', 'host=a\npassword=' + DSN_VALUE), 'exactly one line'),
             (dsn, self.private('blank', '\n'), 'exactly one line'),
             (dsn, self.private('not-a-dsn', DSN_VALUE), 'must hold a PostgreSQL DSN'),
+            (dsn, self.private('no-host', 'dbname=b user=c password=' + DSN_VALUE), 'must set host'),
+            (dsn, self.private('no-dbname', 'host=a user=c password=' + DSN_VALUE), 'must set dbname'),
+            (dsn, self.private('no-user', 'host=a dbname=b password=' + DSN_VALUE), 'must set user'),
+            (dsn, self.private('no-password', 'host=a dbname=b user=c'), 'must set password'),
+            (dsn, self.private('only-timeout', 'connect_timeout=5'), 'must set host'),
+            (dsn, self.private('has-service', 'host=a dbname=b user=c password=' + DSN_VALUE + ' service=x'),
+             'must not set service'),
+            (dsn, self.private('has-passfile', 'host=a dbname=b user=c password=' + DSN_VALUE + ' passfile=/x'),
+             'must not set passfile'),
+            ('PGPASSWORD', DSN_VALUE, 'PGPASSWORD must not be set'),
+            ('PGSSLMODE', 'disable', 'PGSSLMODE must not be set'),
         )
         for module, settings, prefix, more in ((AUTH, self.auth, 'CIRRUS_AUTH', auth),
                                                (STUDENTS, self.students, 'CIRRUS_STUDENTS', students)):
@@ -149,6 +160,33 @@ class ServiceStartTests(ServiceProcessCase):
         self.assertEqual(self.request(self.port, '/api/v1/students/modules', self.keystone.login())[0], 503)
         self.assertEqual(process.terminate(), 0)
         self.assert_no_secret(process.output(), DSN_VALUE)
+
+    def test_pgpass_and_pg_service_conf_can_never_be_used(self):
+        """Every path that would let libpq fall back to .pgpass or pg_service.conf is closed
+        before any connection is attempted, not merely untested."""
+        home = Path(self.folder, 'fake-home')
+        home.mkdir()
+        pgpass = home / '.pgpass'
+        pgpass.write_text('127.0.0.1:1:synthetic-db:synthetic:' + DSN_VALUE + '\n')
+        pgpass.chmod(0o600)
+        service_conf = home / '.pg_service.conf'
+        service_conf.write_text('[synthetic]\nhost=127.0.0.1\nport=1\ndbname=synthetic-db\nuser=synthetic\n')
+        # Omitting the password (so libpq would fall back to .pgpass under HOME) is refused outright.
+        relies_on_pgpass = self.private('relies-on-pgpass', 'host=127.0.0.1 port=1 dbname=synthetic-db user=synthetic')
+        self.assert_refused(STUDENTS, {**self.students, 'CIRRUS_STUDENTS_DSN_FILE': relies_on_pgpass, 'HOME': str(home)},
+                            'must set password', DSN_VALUE)
+        # Pointing PGSERVICEFILE at a real, working service file is refused: it is itself a PG* setting.
+        via_env = self.private('via-pgservicefile', 'service=synthetic password=' + DSN_VALUE)
+        self.assert_refused(STUDENTS, {**self.students, 'CIRRUS_STUDENTS_DSN_FILE': via_env,
+                                       'PGSERVICEFILE': str(service_conf)},
+                            'PGSERVICEFILE must not be set', DSN_VALUE)
+        # Naming a service in the DSN itself (the default ~/.pg_service.conf lookup) is refused too,
+        # even with every other field present and a real, working service file under HOME.
+        via_default = self.private('via-default-pg-service-conf',
+                                   'host=127.0.0.1 port=1 dbname=synthetic-db user=synthetic '
+                                   'password=' + DSN_VALUE + ' service=synthetic')
+        self.assert_refused(STUDENTS, {**self.students, 'CIRRUS_STUDENTS_DSN_FILE': via_default, 'HOME': str(home)},
+                            'must not set service', DSN_VALUE)
 
 
 if __name__ == '__main__':
