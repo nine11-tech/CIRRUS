@@ -183,13 +183,22 @@
     },
     "kafka": {
       "type": "object",
-      "required": ["enabled", "image", "pool", "clusterId", "heapOpts", "uid", "storage", "resources"],
+      "required": ["enabled", "image", "pool", "clusterId", "heapOpts", "uid", "tls", "storage", "resources"],
       "properties": {
         "enabled": {"type": "boolean"},
         "image": {"$ref": "#/definitions/image"},
         "pool": {"$ref": "#/definitions/pool"},
         "clusterId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{22}$"},
         "uid": {"type": "integer", "minimum": 1},
+        "tls": {
+          "type": "object",
+          "required": ["keystoreRef", "ca"],
+          "additionalProperties": false,
+          "properties": {
+            "keystoreRef": {"$ref": "#/definitions/keyReference"},
+            "ca": {"$ref": "#/definitions/configReference"}
+          }
+        },
         "storage": {"$ref": "#/definitions/storage"},
         "resources": {"$ref": "#/definitions/resources"}
       }

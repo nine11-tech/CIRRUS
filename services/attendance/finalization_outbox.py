@@ -1,5 +1,6 @@
 """Durable at-least-once publisher. PostgreSQL holds an outbox row lock until ack."""
 from scripts.kafka.events import encode
+from services import kafka_tls
 from .runtime_store import outbox_event
 
 
@@ -33,7 +34,8 @@ def dispatch_one(connect, publisher):
 class KafkaPublisher:
     def __init__(self, config):
         from confluent_kafka import Producer
-        self.producer = Producer({**config, 'enable.idempotence': True, 'acks': 'all',
+        # CIRRUS_KAFKA_CA_FILE wins over the factory's config, so it cannot turn TLS back off.
+        self.producer = Producer({**config, **kafka_tls.client_settings(), 'enable.idempotence': True, 'acks': 'all',
                                   'message.timeout.ms': 10000})
 
     def publish(self, topic, key, value):
