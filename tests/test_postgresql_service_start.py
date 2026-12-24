@@ -118,6 +118,12 @@ class StudentsProcessTests(ServiceProcessCase):
         self.assertIn('Keystone token validation failed: no response', output)
         self.assert_no_secret(output, self.dsn, ROLE)
 
+    def test_variables_libpq_does_not_read_do_not_stop_the_start(self):
+        image = {'PGDATA': '/var/lib/postgresql/18/docker', 'PG_MAJOR': '18', 'PG_VERSION': '18.0-1.synthetic'}
+        process = self.start('services.students', {**self.settings, **image}, self.port)
+        self.assertEqual(self.request(self.port, '/healthz'), (200, {'status': 'ok'}))
+        self.assertEqual(process.terminate(), 0)
+
     def test_attendance_reads_the_roster_with_its_service_identity(self):
         self.start('services.students', self.settings, self.port)
         provider = ServiceTokenProvider(self.keystone.attendance_service, project_id=PROJECT,

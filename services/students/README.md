@@ -133,8 +133,9 @@ one line that names the problem and never the value. Identities come only from K
 The database connection comes only from `CIRRUS_STUDENTS_DSN_FILE`. `services/students/__main__.py`
 enforces this before any connection is attempted, and never prints the DSN or a part of it:
 
-- The start is refused if any environment variable whose name starts with `PG` is set. The message
-  names the variable, never its value.
+- The start is refused if any variable libpq reads is set, for example `PGHOST` or `PGPASSWORD`. The
+  message names the variable, never its value. The list is in [libpq_env.py](../libpq_env.py). Variables
+  libpq does not read are allowed, for example `PGDATA`, which the official postgres image sets.
 - The parsed DSN must set non-empty `host`, `dbname`, `user` and `password`. The message names
   whichever of these is missing. A DSN that gives only something like `connect_timeout=5` is refused
   for a missing `host`, not silently filled in from libpq's own defaults.
@@ -142,7 +143,7 @@ enforces this before any connection is attempted, and never prints the DSN or a 
   parameters (`pg_service.conf` or a service file) instead of the DSN itself.
 - Together these rules mean `.pgpass` and `pg_service.conf` are never consulted: a missing password is
   refused outright instead of falling back to `.pgpass`, and `PGSERVICEFILE`/`PGPASSFILE` can never be
-  set (they start with `PG`) while `service`/`passfile` can never appear in the DSN itself.
+  set (libpq reads both, so they are on the list) while `service`/`passfile` can never appear in the DSN itself.
 
 ### SQL rights of the Students login
 

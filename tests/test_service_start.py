@@ -16,6 +16,18 @@ IDENTITIES = 'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE'
 CA = 'CIRRUS_KEYSTONE_CA_FILE'
 
 
+def knows_servicefile():
+    try:
+        from psycopg import ProgrammingError
+        from psycopg.conninfo import conninfo_to_dict
+    except ImportError:
+        return False     # The Students cases are skipped then.
+    try:
+        return 'servicefile' in conninfo_to_dict('servicefile=/x')
+    except ProgrammingError:
+        return False
+
+
 class ServiceStartTests(ServiceProcessCase):
     def setUp(self):
         super().setUp()
@@ -122,6 +134,8 @@ class ServiceStartTests(ServiceProcessCase):
         # Students refuses the service map first: its modules are not in an empty scopes file.
         auth = ((SCOPES, self.private('empty.json', {}), 'live validator requires module scopes'),)
         dsn, file_rule = 'CIRRUS_STUDENTS_DSN_FILE', 'must be the absolute path of a private file'
+        # Some libpq versions do not know this option in a DSN and refuse the whole DSN instead.
+        servicefile_rule = 'must not set servicefile' if knows_servicefile() else 'must hold a PostgreSQL DSN'
         students = (
             ('CIRRUS_STUDENTS_PROJECT_ID', 'a b', 'CIRRUS_STUDENTS_PROJECT_ID is not a valid project ID'),
             ('CIRRUS_STUDENTS_PROJECT_ID', 'synthetic-elsewhere', 'belongs to CIRRUS_STUDENTS_PROJECT_ID'),
@@ -143,6 +157,9 @@ class ServiceStartTests(ServiceProcessCase):
              'must not set passfile'),
             ('PGPASSWORD', DSN_VALUE, 'PGPASSWORD must not be set'),
             ('PGSSLMODE', 'disable', 'PGSSLMODE must not be set'),
+            ('PGSYSCONFDIR', '/synthetic', 'PGSYSCONFDIR must not be set'),
+            (dsn, self.private('has-servicefile', 'host=a dbname=b user=c password=' + DSN_VALUE + ' servicefile=/x'),
+             servicefile_rule),
         )
         for module, settings, prefix, more in ((AUTH, self.auth, 'CIRRUS_AUTH', auth),
                                                (STUDENTS, self.students, 'CIRRUS_STUDENTS', students)):
@@ -175,7 +192,7 @@ class ServiceStartTests(ServiceProcessCase):
         relies_on_pgpass = self.private('relies-on-pgpass', 'host=127.0.0.1 port=1 dbname=synthetic-db user=synthetic')
         self.assert_refused(STUDENTS, {**self.students, 'CIRRUS_STUDENTS_DSN_FILE': relies_on_pgpass, 'HOME': str(home)},
                             'must set password', DSN_VALUE)
-        # Pointing PGSERVICEFILE at a real, working service file is refused: it is itself a PG* setting.
+        # Pointing PGSERVICEFILE at a real, working service file is refused: libpq reads that variable.
         via_env = self.private('via-pgservicefile', 'service=synthetic password=' + DSN_VALUE)
         self.assert_refused(STUDENTS, {**self.students, 'CIRRUS_STUDENTS_DSN_FILE': via_env,
                                        'PGSERVICEFILE': str(service_conf)},
