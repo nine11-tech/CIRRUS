@@ -107,7 +107,8 @@ Secrets are created out of band in the `cirrus` namespace, from files that never
 | Secret | Keys | Used by |
 | --- | --- | --- |
 | `cirrus-postgres` | `password` | PostgreSQL bootstrap superuser |
-| `cirrus-students-db`, `cirrus-notifications-db` | `password` | each service's database role (`secretEnv`) |
+| `cirrus-students-db` | `password` | the students database role (`secretEnv`) |
+| `cirrus-notifications-db` | `dsn` | notifications' PostgreSQL DSN file, role `notifications_worker` (`CIRRUS_NOTIFICATIONS_DSN_FILE`) |
 | `cirrus-attendance-db` | `dsn` | attendance's PostgreSQL DSN file (`CIRRUS_DATABASE_DSN_FILE`) |
 | `cirrus-attendance-swift` | `credential.json` | Keystone application credential, uploader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
 | `cirrus-recognition-swift` | `credential.json` | Keystone application credential, reader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
@@ -151,10 +152,11 @@ kubectl apply -n cirrus -f infrastructure/kubernetes/autoscaling/recognition-kaf
 The chart does not issue or rotate the certificate. A new keystore takes effect when the broker
 restarts.
 
-**Credential files are copied, not mounted.** The attendance and recognition services read
-their DSN and Swift credential from files, and refuse a file that is a symlink, has more than
-one link, is not owned by the service user or is not mode 0400/0600
-(`services/attendance/__main__.py`, `infrastructure/swift/http_adapter.py`). A Secret volume
+**Credential files are copied, not mounted.** The attendance, notifications and recognition
+services read their DSN and Swift credential from files, and refuse a file that is a symlink,
+has more than one link, is not owned by the service user or is not mode 0400/0600
+(`services/attendance/__main__.py`, `services/notifications/notifications/__main__.py`,
+`infrastructure/swift/http_adapter.py`). A Secret volume
 fails all of these: the kubelet serves each key as a root-owned symlink into `..data`. So the
 Secret volume is mounted only in an init container, `install-secret-files`, which runs as the
 service user and copies each key with `umask 0377` into an in-memory `emptyDir` at
@@ -167,9 +169,10 @@ is not on the read-only, in-memory folder.
 kubectl -n cirrus create secret generic cirrus-postgres --from-file=password=<file outside the repo>
 ```
 
-**Settings follow the code.** The attendance, recognition and read API settings are the
-names their entry points read (`services/attendance/__main__.py`,
-`services/recognition/consumer.py` and `runtime.py`, `services/recognition/__main__.py`).
+**Settings follow the code.** The attendance, notifications, recognition and read API settings
+are the names their entry points read (`services/attendance/__main__.py`,
+`services/notifications/notifications/__main__.py`, `services/recognition/consumer.py` and
+`runtime.py`, `services/recognition/__main__.py`).
 The render check requires each of them (`SERVICE_SETTINGS`), and `tests/test_k8s_render.py`
 fails if an entry point starts reading a name the chart does not set. The worker runs with
 `CIRRUS_RECOGNITION_PERSIST_RESULTS=1` (the check fails on any other value), so each terminal
@@ -179,10 +182,20 @@ reads `CIRRUS_RECOGNITION_DSN_FILE`, a recognition-writer DSN.
 Values with no safe default (project IDs, the Swift endpoint and container, retention,
 the identity factories, the similarity threshold, the Attendance URL the read API calls) are
 empty in `values.yaml`, and an empty value stops the render, so each environment must set
-them. The worker does not listen on a port, so it has no `port` and no Service. The auth,
-students and notifications settings (`CIRRUS_LISTEN_PORT`, `CIRRUS_DB_*`,
-`CIRRUS_KAFKA_BOOTSTRAP`) remain this chart's proposal: their entry points on dev read no
-settings yet. Each service owner confirms them when they build the image.
+them. The worker does not listen on a port, so it has no `port` and no Service. The auth
+and students settings (`CIRRUS_LISTEN_PORT`, `CIRRUS_DB_*`) remain this chart's proposal:
+their entry points on dev read no settings yet. Each service owner confirms them when they
+build the image.
+
+**Notifications** runs its two consumer groups with
+`command: python3 -B -m services.notifications.notifications --from-environment` (the render
+check requires that command, `SERVICE_COMMANDS`). That mode reads `KAFKA_BOOTSTRAP_SERVERS`,
+`CIRRUS_KAFKA_CA_FILE` (required there: it refuses plaintext Kafka) and
+`CIRRUS_NOTIFICATIONS_DSN_FILE`, the `notifications_worker` DSN as a `credentialFiles` copy. It
+refuses a missing or unsafe setting, and a superuser or schema-owning database role
+([services/notifications](../../services/notifications/README.md#deployed-start)). It serves no
+HTTP API yet (S02-04), so it has no `port` and no Service; the gateway's
+`/api/v1/notifications` route has no backend until that API lands.
 
 **The Recognition read API (`recognition-api`)** is the worker's image with another entry
 point (`command: python3 -B -m services.recognition`), listening on 8080 as
@@ -219,7 +232,9 @@ resources exist, in hook-weight order, and wait for each:
   catalogue, each to read its service's Secret, and the Job to run after the migrations.
   Grants exist for the roles whose service code and least privilege are on dev:
   `attendance_api` (the Attendance HTTP service and its photo dispatcher: S02-19 uploads and
-  the S03-01 sessions, review, drafts, finalization and CSV), `recognition_worker` and
+  the S03-01 sessions, review, drafts, finalization and CSV), `notifications_worker` (the
+  Notifications consumers: [tests/test_postgresql_notifications.py](../../tests/test_postgresql_notifications.py)
+  reruns their dispatch, delivery and runner tests as that role), `recognition_worker` and
   `recognition_api`.
   [tests/test_postgresql_attendance_role.py](../../tests/test_postgresql_attendance_role.py)
   reruns Attendance's own PostgreSQL tests with the service connected as `attendance_api`;
@@ -271,7 +286,8 @@ same helm container and turns each manifest into JSON. The check covers:
 - the hardening listed above holds;
 - no Secret is rendered and credentials come from `secretKeyRef` or the copied credential files;
 - a Secret volume is mounted only by an init container;
-- attendance, recognition and the read API get every setting their entry points read, and
+- attendance, notifications, recognition and the read API get every setting their entry points
+  read, notifications runs its `--from-environment` command, and
   the worker persists results;
 - the topic Job creates exactly the `topics.json` catalogue;
 - Kafka is TLS only: every listener reachable from the pod network maps to `SSL`. A plaintext
@@ -282,7 +298,8 @@ same helm container and turns each manifest into JSON. The check covers:
   uses `--command-config` with `security.protocol=SSL`, host-name checking and that CA. The
   TriggerAuthentication names the same ConfigMap and key;
 - the roles Job sets exactly the `database/roles/` roles, each from its service's DSN Secret,
-  after the migrations;
+  after the migrations, and each service reads its DSN only from its credential-file copy (not
+  a ConfigMap, a `secretKeyRef` value or a plain path);
 - the S03-13 ScaledObject's target is rendered with requests and limits equal to its per-pod
   budget, and the Kafka address it reads (`bootstrapServersFromEnv`) is a fully qualified
   `<service>.cirrus.svc.cluster.local:<port>` of a rendered Service, because the KEDA operator
@@ -294,7 +311,7 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 41 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 50 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
@@ -303,7 +320,9 @@ persistence off or without its DSN, the read API without its CA or on the recogn
 a topic left out or resized, changed retention, no migration image, a role left out, unknown
 or read from another Secret, a service DSN moved without its role, the roles Job off, a
 reservation dropped or over budget, Kafka without its TLS settings or keystore key, a Kafka
-client without the CA or trusting another CA, and the broker CA moved without KEDA's.
+client without the CA or trusting another CA, the broker CA moved without KEDA's, and notifications without its `--from-environment`
+command, its Kafka address or its DSN, with its DSN from a ConfigMap, a `secretEnv` value or a
+plain path, without its role, or with its DSN moved but not its role.
 It passes only if each copy fails at the expected stage (helm or the check) for the expected
 reason. [tests/test_k8s_render.py](../../tests/test_k8s_render.py) runs under `make ci` with no
 Docker. It mutates manifests one rule at a time, for the rules values cannot reach (for
@@ -317,8 +336,10 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`, a plainte
   build, and the arm64 image has run only under emulation.
 - A role for the S03-07 retention maintenance job (`services/retention.py`): the chart does
   not run it, and its grants (docs/operations/privacy-retention.md) need their own role.
-- Roles for students and notifications: their entry points read no database settings on dev
-  yet, so there is no least privilege to grant.
+- A role for students: its entry point reads no database settings on dev yet, so there is no
+  least privilege to grant.
+- The Notifications HTTP API (S02-04) and a health probe: the consumers have no endpoint, so
+  the pod has no readiness probe and the gateway route has no Service behind it.
 - Attendance's full runtime in the chart. `python -m services.attendance` (what the chart
   runs) starts the HTTP server without the roster and result clients, so creating a session
   or binding a recognition result answers 503; only the trusted-factory entry point

@@ -6,9 +6,10 @@ it, however often the event is delivered. S03-15 adds the notification's content
 guard that keeps biometric and recognition data out of it. Contracts: [OpenAPI v1](../../contracts/http/v1/notifications.openapi.json),
 [events, consumer groups and DLQs](../../contracts/README.md#kafka-producers-consumers-and-dlq).
 
-Not yet: the HTTP API (it needs Keystone authorization, S02-04), the PostgreSQL schema
-and role, and a container image and deployment (S03-11). Notification content was added by
-S03-15, and retries with backoff, alerts and DLQ replay protection by S03-05 (below).
+Not yet: the HTTP API (it needs Keystone authorization, S02-04) and a built container image.
+Notification content was added by S03-15, retries with backoff, alerts and DLQ replay
+protection by S03-05, and the deployed start (PostgreSQL, Kafka over TLS, the release chart) for
+issue #61 (below).
 
 ## Flow
 
@@ -161,8 +162,7 @@ correlation ID (a new one when the source had none valid), never the body. The r
 line for it has the same fields. Alerts go to stderr with the prefix `ALERT`; routing them
 to the team's alerting is deployment work (S03-11).
 
-SQLite is the local adapter for this MVP. The deployed service will use its own
-PostgreSQL schema and role (S01-09 pattern) with the same constraints.
+SQLite is the local adapter. The deployed service uses PostgreSQL: see [Deployed start](#deployed-start).
 
 ## Run
 
@@ -195,3 +195,55 @@ CIRRUS_OBSERVABILITY_ENABLED=true. Existing receipt/outbox/domain transactions a
 correlation are preserved; telemetry does not replace the local persistence
 adapter or add external delivery. See the
 [runbook](../../docs/operations/observability.md).
+
+## Deployed start
+
+Issue #61. The release chart runs:
+
+```sh
+python3 -B -m services.notifications.notifications --from-environment
+```
+
+It reads three settings, checks them all before it connects to anything, and stops with
+`FAIL: ...` if one is missing or unsafe:
+
+| Setting | Must be |
+| --- | --- |
+| `KAFKA_BOOTSTRAP_SERVERS` | comma-separated `host:port` |
+| `CIRRUS_KAFKA_CA_FILE` | a PEM CA bundle, absolute path. Required in this mode, so the service never uses plaintext Kafka. [services/kafka_tls.py](../kafka_tls.py) turns on TLS with certificate and host-name checks |
+| `CIRRUS_NOTIFICATIONS_DSN_FILE` | the PostgreSQL DSN of the `notifications_worker` role: an absolute path to one line, in a regular file (no symlink) owned by the service user, mode 0400 or 0600, with one link |
+
+After it connects, it refuses a role that is a superuser, can bypass row security, can create
+roles or databases, or can create objects in the `notifications` schema. It also refuses a
+database where the schema is not migrated yet. It needs no Keystone setting, because it serves
+no HTTP API yet.
+
+PostgreSQL ([postgres.py](notifications/postgres.py)):
+
+- **Schema.** `database/migrations/notifications/001_inbox.sql` has the same tables, keys and
+  checks as the SQLite schema. `database/migrate.py apply` runs it after the other migrations.
+  The handlers and store run the same SQL on both adapters (`?` placeholders, unqualified
+  names, `INSERT ... ON CONFLICT DO NOTHING`). The session's `search_path` is the
+  `notifications` schema only.
+- **Role.** [database/roles/notifications_worker.sql](../../database/roles/notifications_worker.sql)
+  holds only what the service's SQL uses: SELECT and INSERT on receipts, requests, inbox, outbox
+  and dead letters; INSERT only on quarantine; UPDATE on `requests.status`,
+  `outbox.published_at` and `dead_letters.sent_at` only. It is named `notifications_worker`,
+  not `notifications`, because `database/roles.py` refuses a role named like a schema.
+- **Writers are serialized** as with SQLite's `BEGIN IMMEDIATE`. Each write transaction first
+  takes one transaction-level advisory lock, so two consumers handling the same event still see
+  each other's receipt. `lock_timeout` is 30 s, the SQLite busy timeout. A lock timeout, a
+  serialization failure or a deadlock (SQLSTATE `55P03`, `40001`, `40P01`) is retried with the
+  S03-05 policy.
+- **A lost connection is not retried.** The service stops without committing the offset, the
+  pod restarts, and the record is read again; the receipt makes that a no-op.
+
+The dependencies are the contract tools, the Kafka client
+(`tests/kafka/requirements.lock`) and psycopg ([requirements.lock](requirements.lock), the same
+pin as Attendance).
+
+```sh
+python3 -m unittest tests.test_notifications_main          # settings and refusals, offline
+make test-postgresql   # includes tests/test_postgresql_notifications.py: the offline dispatch,
+                       # delivery and runner tests again, on PostgreSQL as notifications_worker
+```

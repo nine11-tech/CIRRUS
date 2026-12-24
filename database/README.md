@@ -13,6 +13,9 @@ production, aucune donnée réelle, aucune écriture interservices. Les fixtures
 synthétiques sont réservées aux tests ; les détails des validations réellement
 exécutées figurent dans le rapport S01-09.
 
+Issue #61 adds the notifications schema (`migrations/notifications/001_inbox.sql`) and its
+service login `notifications_worker` (`roles/notifications_worker.sql`).
+
 S02-19 adds attendance-owned upload reservations and a durable photo.stored
 outbox. These tables keep request digests and Swift references only; image
 bytes remain in private Swift.

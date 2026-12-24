@@ -21,7 +21,8 @@ import roles  # noqa: E402
 DATABASE = 'cirrus'
 KEYS = {'attendance_api': 'attendance-key-0123456789',
         'recognition_worker': 'worker-key-0123456789abc',
-        'recognition_api': 'reader-key-0123456789abc'}
+        'recognition_api': 'reader-key-0123456789abc',
+        'notifications_worker': 'notify-key-0123456789abc'}
 
 
 def free_port():
@@ -149,12 +150,18 @@ class DatabaseRolesPostgresTests(unittest.TestCase):
         self.assertNotIn('attendance.photo_upload_requests.request_digest:UPDATE', attendance)
         self.assertNotIn('attendance.photo_upload_requests:UPDATE', attendance)
         self.assertFalse({p for p in attendance if not p.startswith('attendance.')})
+        tables = ('receipts', 'requests', 'inbox', 'outbox', 'dead_letters')
+        self.assertEqual(self.privileges('notifications_worker'),
+                         {f'notifications.{t}:{p}' for t in tables for p in ('SELECT', 'INSERT')}
+                         | {'notifications.quarantine:INSERT', 'notifications.requests.status:UPDATE',
+                            'notifications.outbox.published_at:UPDATE', 'notifications.dead_letters.sent_at:UPDATE'})
 
     def test_what_each_role_may_and_may_not_do(self):
         self.apply(self.dsn_files())
         allowed = [('attendance_api', 'SELECT count(*) FROM attendance.sessions;'),
                    ('recognition_api', 'SELECT count(*) FROM recognition.results;'),
-                   ('recognition_worker', 'SELECT count(*) FROM recognition.results;')]
+                   ('recognition_worker', 'SELECT count(*) FROM recognition.results;'),
+                   ('notifications_worker', 'SELECT count(*) FROM notifications.inbox;')]
         denied = [('recognition_api', 'DELETE FROM recognition.results;'),
                   ('recognition_api', 'SELECT count(*) FROM attendance.sessions;'),
                   ('recognition_worker', 'UPDATE recognition.results SET result_id = result_id;'),
@@ -163,7 +170,13 @@ class DatabaseRolesPostgresTests(unittest.TestCase):
                   ('attendance_api', 'SELECT count(*) FROM students.students;'),
                   ('attendance_api', "UPDATE attendance.photo_upload_requests SET request_digest = request_digest;"),
                   ('attendance_api', 'DELETE FROM attendance.outbox;'),
-                  ('attendance_api', 'CREATE TABLE public.x (i int);')]
+                  ('attendance_api', 'CREATE TABLE public.x (i int);'),
+                  ('notifications_worker', 'SELECT count(*) FROM notifications.quarantine;'),
+                  ('notifications_worker', 'DELETE FROM notifications.inbox;'),
+                  ('notifications_worker', 'UPDATE notifications.requests SET recipient_id = recipient_id;'),
+                  ('notifications_worker', 'CREATE TABLE notifications.x (i int);'),
+                  ('notifications_worker', 'SELECT count(*) FROM attendance.finalizations;'),
+                  ('attendance_api', 'SELECT count(*) FROM notifications.inbox;')]
         for role, statement in allowed:
             with self.subTest(allowed=statement, role=role):
                 self.assertEqual(self.login(role, KEYS[role], statement), (0, '0'))
@@ -226,7 +239,7 @@ class DatabaseRolesPostgresTests(unittest.TestCase):
         self.assertEqual(self.login('hanger_on', hanger_key, 'SELECT count(*) FROM recognition.results;'), (0, '0'))
 
         self.apply(self.dsn_files())
-        catalogue = "('attendance_api', 'recognition_api', 'recognition_worker')"
+        catalogue = "('attendance_api', 'notifications_worker', 'recognition_api', 'recognition_worker')"
         self.assertEqual(self.sql(f"""
             SELECT count(*) FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
               JOIN pg_roles r ON r.oid = m.member

@@ -32,7 +32,7 @@ import sqlite3
 import sys
 import time
 
-from . import handlers, store
+from . import handlers, postgres, store
 from .handlers import events, ROOT
 from services import kafka_tls
 from services.observability.context import carrier_headers
@@ -55,9 +55,10 @@ class CommitFailed(RuntimeError):
 
 
 def transient(error):
-    """Failures that can go away by themselves: retry.Transient, or SQLite reporting the
-    database locked or busy (another writer holds it longer than the connection timeout)."""
-    if isinstance(error, retry.Transient):
+    """Failures that can go away by themselves: retry.Transient, SQLite reporting the
+    database locked or busy (another writer holds it longer than the connection timeout), or
+    PostgreSQL refusing a lock in lock_timeout, a serialization failure or a deadlock."""
+    if isinstance(error, retry.Transient) or postgres.transient(error):
         return True
     return isinstance(error, sqlite3.OperationalError) and any(
         word in str(error).lower() for word in ('locked', 'busy'))

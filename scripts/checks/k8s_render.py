@@ -17,12 +17,13 @@ The manifests are then checked:
              file: a Secret volume is mounted only in an init container, which copies it into
              a read-only, in-memory /run/cirrus/secrets for the service; no other plain env
              value has a credential-like name; tracked fixtures hold no Secret
-  settings   the attendance, recognition and recognition-api containers get every setting
-             their entry points read at startup (SERVICE_SETTINGS)
+  settings   the attendance, notifications, recognition and recognition-api containers get
+             every setting their entry points read at startup (SERVICE_SETTINGS)
   topics     the Kafka topic Job creates exactly the S02-11 catalogue (topics.json): each
              topic and its DLQ with their partitions, the replication factor and the config
   roles      the database roles Job sets exactly the roles in database/roles/, each from the
-             DSN Secret its service mounts, and runs after the migrations
+             DSN Secret its service mounts, and runs after the migrations; each service reads
+             its DSN from its credential-file copy only (never a ConfigMap, secretEnv or env)
   autoscale  the S03-13 ScaledObject's target exists, has requests = limits = its per-pod
              budget, and names a fully qualified Kafka address of a rendered Service; placement
              budgets the target at maxReplicaCount
@@ -69,6 +70,7 @@ ROLES_JOB = 'cirrus-database-roles'
 # The database role each service logs in as, and the setting naming its DSN file.
 ROLE_LOGINS = {
     'attendance_api': ('cirrus-attendance', 'CIRRUS_DATABASE_DSN_FILE'),
+    'notifications_worker': ('cirrus-notifications', 'CIRRUS_NOTIFICATIONS_DSN_FILE'),
     'recognition_worker': ('cirrus-recognition', 'CIRRUS_RECOGNITION_DSN_FILE'),
     'recognition_api': ('cirrus-recognition-api', 'CIRRUS_RECOGNITION_DSN_FILE'),
 }
@@ -111,12 +113,20 @@ SERVICE_SETTINGS = {
         # opens the store through __main__.results_store(), which reads the DSN file.
         'CIRRUS_RECOGNITION_PERSIST_RESULTS', 'CIRRUS_RECOGNITION_DSN_FILE',
     },
+    'cirrus-notifications': {  # services/notifications/notifications/__main__.py --from-environment
+        'CIRRUS_NOTIFICATIONS_DSN_FILE', 'KAFKA_BOOTSTRAP_SERVERS',
+        'CIRRUS_KAFKA_CA_FILE',  # required there, read by services/kafka_tls.py (S03-17)
+    },
     'cirrus-recognition-api': {  # services/recognition/__main__.py
         'CIRRUS_ATTENDANCE_BASE_URL', 'CIRRUS_ATTENDANCE_CA_FILE',
         'CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE', 'CIRRUS_RECOGNITION_AUTH_FACTORY',
         'CIRRUS_RECOGNITION_BIND_HOST', 'CIRRUS_RECOGNITION_DSN_FILE', 'CIRRUS_RECOGNITION_PORT',
         'CIRRUS_RECOGNITION_PROJECT_ID',
     },
+}
+# The entry point a workload must run, where the image's default would not start the service.
+SERVICE_COMMANDS = {
+    'cirrus-notifications': ['python3', '-B', '-m', 'services.notifications.notifications', '--from-environment'],
 }
 # Values a setting must have where the chart sets it.
 SETTING_VALUES = {('cirrus-recognition', 'CIRRUS_RECOGNITION_PERSIST_RESULTS'): '1'}
@@ -357,6 +367,11 @@ def check_credential_files(docs):
 def check_service_settings(docs):
     problems = []
     for _, name, spec in workloads(docs):
+        command = SERVICE_COMMANDS.get(name)
+        if command is not None:
+            given = [(c.get('command') or []) + (c.get('args') or []) for c in spec.get('containers') or []]
+            if given[:1] != [command]:
+                problems.append(f'{name}: must run {" ".join(command)}, not {given[:1]}')
         required = SERVICE_SETTINGS.get(name)
         if not required:
             continue
@@ -434,6 +449,14 @@ def check_roles(root, docs):
         if service not in services:
             problems.append(f'{ROLES_JOB}: {role} is the login of {service}, which is not rendered')
             continue
+        # The DSN holds the role's password: the service must read the init container's copy,
+        # not a ConfigMap file, a secretKeyRef value or a plain env value under the same name.
+        path = f'{CREDENTIAL_FILE_DIR}/{setting.lower()}'
+        given = [env for c in services[service].get('containers') or [] for env in c.get('env') or []
+                 if env.get('name') == setting]
+        if not given or any(env.get('value') != path or 'valueFrom' in env for env in given):
+            problems.append(f'{service}: {setting} must be the credential-file copy {path} '
+                            f'(credentialFiles), never a ConfigMap, secretEnv or env value')
         wanted = secret_sources(services[service]).get(setting.lower())
         got = job_sources.get(role)
         if not wanted or got != wanted:
@@ -751,7 +774,7 @@ MUTATIONS = (
     ('credential in plain env', 'helm', 'env CIRRUS_DB_PASSWORD looks like a credential',
      {'services': {'attendance': {'env': {'CIRRUS_DB_PASSWORD': 'x'}}}}),
     ('secret reference without key', 'helm', 'secretEnv/CIRRUS_DB_PASSWORD',
-     {'services': {'notifications': {'secretEnv': {'CIRRUS_DB_PASSWORD': {'key': None}}}}}),
+     {'services': {'students': {'secretEnv': {'CIRRUS_DB_PASSWORD': {'key': None}}}}}),
     ('service on the wrong VM', 'check', 'cirrus-recognition: nodeSelector',
      {'services': {'recognition': {'pool': 'general'}}}),
     ('general pool over budget', 'check', 'pool general: memory limits',
@@ -809,6 +832,30 @@ MUTATIONS = (
      {'databaseRoles': {'logins': {'recognition_api': {'name': 'cirrus-recognition-writer-db', 'key': 'dsn'}}}}),
     ('a service DSN moved, not its role', 'check', 'attendance_api reads Secret',
      {'services': {'attendance': {'credentialFiles': {'CIRRUS_DATABASE_DSN_FILE': {'name': 'cirrus-attendance-db-v2', 'key': 'dsn'}}}}}),
+    # Notifications (issue #61): its start command, settings, DSN copy and role.
+    ('notifications without its start command', 'check', 'cirrus-notifications: must run python3 -B -m services.notifications',
+     {'services': {'notifications': {'command': None}}}),
+    ('notifications in its local SQLite mode', 'check', 'cirrus-notifications: must run python3 -B -m services.notifications',
+     {'services': {'notifications': {'command': ['python3', '-B', '-m', 'services.notifications.notifications'],
+                                     'args': ['--bootstrap', 'cirrus-kafka:9092', '--db', '/tmp/n.db']}}}),
+    ('notifications without its Kafka address', 'check', 'cirrus-notifications: missing settings its entry point reads: KAFKA_BOOTSTRAP_SERVERS',
+     {'services': {'notifications': {'env': {'KAFKA_BOOTSTRAP_SERVERS': None}}}}),
+    ('notifications without its DSN file', 'check', 'cirrus-notifications: missing settings its entry point reads: CIRRUS_NOTIFICATIONS_DSN_FILE',
+     {'services': {'notifications': {'credentialFiles': None}}}),
+    ('notifications DSN from a ConfigMap', 'check', 'CIRRUS_NOTIFICATIONS_DSN_FILE must be the credential-file copy',
+     {'services': {'notifications': {'credentialFiles': None, 'configFiles': {
+         'CIRRUS_NOTIFICATIONS_DSN_FILE': {'configMap': 'cirrus-notifications-db', 'key': 'dsn'}}}}}),
+    ('notifications DSN as a secretEnv value', 'check', 'CIRRUS_NOTIFICATIONS_DSN_FILE must be the credential-file copy',
+     {'services': {'notifications': {'credentialFiles': None, 'secretEnv': {
+         'CIRRUS_NOTIFICATIONS_DSN_FILE': {'name': 'cirrus-notifications-db', 'key': 'dsn'}}}}}),
+    ('notifications DSN as a plain path', 'check', 'CIRRUS_NOTIFICATIONS_DSN_FILE must be the credential-file copy',
+     {'services': {'notifications': {'credentialFiles': None,
+                                     'env': {'CIRRUS_NOTIFICATIONS_DSN_FILE': '/etc/cirrus/notifications.dsn'}}}}),
+    ('notifications role left out', 'check', 'differ from database/roles',
+     {'databaseRoles': {'logins': {'notifications_worker': None}}}),
+    ('notifications DSN moved, not its role', 'check', 'notifications_worker reads Secret',
+     {'services': {'notifications': {'credentialFiles': {'CIRRUS_NOTIFICATIONS_DSN_FILE': {
+         'name': 'cirrus-notifications-db-v2', 'key': 'dsn'}}}}}),
     ('Kafka without TLS settings', 'helm', 'tls',
      {'kafka': {'tls': None}}),
     ('Kafka keystore without key', 'helm', 'kafka/tls/keystoreRef',
