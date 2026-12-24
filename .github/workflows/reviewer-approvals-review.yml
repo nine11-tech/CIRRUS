@@ -1,0 +1,57 @@
+name: Requested reviewer approvals after review
+# workflow_run always loads this file from the default branch (main) and gets a token
+# that can write statuses even when the review was on a fork PR. It treats the
+# relay run only as a signal: the PR is found by matching the relay's head SHA
+# against open PRs, and the script comes from that PR's base commit.
+on:
+  workflow_run:
+    workflows: [Reviewer approval review relay]
+    types: [completed]
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+  statuses: write
+jobs:
+  find-reviewed-pull-requests:
+    if: github.event.workflow_run.event == 'pull_request_review'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      pulls: ${{ steps.find.outputs.pulls }}
+    steps:
+      - id: find
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          case "$HEAD_SHA" in *[!0-9a-f]*|'') echo "::error::invalid head SHA"; exit 1;; esac
+          pulls=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls?state=open&per_page=100" \
+            --jq ".[] | select(.head.sha == \"$HEAD_SHA\" and (.base.ref == \"dev\" or .base.ref == \"main\")) | {number, base_sha: .base.sha}" \
+            | jq -cs .)
+          echo "pulls=$pulls" >> "$GITHUB_OUTPUT"
+          echo "Open dev/main PRs at $HEAD_SHA: $pulls"
+  report-reviewer-approvals:
+    needs: find-reviewed-pull-requests
+    if: needs.find-reviewed-pull-requests.outputs.pulls != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    strategy:
+      matrix:
+        pull: ${{ fromJSON(needs.find-reviewed-pull-requests.outputs.pulls) }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ matrix.pull.base_sha }}
+          persist-credentials: false
+      - name: Publish the requested-reviewer-approvals status
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          PR_NUMBER: ${{ matrix.pull.number }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER" > "$RUNNER_TEMP/pull.json"
+          if [ ! -f scripts/checks/reviewer_approvals.py ]; then
+            echo "::error::scripts/checks/reviewer_approvals.py is missing on the PR base"
+            exit 0
+          fi
+          REVIEWER_GATE_PULL_PATH="$RUNNER_TEMP/pull.json" python3 -B scripts/checks/reviewer_approvals.py
