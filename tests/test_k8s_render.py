@@ -81,7 +81,8 @@ def service_with_settings(name, files, **settings):
 
 
 ROLE_DSN_SOURCES = {'attendance_api': 'cirrus-attendance-db', 'recognition_worker': 'cirrus-recognition-writer-db',
-                    'recognition_api': 'cirrus-recognition-reader-db', 'notifications_worker': 'cirrus-notifications-db'}
+                    'recognition_api': 'cirrus-recognition-reader-db', 'notifications_worker': 'cirrus-notifications-db',
+                    'students_api': 'cirrus-students-db', 'attendance_finalizer': 'cirrus-attendance-finalizer-db'}
 
 
 def roles_job(sources=None, weight='1'):
@@ -573,6 +574,14 @@ class RenderCheckTests(unittest.TestCase):
             'other Secret': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
                              + [roles_job(dict(ROLE_DSN_SOURCES, recognition_api='cirrus-recognition-writer-db'))],
                              'recognition_api reads Secret'),
+            'job-only login from another Secret': (
+                [d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
+                + [roles_job(dict(ROLE_DSN_SOURCES, students_api='cirrus-students-password'))],
+                "students_api reads Secret 'cirrus-students-password', expected 'cirrus-students-db'"),
+            'job-only login left out': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
+                                        + [roles_job({k: v for k, v in ROLE_DSN_SOURCES.items()
+                                                      if k != 'attendance_finalizer'})],
+                                        'differ from database/roles'),
             'before the migrations': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
                                       + [roles_job(weight='0')], 'must run after cirrus-migrations'),
             'service gone': ([d for d in release() if d['metadata']['name'] != 'cirrus-recognition-api'],

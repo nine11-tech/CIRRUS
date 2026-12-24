@@ -74,6 +74,12 @@ ROLE_LOGINS = {
     'recognition_worker': ('cirrus-recognition', 'CIRRUS_RECOGNITION_DSN_FILE'),
     'recognition_api': ('cirrus-recognition-api', 'CIRRUS_RECOGNITION_DSN_FILE'),
 }
+# Roles whose workload the chart does not run yet: the Job still sets them, from this Secret,
+# so the DSN Secret exists when the workload lands (infrastructure/kubernetes/README.md, Not yet).
+JOB_ONLY_LOGINS = {
+    'attendance_finalizer': 'cirrus-attendance-finalizer-db',  # runtime_main --mode outbox
+    'students_api': 'cirrus-students-db',  # services/students has no entry point yet
+}
 RESERVATIONS = 'cirrus-capacity-reservations'
 TOPICS_JOB = 'cirrus-kafka-topics'
 TIMEOUT = int(os.environ.get('CIRRUS_CI_CHECK_TIMEOUT', '900'))
@@ -439,9 +445,13 @@ def check_roles(root, docs):
     logins = dict(command[i + 1].split('=', 1) for i, a in enumerate(command[:-1]) if a == '--login')
     if sorted(logins) != catalogue:
         problems.append(f'{ROLES_JOB}: logins {sorted(logins)} differ from {ROLES_DIR} {catalogue}')
-    if sorted(ROLE_LOGINS) != catalogue:
-        problems.append(f'k8s_render ROLE_LOGINS {sorted(ROLE_LOGINS)} differ from {ROLES_DIR} {catalogue}')
+    known = sorted({**ROLE_LOGINS, **JOB_ONLY_LOGINS})
+    if known != catalogue or set(ROLE_LOGINS) & set(JOB_ONLY_LOGINS):
+        problems.append(f'k8s_render ROLE_LOGINS and JOB_ONLY_LOGINS {known} differ from {ROLES_DIR} {catalogue}')
     job_sources = secret_sources(spec)
+    for role, secret in sorted(JOB_ONLY_LOGINS.items()):
+        if role in logins and job_sources.get(role) != secret:
+            problems.append(f'{ROLES_JOB}: {role} reads Secret {job_sources.get(role)!r}, expected {secret!r}')
     services = {name: s for _, name, s in workloads(docs)}
     for role, (service, setting) in sorted(ROLE_LOGINS.items()):
         if role not in logins:
@@ -856,6 +866,11 @@ MUTATIONS = (
     ('notifications DSN moved, not its role', 'check', 'notifications_worker reads Secret',
      {'services': {'notifications': {'credentialFiles': {'CIRRUS_NOTIFICATIONS_DSN_FILE': {
          'name': 'cirrus-notifications-db-v2', 'key': 'dsn'}}}}}),
+    # Roles the Job sets before their workload exists (#61): each from its agreed Secret.
+    ('students_api role left out', 'check', 'differ from database/roles',
+     {'databaseRoles': {'logins': {'students_api': None}}}),
+    ('attendance_finalizer from another Secret', 'check', 'attendance_finalizer reads Secret',
+     {'databaseRoles': {'logins': {'attendance_finalizer': {'name': 'cirrus-attendance-db', 'key': 'dsn'}}}}),
     ('Kafka without TLS settings', 'helm', 'tls',
      {'kafka': {'tls': None}}),
     ('Kafka keystore without key', 'helm', 'kafka/tls/keystoreRef',

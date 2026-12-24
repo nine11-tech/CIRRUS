@@ -22,7 +22,9 @@ DATABASE = 'cirrus'
 KEYS = {'attendance_api': 'attendance-key-0123456789',
         'recognition_worker': 'worker-key-0123456789abc',
         'recognition_api': 'reader-key-0123456789abc',
-        'notifications_worker': 'notify-key-0123456789abc'}
+        'notifications_worker': 'notify-key-0123456789abc',
+        'students_api': 'students-key-0123456789ab',
+        'attendance_finalizer': 'finalizer-key-0123456789'}
 
 
 def free_port():
@@ -125,6 +127,9 @@ class DatabaseRolesPostgresTests(unittest.TestCase):
                                 WHERE t.grantee = '{role}' AND t.table_schema = column_privileges.table_schema
                                   AND t.table_name = column_privileges.table_name
                                   AND t.privilege_type = column_privileges.privilege_type)
+            UNION ALL
+            SELECT routine_schema || '.' || routine_name || '():' || privilege_type
+              FROM information_schema.routine_privileges WHERE grantee = '{role}'
             ORDER BY 1;""")
         return set(rows.splitlines())
 
@@ -155,13 +160,32 @@ class DatabaseRolesPostgresTests(unittest.TestCase):
                          {f'notifications.{t}:{p}' for t in tables for p in ('SELECT', 'INSERT')}
                          | {'notifications.quarantine:INSERT', 'notifications.requests.status:UPDATE',
                             'notifications.outbox.published_at:UPDATE', 'notifications.dead_letters.sent_at:UPDATE'})
+        tables = ('students', 'modules', 'enrollments', 'roster_snapshots', 'roster_rows', 'mutation_receipts')
+        self.assertEqual(self.privileges('students_api'),
+                         {f'students.{t}:{p}' for t in tables for p in ('SELECT', 'INSERT')}
+                         | {'students.bind_verified_actor():EXECUTE', 'students.enrollments.state:UPDATE',
+                            'students.enrollments.updated_at:UPDATE', 'students.modules.created_at:UPDATE',
+                            'students.roster_snapshots.row_count:UPDATE'})
+        self.assertEqual(self.privileges('attendance_finalizer'),
+                         {f'attendance.{t}:SELECT' for t in ('finalization_outbox', 'finalizations', 'sessions',
+                                                            'roster_snapshots')}
+                         | {f'attendance.finalization_outbox.{c}:UPDATE' for c in ('attempts', 'available_at',
+                                                                                    'delivered_at')})
+        # The migration revoked bind_verified_actor from PUBLIC: only students_api may call it.
+        function = "'students.bind_verified_actor(students.identifier, students.identifier)'"
+        for role in KEYS:
+            with self.subTest(execute=role):
+                self.assertEqual(self.sql(f"SELECT has_function_privilege('{role}', {function}, 'EXECUTE');"),
+                                 't' if role == 'students_api' else 'f')
 
     def test_what_each_role_may_and_may_not_do(self):
         self.apply(self.dsn_files())
         allowed = [('attendance_api', 'SELECT count(*) FROM attendance.sessions;'),
                    ('recognition_api', 'SELECT count(*) FROM recognition.results;'),
                    ('recognition_worker', 'SELECT count(*) FROM recognition.results;'),
-                   ('notifications_worker', 'SELECT count(*) FROM notifications.inbox;')]
+                   ('notifications_worker', 'SELECT count(*) FROM notifications.inbox;'),
+                   ('students_api', 'SELECT count(*) FROM students.enrollments;'),
+                   ('attendance_finalizer', 'SELECT count(*) FROM attendance.finalization_outbox;')]
         denied = [('recognition_api', 'DELETE FROM recognition.results;'),
                   ('recognition_api', 'SELECT count(*) FROM attendance.sessions;'),
                   ('recognition_worker', 'UPDATE recognition.results SET result_id = result_id;'),
@@ -176,7 +200,22 @@ class DatabaseRolesPostgresTests(unittest.TestCase):
                   ('notifications_worker', 'UPDATE notifications.requests SET recipient_id = recipient_id;'),
                   ('notifications_worker', 'CREATE TABLE notifications.x (i int);'),
                   ('notifications_worker', 'SELECT count(*) FROM attendance.finalizations;'),
-                  ('attendance_api', 'SELECT count(*) FROM notifications.inbox;')]
+                  ('attendance_api', 'SELECT count(*) FROM notifications.inbox;'),
+                  ('students_api', 'UPDATE students.modules SET module_name = module_name;'),
+                  ('students_api', 'UPDATE students.enrollments SET module_id = module_id;'),
+                  ('students_api', 'SELECT count(*) FROM students.sensitive_audit;'),
+                  ('students_api', "INSERT INTO students.sensitive_audit (actor_id) VALUES ('x');"),
+                  ('students_api', 'SELECT count(*) FROM students.audit_context;'),
+                  ('students_api', 'SELECT count(*) FROM students.reference_objects;'),
+                  ('students_api', 'SELECT count(*) FROM students.retention_jobs;'),
+                  ('students_api', 'DELETE FROM students.enrollments;'),
+                  ('students_api', 'SELECT count(*) FROM attendance.sessions;'),
+                  ('attendance_finalizer', "INSERT INTO attendance.finalization_outbox (event_id, session_id) "
+                                           "VALUES ('x', 'y');"),
+                  ('attendance_finalizer', 'UPDATE attendance.finalization_outbox SET event_id = event_id;'),
+                  ('attendance_finalizer', 'DELETE FROM attendance.finalization_outbox;'),
+                  ('attendance_finalizer', 'SELECT count(*) FROM attendance.reviews;'),
+                  ('attendance_finalizer', 'SELECT count(*) FROM students.students;')]
         for role, statement in allowed:
             with self.subTest(allowed=statement, role=role):
                 self.assertEqual(self.login(role, KEYS[role], statement), (0, '0'))
@@ -211,6 +250,25 @@ class DatabaseRolesPostgresTests(unittest.TestCase):
         self.apply(self.dsn_files())
         self.assertIn('recognition.results:INSERT', self.privileges('recognition_worker'))
 
+    def test_a_function_grant_removed_from_the_catalogue_is_revoked(self):
+        # apply revokes ALL ON ALL FUNCTIONS IN SCHEMA before granting, so EXECUTE does not survive.
+        function = "'students.bind_verified_actor(students.identifier, students.identifier)'"
+        check = f"SELECT has_function_privilege('students_api', {function}, 'EXECUTE');"
+        self.apply(self.dsn_files())
+        self.assertEqual(self.sql(check), 't')
+        folder = Path(tempfile.mkdtemp(dir=self.path))
+        for path in roles.ROLES.glob('*.sql'):
+            text = path.read_text(encoding='utf-8')
+            if path.stem == 'students_api':
+                start = text.index('GRANT EXECUTE')
+                text = text[:start] + text[text.index(';', start) + 1:]
+            (folder / path.name).write_text(text, encoding='utf-8')
+        self.apply(self.dsn_files(), folder=folder)
+        self.assertEqual(self.sql(check), 'f')
+        self.assertNotIn('students.bind_verified_actor():EXECUTE', self.privileges('students_api'))
+        self.apply(self.dsn_files())
+        self.assertEqual(self.sql(check), 't')
+
     def test_memberships_are_revoked_both_ways_so_set_role_is_denied(self):
         self.apply(self.dsn_files())
         hanger_key = 'hanger-on-key-0123456789'
@@ -239,7 +297,7 @@ class DatabaseRolesPostgresTests(unittest.TestCase):
         self.assertEqual(self.login('hanger_on', hanger_key, 'SELECT count(*) FROM recognition.results;'), (0, '0'))
 
         self.apply(self.dsn_files())
-        catalogue = "('attendance_api', 'notifications_worker', 'recognition_api', 'recognition_worker')"
+        catalogue = "('attendance_api', 'attendance_finalizer', 'notifications_worker', 'recognition_api', 'recognition_worker', 'students_api')"
         self.assertEqual(self.sql(f"""
             SELECT count(*) FROM pg_auth_members m JOIN pg_roles g ON g.oid = m.roleid
               JOIN pg_roles r ON r.oid = m.member

@@ -107,7 +107,8 @@ Secrets are created out of band in the `cirrus` namespace, from files that never
 | Secret | Keys | Used by |
 | --- | --- | --- |
 | `cirrus-postgres` | `password` | PostgreSQL bootstrap superuser |
-| `cirrus-students-db` | `password` | the students database role (`secretEnv`) |
+| `cirrus-students-db` | `password`, `dsn` | `password`: the students proposal setting (`secretEnv`). `dsn`: the `students_api` login the roles Job sets (`databaseRoles.logins`); no workload reads it yet |
+| `cirrus-attendance-finalizer-db` | `dsn` | the `attendance_finalizer` login the roles Job sets; the finalization dispatcher is not deployed yet |
 | `cirrus-notifications-db` | `dsn` | notifications' PostgreSQL DSN file, role `notifications_worker` (`CIRRUS_NOTIFICATIONS_DSN_FILE`) |
 | `cirrus-attendance-db` | `dsn` | attendance's PostgreSQL DSN file (`CIRRUS_DATABASE_DSN_FILE`) |
 | `cirrus-attendance-swift` | `credential.json` | Keystone application credential, uploader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
@@ -234,8 +235,13 @@ resources exist, in hook-weight order, and wait for each:
   `attendance_api` (the Attendance HTTP service and its photo dispatcher: S02-19 uploads and
   the S03-01 sessions, review, drafts, finalization and CSV), `notifications_worker` (the
   Notifications consumers: [tests/test_postgresql_notifications.py](../../tests/test_postgresql_notifications.py)
-  reruns their dispatch, delivery and runner tests as that role), `recognition_worker` and
-  `recognition_api`.
+  reruns their dispatch, delivery and runner tests as that role), `recognition_worker`,
+  `recognition_api`, `students_api` (the Students HTTP service) and `attendance_finalizer` (the
+  finalization dispatcher, `runtime_main --mode outbox`).
+  [tests/test_postgresql_service_roles.py](../../tests/test_postgresql_service_roles.py) reruns
+  the Students HTTP tests and the finalization outbox tests as those two. Their workloads are
+  not in the chart yet, so the render check requires only that the Job sets them from their
+  agreed Secrets (`JOB_ONLY_LOGINS`).
   [tests/test_postgresql_attendance_role.py](../../tests/test_postgresql_attendance_role.py)
   reruns Attendance's own PostgreSQL tests with the service connected as `attendance_api`;
   removing any one of its privileges makes them fail.
@@ -311,7 +317,7 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 50 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 52 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
@@ -322,7 +328,8 @@ or read from another Secret, a service DSN moved without its role, the roles Job
 reservation dropped or over budget, Kafka without its TLS settings or keystore key, a Kafka
 client without the CA or trusting another CA, the broker CA moved without KEDA's, and notifications without its `--from-environment`
 command, its Kafka address or its DSN, with its DSN from a ConfigMap, a `secretEnv` value or a
-plain path, without its role, or with its DSN moved but not its role.
+plain path, without its role, or with its DSN moved but not its role, and a Job-only role
+(`students_api`, `attendance_finalizer`) left out or read from another Secret.
 It passes only if each copy fails at the expected stage (helm or the check) for the expected
 reason. [tests/test_k8s_render.py](../../tests/test_k8s_render.py) runs under `make ci` with no
 Docker. It mutates manifests one rule at a time, for the rules values cannot reach (for
@@ -336,16 +343,19 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`, a plainte
   build, and the arm64 image has run only under emulation.
 - A role for the S03-07 retention maintenance job (`services/retention.py`): the chart does
   not run it, and its grants (docs/operations/privacy-retention.md) need their own role.
-- A role for students: its entry point reads no database settings on dev yet, so there is no
-  least privilege to grant.
+- The Students workload on its role. `students_api` exists and is set from `cirrus-students-db`
+  key `dsn`, but services/students has no entry point yet, so the chart still runs the proposal
+  settings (`CIRRUS_DB_*`, `CIRRUS_DB_PASSWORD` from the `password` key). When the entry point
+  lands it should read that DSN as a `credentialFiles` copy, move to `ROLE_LOGINS`, and the
+  proposal settings and `password` key go.
 - The Notifications HTTP API (S02-04) and a health probe: the consumers have no endpoint, so
   the pod has no readiness probe and the gateway route has no Service behind it.
 - Attendance's full runtime in the chart. `python -m services.attendance` (what the chart
   runs) starts the HTTP server without the roster and result clients, so creating a session
   or binding a recognition result answers 503; only the trusted-factory entry point
   (`runtime_main`) wires them. The finalization dispatcher (`--mode outbox`, which publishes
-  `attendance.generated`) is not deployed either, and would need its own role (SELECT and
-  delivery-column UPDATE on `attendance.finalization_outbox`).
+  `attendance.generated`) is not deployed either. Its role, `attendance_finalizer`, exists, and
+  the Job sets it from `cirrus-attendance-finalizer-db`, ready for that workload.
 - Probes for the other services: only the read API has a health endpoint (`probes` takes them).
 - The recognition model: the cache is an empty `emptyDir`; nothing in the chart places and
   verifies the pinned model in it yet.

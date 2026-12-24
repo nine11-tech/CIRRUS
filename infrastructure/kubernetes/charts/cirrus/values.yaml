@@ -340,9 +340,12 @@ databaseRoles:
   activeDeadlineSeconds: 900
   logins:
     attendance_api: {name: cirrus-attendance-db, key: dsn}
+    # No workload reads these two yet (README, Not yet): the Job creates the roles from them.
+    attendance_finalizer: {name: cirrus-attendance-finalizer-db, key: dsn}
     notifications_worker: {name: cirrus-notifications-db, key: dsn}
     recognition_worker: {name: cirrus-recognition-writer-db, key: dsn}
     recognition_api: {name: cirrus-recognition-reader-db, key: dsn}
+    students_api: {name: cirrus-students-db, key: dsn}
 
 # Capacity held on a pool for planned workloads the chart does not render yet, counted by the
 # placement budget so the services cannot spend it. Planning figures, not measurements:

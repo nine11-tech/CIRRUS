@@ -34,7 +34,8 @@ class CatalogueTests(unittest.TestCase):
 
     def test_repository_catalogue(self):
         found = roles.catalogue()
-        self.assertEqual(sorted(found), ['attendance_api', 'notifications_worker', 'recognition_api', 'recognition_worker'])
+        self.assertEqual(sorted(found), ['attendance_api', 'attendance_finalizer', 'notifications_worker', 'recognition_api',
+                                        'recognition_worker', 'students_api'])
         self.assertEqual(roles.SCHEMAS, ('attendance', 'notifications', 'recognition', 'students'))
 
     def test_rules(self):
@@ -194,7 +195,9 @@ class CodeMatchesGrantsTests(unittest.TestCase):
         attendance = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'services/attendance').glob('*.py'))
         sources = {'attendance_api': attendance,
                    'recognition_worker': ['services/recognition/read_store.py'],
-                   'recognition_api': ['services/recognition/read_store.py']}
+                   'recognition_api': ['services/recognition/read_store.py'],
+                   'students_api': ['services/students/store.py', 'services/students/http.py'],
+                   'attendance_finalizer': ['services/attendance/finalization_outbox.py']}
         catalogue = roles.catalogue()
         pattern = r'(?:FROM|INTO|UPDATE|JOIN)\s+((?:attendance|recognition|students)\.[a-z_]+)'
         for role, files in sources.items():

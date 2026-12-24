@@ -14,7 +14,9 @@ synthétiques sont réservées aux tests ; les détails des validations réellem
 exécutées figurent dans le rapport S01-09.
 
 Issue #61 adds the notifications schema (`migrations/notifications/001_inbox.sql`) and its
-service login `notifications_worker` (`roles/notifications_worker.sql`).
+service login `notifications_worker` (`roles/notifications_worker.sql`). It also adds the
+logins `students_api` (Students HTTP service) and `attendance_finalizer` (finalization
+dispatcher), proven by `tests/test_postgresql_service_roles.py`.
 
 S02-19 adds attendance-owned upload reservations and a durable photo.stored
 outbox. These tables keep request digests and Swift references only; image
