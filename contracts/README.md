@@ -285,7 +285,8 @@ a new immutable complete `review_id` and advances the session revision. Both
 review writes require a verified human teacher or admin with `attendance.review`
 on the session module. Finalization requires the same human and module checks
 with `attendance.finalize`. Worker-role callers and service identities cannot
-perform these writes. A failed
+perform these writes. On an existing session, a teacher must also be the one who
+created it; another teacher of the same module gets 403 on every operation. A failed
 submission must preserve the previously saved work. A stale draft is returned
 with its original result/revision for inspection; it must not be silently rebound
 to a newer result. Reconcile the current evidence and explicitly resubmit.

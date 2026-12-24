@@ -35,6 +35,14 @@ and never receives an application right, even if someone lists it in the map.
 a time. If Keystone refuses the validator's token early, it is renewed once. **A caller's rights are never
 kept**: a removed membership or a revoked token is refused on the next request.
 
+**Session owner.** A teacher may act on an attendance session only if they created it. For every other
+teacher, including one of the same module, each operation on that session is 403: reads, upload,
+reconciliation, draft, review, finalization and export. Attendance compares the caller with
+`attendance.sessions.created_by`, which a trigger keeps immutable, and checks rights before it reports that a
+session is finalized. The rule needs no migration and no new grant. Service reads are not affected, and
+creating a session stays open to every teacher of the module. There is no delegation yet. Peer review of
+this rule is pending on #61.
+
 ## Consequences
 
 - A teacher check makes 4 Keystone calls instead of 6 and a service check 1 instead of 2, plus 1 when the
@@ -43,7 +51,11 @@ kept**: a removed membership or a revoked token is refused on the next request.
 - Permissions are the contracts' smallest unit. `students.roster.read` also opens a roster by ID,
   `recognition.read` also opens jobs, and `attendance.read` also opens finalization metadata.
 - **Known limit: recognition reads stay at module level.** Recognition does not know who created a session,
-  so every teacher of a module can read that module's recognition results.
+  so every teacher of a module can read that module's recognition results. The owner rule does not
+  cover them.
+- An access check answers for the module. It can say `attendance.read` is allowed although a session of
+  another teacher is refused.
+- If the owner is absent, nobody else can finish the session. Another teacher must create a new one.
 - Administrators still have no rights through Keystone. Loading modules and rosters needs a reviewed seed.
 - If Keystone revokes a service's outbound token before it expires, that service's calls fail with 503 until
   the token is due for renewal or the process restarts.

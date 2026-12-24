@@ -158,6 +158,7 @@ A teacher acts only on sessions they created. Another teacher of the same module
 every operation on that session, also when it is finalized. The checkpoint runner therefore
 seeds its session with the uploading teacher as creator. See
 [ADR 0008](../../docs/decisions/0008-access-rights.md).
+
 The original factory remains available for deployments that have not enabled live
 lookups. The Phase C example now selects the live factory and the literal
 `teacher` role. The synthetic teacher group is assigned that role on the CIRRUS
