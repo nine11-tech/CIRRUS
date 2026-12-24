@@ -243,6 +243,16 @@ class ReconcileTests(unittest.TestCase):
                           (f'unknown-dlq-{late}', 'dlq')])
         self.assertEqual(finalized, [])
 
+    def test_kafka_tools_use_the_non_deprecated_tls_flags(self):
+        # Kafka 4.3.2 prints a deprecation warning on stdout for --consumer.config, found by the k3s
+        # rehearsal over TLS; both tools take --command-config.
+        for tool in ('kafka-consumer-groups.sh', 'kafka-console-consumer.sh'):
+            command = next(row for row in collector.TOOL.splitlines() if tool in row)
+            self.assertIn('${p:+--command-config "$p"}', command)
+        self.assertNotIn('--consumer.config', collector.TOOL)
+        self.assertNotIn('--property', collector.TOOL)
+        self.assertIn("'--formatter-property', 'print.timestamp=true'", Path(collector.__file__).read_text())
+
     def test_kafka_tools_get_arguments_as_parameters_not_script_text(self):
         seen = []
         cluster = collector.Cluster('ns', 'pod-0', 'b:9092', '/ca.pem', kubectl='kc', run=lambda argv: seen.append(argv) or '')

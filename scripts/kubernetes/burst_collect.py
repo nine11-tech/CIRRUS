@@ -45,6 +45,8 @@ SCALED_OBJECT = 'cirrus-recognition'
 KAFKA_POD = 'cirrus-kafka-0'
 BOOTSTRAP = 'cirrus-kafka:9092'
 # Runs in the broker pod. Arguments arrive as positional parameters, never inside the script.
+# Kafka 4.x: both tools take --command-config; the console consumer's deprecated --consumer.config
+# prints a warning on stdout, which the strict record parser refuses.
 TOOL = r'''
 tool=$1 boot=$2 ca=$3; shift 3
 export KAFKA_HEAP_OPTS=-Xmx128m
@@ -55,7 +57,7 @@ if [ -n "$ca" ]; then
 fi
 case $tool in
   groups) exec /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server "$boot" ${p:+--command-config "$p"} "$@" ;;
-  consume) exec /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server "$boot" ${p:+--consumer.config "$p"} "$@" ;;
+  consume) exec /opt/kafka/bin/kafka-console-consumer.sh --bootstrap-server "$boot" ${p:+--command-config "$p"} "$@" ;;
 esac
 exit 64
 '''
