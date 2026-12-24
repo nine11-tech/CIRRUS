@@ -10,11 +10,13 @@ timeouts, the HelmChartConfig arguments (strict prefix matching, client timeouts
 services). Unknown or missing keys are problems too, so a setting cannot be added or dropped
 unnoticed. No retry middleware may exist: the gateway must not replay public writes.
 
-Two routes need a method as well as a path, which a Kubernetes Ingress cannot express, so
+Three routes need a method as well as a path, which a Kubernetes Ingress cannot express, so
 they are Traefik IngressRoutes (ingressroutes.yaml): the Recognition read API (GET only; its
-POST /jobs is service-only) and the Keystone token API (POST to sign in, DELETE to revoke,
-nothing else under /identity/v3). The photo limit is read from the attendance service, so
-the gateway and the upload validation cannot drift apart.
+POST /jobs is service-only), the Keystone token API (POST to sign in, DELETE to revoke,
+nothing else under /identity/v3) and the teacher UI (S03-24: GET and HEAD on /, /index.html
+and /assets/<file>, the files of its image; scripts/checks/web_image.py checks the same layout).
+The photo limit is read from the attendance service, so the gateway and the upload
+validation cannot drift apart.
 
 check/dynamic.toml (the Traefik file-provider copy used by make gateway-check) must route
 and limit the same way; its documented differences are pinned here as well.
@@ -25,6 +27,9 @@ import json
 from pathlib import Path
 import sys
 import tomllib
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'checks'))
+import web_image  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 GATEWAY = ROOT / 'infrastructure/kubernetes/gateway'
@@ -77,6 +82,10 @@ IDENTITY_PATH = '/identity/v3/auth/tokens'
 IDENTITY_METHODS = ('POST', 'DELETE')
 KEYSTONE_SERVICE, KEYSTONE_PORT, KEYSTONE_CA = 'cirrus-keystone', 443, 'cirrus-keystone-ca'
 RECOGNITION_SERVICE = 'cirrus-recognition-api'
+# The teacher UI: static files only (infrastructure/docker/teacher-web). Anything that is not one
+# of its files, including /mockServiceWorker.js, gets the gateway's 404 and never reaches it.
+WEB_SERVICE = 'cirrus-teacher-web'
+WEB_METHODS = ('GET', 'HEAD')
 
 
 COMMON = ROOT / 'contracts/common/v1.json'
@@ -106,8 +115,17 @@ def identity_rule():
     return f'({methods}) && Path(`{IDENTITY_PATH}`)'
 
 
+def web_rule():
+    """GET and HEAD on the teacher UI's files only: the page and one level of hashed assets.
+    The asset pattern is the image's own (web_image.ASSET), so every file it serves is routed."""
+    methods = ' || '.join(f'Method(`{m}`)' for m in WEB_METHODS)
+    return (f'({methods}) && (Path(`/`) || Path(`/index.html`) '
+            f'|| PathRegexp(`^/{web_image.ASSET.pattern}$`))')
+
+
 def route_rules(prefixes):
-    return {'recognition': recognition_rule(prefixes['recognition']), 'identity': identity_rule()}
+    return {'recognition': recognition_rule(prefixes['recognition']), 'identity': identity_rule(),
+            'teacher-web': web_rule()}
 
 
 def expected_routes(prefixes):
@@ -124,6 +142,8 @@ def expected_routes(prefixes):
         route('cirrus-identity', rules['identity'],
               {'name': KEYSTONE_SERVICE, 'port': KEYSTONE_PORT, 'scheme': 'https',
                'passHostHeader': False, 'serversTransport': 'keystone-transport'}),
+        route('cirrus-teacher-web', rules['teacher-web'],
+              {'name': WEB_SERVICE, 'port': 'http', 'serversTransport': 'api-transport'}),
     ]
 # The check's deliberate differences (README, "make gateway-check").
 CHECK_TRANSPORT = {'dialTimeout': '1s', 'responseHeaderTimeout': '5s', 'idleConnTimeout': '90s'}

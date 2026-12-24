@@ -2,7 +2,8 @@
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
 	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-config \
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
-	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check tls-check observability-check
+	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check tls-check observability-check \
+	web-image-config web-image
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -29,8 +30,10 @@ devstack-bootstrap:
 	python3 scripts/bootstrap/devstack.py
 gateway-config:
 	python3 -B scripts/gateway/manifests.py
+web-image-config:
+	python3 -B scripts/checks/web_image.py --config
 validate: lint pins heat-template architecture-plan swift-contract devstack-config network-image-plan swift-container-plan \
-	gateway-config
+	gateway-config web-image-config
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 	python3 scripts/kafka/events.py
@@ -77,6 +80,9 @@ tls-check:
 	python3 -B scripts/tls/tls_check.py
 k8s-render:
 	python3 -B scripts/checks/k8s_render.py --self-test
+# S03-24: build the teacher-web image (linux/amd64, linux/arm64) with the pinned BuildKit and check it.
+web-image:
+	python3 -B scripts/checks/web_image.py --build
 observability-check:
 	python3 -B -m scripts.observability.rehearsal
 sample-repro:

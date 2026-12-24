@@ -7,7 +7,7 @@ failover are defined here and tested by `make gateway-check`.
 | File | What it is |
 | --- | --- |
 | [ingress.yaml](ingress.yaml) | Two `Ingress` objects: `/api/v1/{auth,students,notifications}` and `/api/v1/attendance` (separate because of the photo body limit) |
-| [ingressroutes.yaml](ingressroutes.yaml) | Two Traefik `IngressRoute` objects for routes that also need a method: Recognition reads (GET only) and the Keystone token API (POST and DELETE only) |
+| [ingressroutes.yaml](ingressroutes.yaml) | Three Traefik `IngressRoute` objects for routes that also need a method: Recognition reads (GET only), the Keystone token API (POST and DELETE only) and the teacher UI's files at `/` (GET and HEAD only) |
 | [middlewares.yaml](middlewares.yaml) | Traefik `Middleware` (body limits) and `ServersTransport` (upstream timeouts; TLS to Keystone) |
 | [traefik-config.yaml](traefik-config.yaml) | `HelmChartConfig` for the k3s-bundled Traefik: segment-exact prefixes, ExternalName services, entry point timeouts |
 | [check/](check/) | The same routes for a Traefik file provider, used by `make gateway-check` |
@@ -54,6 +54,7 @@ client ──TLS──▶ floating IP (Neutron) ──▶ cirrus-general:443 (se
         ──▶ Ingress rule by path prefix ──▶ ready endpoints of cirrus-{auth,students,attendance,notifications}
         ──▶ IngressRoute, GET /api/v1/recognition/{jobs,jobs/…,results/…} ──▶ cirrus-recognition-api
         ──▶ IngressRoute, POST|DELETE /identity/v3/auth/tokens ──TLS──▶ Keystone on DevStack (cirrus-keystone)
+        ──▶ IngressRoute, GET|HEAD /, /index.html, /assets/<file> ──▶ ready endpoints of cirrus-teacher-web
 ```
 
 - **The gateway sits inside k3s**, as the `traefik` Deployment in `kube-system`. This settles
@@ -76,6 +77,16 @@ client ──TLS──▶ floating IP (Neutron) ──▶ cirrus-general:443 (se
   directions. Every other Keystone method and path answers 404 at the gateway, including
   `GET` and `HEAD` on the token path (validation, for services only) and the rest of
   `/identity/v3`. Traefik reaches Keystone over TLS and verifies it against the DevStack CA.
+- **The teacher UI at `/`, its files only.** The browser loads the REST build of `apps/web`
+  (S03-24, [infrastructure/docker/teacher-web](../../docker/teacher-web/README.md)) from the
+  same origin as the API, so it calls `/api/v1` and `/identity/v3` without CORS and the
+  REST entry's same-origin rule holds. `GET` and `HEAD` reach `cirrus-teacher-web` on `/`,
+  `/index.html` and one level of `/assets/<file>`, Vite's content-hashed files, in the
+  pattern `make web-image` checks every built file against. Every other path, including
+  `/mockServiceWorker.js`, `/healthz` and anything deeper under `/assets/`, gets the
+  gateway's 404; any other method there gets 404 too. The `/api/v1` and `/identity/v3` routes
+  are unchanged, and no UI rule can match under them. The server itself also allows only
+  `GET` and `HEAD` and sets the page's Content-Security-Policy.
 - **Only one node publishes ports 80/443.** k3s ServiceLB runs on every node unless some
   node carries the label. Label only `cirrus-general`, which also holds the floating IP:
   `kubectl label node cirrus-general svccontroller.k3s.cattle.io/enablelb=true`.
@@ -87,7 +98,7 @@ client ──TLS──▶ floating IP (Neutron) ──▶ cirrus-general:443 (se
 | Concern | Setting | Why |
 | --- | --- | --- |
 | Routing | `pathType: Prefix` per contract prefix, plus `strictprefixmatching=true` | Kubernetes defines Prefix by path segment. Traefik matches plain string prefixes unless told otherwise, so `/api/v1/authx` would reach auth |
-| Methods | `IngressRoute` rules `Method(...) && Path(...)` for Recognition (GET) and the Keystone token path (POST, DELETE) | Only the operations the UI needs are reachable. The rules match exact paths, or one ID segment with `PathRegexp`, since strict prefix matching applies to Ingress objects only |
+| Methods | `IngressRoute` rules `Method(...) && Path(...)` for Recognition (GET), the Keystone token path (POST, DELETE) and the teacher UI (GET, HEAD; Traefik's `Method(GET)` does not match `HEAD`) | Only the operations the UI needs are reachable. The rules match exact paths, or one ID segment with `PathRegexp`, since strict prefix matching applies to Ingress objects only |
 | Body size | 1 MiB on JSON APIs, 10 MiB + 64 KiB on attendance (`buffering`) | Refused with 413 at the edge, before a service reads it. The upload endpoint takes a 10 MiB photo in a multipart body of up to 10 MiB + 64 KiB (`MAX_PHOTO_BYTES` + `MAX_MULTIPART_OVERHEAD`); `make gateway-config` reads both from `services/attendance` and fails if the gateway drifts |
 | Client timeouts | `readTimeout` 120 s, `idleTimeout` 180 s on the entry points | Room for a 10 MiB photo on a slow classroom uplink, without holding idle connections for ever |
 | Upstream timeouts | `ServersTransport` `dialTimeout` 5 s, `responseHeaderTimeout` 30 s | A hung pod gives the client a 504, not a hang |
@@ -113,8 +124,8 @@ which depends on S03-11, S03-18 and S03-20. Its validation gate:
 Open items for the pieces S03-21 brings together (as of PR #120's review):
 
 - **S03-11 (Helm chart):** the chart's Services `cirrus-auth`, `cirrus-students`,
-  `cirrus-attendance`, `cirrus-notifications` and `cirrus-recognition-api` (the Recognition
-  read API, not the worker), each with a port named `http`, in the namespace `cirrus`. The Middleware references (`cirrus-<name>@kubernetescrd`) include the
+  `cirrus-attendance`, `cirrus-notifications`, `cirrus-recognition-api` (the Recognition
+  read API, not the worker) and `cirrus-teacher-web` (rendered since S03-24), each with a port named `http`, in the namespace `cirrus`. The Middleware references (`cirrus-<name>@kubernetescrd`) include the
   namespace, so a template must build them from `.Release.Namespace`. The pods need
   readiness probes: the chart leaves `probes: {}` empty for now, and without a probe a pod
   counts as ready as soon as it starts. Each Service should carry
@@ -153,6 +164,9 @@ sends traffic from a container on the same network:
    `POST` (the backend's `X-Subject-Token` reaches the client) and `DELETE` (the backend
    receives the `X-Auth-Token` and `X-Subject-Token` the client sent). `GET`, `HEAD`,
    `PATCH`, `PUT` and `OPTIONS` there, deeper paths and other Keystone paths get 404.
+   The teacher UI rule answers `GET` on `/`, `/index.html` and `/assets/<file>`; `POST`, `PUT`,
+   `DELETE` and `OPTIONS` there, `/mockServiceWorker.js`, `/favicon.ico`, `/.env`, source paths,
+   `/assets` itself and deeper asset paths get 404.
    Exactly 1 MiB passes the API limit and 1 MiB + 1 gets 413, on the token path too. On
    attendance, 10 MiB and 10 MiB + 64 KiB pass and 10 MiB + 64 KiB + 1 gets 413. A backend
    that answers too slowly gives a 504 at the response timeout.
@@ -177,8 +191,9 @@ check's config differs from the Kubernetes one in these places, on purpose:
 - an active health check stands in for readiness probes;
 - each router sets `X-Cirrus-Route`, so the probe can see which rule matched;
 - the response timeout is 5 s, so the check stays short;
-- Recognition and Keystone routes go to the same plain-HTTP sample backends, not to a
-  Recognition API or to Keystone over TLS. The rules are the IngressRoute rules, character
+- Recognition, Keystone and teacher UI routes go to the same plain-HTTP sample backends, not
+  to a Recognition API, to Keystone over TLS or to the nginx of the teacher-web image (whose
+  own behaviour `make web-image` probes). The rules are the IngressRoute rules, character
   for character;
 - the dial timeout is 1 s instead of 5 s. A stopped container's name stops resolving at once
   on a Docker network, so a dial there fails fast anyway. In Kubernetes a dial goes to a pod
@@ -190,13 +205,18 @@ review found surviving: TLS off, another ingress class, more buffer memory, a re
 dial timeout, and strict prefix matching removed or commented out. It also rejects a
 widened method route (POST to Recognition, GET or a prefix on Keystone), plain HTTP or
 `insecureSkipVerify` towards Keystone, a header-stripping middleware, an extra or missing
-IngressRoute, the ExternalName argument removed, and the photo limit back at 10 MiB.
+IngressRoute, the teacher UI rule widened to a prefix or to `POST` or pointed at another
+Service, the ExternalName argument removed, and the photo limit back at 10 MiB.
 
 Run against the pinned Traefik, the routing phase fails on each of these edits to
 `check/dynamic.toml` (one line each): the `Method` dropped from the Recognition rule, the
 Keystone rule opened to `PathPrefix(/identity/v3/)`, the photo limit back at 10 MiB, and
 `X-Subject-Token` blanked on the identity route. It also showed that `Method(GET)` does not
-match `HEAD` on Traefik v3.7.15.
+match `HEAD` on Traefik v3.7.15. With the teacher UI rule widened to
+`(Method(GET) || Method(HEAD)) && PathPrefix(/)` (S03-24), routing fails on every unrouted
+path and also on `/api/v1/auth`: Traefik orders routers by rule length, so the long catch-all
+outranks the shorter Ingress rules. That is why the UI rule lists its files instead of
+catching everything that is not an API path.
 
 **What is proven where:** `make gateway-check` proves the Traefik behaviour (routing
 semantics, method rules, header pass-through, limits, timeouts, balancing, failover and
