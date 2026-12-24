@@ -213,9 +213,27 @@ It reads three settings, checks them all before it connects to anything, and sto
 | `CIRRUS_KAFKA_CA_FILE` | a PEM CA bundle, absolute path. Required in this mode, so the service never uses plaintext Kafka. [services/kafka_tls.py](../kafka_tls.py) turns on TLS with certificate and host-name checks |
 | `CIRRUS_NOTIFICATIONS_DSN_FILE` | the PostgreSQL DSN of the `notifications_worker` role: an absolute path to one line, in a regular file (no symlink) owned by the service user, mode 0400 or 0600, with one link |
 
-After it connects, it refuses a role that is a superuser, can bypass row security, can create
-roles or databases, or can create objects in the `notifications` schema. It also refuses a
-database where the schema is not migrated yet. It needs no Keystone setting, because it serves
+A DSN that does not parse stops the start with a fixed message (`FAIL: the file of
+CIRRUS_NOTIFICATIONS_DSN_FILE must hold a PostgreSQL DSN`) and no traceback: psycopg's own
+error can quote part of the DSN, a password included.
+
+The DSN file must hold the whole connection: libpq fills any field a DSN leaves out from `PG*`
+variables, `~/.pgpass` and the service file. The start refuses any `PG*` variable in its
+environment (by name, never its value), a DSN that does not name `host`, `dbname`, `user` and
+`password` itself, and a DSN with a `service` or `passfile` key. With the password given, libpq
+never opens a password file, and with no service named it never reads a service file
+(`tests/test_notifications_main.py` shows both).
+
+After it connects, and before it consumes anything, it refuses:
+
+- a role that is a superuser, can bypass row security, or can create roles or databases;
+- any login but `notifications_worker`: both `session_user` and `current_user` must be that
+  role, so a session that logged in as another role and switched with `SET ROLE` is refused;
+- table and column rights that differ, by more or by fewer, from
+  [database/roles/notifications_worker.sql](../../database/roles/notifications_worker.sql)
+  (`postgres.RIGHTS`);
+- a role that can create objects in the `notifications` schema;
+- a database where the schema is not migrated yet. It needs no Keystone setting, because it serves
 no HTTP API yet.
 
 PostgreSQL ([postgres.py](notifications/postgres.py)):

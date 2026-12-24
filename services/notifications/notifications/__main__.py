@@ -22,7 +22,7 @@ import os
 import re
 import stat
 
-from . import runner, store
+from . import postgres, runner, store
 from services import kafka_tls
 from services.observability.config import from_environment
 
@@ -81,6 +81,11 @@ def private_text_file(path):
 
 def settings(environ):
     """(bootstrap, DSN) from the environment, all checked before any connection is made."""
+    # libpq would complete the DSN from these (postgres.require_whole_dsn): names only, no values.
+    names = postgres.libpq_variables(environ)
+    if names:
+        raise ConfigurationError(f'PostgreSQL environment variables are set ({", ".join(names)}): unset them; '
+                                 f'{DSN_FILE} must hold the whole connection')
     bootstrap = bootstrap_servers(environ)
     required(environ, kafka_tls.CA_FILE_NAME)
     try:
@@ -118,7 +123,12 @@ def main(argv=None, environ=None, *, kafka=None, connect_postgres=store.connect_
         except ConfigurationError as error:
             raise SystemExit(f'FAIL: {error}')
         kafka = kafka or kafka_module()
-        conn = connect_postgres(dsn)
+        try:
+            conn = connect_postgres(dsn)
+        except postgres.MalformedDsn:
+            raise SystemExit('FAIL: the file of CIRRUS_NOTIFICATIONS_DSN_FILE must hold a PostgreSQL DSN') from None
+        except postgres.IncompleteDsn as error:
+            raise SystemExit(f'FAIL: {DSN_FILE}: {error}') from None
     else:
         if args.db is None:
             parser.error('--bootstrap needs --db')

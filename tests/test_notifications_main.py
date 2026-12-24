@@ -5,12 +5,16 @@ Offline: the PostgreSQL connection and the Kafka loop are injected. The same sta
 real cluster, as the notifications_worker role, is in tests/test_postgresql_notifications.py.
 """
 import contextlib
+import importlib.util
 import io
 import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'services/notifications'))
@@ -140,6 +144,169 @@ class FromEnvironmentTests(unittest.TestCase):
                    connect_postgres=fake.connect, run=run)
         self.assertEqual(calls, [('localhost:9092', 'wal')])
         self.assertEqual(fake.calls, [])
+
+
+@unittest.skipUnless(importlib.util.find_spec('psycopg'), 'needs psycopg (services/notifications/requirements.lock)')
+class MalformedDsnTests(FromEnvironmentTests):
+    """A DSN that does not parse stops the start with a fixed message. psycopg's own error quotes
+    the offending text (a password with an unquoted space, say), and a traceback reaches the pod
+    log, so neither the exit message nor any chained exception may carry a part of the DSN."""
+    MARKER = 'synthetic-marker-ZQX7'
+    BAD = (f'host=/nonexistent dbname=cirrus user=notifications_worker {MARKER}',
+           f'host=/nonexistent dbname=cirrus sslkey=/run/key {MARKER} user=notifications_worker')
+    MESSAGE = 'FAIL: the file of CIRRUS_NOTIFICATIONS_DSN_FILE must hold a PostgreSQL DSN'
+
+    # Only the tests below: the inherited ones run in FromEnvironmentTests.
+    for _name in [n for n in dir(FromEnvironmentTests) if n.startswith('test_')]:
+        locals()[_name] = None
+    del _name
+
+    def test_the_adapter_never_quotes_a_malformed_dsn(self):
+        for dsn in self.BAD:
+            with self.subTest(dsn=dsn.replace(self.MARKER, '<marker>')):
+                with self.assertRaises(postgres.MalformedDsn) as caught:
+                    postgres.connect(dsn, lock_timeout_seconds=1)
+                shown = ''.join(traceback.format_exception(caught.exception))
+                self.assertNotIn(self.MARKER, shown)
+                self.assertNotIn('nonexistent', shown)
+
+    def test_the_start_stops_with_a_fixed_message(self):
+        runs = []
+        for number, dsn in enumerate(self.BAD):
+            with self.subTest(case=number):
+                self.dsn = self.write_dsn(f'bad-{number}', dsn + '\n')
+                with self.assertRaises(SystemExit) as caught:
+                    entry.main(['--from-environment'], self.environ(), kafka=object(),
+                               run=lambda *args, **kwargs: runs.append(args))
+                self.assertEqual(str(caught.exception), self.MESSAGE)
+                self.assertNotIn(self.MARKER, ''.join(traceback.format_exception(caught.exception)))
+        self.assertEqual(runs, [])
+
+    def test_the_process_stderr_never_shows_it(self):
+        # The real process, as the pod runs it: python3 -B -m services.notifications.notifications.
+        for number, dsn in enumerate(self.BAD):
+            with self.subTest(case=number):
+                self.dsn = self.write_dsn(f'process-{number}', dsn + '\n')
+                env = {k: v for k, v in os.environ.items() if not k.startswith(('PG', 'CIRRUS_', 'KAFKA_'))}
+                env.update(self.environ(), PYTHONPATH=str(ROOT))
+                result = subprocess.run([sys.executable, '-B', '-m', 'services.notifications.notifications',
+                                         '--from-environment'], cwd=ROOT, env=env, text=True,
+                                        capture_output=True, timeout=60)
+                self.assertEqual((result.returncode, result.stdout, result.stderr.strip()), (1, '', self.MESSAGE))
+
+
+@unittest.skipUnless(importlib.util.find_spec('psycopg'), 'needs psycopg (services/notifications/requirements.lock)')
+class WholeDsnTests(FromEnvironmentTests):
+    """libpq fills any field the DSN leaves out from PG* variables, ~/.pgpass (PGPASSFILE) and the
+    service file (PGSERVICE, PGSERVICEFILE). The start refuses all of these, naming the variable or
+    key, never its value."""
+    MARKER = 'synthetic-marker-ZQX8'
+    WHOLE = 'host=/nonexistent-cirrus dbname=cirrus user=notifications_worker password=synthetic-login-key'
+    # libpq's variables (PostgreSQL 18 libpq-envars), plus a made-up one: the rule is the PG prefix.
+    VARIABLES = ('PGHOST', 'PGHOSTADDR', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGPASSWORD', 'PGPASSFILE',
+                 'PGSERVICE', 'PGSERVICEFILE', 'PGSYSCONFDIR', 'PGOPTIONS', 'PGAPPNAME', 'PGSSLMODE',
+                 'PGSSLROOTCERT', 'PGCONNECT_TIMEOUT', 'PGTARGETSESSIONATTRS', 'PGTZ', 'PGSYNTHETIC')
+
+    for _name in [n for n in dir(FromEnvironmentTests) if n.startswith('test_')]:
+        locals()[_name] = None
+    del _name
+
+    def setUp(self):
+        super().setUp()
+        # The adapter reads the real process environment, as libpq does: start each test clean.
+        patcher = mock.patch.dict(os.environ, {k: v for k, v in os.environ.items() if not k.startswith('PG')},
+                                  clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def assertRefused(self, error, *names):
+        shown = ''.join(traceback.format_exception(error))
+        for name in names:
+            self.assertIn(name, str(error))
+        self.assertNotIn(self.MARKER, shown)
+
+    def test_each_libpq_variable_stops_the_start_before_kafka(self):
+        for name in self.VARIABLES:
+            with self.subTest(variable=name):
+                fake = Fake()
+                with self.assertRaises(SystemExit) as caught:
+                    entry.main(['--from-environment'], self.environ(**{name: self.MARKER}),
+                               kafka=object(), connect_postgres=fake.connect, run=fake.run)
+                self.assertRefused(caught.exception, name, 'FAIL: PostgreSQL environment variables are set')
+                self.assertEqual(fake.calls, [])
+
+    def test_each_libpq_variable_is_refused_by_the_adapter(self):
+        for name in self.VARIABLES:
+            with self.subTest(variable=name), mock.patch.dict(os.environ, {name: self.MARKER}):
+                with self.assertRaises(postgres.IncompleteDsn) as caught:
+                    postgres.connect(self.WHOLE, lock_timeout_seconds=1)
+                self.assertRefused(caught.exception, name)
+
+    def test_each_missing_field_is_refused(self):
+        from psycopg.conninfo import conninfo_to_dict, make_conninfo
+        for key in postgres.REQUIRED_KEYS:
+            with self.subTest(missing=key):
+                params = conninfo_to_dict(self.WHOLE)
+                del params[key]
+                with self.assertRaises(postgres.IncompleteDsn) as caught:
+                    postgres.connect(make_conninfo(**params), lock_timeout_seconds=1)
+                self.assertRefused(caught.exception, f'must name {key} itself')
+                params[key] = ''  # Empty is missing too.
+                with self.assertRaises(postgres.IncompleteDsn):
+                    postgres.connect(make_conninfo(**params), lock_timeout_seconds=1)
+
+    def test_a_service_or_password_file_key_is_refused(self):
+        for extra in (f'service={self.MARKER}', f'passfile=/run/{self.MARKER}'):
+            key = extra.split('=')[0]
+            with self.subTest(key=key):
+                with self.assertRaises(postgres.IncompleteDsn) as caught:
+                    postgres.connect(f'{self.WHOLE} {extra}', lock_timeout_seconds=1)
+                self.assertRefused(caught.exception, f'must not name {key}')
+
+    def run_process(self, dsn, **variables):
+        self.dsn = self.write_dsn(f'process-{len(variables)}', dsn + '\n')
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('PG', 'CIRRUS_', 'KAFKA_'))}
+        env.update(self.environ(), PYTHONPATH=str(ROOT), **variables)
+        return subprocess.run([sys.executable, '-B', '-m', 'services.notifications.notifications',
+                               '--from-environment'], cwd=ROOT, env=env, text=True, capture_output=True,
+                              timeout=60)
+
+    def test_a_dsn_completed_from_the_environment_is_refused(self):
+        # #199's proof: a DSN file holding only connect_timeout, the rest from the environment.
+        pgpass = self.folder / 'pgpass'
+        pgpass.write_text(f'*:*:*:*:{self.MARKER}\n', encoding='utf-8')
+        pgpass.chmod(0o600)
+        result = self.run_process('connect_timeout=5', PGHOST='/nonexistent-cirrus', PGUSER='notifications_worker',
+                                  PGDATABASE='cirrus', PGPASSFILE=str(pgpass))
+        self.assertEqual((result.returncode, result.stdout), (1, ''))
+        self.assertIn('FAIL: PostgreSQL environment variables are set (PGDATABASE, PGHOST, PGPASSFILE, PGUSER)',
+                      result.stderr)
+        self.assertNotIn(self.MARKER, result.stderr)
+        # Without the variables, the same file is refused for what it leaves out.
+        result = self.run_process('connect_timeout=5')
+        self.assertEqual(result.returncode, 1)
+        self.assertIn('the DSN must name host, dbname, user, password itself', result.stderr)
+
+    def test_libpq_never_opens_a_password_file_once_the_password_is_given(self):
+        # libpq warns on stderr whenever it opens a .pgpass that others can read. Without a password
+        # (the control) it opens ~/.pgpass; with the whole DSN, as the adapter requires, it does not.
+        home = self.folder / 'home'
+        home.mkdir()
+        (home / '.pgpass').write_text(f'*:*:*:*:{self.MARKER}\n', encoding='utf-8')
+        (home / '.pgpass').chmod(0o644)
+        script = ('import sys, psycopg\nfrom notifications import postgres\n'
+                  'try:\n    (postgres.connect if sys.argv[2] == "adapter" else psycopg.connect)(sys.argv[1], '
+                  '**({"lock_timeout_seconds": 1} if sys.argv[2] == "adapter" else {}))\n'
+                  'except psycopg.OperationalError:\n    pass\n')
+        env = {k: v for k, v in os.environ.items() if not k.startswith('PG')}
+        env.update(HOME=str(home), PYTHONPATH=str(ROOT / 'services/notifications'))
+
+        def stderr(dsn, how):
+            return subprocess.run([sys.executable, '-B', '-c', script, dsn, how], env=env, text=True,
+                                  capture_output=True, timeout=60).stderr
+        control = stderr('host=/nonexistent-cirrus dbname=cirrus user=notifications_worker', 'psycopg')
+        self.assertIn('WARNING: password file', control)
+        self.assertNotIn('password file', stderr(self.WHOLE, 'adapter'))
 
 
 class TransientTests(unittest.TestCase):

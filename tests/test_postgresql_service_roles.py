@@ -131,6 +131,114 @@ if ENABLED:
 
     only(FinalizationOutboxAsRoleTests, FINALIZER_TESTS)
 
+    class ModuleCreatedAtGuardTests(unittest.TestCase):
+        """students/006: students_api's UPDATE (created_at) serves the module lock only.
+
+        The guard binds every role, so it is checked as students_api and as the migration
+        owner (the bootstrap user). A mutant database, migrated with 006 minus its trigger,
+        must fail the same check.
+        """
+        MODULE = 'synthetic-guard-module'
+        STUDENT = 'synthetic-guard-student'
+
+        @classmethod
+        def setUpClass(cls):
+            from psycopg.conninfo import make_conninfo
+            from scripts.checks.postgresql import TemporaryPostgres
+            from services.students import store
+            cls.store = store
+            cls.cluster = TemporaryPostgres().__enter__()
+            cls.addClassCleanup(cls.cluster.__exit__, None, None, None)
+            env = cls.cluster.env
+
+            def connector(database):
+                return store.postgres_connector(make_conninfo(host=env['PGHOST'], port=env['PGPORT'],
+                                                              user=env['PGUSER'], dbname=database))
+            cls.owner = staticmethod(connector(env['PGDATABASE']))
+            cls.cluster.sql(role_sql(env['PGDATABASE'], 'students_api'))
+            cls.api = staticmethod(as_role(cls.owner, 'students_api'))
+            # The mutant: the same migrations, with 006's trigger left out.
+            sys.path.insert(0, str(ROOT))
+            from database import migrate
+            original = migrate.file_sql
+
+            def without_trigger(name):
+                sql, checksum = original(name)
+                if name == 'students/006_module_created_at_guard.sql':
+                    sql = sql.split('CREATE TRIGGER')[0]
+                return sql, checksum
+            cls.cluster.sql('CREATE DATABASE cirrus_guard_mutant;')
+            with patch.dict(os.environ, env, clear=True), patch.object(migrate, 'file_sql', without_trigger):
+                migrate.apply('cirrus_guard_mutant', cls.cluster.bins['psql'])
+            mutant = connector('cirrus_guard_mutant')
+            with mutant() as db:
+                db.execute(role_sql('cirrus_guard_mutant', 'students_api'))
+            cls.mutant_api = staticmethod(as_role(mutant, 'students_api'))
+            cls.mutant_owner = staticmethod(mutant)
+            for connect in (cls.owner, mutant):
+                with connect() as db:
+                    db.execute('INSERT INTO students.modules (module_id, module_name) VALUES (%s, %s)',
+                               (cls.MODULE, 'Synthetic Module'))
+                    db.execute('INSERT INTO students.students (student_id, student_name) VALUES (%s, %s)',
+                               (cls.STUDENT, 'Synthetic Student'))
+
+        def assert_created_at_guarded(self, connect):
+            import psycopg
+            with connect() as db:
+                before = db.execute('SELECT created_at FROM students.modules WHERE module_id = %s',
+                                    (self.MODULE,)).fetchone()['created_at']
+            for statement in ("UPDATE students.modules SET created_at = created_at - interval '1 day'",
+                              "UPDATE students.modules SET created_at = clock_timestamp()"):
+                # No subTest: the mutant test must see the first failure as an AssertionError.
+                with connect() as db:
+                    try:
+                        # Bound as every Students write is: without an actor the audit trigger
+                        # already rejects the UPDATE, which would hide a missing guard.
+                        db.execute('SELECT students.bind_verified_actor(%s, %s)',
+                                   ('synthetic-admin', 'guard-check'))
+                        db.execute(statement + ' WHERE module_id = %s', (self.MODULE,))
+                    except psycopg.errors.CheckViolation as error:
+                        # The guard's own error, not a missing grant (42501).
+                        self.assertEqual(error.diag.message_primary, 'Module creation time is immutable')
+                    else:
+                        db.rollback()
+                        self.fail(f"created_at was changed: {statement}")
+            with connect() as db:
+                after = db.execute('SELECT created_at FROM students.modules WHERE module_id = %s',
+                                   (self.MODULE,)).fetchone()['created_at']
+            self.assertEqual(after, before)
+
+        def test_students_api_cannot_change_created_at(self):
+            self.assert_created_at_guarded(self.api)
+
+        def test_the_owner_cannot_change_created_at_either(self):
+            self.assert_created_at_guarded(self.owner)
+
+        def test_a_migration_without_the_trigger_fails_the_check(self):
+            for connect in (self.mutant_api, self.mutant_owner):
+                with self.subTest(connect=connect), self.assertRaises(AssertionError):
+                    self.assert_created_at_guarded(connect)
+
+        def test_the_store_locked_writes_still_work_as_students_api(self):
+            # store.py's module(lock=True): SELECT ... FOR UPDATE fires no UPDATE trigger.
+            with self.api() as db:
+                self.assertEqual(db.execute('SELECT current_user AS u').fetchone()['u'], 'students_api')
+                self.assertEqual(self.store.module(db, self.MODULE, lock=True)['module_id'], self.MODULE)
+                # The withdrawal updates the enrollment, which the audit trigger records.
+                db.execute('SELECT students.bind_verified_actor(%s, %s)', ('synthetic-admin', 'guard-trace'))
+                for state in ('enrolled', 'withdrawn'):
+                    self.assertEqual(self.store.set_enrollment(db, self.MODULE, self.STUDENT, state), state)
+
+        def test_an_audited_rename_keeping_created_at_still_works(self):
+            # The guard rejects only a changed created_at; the audit trigger still records the edit.
+            with self.owner() as db:
+                db.execute('SELECT students.bind_verified_actor(%s, %s)', ('synthetic-admin', 'guard-rename'))
+                db.execute('UPDATE students.modules SET module_name = %s WHERE module_id = %s',
+                           ('Synthetic Module Renamed', self.MODULE))
+                audit = db.execute("SELECT count(*) AS n FROM students.sensitive_audit "
+                                   "WHERE correlation_id = 'guard-rename' AND action = 'module_update'").fetchone()
+            self.assertEqual(audit['n'], 1)
+
 
 if __name__ == '__main__':
     unittest.main()

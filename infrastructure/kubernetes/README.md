@@ -193,7 +193,8 @@ build the image.
 check requires that command, `SERVICE_COMMANDS`). That mode reads `KAFKA_BOOTSTRAP_SERVERS`,
 `CIRRUS_KAFKA_CA_FILE` (required there: it refuses plaintext Kafka) and
 `CIRRUS_NOTIFICATIONS_DSN_FILE`, the `notifications_worker` DSN as a `credentialFiles` copy. It
-refuses a missing or unsafe setting, and a superuser or schema-owning database role
+refuses a missing or unsafe setting, any `PG*` variable, a DSN that leaves a field for libpq to
+fill in, any database login but `notifications_worker` with exactly its rights, and a superuser or schema-owning database role
 ([services/notifications](../../services/notifications/README.md#deployed-start)). It serves no
 HTTP API yet (S02-04), so it has no `port` and no Service; the gateway's
 `/api/v1/notifications` route has no backend until that API lands.

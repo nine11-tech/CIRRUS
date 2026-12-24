@@ -19,6 +19,7 @@ A lost connection is not transient here: the service stops without committing th
 offset, and the restarted pod reads the record again (the receipt makes that a no-op).
 """
 from contextlib import contextmanager
+import os
 
 SCHEMA = 'notifications'
 # The receipts, request and inbox keys still decide; the lock only orders the writers.
@@ -26,6 +27,26 @@ WRITE_LOCK = 0x4E54464E  # "NTFN"
 # SQLSTATEs that can go away by themselves: lock_timeout, serialization failure, deadlock.
 TRANSIENT_STATES = frozenset({'55P03', '40001', '40P01'})
 TABLES = ('receipts', 'requests', 'inbox', 'outbox', 'quarantine', 'dead_letters')
+# The deployed login (database/roles/notifications_worker.sql) and exactly its rights. Startup
+# refuses any other identity, and these rights, more or fewer, before it consumes anything.
+LOGIN = 'notifications_worker'
+RIGHTS = {
+    'receipts': frozenset({'SELECT', 'INSERT'}),
+    'requests': frozenset({'SELECT', 'INSERT', 'UPDATE (status)'}),
+    'inbox': frozenset({'SELECT', 'INSERT'}),
+    'outbox': frozenset({'SELECT', 'INSERT', 'UPDATE (published_at)'}),
+    'quarantine': frozenset({'INSERT'}),
+    'dead_letters': frozenset({'SELECT', 'INSERT', 'UPDATE (sent_at)'}),
+}
+# Table privileges, then column privileges the table-level ones do not already cover.
+RIGHTS_SQL = """
+SELECT p AS granted FROM unnest(ARRAY['SELECT','INSERT','UPDATE','DELETE','TRUNCATE','REFERENCES','TRIGGER']) p
+ WHERE has_table_privilege(%(table)s::regclass, p)
+UNION ALL
+SELECT p || ' (' || a.attname || ')' FROM pg_attribute a, unnest(ARRAY['SELECT','INSERT','UPDATE','REFERENCES']) p
+ WHERE a.attrelid = %(table)s::regclass AND a.attnum > 0 AND NOT a.attisdropped
+   AND has_column_privilege(a.attrelid, a.attnum, p) AND NOT has_table_privilege(a.attrelid, p)
+"""
 
 
 class Row(dict):
@@ -75,9 +96,52 @@ class UnsafeDatabase(RuntimeError):
     """The connection works, but this service must not run with it."""
 
 
+class MalformedDsn(ValueError):
+    """The DSN does not parse. The message never quotes it: psycopg's own error can."""
+
+
+class IncompleteDsn(ValueError):
+    """The DSN leaves a field for libpq to fill in from elsewhere. Messages name keys and
+    variables, never values."""
+
+
+# libpq fills any field the DSN leaves out from PG* variables, ~/.pgpass (PGPASSFILE) and the
+# service file (PGSERVICE, PGSERVICEFILE). The service's DSN must be the whole connection.
+REQUIRED_KEYS = ('host', 'dbname', 'user', 'password')
+FORBIDDEN_KEYS = ('service', 'passfile')
+
+
+def libpq_variables(environ):
+    """The PG* variables set, by name: libpq reads them for whatever the DSN leaves out."""
+    return sorted(name for name in environ if name.startswith('PG'))
+
+
+def require_whole_dsn(params, environ):
+    names = libpq_variables(environ)
+    if names:
+        raise IncompleteDsn(f'PostgreSQL environment variables are set ({", ".join(names)}): unset them; '
+                            'the DSN file must hold the whole connection')
+    missing = [key for key in REQUIRED_KEYS if not params.get(key)]
+    if missing:
+        raise IncompleteDsn(f'the DSN must name {", ".join(missing)} itself')
+    given = [key for key in FORBIDDEN_KEYS if key in params]
+    if given:
+        raise IncompleteDsn(f'the DSN must not name {", ".join(given)}: no file may complete it')
+
+
 def connect(dsn, *, lock_timeout_seconds, connect_timeout=5):
     """Open the service's connection and check it before anything is read from Kafka."""
     import psycopg
+    from psycopg.conninfo import conninfo_to_dict
+
+    try:
+        params = conninfo_to_dict(dsn)
+    except psycopg.ProgrammingError:
+        # from None: neither this message nor a chained traceback carries any part of the DSN.
+        raise MalformedDsn('the PostgreSQL DSN does not parse (its text is not shown)') from None
+    # The process environment is what libpq reads. With the password given, libpq never opens
+    # a password file; with no service named and no PG* variable, it never reads a service file.
+    require_whole_dsn(params, os.environ)
 
     raw = psycopg.connect(dsn, autocommit=True, row_factory=row_factory, connect_timeout=connect_timeout)
     try:
@@ -91,16 +155,27 @@ def connect(dsn, *, lock_timeout_seconds, connect_timeout=5):
 
 
 def check(raw):
-    """Refuse a role that could do more than the notifications_worker grants, and a database
-    the notifications migration has not reached."""
+    """Refuse any identity but notifications_worker, a role that could do more or less than its
+    grants, and a database the notifications migration has not reached."""
     role = raw.execute('SELECT rolname, rolsuper, rolbypassrls, rolcreaterole, rolcreatedb '
                        'FROM pg_roles WHERE rolname = current_user').fetchone()
     if role is None or role['rolsuper'] or role['rolbypassrls'] or role['rolcreaterole'] or role['rolcreatedb']:
         raise UnsafeDatabase('the database role must be the notifications service login, '
                              'not a superuser or a role that can create roles or databases')
+    # session_user too: a session that logged in as another role (a superuser, say) and switched
+    # with SET ROLE could switch back.
+    who = raw.execute('SELECT session_user AS session, current_user AS current').fetchone()
+    if (who['session'], who['current']) != (LOGIN, LOGIN):
+        raise UnsafeDatabase(f'the database login must be {LOGIN} (database/roles/{LOGIN}.sql), not '
+                             f"{who['session']!r} acting as {who['current']!r}")
     if any(raw.execute('SELECT to_regclass(%s) IS NULL AS missing', (f'{SCHEMA}.{table}',)).fetchone()['missing']
            for table in TABLES):
         raise UnsafeDatabase('the notifications schema is missing: run database/migrate.py apply first')
+    for table in TABLES:
+        given = {row['granted'] for row in raw.execute(RIGHTS_SQL, {'table': f'{SCHEMA}.{table}'}).fetchall()}
+        if given != RIGHTS[table]:
+            raise UnsafeDatabase(f'{LOGIN} rights on {SCHEMA}.{table} are {sorted(given)}, expected '
+                                 f'{sorted(RIGHTS[table])}: apply database/roles/{LOGIN}.sql')
     # The schema's owner has CREATE too: a service that can change its own tables is refused.
     if raw.execute("SELECT has_schema_privilege(%s, 'CREATE') AS can", (SCHEMA,)).fetchone()['can']:
         raise UnsafeDatabase('the database role can create objects in the notifications schema; '

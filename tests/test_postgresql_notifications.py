@@ -26,15 +26,18 @@ sys.path.insert(0, str(ROOT / 'services/notifications'))
 import roles  # noqa: E402
 
 ROLE = 'notifications_worker'
+# The cluster's socket trusts every login, so this key only satisfies the service's rule that the
+# DSN names its own password (postgres.require_whole_dsn).
+LOGIN_KEY = 'unused-login-key-0123'
 ENABLED = os.environ.get('CIRRUS_POSTGRES_TESTS') == '1'
 PEM = '-----BEGIN CERTIFICATE-----\nc3ludGhldGlj\n-----END CERTIFICATE-----\n'
 
 
 def role_sql(database):
     grants = roles.catalogue()[ROLE]
-    # NOLOGIN: these tests take the role with SET ROLE (as the bootstrap user) and never log in.
-    return roles.role_sql(database, ROLE, grants, roles.scram_verifier('unused-login-key-0123')) \
-        + f'ALTER ROLE {ROLE} NOLOGIN;\n'
+    # The tests log in as the role over the cluster's private socket (trust): the service refuses
+    # any other session_user, so SET ROLE from the bootstrap user is not enough.
+    return roles.role_sql(database, ROLE, grants, roles.scram_verifier(LOGIN_KEY))
 
 
 if ENABLED:
@@ -53,8 +56,8 @@ if ENABLED:
             env = self.cluster.env
             self.cluster.sql(role_sql(env['PGDATABASE']))
             self.admin_dsn = make_conninfo(host=env['PGHOST'], port=env['PGPORT'], dbname=env['PGDATABASE'],
-                                           user=env['PGUSER'])
-            self.role_dsn = make_conninfo(self.admin_dsn, options=f'-c role={ROLE}')
+                                           user=env['PGUSER'], password=LOGIN_KEY)
+            self.role_dsn = make_conninfo(self.admin_dsn, user=ROLE)
             import psycopg
             raw = psycopg.connect(self.admin_dsn, autocommit=True, row_factory=postgres.row_factory)
             raw.execute('SET search_path TO notifications')
@@ -171,27 +174,65 @@ if ENABLED:
             entry.main(['--from-environment'], self.environ(dsn), kafka=offline.FakeKafka({}), run=run)
             return seen
 
+        def refused(self, dsn, pattern):
+            # Refused while connecting, before runner.run creates a consumer: nothing is consumed.
+            kafka = offline.FakeKafka({'synthetic.topic': ['synthetic-message']})
+            runs = []
+            with self.assertRaisesRegex(postgres.UnsafeDatabase, pattern):
+                entry.main(['--from-environment'], self.environ(dsn), kafka=kafka,
+                           run=lambda *args, **kwargs: runs.append(args))
+            self.assertEqual(runs, [])
+            self.assertEqual(kafka.queues, {'synthetic.topic': ['synthetic-message']})
+            self.assertEqual((kafka.produced, kafka.commits), ([], []))
+
         def test_starts_as_the_role_with_its_schema_only(self):
             self.assertEqual(self.start(self.cluster.role_dsn),
                              {'bootstrap': 'cirrus-kafka:9092', 'who': ROLE, 'path': 'notifications'})
 
         def test_refuses_a_superuser(self):
-            with self.assertRaisesRegex(postgres.UnsafeDatabase, 'not a superuser'):
-                self.start(self.cluster.admin_dsn)
+            self.refused(self.cluster.admin_dsn, 'not a superuser')
+
+        def test_refuses_an_unrelated_restricted_role(self):
+            # Restricted and able to read the tables, but not the service login.
+            sql = self.cluster.cluster.sql
+            sql('CREATE ROLE unrelated_reader LOGIN; GRANT USAGE ON SCHEMA notifications TO unrelated_reader; '
+                'GRANT SELECT ON ALL TABLES IN SCHEMA notifications TO unrelated_reader;')
+            self.addCleanup(sql, 'DROP OWNED BY unrelated_reader; DROP ROLE unrelated_reader;')
+            self.refused(make_conninfo(self.cluster.admin_dsn, user='unrelated_reader'),
+                         "must be notifications_worker .*not 'unrelated_reader' acting as 'unrelated_reader'")
+
+        def test_refuses_a_superuser_session_acting_as_the_role(self):
+            # SET ROLE from a superuser: current_user is the role, but the session could RESET ROLE.
+            self.refused(make_conninfo(self.cluster.admin_dsn, options=f'-c role={ROLE}'),
+                         f"not 'cirrus_test' acting as '{ROLE}'")
+
+        def test_refuses_the_role_with_more_or_fewer_rights(self):
+            sql = self.cluster.cluster.sql
+            changes = [(f'GRANT DELETE ON notifications.inbox TO {ROLE};',
+                        f'REVOKE DELETE ON notifications.inbox FROM {ROLE};', 'notifications.inbox'),
+                       (f'GRANT UPDATE (recipient_id) ON notifications.requests TO {ROLE};',
+                        f'REVOKE UPDATE (recipient_id) ON notifications.requests FROM {ROLE};', 'notifications.requests'),
+                       (f'REVOKE UPDATE (published_at) ON notifications.outbox FROM {ROLE};',
+                        f'GRANT UPDATE (published_at) ON notifications.outbox TO {ROLE};', 'notifications.outbox'),
+                       (f'GRANT SELECT ON notifications.quarantine TO {ROLE};',
+                        f'REVOKE SELECT ON notifications.quarantine FROM {ROLE};', 'notifications.quarantine')]
+            for change, undo, table in changes:
+                with self.subTest(change=change):
+                    sql(change)
+                    try:
+                        self.refused(self.cluster.role_dsn, f'rights on {table} are')
+                    finally:
+                        sql(undo)
+            self.assertEqual(self.start(self.cluster.role_dsn)['who'], ROLE)
 
         def test_refuses_a_role_that_can_change_its_schema(self):
-            self.cluster.cluster.sql('CREATE ROLE schema_changer NOLOGIN; '
-                                     'GRANT USAGE, CREATE ON SCHEMA notifications TO schema_changer;')
-            self.addCleanup(self.cluster.cluster.sql, 'DROP OWNED BY schema_changer; DROP ROLE schema_changer;')
-            dsn = make_conninfo(self.cluster.admin_dsn, options='-c role=schema_changer')
-            with self.assertRaisesRegex(postgres.UnsafeDatabase, 'can create objects'):
-                self.start(dsn)
+            self.cluster.cluster.sql(f'GRANT CREATE ON SCHEMA notifications TO {ROLE};')
+            self.addCleanup(self.cluster.cluster.sql, f'REVOKE CREATE ON SCHEMA notifications FROM {ROLE};')
+            self.refused(self.cluster.role_dsn, 'can create objects')
 
         def test_refuses_a_database_without_the_migration(self):
             self.cluster.cluster.sql('CREATE DATABASE cirrus_unmigrated;')
-            dsn = make_conninfo(self.cluster.role_dsn, dbname='cirrus_unmigrated')
-            with self.assertRaisesRegex(postgres.UnsafeDatabase, 'migrate.py apply'):
-                self.start(dsn)
+            self.refused(make_conninfo(self.cluster.role_dsn, dbname='cirrus_unmigrated'), 'migrate.py apply')
 
 
 if __name__ == '__main__':

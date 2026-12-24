@@ -16,6 +16,7 @@ GRANT EXECUTE ON FUNCTION students.bind_verified_actor(students.identifier, stud
 GRANT UPDATE (state, updated_at) ON students.enrollments TO students_api;
 -- Row locks only. FOR UPDATE needs UPDATE on some column: module(lock=True) serializes
 -- enrollment and roster import (kept, as agreed on #61), and the roster_position_bound trigger
--- locks its snapshot. immutable_snapshot rejects every UPDATE of a snapshot anyway.
+-- locks its snapshot. immutable_snapshot rejects every UPDATE of a snapshot anyway, and
+-- students/006 rejects any UPDATE that changes a module's created_at.
 GRANT UPDATE (created_at) ON students.modules TO students_api;
 GRANT UPDATE (row_count) ON students.roster_snapshots TO students_api;

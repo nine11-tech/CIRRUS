@@ -22,6 +22,8 @@ l'outbox `photo.stored` de S02-19, puis `recognition/001_results.sql` et
 Enfin `notifications/001_inbox.sql` crée le schéma `notifications` (reçus, demandes,
 boîte de réception, outbox, quarantaine, lettres mortes), avec les mêmes clés que
 l'adaptateur SQLite local ([services/notifications](../../services/notifications/README.md#deployed-start)).
+Puis `students/006_module_created_at_guard.sql` interdit toute modification de
+`students.modules.created_at`, quel que soit le rôle (issue #61).
 La migration Attendance 003 ajoute brouillons, reçus, audit et outbox Attendance,
 sans modifier les migrations publiées ni les tables Students. Le runner
 exige `--database` explicite et utilise `psql -X -1 -v ON_ERROR_STOP=1` : chaque
