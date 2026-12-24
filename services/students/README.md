@@ -95,7 +95,59 @@ rename history entries, fabricate checksums, drop data or baseline it as S01-09.
 Use a migration role for DDL and a runtime role with Students-only permissions. Pass the Students DSN from server configuration or a deployment
 secret store.
 
-The HTTP adapter can be hosted by calling `students_server(address,
+### Start the service
+
+```sh
+python3 -B -m services.students
+```
+
+All settings come from the environment and all are required. A missing or wrong one stops the start with
+one line that names the problem and never the value. Identities come only from Keystone
+(`students_validator`, see the [Auth README](../auth/README.md#keystone-integration)); there is no synthetic mode.
+
+| Setting | Meaning | Private file |
+|---|---|---|
+| `CIRRUS_STUDENTS_BIND_HOST` | Address to listen on, for example `0.0.0.0` in a container | no |
+| `CIRRUS_STUDENTS_PORT` | Port, 1 to 65535 | no |
+| `CIRRUS_STUDENTS_PROJECT_ID` | The CIRRUS project of this deployment and its database | no |
+| `CIRRUS_STUDENTS_DSN_FILE` | One line: the PostgreSQL DSN of the Students login | yes |
+| `CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE` | The validation credential, role `service` | yes |
+| `CIRRUS_KEYSTONE_CA_FILE` | CA bundle for Keystone | no |
+| `CIRRUS_KEYSTONE_SERVICE_PROJECT_ID` | Project of the validation credential | no |
+| `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE` | Module to project and role | yes |
+| `CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE` | The service map. Attendance needs `students.roster.read` in it | yes |
+
+- A private file is a regular file owned by the service's user, mode 0400 or 0600, with one link, no symlink
+  in its path and at most 16384 bytes.
+- The service speaks plain HTTP. Expose it only through the approved TLS gateway.
+- `GET /healthz` needs no token. It answers `{"status": "ok"}` when the database answers, otherwise 503. It
+  does not ask Keystone. The service starts without its database and becomes ready when it answers.
+- SIGTERM stops new requests, finishes those in progress and exits with 0. With a very slow Keystone this can
+  take longer than the usual 30 s grace period.
+- `CIRRUS_OBSERVABILITY_ENABLED=true` is optional and needs `CIRRUS_DATA_MODE=synthetic`.
+
+### SQL rights of the Students login
+
+Every operation needs `USAGE ON SCHEMA students`. On top of that, exactly:
+
+| Operation | Rights on `students.*` |
+|---|---|
+| `GET /modules`, `GET /modules/{id}` | SELECT on `modules` |
+| `GET /students/{id}` | SELECT on `students`, `enrollments` |
+| both roster reads | SELECT on `roster_snapshots`, `roster_rows` |
+| every write | EXECUTE on `bind_verified_actor`; SELECT and INSERT on `mutation_receipts`; plus its row below |
+| create a student | SELECT and INSERT on `students` |
+| create a module | SELECT and INSERT on `modules` |
+| set an enrollment | SELECT and UPDATE(`created_at`) on `modules`; SELECT on `students`; SELECT, INSERT and UPDATE(`state`, `updated_at`) on `enrollments` |
+| import a roster | SELECT and UPDATE(`created_at`) on `modules`; SELECT on `enrollments`; SELECT, INSERT and UPDATE(`row_count`) on `roster_snapshots`; SELECT and INSERT on `roster_rows` |
+
+UPDATE on `created_at` and `row_count` only allows the row locks; the service never changes these columns.
+No Keystone identity holds `students.manage` today, so a deployment can only reach the reads.
+`tests/test_postgresql_service_start.py` proves this table by removing one right at a time.
+
+### Hosting the adapter in tests
+
+The HTTP adapter can also be hosted by calling `students_server(address,
 postgres_connector(dsn), validator, project_id=configured_project)` and
 serving the returned server. The injected validator must verify the bearer
 credential, project and current grants against trusted Keystone data. Claims
@@ -138,8 +190,7 @@ Tests run both
 Auth `/me` and Students against the same synthetic validator and real disposable
 PostgreSQL. `/me.module_ids` is the broader assignment scope; Students' listing
 is the subset with `students.read`. Live Keystone, production transport and
-role provisioning remain deployment work. There is no built-in public listener
-or demo credential.
+role provisioning remain deployment work. There is no demo credential.
 
 ## Local validation
 
