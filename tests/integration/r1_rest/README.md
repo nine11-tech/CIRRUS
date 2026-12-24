@@ -73,7 +73,7 @@ image digests describe no image. Every report is labelled `stand_in` with
 `deploymentEvidence: false`. Reports go to `.local/acceptance/standin/`.
 
 ```bash
-python3 -B tests/integration/r1_rest/r1_stack.py --tree .local/pr147-runtime \
+python3 -B tests/integration/r1_rest/r1_stack.py \
   --ui-dist .local/dist-rest --attendance-image cirrus-r1-py312:local -- \
   node tests/integration/r1_rest/acceptance_standin.mjs
 ```
