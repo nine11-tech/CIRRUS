@@ -102,7 +102,7 @@ from the repository root.
 | Command | Expected result |
 | --- | --- |
 | `npm run typecheck` | Both TypeScript configurations pass. |
-| `npm run test:unit` | 80 tests pass across 5 files. |
+| `npm run test:unit` | 156 tests pass across 7 files, including the REST client contract tests. |
 | `npm run build` | Vite writes `dist/`. The existing JavaScript chunk-size warning is non-fatal. |
 | `npm run test:e2e` | 45 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
 
@@ -264,6 +264,77 @@ Keystone authorization, and a finalization audit and outbox transaction. The
 mock implements the review checks locally and replays the teacher UX. See the
 [merged S01-08 attendance contract](https://github.com/nine11-tech/CIRRUS/blob/b706f068aa4f7e9f03b35a1851fd1b3f19cc0ab5/contracts/http/v1/attendance.openapi.json)
 and [S01-09 attendance schema](https://github.com/nine11-tech/CIRRUS/blob/b706f068aa4f7e9f03b35a1851fd1b3f19cc0ab5/database/migrations/attendance/001_initial.sql).
+
+## REST mode (R1, S03-24)
+
+The build has two API modes, chosen at build time with `VITE_API_MODE`:
+
+| Mode | Build | Behaviour |
+| --- | --- | --- |
+| `demo` (default) | `npm run build` | MSW synthetic API, as described above. The default browser suite runs in this mode. |
+| `rest` | `VITE_API_MODE=rest npm run build` | No MSW and no `mockServiceWorker.js`. Calls the real services under `/api/v1/<service>` on the same origin. |
+
+Optional REST build settings: `VITE_API_BASE` (default `/api/v1`),
+`VITE_KEYSTONE_BASE` (default `/identity/v3`), `VITE_KEYSTONE_USER_DOMAIN`
+(default `Default`) and `VITE_KEYSTONE_PROJECT_ID` (pre-fills the project
+field). Each base is resolved against the page and must stay on its origin:
+a path or a same-origin URL works, while `//host`, `/\host` or another host
+stops the build at startup. The REST build also refuses to start
+outside a secure context or while a service worker controls the page.
+
+In REST mode the teacher signs in with a Keystone v3 password token scoped to
+one project. The token stays in page memory and is sent only as a bearer to
+CIRRUS services. Sign-out asks Keystone to revoke it. CIRRUS still has no
+account store. The flow uses these operations from `contracts/http/v1`:
+
+| Step | Operations |
+| --- | --- |
+| Identity and setup | Auth `getCurrentIdentity`. Students `listModules`, `getCurrentOfficialRoster`, `getRosterSnapshot`. |
+| Session | Attendance `createAttendanceSession`, `getAttendanceSession`. |
+| Photo | Attendance `storeSessionPhoto`. Recognition `discoverPhotoRecognitionJob`, `getRecognitionJob`. |
+| Review | Attendance `reconcileAttendance`, `getAttendanceReconciliation`, `saveAttendanceReviewDraft`, `getCurrentAttendanceReview`, `reviewAttendance`. Recognition `getRecognitionResult`. |
+| Finalize and export | Attendance `finalizeAttendance`, `exportAttendance`. |
+
+The Attendance v1 contract has no session listing, so the module screen
+offers **Start a new attendance session** and **Open session** by ID.
+
+### Save and reopen a review
+
+Copy the session ID shown on the roster or review screen. Enter a session
+reason, finish any started decisions and resolutions, and choose **Save draft**.
+Blank entries stay unresolved. Wait for **Draft saved** before leaving.
+After reload or in another tab, sign in, choose the same module, enter the
+**Existing session ID** and choose **Open session**. A draft resumes at its
+saved revision. A complete review opens the confirmation step. A finalized
+session offers CSV download. Only **Review final decisions** submits the
+complete review. Finalization requires a separate confirmation and reason.
+
+A missing review (GET 404) starts a blank review only when review is required.
+A stale review starts a fresh form with a warning. Failed writes retain the
+form in page memory. After a 401, sign back in as the same teacher and project
+in the same tab. Access is checked again. On conflict, copy any changes you
+want to retain before confirming **Open current review**. Reloading, signing
+out or switching accounts discards unsaved work. Identical writes retry with
+the same idempotency key within that signed-in page. Retry after a lost session
+creation resends the original roster binding, even if the official roster has
+changed since. **Start a new attendance session** uses a new key and the latest roster.
+
+Attendance v1 supplies flagged detection IDs without a reason or reason enum.
+Only `flagReasons` in `src/api/rest-client.ts` derives display labels from
+Recognition assessments, duplicate candidates and roster membership.
+Attendance owns the decision about which detections need resolution.
+
+The same-origin gateway forwards `Content-Disposition`, so the browser can
+read the suggested CSV filename. Unsafe or missing names fall back to
+`attendance.csv`. A cross-origin gateway would need to expose that header
+through `Access-Control-Expose-Headers`. This build requires same-origin bases.
+
+`tests/rest-contract.test.ts` checks every request against the OpenAPI
+parameters and request schemas. It answers with the contract's own documented
+examples, which are also validated against their response schemas.
+
+For the local walkthrough against real services, see
+[tests/integration/r1_rest](../../tests/integration/r1_rest/README.md).
 
 ## Future optimization
 
