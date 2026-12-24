@@ -1,0 +1,3 @@
+/.github/CODEOWNERS @nine11-tech @oubellaismail
+/.github/workflows/ @nine11-tech @oubellaismail
+/scripts/checks/reviewer_approvals.py @nine11-tech @oubellaismail

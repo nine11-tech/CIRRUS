@@ -63,8 +63,14 @@ validator messages and exception text are never copied.
 Producers call `encode(topic, event)`: strict producer schema, the contract key, and
 the same compact bytes on every retry.
 
-Not here: retries with backoff, idempotency receipts and committing offsets only after
-the effect is durable are S03-05. Kafka headers remain an S01-08 proposal.
+Retries live next to this check, in [retry.py](../../scripts/kafka/retry.py) (S03-05): a
+shared policy of bounded attempts with exponential backoff and jitter. The first delivery
+plus up to three retries, about 1 s, 5 s and 25 s apart (each moved by up to ±20 %), so a
+DLQ record after exhaustion says `attempt: 4`. Only transient failures are retried; a
+record this check rejects is poison and goes to the DLQ at once. Idempotency receipts and
+committing offsets only after the effect is durable belong to each consumer (see the
+[notifications service](../../services/notifications/README.md)). Kafka headers remain an
+S01-08 proposal.
 
 ## Broker check
 
@@ -108,3 +114,13 @@ records stay in them, so use it only on a disposable broker. Without
 
 The client is `confluent-kafka` 2.16.1, hash-locked in
 [tests/kafka/requirements.lock](../../tests/kafka/requirements.lock).
+# S03-19 isolated replica rehearsal
+
+`make ha-kafka` starts a unique three-broker KRaft Compose project from
+`infrastructure/compose/ha-kafka.yaml`. It uses a single synthetic topic with
+replication factor 3 and minimum ISR 2, checks leader and ISR state, publishes
+two deterministic messages with `acks=all` and idempotence, stops the current
+leader, verifies exact consumption, then restarts that broker and waits for ISR
+restoration. Only that unique project's volumes are removed. See
+[`S03-19.md`](../../docs/evidence/sprint-3/S03-19.md) for actual results and
+blockers. Multiple local brokers do not provide physical-host fault tolerance.

@@ -1,0 +1,35 @@
+name: Requested reviewer approvals
+# Advisory legacy gate. It runs from the PR merge ref with a read-only token and
+# reports through its exit code, so each event adds a check run and an earlier
+# red run is not replaced by a later green one: read the latest run. A PR can
+# also edit this file. It stays until reviewer-approvals-trusted.yml is live on
+# main; see "Reviewer approval gate rollout" in CONTRIBUTING.md.
+on:
+  pull_request:
+    types: [opened, reopened, edited, synchronize, ready_for_review, review_requested, review_request_removed]
+  pull_request_review:
+    types: [submitted, dismissed]
+permissions:
+  contents: read
+  issues: read
+  pull-requests: read
+jobs:
+  reviewer-approval-gate:
+    if: github.event.pull_request.base.ref == 'dev' || github.event.pull_request.base.ref == 'main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      # The Python script comes from the base commit.
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          persist-credentials: false
+      - env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [ ! -f scripts/checks/reviewer_approvals.py ]; then
+            echo "::error::scripts/checks/reviewer_approvals.py is missing on $BASE_REF; land it there first"
+            exit 1
+          fi
+          python3 -B scripts/checks/reviewer_approvals.py --check-only
