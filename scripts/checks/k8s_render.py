@@ -18,7 +18,12 @@ The manifests are then checked:
              a read-only, in-memory /run/cirrus/secrets for the service; no other plain env
              value has a credential-like name; tracked fixtures hold no Secret
   settings   the attendance, recognition and recognition-api containers get every setting
-             their entry points read at startup (SERVICE_SETTINGS)
+             their entry points and Keystone factories read at startup (SERVICE_SETTINGS),
+             and none they refuse (FORBIDDEN_SETTINGS); each file the code reads as private
+             (owner-only, no symlink) is a credentialFiles copy, never a ConfigMap or a plain
+             path (PRIVATE_FILES)
+  model      the recognition worker's CIRRUS_RECOGNITION_MODEL_CACHE is a read-only mount of a
+             read-only PersistentVolumeClaim, not an empty or writable volume
   topics     the Kafka topic Job creates exactly the S02-11 catalogue (topics.json): each
              topic and its DLQ with their partitions, the replication factor and the config
   autoscale  the S03-13 ScaledObject's target exists, has requests = limits = its per-pod
@@ -75,8 +80,16 @@ CREDENTIAL_FILE_DIR = '/run/cirrus/secrets'
 # Settings the runnable services read at startup, besides the optional CIRRUS_SAIO_REHEARSAL
 # and CIRRUS_RECOGNITION_FACTORY. tests/test_k8s_render.py compares these with the sources.
 SCALED_OBJECT = 'infrastructure/kubernetes/autoscaling/recognition-scaledobject.yaml'
+# The Keystone validator's settings (services/auth/keystone.py _configured_validator), read
+# by the identity factory each service loads: live_attendance_validator for attendance,
+# recognition_validator for the read API (services/auth/README.md#keystone-integration).
+KEYSTONE_SETTINGS = {
+    'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE', 'CIRRUS_KEYSTONE_CA_FILE',
+    'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID', 'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE',
+    'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE',
+}
 SERVICE_SETTINGS = {
-    'cirrus-attendance': {  # services/attendance/__main__.py
+    'cirrus-attendance': KEYSTONE_SETTINGS | {  # services/attendance/__main__.py
         'CIRRUS_ATTENDANCE_AUTH_FACTORY', 'CIRRUS_ATTENDANCE_BIND_HOST', 'CIRRUS_ATTENDANCE_PORT',
         'CIRRUS_ATTENDANCE_PROJECT_ID', 'CIRRUS_DATABASE_DSN_FILE', 'CIRRUS_MAX_PHOTO_BYTES',
         'CIRRUS_SWIFT_CA_FILE', 'CIRRUS_SWIFT_CONTAINER', 'CIRRUS_SWIFT_CREDENTIAL_FILE',
@@ -92,15 +105,37 @@ SERVICE_SETTINGS = {
         # opens the store through __main__.results_store(), which reads the DSN file.
         'CIRRUS_RECOGNITION_PERSIST_RESULTS', 'CIRRUS_RECOGNITION_DSN_FILE',
     },
-    'cirrus-recognition-api': {  # services/recognition/__main__.py
+    'cirrus-recognition-api': KEYSTONE_SETTINGS | {  # services/recognition/__main__.py
         'CIRRUS_ATTENDANCE_BASE_URL', 'CIRRUS_ATTENDANCE_CA_FILE',
-        'CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE', 'CIRRUS_RECOGNITION_AUTH_FACTORY',
+        # The service's own Keystone credential (services/auth/service_token.py).
+        'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE', 'CIRRUS_RECOGNITION_AUTH_FACTORY',
         'CIRRUS_RECOGNITION_BIND_HOST', 'CIRRUS_RECOGNITION_DSN_FILE', 'CIRRUS_RECOGNITION_PORT',
         'CIRRUS_RECOGNITION_PROJECT_ID',
     },
 }
 # Values a setting must have where the chart sets it.
 SETTING_VALUES = {('cirrus-recognition', 'CIRRUS_RECOGNITION_PERSIST_RESULTS'): '1'}
+# Settings a workload must not get: the process refuses them in this deployment.
+FORBIDDEN_SETTINGS = {
+    # Test-only fixed bearer. With CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE the API refuses to
+    # start (services/recognition/__main__.py attendance_bearer).
+    ('cirrus-recognition-api', 'CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE'):
+        'test-only; the API takes exactly one of it and CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE',
+}
+# Files the code opens as private: regular, owned by the service user, mode 0400/0600, one
+# link, no symlink (services/auth/keystone.py _credential and _private_object,
+# services/recognition/__main__.py private_text, services/attendance/__main__.py,
+# infrastructure/swift/http_adapter.py). A ConfigMap or Secret volume serves each key through
+# a symlink, so wherever a workload sets one it must be a credentialFiles copy.
+PRIVATE_FILES = {
+    'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE', 'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE',
+    'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE', 'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE',
+    'CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE', 'CIRRUS_DATABASE_DSN_FILE',
+    'CIRRUS_RECOGNITION_DSN_FILE', 'CIRRUS_SWIFT_CREDENTIAL_FILE',
+}
+# The worker loads the pinned models from this folder (services/recognition/runtime.py).
+MODEL_WORKLOAD = 'cirrus-recognition'
+MODEL_SETTING = 'CIRRUS_RECOGNITION_MODEL_CACHE'
 
 HELM_SCRIPT = r'''set -eu
 export HELM_CACHE_HOME=/tmp/helm/cache HELM_CONFIG_HOME=/tmp/helm/config HELM_DATA_HOME=/tmp/helm/data
@@ -351,6 +386,45 @@ def check_service_settings(docs):
         for (workload, setting), wanted in SETTING_VALUES.items():
             if workload == name and setting in values and values[setting] != wanted:
                 problems.append(f'{name}: {setting}={values[setting]!r}, expected {wanted!r}')
+        for (workload, setting), why in FORBIDDEN_SETTINGS.items():
+            if workload == name and setting in values:
+                problems.append(f'{name}: {setting} must not be set: {why}')
+    return problems
+
+
+def check_private_files(docs):
+    """Each PRIVATE_FILES setting points at a credentialFiles copy (check_credential_files
+    proves the copy sits on the read-only, in-memory folder), never at a mounted ConfigMap."""
+    problems = []
+    for _, name, spec in workloads(docs):
+        for container in containers(spec):
+            for env in container.get('env') or []:
+                if env.get('name') in PRIVATE_FILES and not credential_file_path(env.get('value')):
+                    problems.append(f'{name}/{container.get("name")}: {env["name"]} must be a '
+                                    f'credentialFiles copy in {CREDENTIAL_FILE_DIR}; the service refuses '
+                                    'a ConfigMap, a Secret volume or any symlink')
+    return problems
+
+
+def check_model_cache(docs):
+    """The worker's model folder is a read-only PersistentVolumeClaim the operator filled."""
+    problems = []
+    for _, name, spec in workloads(docs):
+        if name != MODEL_WORKLOAD:
+            continue
+        volumes = {volume.get('name'): volume for volume in spec.get('volumes') or []}
+        for container in spec.get('containers') or []:
+            path = next((e.get('value') for e in container.get('env') or [] if e.get('name') == MODEL_SETTING),
+                        None)
+            if path is None:
+                continue
+            mount = next((m for m in container.get('volumeMounts') or [] if m.get('mountPath') == path), None)
+            claim = (volumes.get((mount or {}).get('name')) or {}).get('persistentVolumeClaim') or {}
+            if (mount is None or mount.get('readOnly') is not True or not claim.get('claimName')
+                    or claim.get('readOnly') is not True):
+                problems.append(f'{name}/{container.get("name")}: {MODEL_SETTING}={path} must be a read-only '
+                                'mount of a read-only PersistentVolumeClaim holding the pinned models '
+                                '(modelCache.claimName)')
     return problems
 
 
@@ -534,7 +608,8 @@ def check_manifests(root, docs, release=False):
     if not any(True for _ in workloads(docs)):
         return ['render produced no workload']
     return (check_images(docs, pinned, placeholders, release) + check_resources(docs)
-            + check_credential_files(docs) + check_service_settings(docs) + check_topics(root, docs)
+            + check_credential_files(docs) + check_private_files(docs) + check_service_settings(docs)
+            + check_model_cache(docs) + check_topics(root, docs)
             + check_autoscaling_handoff(docs, scaled)
             + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools, scaled))
 
@@ -642,6 +717,56 @@ MUTATIONS = (
      {'reservations': {'teacher-web': None}}),
     ('reservation over budget', 'check', 'pool general: memory limits',
      {'reservations': {'observability': {'pool': 'general', 'cpu': '100m', 'memory': '2Gi'}}}),
+    ('module scopes from a ConfigMap', 'check',
+     'cirrus-attendance/attendance: CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE must be a credentialFiles copy',
+     {'services': {'attendance': {
+         'credentialFiles': {'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE': None},
+         'configFiles': {'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE': {'configMap': 'cirrus-module-scopes',
+                                                                  'key': 'module-scopes.json'}}}}}),
+    ('service map from a ConfigMap', 'check',
+     'cirrus-recognition-api/recognition-api: CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE must be a credentialFiles copy',
+     {'services': {'recognition-api': {
+         'credentialFiles': {'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE': None},
+         'configFiles': {'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE': {'configMap': 'cirrus-service-identities',
+                                                                     'key': 'service-identities.json'}}}}}),
+    ('validation credential from a ConfigMap', 'check',
+     'cirrus-attendance/attendance: CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE must be a credentialFiles copy',
+     {'services': {'attendance': {
+         'credentialFiles': {'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE': None},
+         'configFiles': {'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE': {'configMap': 'cirrus-keystone-validation',
+                                                                        'key': 'credential.json'}}}}}),
+    ('read API service credential from a ConfigMap', 'check',
+     'cirrus-recognition-api/recognition-api: CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE must be a credentialFiles copy',
+     {'services': {'recognition-api': {
+         'credentialFiles': {'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE': None},
+         'configFiles': {'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE': {'configMap': 'cirrus-recognition-keystone',
+                                                                     'key': 'credential.json'}}}}}),
+    ('attendance without the service map', 'check',
+     'cirrus-attendance: missing settings its entry point reads: CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE',
+     {'services': {'attendance': {'credentialFiles': {'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE': None}}}}),
+    ('read API without the module scopes', 'check',
+     'cirrus-recognition-api: missing settings its entry point reads: CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE',
+     {'services': {'recognition-api': {'credentialFiles': {'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE': None}}}}),
+    ('read API without its service credential', 'check',
+     'cirrus-recognition-api: missing settings its entry point reads: CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE',
+     {'services': {'recognition-api': {'credentialFiles': {'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE': None}}}}),
+    ('attendance without the Keystone CA', 'check',
+     'cirrus-attendance: missing settings its entry point reads: CIRRUS_KEYSTONE_CA_FILE',
+     {'services': {'attendance': {'configFiles': {'CIRRUS_KEYSTONE_CA_FILE': None}}}}),
+    ('Keystone service project left empty', 'helm',
+     'env CIRRUS_KEYSTONE_SERVICE_PROJECT_ID is a deployment input',
+     {'services': {'recognition-api': {'env': {'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID': ''}}}}),
+    ('read API with the test-only bearer too', 'check',
+     'cirrus-recognition-api: CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE must not be set',
+     {'services': {'recognition-api': {'credentialFiles': {'CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE': {
+         'name': 'cirrus-recognition-attendance-bearer', 'key': 'bearer'}}}}}),
+    ('model cache without its volume', 'check',
+     'cirrus-recognition/recognition: CIRRUS_RECOGNITION_MODEL_CACHE=/var/cache/cirrus-models must be a read-only',
+     {'services': {'recognition': {'modelCache': None}}}),
+    ('model cache without a claim name', 'helm', 'modelCache',
+     {'services': {'recognition': {'modelCache': {'claimName': None}}}}),
+    ('model cache with emptyDir settings', 'helm', 'modelCache',
+     {'services': {'recognition': {'modelCache': {'sizeLimit': '1Gi'}}}}),
 )
 
 

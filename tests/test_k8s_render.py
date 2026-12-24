@@ -51,16 +51,16 @@ def workload(name, image, pool, kind='Deployment', memory='256Mi', cpu='100m', c
     }
 
 
-def with_secret_file(doc, env_name='CIRRUS_SWIFT_CREDENTIAL_FILE'):
+def with_secret_file(doc, *env_names):
     """The chart's credentialFiles shape: Secret volume in the init container only, in-memory copy."""
     spec = doc['spec']['template']['spec']
     main = spec['containers'][0]
-    path = f'{k8s.CREDENTIAL_FILE_DIR}/{env_name.lower()}'
     spec['initContainers'] = [dict(copy.deepcopy(main), name='install-secret-files', env=[],
                                    volumeMounts=[{'name': 'secret-files', 'mountPath': k8s.CREDENTIAL_FILE_DIR},
                                                  {'name': 'src', 'mountPath': '/run/cirrus/secret-sources/x',
                                                   'readOnly': True}])]
-    main['env'] = main['env'] + [{'name': env_name, 'value': path}]
+    main['env'] = main['env'] + [{'name': name, 'value': f'{k8s.CREDENTIAL_FILE_DIR}/{name.lower()}'}
+                                 for name in env_names or ('CIRRUS_SWIFT_CREDENTIAL_FILE',)]
     main['volumeMounts'] = [{'name': 'secret-files', 'mountPath': k8s.CREDENTIAL_FILE_DIR, 'readOnly': True}]
     spec['volumes'] += [{'name': 'secret-files', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '1Mi'}},
                         {'name': 'src', 'secret': {'secretName': 'cirrus-recognition-swift', 'defaultMode': 288,
@@ -69,18 +69,36 @@ def with_secret_file(doc, env_name='CIRRUS_SWIFT_CREDENTIAL_FILE'):
 
 
 KAFKA_FQDN = 'cirrus-kafka.cirrus.svc.cluster.local:9092'
+MODEL_CACHE = '/var/cache/cirrus-models'
 
 
 def recognition():
-    settings = sorted(k8s.SERVICE_SETTINGS['cirrus-recognition'] - {'CIRRUS_SWIFT_CREDENTIAL_FILE'})
-    fixed = {'KAFKA_BOOTSTRAP_SERVERS': KAFKA_FQDN, 'CIRRUS_RECOGNITION_PERSIST_RESULTS': '1'}
+    files = ('CIRRUS_SWIFT_CREDENTIAL_FILE', 'CIRRUS_RECOGNITION_DSN_FILE')
+    settings = sorted(k8s.SERVICE_SETTINGS['cirrus-recognition'] - set(files))
+    fixed = {'KAFKA_BOOTSTRAP_SERVERS': KAFKA_FQDN, 'CIRRUS_RECOGNITION_PERSIST_RESULTS': '1',
+             k8s.MODEL_SETTING: MODEL_CACHE}
     env = [{'name': name, 'value': fixed.get(name, 'synthetic')} for name in settings]
     doc = workload('cirrus-recognition', PLACEHOLDER.replace('auth', 'recognition'), 'recognition', env=env)
     # The S03-13 ScaledObject's per-pod budget: requests = limits = 1000m / 1536Mi.
     budget = {'cpu': '1000m', 'memory': '1536Mi'}
     doc['spec']['template']['spec']['containers'][0]['resources'] = {'requests': dict(budget),
                                                                      'limits': dict(budget)}
-    return with_secret_file(doc)
+    with_secret_file(doc, *files)
+    # The chart's modelCache: the operator's claim, read-only in the volume and the mount.
+    spec = doc['spec']['template']['spec']
+    spec['containers'][0]['volumeMounts'].append({'name': 'model-cache', 'mountPath': MODEL_CACHE,
+                                                  'readOnly': True})
+    spec['volumes'].append({'name': 'model-cache', 'persistentVolumeClaim': {
+        'claimName': 'cirrus-recognition-models', 'readOnly': True}})
+    return doc
+
+
+def model_volume(docs):
+    return next(v for v in pod(docs, 'cirrus-recognition')['volumes'] if v['name'] == 'model-cache')
+
+
+def model_mount(docs):
+    return next(m for m in container(docs, 'cirrus-recognition')['volumeMounts'] if m['name'] == 'model-cache')
 
 
 def kafka_service():
@@ -315,25 +333,126 @@ class RenderCheckTests(unittest.TestCase):
         # Every CIRRUS_* or KAFKA_* name in the entry points, except the optional ones, must be
         # in SERVICE_SETTINGS, so a new required setting cannot slip past the chart.
         import re
-        # CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE replaces CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE:
-        # the process takes exactly one. When the chart moves to it, require it here instead.
-        optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY',
-                    'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE'}
+        names = r'["\']((?:CIRRUS|KAFKA)_[A-Z0-9_]+)["\']'
+        optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY'}
+        # Read by the read API but refused by the chart: the test-only fixed bearer, which the
+        # API takes instead of CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE, never with it.
+        refused = {name for _, name in k8s.FORBIDDEN_SETTINGS}
         # With persistence on, the consumer opens the store through __main__.results_store(),
         # which reads CIRRUS_RECOGNITION_DSN_FILE; that is the only name it takes from there.
         via_results_store = {'CIRRUS_RECOGNITION_DSN_FILE'}
+        # Attendance and the read API load a Keystone factory, which reads the settings of
+        # _configured_validator, the function every factory in services.auth.keystone uses.
+        keystone = (ROOT / 'services/auth/keystone.py').read_text()
+        body = re.search(r'\ndef _configured_validator\(.*?\n(?=\S)', keystone, re.S).group(0)
+        self.assertIn('return _configured_validator(', keystone)
+        via_factory = set(re.findall(names, body))
+        self.assertEqual(via_factory, k8s.KEYSTONE_SETTINGS)
         sources = {'cirrus-attendance': ['services/attendance/__main__.py'],
                    'cirrus-recognition': ['services/recognition/consumer.py', 'services/recognition/runtime.py'],
-                   'cirrus-recognition-api': ['services/recognition/__main__.py']}
+                   # The bearer for Attendance comes from service_token_provider.
+                   'cirrus-recognition-api': ['services/recognition/__main__.py',
+                                              'services/auth/service_token.py']}
         for name, files in sources.items():
             read = set()
             for file in files:
-                read |= set(re.findall(r'["\']((?:CIRRUS|KAFKA)_[A-Z0-9_]+)["\']', (ROOT / file).read_text()))
+                read |= set(re.findall(names, (ROOT / file).read_text()))
             if name == 'cirrus-recognition':
                 self.assertIn('results_store', (ROOT / 'services/recognition/consumer.py').read_text())
                 read |= via_results_store
+            else:
+                read |= via_factory
             with self.subTest(service=name):
-                self.assertEqual(read - optional, k8s.SERVICE_SETTINGS[name])
+                self.assertEqual(read - optional - refused, k8s.SERVICE_SETTINGS[name])
+                self.assertFalse(refused & k8s.SERVICE_SETTINGS[name])
+
+    def test_every_private_file_setting_is_one_the_code_reads(self):
+        import re
+        read = set()
+        for file in ('services/auth/keystone.py', 'services/auth/service_token.py',
+                     'services/recognition/__main__.py', 'services/recognition/runtime.py',
+                     'services/attendance/__main__.py'):
+            read |= set(re.findall(r'["\'](CIRRUS_[A-Z0-9_]+_FILE)["\']', (ROOT / file).read_text()))
+        self.assertLessEqual(k8s.PRIVATE_FILES, read)
+        # The CA bundles are read by ssl, which follows symlinks: a ConfigMap is fine there.
+        self.assertFalse({'CIRRUS_KEYSTONE_CA_FILE', 'CIRRUS_SWIFT_CA_FILE', 'CIRRUS_ATTENDANCE_CA_FILE'}
+                         & k8s.PRIVATE_FILES)
+
+    def keystone_api(self, **files):
+        """A read API with the Keystone settings; files maps a private setting to its env value."""
+        env = [{'name': n, 'value': 'synthetic'} for n in sorted(
+            k8s.SERVICE_SETTINGS['cirrus-recognition-api'] - k8s.PRIVATE_FILES)]
+        doc = workload('cirrus-recognition-api', PLACEHOLDER.replace('auth', 'recognition'), 'general', env=env)
+        names = sorted(k8s.SERVICE_SETTINGS['cirrus-recognition-api'] & k8s.PRIVATE_FILES)
+        with_secret_file(doc, *names)
+        for item in doc['spec']['template']['spec']['containers'][0]['env']:
+            if item['name'] in files:
+                item['value'] = files[item['name']]
+        return doc
+
+    def test_keystone_private_files_as_copies_pass(self):
+        doc = self.keystone_api()
+        self.assertEqual(k8s.check_private_files([doc]), [])
+        self.assertEqual(k8s.check_service_settings([doc]), [])
+        self.assertEqual(k8s.check_credential_files([doc]), [])
+
+    def test_keystone_private_file_from_a_config_map_fails(self):
+        for name in ('CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE', 'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE',
+                     'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE', 'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE'):
+            with self.subTest(setting=name):
+                doc = self.keystone_api(**{name: f'/etc/cirrus/config/{name.lower()}/value'})
+                problems = k8s.check_private_files([doc])
+                self.assertEqual(len(problems), 1, problems)
+                self.assertIn(f'{name} must be a credentialFiles copy', problems[0])
+
+    def test_private_file_from_a_config_map_key_ref_fails(self):
+        doc = self.keystone_api()
+        env = doc['spec']['template']['spec']['containers'][0]['env']
+        item = next(e for e in env if e['name'] == 'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE')
+        del item['value']
+        item['valueFrom'] = {'configMapKeyRef': {'name': 'cirrus-module-scopes', 'key': 'path'}}
+        self.assertTrue(any('CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE must be a credentialFiles copy' in p
+                            for p in k8s.check_private_files([doc])))
+
+    def test_private_dsn_path_outside_the_copies_fails(self):
+        def change(docs):
+            env = container(docs, 'cirrus-recognition')['env']
+            next(e for e in env if e['name'] == 'CIRRUS_RECOGNITION_DSN_FILE')['value'] = '/etc/cirrus/dsn'
+        self.assertRejects(self.mutate(change), 'CIRRUS_RECOGNITION_DSN_FILE must be a credentialFiles copy')
+
+    def test_read_api_without_a_keystone_setting_fails(self):
+        doc = self.keystone_api()
+        env = doc['spec']['template']['spec']['containers'][0]['env']
+        env[:] = [e for e in env if e['name'] != 'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE']
+        self.assertIn('cirrus-recognition-api: missing settings its entry point reads: '
+                      'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE', k8s.check_service_settings([doc]))
+
+    def test_read_api_with_the_test_only_bearer_fails(self):
+        doc = self.keystone_api()
+        doc['spec']['template']['spec']['containers'][0]['env'].append(
+            {'name': 'CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE',
+             'value': k8s.CREDENTIAL_FILE_DIR + '/cirrus_recognition_attendance_token_file'})
+        problems = k8s.check_service_settings([doc])
+        self.assertTrue(any('CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE must not be set' in p for p in problems),
+                        problems)
+
+    def test_model_cache_as_a_read_only_claim_passes(self):
+        self.assertEqual(k8s.check_model_cache(release()), [])
+
+    def test_model_cache_rules(self):
+        reason = 'CIRRUS_RECOGNITION_MODEL_CACHE=/var/cache/cirrus-models must be a read-only mount'
+        changes = {
+            'empty dir': lambda d: model_volume(d).update(
+                {'persistentVolumeClaim': None, 'emptyDir': {'sizeLimit': '1Gi'}}),
+            'writable mount': lambda d: model_mount(d).update(readOnly=False),
+            'writable claim': lambda d: model_volume(d)['persistentVolumeClaim'].update(readOnly=False),
+            'claim without a name': lambda d: model_volume(d)['persistentVolumeClaim'].pop('claimName'),
+            'no mount': lambda d: container(d, 'cirrus-recognition')['volumeMounts'].remove(model_mount(d)),
+            'mounted elsewhere': lambda d: model_mount(d).update(mountPath='/models'),
+        }
+        for label, change in changes.items():
+            with self.subTest(change=label):
+                self.assertRejects(self.mutate(change), reason)
 
     def test_topic_drift_fails(self):
         docs = release()

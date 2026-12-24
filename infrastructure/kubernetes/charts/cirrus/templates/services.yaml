@@ -127,6 +127,7 @@ spec:
             {{- if $svc.modelCache }}
             - name: model-cache
               mountPath: {{ get $svc.env "CIRRUS_RECOGNITION_MODEL_CACHE" | default "/var/cache/cirrus-models" }}
+              readOnly: true
             {{- end }}
             {{- if $svc.credentialFiles }}
             - name: secret-files
@@ -144,8 +145,11 @@ spec:
             sizeLimit: 64Mi
         {{- with $svc.modelCache }}
         - name: model-cache
-          emptyDir:
-            sizeLimit: {{ .sizeLimit }}
+          # The pinned model files, filled out of band (chart README). Read-only: the worker
+          # verifies them against models.lock.json and never writes the cache.
+          persistentVolumeClaim:
+            claimName: {{ required (printf "%s: modelCache needs claimName" $component) .claimName }}
+            readOnly: true
         {{- end }}
         {{- if $svc.credentialFiles }}
         - name: secret-files

@@ -93,8 +93,9 @@ architecture plan, so a workload that moves pool, or that the plan does not plac
 
 **Pods run hardened.** Every pod runs non-root with seccomp `RuntimeDefault`. Every container
 runs with no privilege escalation, all capabilities dropped and a read-only root filesystem.
-Writable paths are explicit `emptyDir`s: `/tmp`, the PostgreSQL socket folder, the
-recognition model cache and the in-memory credential copies described below. Kafka is the one reviewed exception: the `apache/kafka` start script
+Writable paths are explicit `emptyDir`s: `/tmp`, the PostgreSQL socket folder and the
+in-memory credential copies described below. The recognition model folder is mounted
+read-only. Kafka is the one reviewed exception: the `apache/kafka` start script
 writes its generated configuration under `/opt/kafka`, so its root filesystem stays writable.
 No pod mounts a Kubernetes API credential, because no workload calls the API server. Service
 images must define a numeric non-root user. The chart runs them as 10001 (`serviceSecurity`).
@@ -111,6 +112,10 @@ Secrets are created out of band in the `cirrus` namespace, from files that never
 | `cirrus-attendance-db` | `dsn` | attendance's PostgreSQL DSN file (`CIRRUS_DATABASE_DSN_FILE`) |
 | `cirrus-attendance-swift` | `credential.json` | Keystone application credential, uploader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
 | `cirrus-recognition-swift` | `credential.json` | Keystone application credential, reader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
+| `cirrus-keystone-validation` | `credential.json` | attendance and read API: the validation user's application credential, role `service` (`CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE`) |
+| `cirrus-module-scopes` | `module-scopes.json` | attendance and read API: module to project and role (`CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE`) |
+| `cirrus-service-identities` | `service-identities.json` | attendance and read API: the calling services' Keystone user IDs and rights (`CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE`) |
+| `cirrus-recognition-keystone` | `credential.json` | read API: the recognition-service user's application credential, role `worker` (`CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE`) |
 
 The Swift CA bundle is not secret: it comes from the ConfigMap `cirrus-swift-ca` (key
 `ca.pem`), mounted read-only (`configFiles`).
@@ -125,7 +130,12 @@ service user and copies each key with `umask 0377` into an in-memory `emptyDir` 
 `/run/cirrus/secrets`. The service mounts that folder read-only, and `ENV_NAME` holds the path.
 The init container uses the service image, so the image must provide `sh` and `cat`. The
 render check refuses a Secret volume mounted in a service container, and a credential path that
-is not on the read-only, in-memory folder.
+is not on the read-only, in-memory folder. The Keystone validator reads its credential, module
+scopes and service map the same strict way (`services/auth/keystone.py`, which also refuses a
+symlink in any folder of the path), and so does the read API's service credential. Every
+such file is listed in `PRIVATE_FILES` in the render check, which refuses it from a ConfigMap,
+a `configMapKeyRef` or any path outside the copies, even where its name does not look like a
+credential (the scopes and service map files).
 
 ```bash
 kubectl -n cirrus create secret generic cirrus-postgres --from-file=password=<file outside the repo>
@@ -133,7 +143,9 @@ kubectl -n cirrus create secret generic cirrus-postgres --from-file=password=<fi
 
 **Settings follow the code.** The attendance, recognition and read API settings are the
 names their entry points read (`services/attendance/__main__.py`,
-`services/recognition/consumer.py` and `runtime.py`, `services/recognition/__main__.py`).
+`services/recognition/consumer.py` and `runtime.py`, `services/recognition/__main__.py`), plus,
+for attendance and the read API, the Keystone factory settings (`services/auth/keystone.py`,
+`services/auth/service_token.py`; see "Keystone settings" below).
 The render check requires each of them (`SERVICE_SETTINGS`), and `tests/test_k8s_render.py`
 fails if an entry point starts reading a name the chart does not set. The worker runs with
 `CIRRUS_RECOGNITION_PERSIST_RESULTS=1` (the check fails on any other value), so each terminal
@@ -141,7 +153,7 @@ result is stored before it is announced and the read API can serve it (the
 [read-model decision](../../docs/decisions/0007-recognition-read-model.md)). That mode also
 reads `CIRRUS_RECOGNITION_DSN_FILE`, a recognition-writer DSN.
 Values with no safe default (project IDs, the Swift endpoint and container, retention,
-the identity factories, the similarity threshold, the Attendance URL the read API calls) are
+the identity factories, the Keystone service project, the similarity threshold, the Attendance URL the read API calls) are
 empty in `values.yaml`, and an empty value stops the render, so each environment must set
 them. The worker does not listen on a port, so it has no `port` and no Service.
 
@@ -155,6 +167,89 @@ comes from the `cirrus-gateway-ca` ConfigMap. It runs on cirrus-general, not on 
 recognition guest: S03-13's replica cap assumes that guest holds only worker pods
 (`CHART_PLACEMENT` in the render check records this, because the plan names components, not
 the read API). Its 96–256 MiB is a proposal, not a measurement.
+
+**Keystone settings.** Attendance and the read API load a Keystone identity factory
+(`CIRRUS_ATTENDANCE_AUTH_FACTORY`, `CIRRUS_RECOGNITION_AUTH_FACTORY`; for a real deployment
+`services.auth.keystone:live_attendance_validator` and `services.auth.keystone:recognition_validator`).
+Every factory reads the same settings, so both workloads get all of them
+([Auth README](../../services/auth/README.md#keystone-integration) has the file formats):
+
+| Setting | From | Notes |
+| --- | --- | --- |
+| `CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE` | `credentialFiles`, `cirrus-keystone-validation` | the one validation user, role `service` |
+| `CIRRUS_KEYSTONE_CA_FILE` | `configFiles`, ConfigMap `cirrus-keystone-ca` (key `ca.pem`) | not secret; read by the TLS context, which follows the ConfigMap's symlink |
+| `CIRRUS_KEYSTONE_SERVICE_PROJECT_ID` | `env`, deployment input | project of the validation credential |
+| `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE` | `credentialFiles`, `cirrus-module-scopes` | required: the live factories stop without module scopes |
+| `CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE` | `credentialFiles`, `cirrus-service-identities` | without it no service identity has rights: Attendance would refuse the read API's calls |
+| `CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE` | `credentialFiles`, `cirrus-recognition-keystone` | read API only: the recognition-service user, role `worker` |
+
+The read API gets its Attendance bearer from `CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE` and
+renews it before expiry (`services/auth/service_token.py`). It refuses to start with that and
+the test-only `CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE` together, so the chart no longer sets
+the token file and the render check refuses it on the read API (`FORBIDDEN_SETTINGS`).
+Attendance reads no service credential yet: it makes no call to another service with one, so
+the chart gives it none until its code does. The one service map file serves both workloads,
+because each validator keeps only its own permissions from an entry (`_service_identity`). The worker (`recognition`) loads
+no Keystone factory and gets none of these. Students and Auth have Keystone factories
+(`students_validator`, `auth_validator`), but no entry point on this branch loads them, so the
+chart wires nothing for them yet (see "Not yet").
+
+**The recognition model.** The worker loads the selected detector and recognizer of
+[models.lock.json](../../services/recognition/experiments/models.lock.json) from the folder
+in `CIRRUS_RECOGNITION_MODEL_CACHE` (`services/recognition/runtime.py`, `baseline.py`). At
+startup it checks the SHA-256 and size of the four files it needs against that lock, which is
+part of the image, and stops on any difference; it never downloads at runtime. Today these are
+`face_detection_yunet_2023mar.onnx`, `face_recognition_sface_2021dec.onnx`,
+`yunet-fp32.LICENSE` and `sface-fp32.LICENSE` (about 39 MB). The chart mounts them read-only
+from an existing PersistentVolumeClaim, `modelCache.claimName` (default
+`cirrus-recognition-models`), in every worker replica, and the render check refuses an empty,
+writable or missing model volume. No model weights are in Git, the chart or its values.
+Fill the claim once per model pin, from the same image the worker runs, so the lock that
+fills it is the lock that checks it (written for this chart, **not yet run on a
+cluster**):
+
+```bash
+kubectl -n cirrus apply -f - <<'EOF'
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata: {name: cirrus-recognition-models}
+spec:
+  accessModes: [ReadWriteOnce]   # local-path: one node, the recognition guest
+  storageClassName: local-path
+  resources: {requests: {storage: 256Mi}}
+---
+apiVersion: batch/v1
+kind: Job
+metadata: {name: cirrus-recognition-models-fill}
+spec:
+  backoffLimit: 2
+  template:
+    # The same hardening as the chart's pods, and no Kubernetes API credential.
+    spec: {restartPolicy: Never, automountServiceAccountToken: false,
+           nodeSelector: {cirrus.nine11.tech/pool: recognition},
+           tolerations: [{key: cirrus.nine11.tech/pool, operator: Equal, value: recognition, effect: NoSchedule}],
+           securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, fsGroup: 10001,
+                             seccompProfile: {type: RuntimeDefault}},
+           volumes: [{name: models, persistentVolumeClaim: {claimName: cirrus-recognition-models}}],
+           containers: [{
+             name: fill,
+             image: "<services.recognition.image of the release>",
+             command: ["python3", "-B", "-c", "import sys; sys.path.insert(0, 'services/recognition/experiments'); import feasibility; feasibility.artifacts(download=True, cache='/models')"],
+             securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}},
+             resources: {requests: {cpu: 100m, memory: 64Mi}, limits: {cpu: 500m, memory: 128Mi}},
+             volumeMounts: [{name: models, mountPath: /models}]}]}
+EOF
+kubectl -n cirrus wait --for=condition=complete job/cirrus-recognition-models-fill --timeout=10m
+kubectl -n cirrus delete job cirrus-recognition-models-fill
+```
+
+`feasibility.artifacts(download=True)` fetches each file from its pinned Hugging Face commit,
+checks size and SHA-256 before keeping it and keeps nothing that fails; on a rerun it only
+verifies. The Job needs egress to `huggingface.co` once; the worker needs none. It runs from
+the image's working directory, which must hold the repository's `services/` folder (the
+read API's `python3 -B -m services.recognition` assumes the same). When the lock changes, fill a
+new claim and point `modelCache.claimName` at it, so running workers keep a matching folder.
+`ReadWriteOnce` on `local-path` serves every replica, because the worker pool is one node.
 
 **Release Jobs.** `helm install` and `helm upgrade` run two hooks after the release resources
 exist, and wait for them:
@@ -177,8 +272,10 @@ a fresh pinned PostgreSQL as uid 10001 with a 128 MiB limit, and a rerun applied
 
 **Install and removal order.** Create the Secrets and ConfigMaps the values reference first
 (the chart creates none): `cirrus-postgres`, the per-service credential Secrets including
-`cirrus-recognition-writer-db`, `cirrus-recognition-reader-db` and
-`cirrus-recognition-attendance-token`, and the `cirrus-gateway-ca` ConfigMap. The database
+`cirrus-recognition-writer-db` and `cirrus-recognition-reader-db`, the four Keystone Secrets
+above, the `cirrus-gateway-ca`, `cirrus-swift-ca` and `cirrus-keystone-ca` ConfigMaps, and the
+filled `cirrus-recognition-models` claim. The read API no longer reads a
+`cirrus-recognition-attendance-token` Secret; delete it once the new release runs. The database
 roles behind the DSNs are an operator step today (the migrations create schemas and tables,
 not login roles). Then `helm install`; the hooks run after the Deployments are created.
 `helm uninstall` removes the workloads but keeps the hook Jobs' last run and the PostgreSQL
@@ -207,8 +304,13 @@ same helm container and turns each manifest into JSON. The check covers:
 - the hardening listed above holds;
 - no Secret is rendered and credentials come from `secretKeyRef` or the copied credential files;
 - a Secret volume is mounted only by an init container;
-- attendance, recognition and the read API get every setting their entry points read, and
-  the worker persists results;
+- attendance, recognition and the read API get every setting their entry points and Keystone
+  factories read, the worker persists results, and the read API has no test-only Attendance
+  token file;
+- every file the code reads as private (`PRIVATE_FILES`: the Keystone credentials, module
+  scopes and service map, the DSNs and the Swift credentials) is a `credentialFiles` copy,
+  never a ConfigMap;
+- the worker's model folder is a read-only mount of a read-only PersistentVolumeClaim;
 - the topic Job creates exactly the `topics.json` catalogue;
 - the S03-13 ScaledObject's target is rendered with requests and limits equal to its per-pod
   budget, and the Kafka address it reads (`bootstrapServersFromEnv`) is a fully qualified
@@ -221,14 +323,16 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 32 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 44 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
 VM budget, recognition sized apart from S03-13, a short Kafka name KEDA cannot resolve,
 persistence off or without its DSN, the read API without its CA or on the recognition guest,
-a topic left out or resized, changed retention, no migration image, and a reservation dropped
-or over budget.
+a topic left out or resized, changed retention, no migration image, a reservation dropped
+or over budget, a Keystone credential, module scopes or service map from a ConfigMap, a
+Keystone setting left out, the test-only token file next to the service credential, and a
+model cache that is missing or not a claim.
 It passes only if each copy fails at the expected stage (helm or the check) for the expected
 reason. [tests/test_k8s_render.py](../../tests/test_k8s_render.py) runs under `make ci` with no
 Docker. It mutates manifests one rule at a time, for the rules values cannot reach (for
@@ -239,11 +343,15 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`).
 - The hook Jobs on k3s: the measurements above ran in plain containers, not a cluster.
 - Database login roles and their grants as a Job: the DSN Secrets assume they exist.
 - Probes for the other services: only the read API has a health endpoint (`probes` takes them).
-- The recognition model: the cache is an empty `emptyDir`; nothing in the chart places and
-  verifies the pinned model in it yet.
+- The recognition model claim on k3s: the fill Job above has not run on a cluster. The
+  worker's startup check against `models.lock.json` is the verification.
+- Keystone for Students and Auth: their factories exist (`students_validator`,
+  `auth_validator`), but no entry point loads one yet, so the chart sets no Keystone setting
+  for them. Attendance's own service credential (`CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE`)
+  waits until Attendance calls another service with it.
+- A real Keystone: the settings are rendered and checked, not used against Keystone yet;
+  the validation user's policy change is in the Auth README and is not verified.
 - The teacher-web and observability workloads: the chart holds their reservations only.
-- A production identity factory for attendance (`CIRRUS_ATTENDANCE_AUTH_FACTORY`): dev has
-  only the checkpoint's test factory.
 - NetworkPolicies, TLS on the Kafka listener and PodDisruptionBudgets.
 - Validation of the chart against the Kubernetes API schemas. kubeconform is pinned in
   `versions.toml` (S03-13 uses it for the ScaledObject), but the chart check needs a pinned
