@@ -136,10 +136,49 @@ It fails unless:
 - the export is the tracked golden CSV.
 
 The checker shows that a capture is complete and consistent. It cannot show that the
-capture came from the deployment; the release reviewer confirms that. There is no
-collector for the designated host yet, so the capture is assembled from the deployment's
-own records: consumer-group lag, Ready replicas of `cirrus-recognition`, Attendance upload
-receipts, and the recognition results and DLQ.
+capture came from the deployment; the release reviewer confirms that.
+
+### Collecting the capture
+
+`scripts/kubernetes/burst_collect.py` writes the capture on the designated host and then
+runs the checker on it. It needs `kubectl` access to the `cirrus` namespace and only
+reads: `kubectl get` of the `cirrus-recognition` Deployment and ScaledObject, and
+`kubectl exec` of the Kafka CLI tools in `cirrus-kafka-0`. It has no database access, uploads
+nothing, and never sees a photograph.
+
+1. Do the golden workflow first and keep its reviewed export (criterion 1 of S03-24).
+2. Create fresh burst sessions that are used for nothing else, and agree the photo count,
+   rate and timeout with the owner of #61.
+3. Start the collector:
+
+   ```sh
+   python3 -B scripts/kubernetes/burst_collect.py --sessions <id>[,<id>...] \
+     --photos <n> --rate <per-minute> --timeout <seconds> --commit <candidate> \
+     --host-id <host> --export <reviewed.csv> --out .local/s03-24/burst-capture.json \
+     --record .local/s03-24/burst-record.json [--tls-ca /etc/kafka/ca/ca.pem]
+   ```
+
+   Use `--tls-ca` once Kafka takes TLS only; the tools then verify the broker against the
+   chart's CA.
+4. When it prints `START UPLOADS`, send exactly the authorized photos into the burst
+   sessions. Don't finalize them.
+
+Every `--interval` seconds (default 15) it samples the lag of group `recognition` on
+`photo.stored` and the Ready replicas. A partition with no committed offset counts its
+whole log, as the ScaledObject's `offsetResetPolicy: earliest` does. It stops once lag
+has risen and then stayed at 0 for `--settle` samples, or at the timeout. It then reads
+these topics from the beginning, keeping only the burst sessions:
+
+- `photo.stored`: accepted photos. A repeated record for the same photo is reported, not
+  counted twice.
+- `recognition.completed`: outcomes. `job_id` is mapped back to the photo the way
+  `services/recognition/worker.py` derives it. `incomplete` is recorded as `failed`.
+- `photo.stored.recognition.dlq`: mapped back by `source_event_id`.
+- `attendance.generated`: finalizations of the burst sessions.
+
+An outcome or DLQ record of the burst window that names no accepted photo is kept, so the
+check fails. Exit codes are the checker's; 2 also means the cluster could not be read.
+Use `--origin fixture` for a rehearsal anywhere else.
 
 ## Pins and vendored files
 
