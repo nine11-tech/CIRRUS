@@ -233,6 +233,10 @@ def students_server(address, connect, token_validator: TokenValidator, *, projec
             return body
 
         def execute(self, correlation):
+            if (self.command, self.path) == ('GET', '/healthz'):
+                with connect() as db:
+                    db.execute('SELECT 1').fetchone()
+                return 200, {'status': 'ok'}
             for method, pattern, operation in ROUTES:
                 match = pattern.fullmatch(self.path)
                 if method == self.command and match is not None:
@@ -304,7 +308,7 @@ def students_server(address, connect, token_validator: TokenValidator, *, projec
             self._telemetry_context, self._telemetry_started = begin_http(telemetry, self.headers, correlation)
             with bind(self._telemetry_context):
                 try:
-                    if not valid:
+                    if not valid and self.path != '/healthz':
                         raise ServiceError(400)
                     status, payload = self.execute(correlation)
                 except ServiceError as error:
@@ -316,8 +320,10 @@ def students_server(address, connect, token_validator: TokenValidator, *, projec
                     # Driver errors can have no SQLSTATE (for example a lost connection).
                     # Keep unknown values out of diagnostics while classifying them.
                     self._telemetry_database_error = hasattr(error, 'sqlstate')
-                    if isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate):
+                    if isinstance(sqlstate, str) and re.fullmatch(r'[0-9A-Z]{5}', sqlstate) and self.path != '/healthz':
                         # Preserve the existing sanitized logger for uninstrumented callers.
+                        # /healthz itself stays quiet: a down database is its expected answer,
+                        # not an error to page on; every other request still logs as before.
                         LOGGER.error('Students database failure (SQLSTATE %s)', sqlstate)
                     status = 503
                     payload = {'code': ERROR_CODES[status], 'correlation_id': correlation}

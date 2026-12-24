@@ -171,8 +171,8 @@ def _credential(path):
         raise ValueError("invalid Keystone credential file") from None
 
 
-def _private_object(path):
-    """Read a private JSON object without following symlinks in any path component."""
+def private_bytes(path):
+    """Read a private file without following symlinks in any path component."""
     if (not isinstance(path, str) or not os.path.isabs(path)
             or path != os.path.normpath(path) or path == os.path.sep):
         raise ValueError
@@ -198,7 +198,11 @@ def _private_object(path):
         os.close(directory)
     if len(raw) > 16384:
         raise ValueError
-    data = _json(raw)
+    return raw
+
+
+def _private_object(path):
+    data = _json(private_bytes(path))
     if type(data) is not dict:
         raise ValueError
     return data

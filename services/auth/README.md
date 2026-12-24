@@ -82,15 +82,42 @@ dependency failures return **503** and the
 protected handler is never called. Errors carry only the contract code and
 correlation ID, and credentials are excluded from responses and request logs.
 
+## Start the service
+
+```sh
+python3 -B -m services.auth
+```
+
+All settings come from the environment and all are required. A missing or wrong one stops the start with
+one line that names the problem and never the value. Identities come only from Keystone (`auth_validator`).
+
+| Setting | Meaning | Private file |
+|---|---|---|
+| `CIRRUS_AUTH_BIND_HOST` | Address to listen on, for example `0.0.0.0` in a container. Accepts an IPv4 address or a host name only, never IPv6. | no |
+| `CIRRUS_AUTH_PORT` | Port, 1 to 65535 | no |
+| `CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE` | See [Keystone integration](#keystone-integration) | yes |
+| `CIRRUS_KEYSTONE_CA_FILE` | CA bundle for Keystone | no |
+| `CIRRUS_KEYSTONE_SERVICE_PROJECT_ID` | Project of the validation credential | no |
+| `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE` | Module to project and role | yes |
+
+- The service speaks plain HTTP. Expose it only through the approved TLS gateway.
+- `GET /healthz` answers `{"status": "ok"}` without a token when the process serves requests. It does not
+  ask Keystone, so a Keystone failure gives 503 on the API but leaves the pod ready.
+- SIGTERM stops new requests, finishes those in progress and exits with 0. With a very slow Keystone this can
+  take longer than the usual 30 s grace period.
+- `CIRRUS_OBSERVABILITY_ENABLED=true` is optional and needs `CIRRUS_DATA_MODE=synthetic`.
+
 ## Local synthetic run
 
 Install the existing lock from the repository root and opt in to the fake
-validator. The CLI binds to 127.0.0.1 and requires all three settings below.
+validator. This mode binds to 127.0.0.1 and requires the option `--synthetic` and
+all three settings below. Without `--synthetic` the command is the real service, and it
+refuses to start with `CIRRUS_AUTH_MODE=fake`.
 
 ```sh
 python3 -m pip install --require-hashes -r tests/contracts/requirements.lock
 CIRRUS_AUTH_MODE=fake CIRRUS_ENV=development CIRRUS_DATA_MODE=synthetic \
-  python3 -m services.auth --port 8080
+  python3 -m services.auth --synthetic --port 8080
 ```
 
 In a second shell from the repository root, derive an opaque synthetic
@@ -119,7 +146,7 @@ make test
 
 [keystone.py](keystone.py) validates every bearer with Keystone and decides its rights.
 The decision and its limits are in [ADR 0008](../../docs/decisions/0008-access-rights.md).
-The standalone command above still runs only the synthetic validator.
+The [real service](#start-the-service) uses it; the synthetic mode above does not.
 
 Each service uses its own factory and receives only its own permissions:
 
@@ -223,7 +250,7 @@ Keystone's `policy.yaml`:
 # S03-14 instrumentation
 
 auth_server accepts optional Telemetry for structured request observations,
-validated correlation and W3C propagation. The development CLI opts in with
-CIRRUS_OBSERVABILITY_ENABLED=true under its existing synthetic/fake-mode guards.
+validated correlation and W3C propagation. The command opts in with
+CIRRUS_OBSERVABILITY_ENABLED=true, for synthetic data only.
 Keystone authorization remains separate. See the
 [runbook](../../docs/operations/observability.md).

@@ -206,6 +206,9 @@ def make_handler(validator, operations, telemetry=None):
                 raise RequestError(400) from None
 
         def execute(self, correlation):
+            if (self.command, self.path) == ('GET', '/healthz'):
+                # The process answers. Keystone is not asked: a probe must not depend on it.
+                return 200, {'status': 'ok'}
             for route in operations:
                 match = route.pattern.fullmatch(self.path)
                 if route.method == self.command and match:
@@ -257,7 +260,7 @@ def make_handler(validator, operations, telemetry=None):
             self._telemetry_context, self._telemetry_started = begin_http(telemetry, self.headers, correlation)
             with bind(self._telemetry_context):
                 try:
-                    if not valid:
+                    if not valid and self.path != '/healthz':
                         raise RequestError(400)
                     status, payload = self.execute(correlation)
                 except RequestError as exc:
