@@ -208,6 +208,22 @@ evidence = "S03-11"
 owner = "R5"
 status = "candidate"
 
+[images.node]
+current = "node:24.21.0-trixie-slim@sha256:173f125896c3b47ddf056734c7ea789d04595a6a08769a8f78e0df642781fb66"
+target = "node:24.21.0-trixie-slim@sha256:173f125896c3b47ddf056734c7ea789d04595a6a08769a8f78e0df642781fb66"
+note = "Builder stage of the teacher-web image only (Node 24.21.0, apps/web engines); runs on the build platform, never shipped. Multi-arch index (amd64, arm64, ppc64le, s390x), published 2026-10-06. glibc base for the lockfile's -gnu rolldown and lightningcss binaries."
+evidence = "S03-24, #61"
+owner = "R5"
+status = "candidate"
+
+[images.nginx-unprivileged]
+current = "nginxinc/nginx-unprivileged:1.30.6-alpine-slim@sha256:5d8bb9437d74a600ec5dbf90c035451c724dc33eac8d3a71078f6f8612c345f6"
+target = "nginxinc/nginx-unprivileged:1.30.6-alpine-slim@sha256:5d8bb9437d74a600ec5dbf90c035451c724dc33eac8d3a71078f6f8612c345f6"
+note = "Runtime of the teacher-web image: nginx 1.30.6 (stable), slim variant without njs. Multi-arch index (amd64, arm64 and others), published 2026-10-19. Runs as 10001:10001 on a read-only root, configured by infrastructure/docker/teacher-web/nginx.conf."
+evidence = "S03-24, #61"
+owner = "R5"
+status = "candidate"
+
 # --- Service images (S03-11). Not built yet: "tbd" until each service has a reproducible
 # image. `placeholder` is the clearly fake reference (all-zero digest) the render fixture may
 # use; `make pins` accepts it only under infrastructure/kubernetes/fixtures/ and
@@ -259,6 +275,15 @@ target = "TBD"
 placeholder = "ghcr.io/nine11-tech/cirrus-migrations:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
 note = "Built from infrastructure/docker/migrations/Dockerfile (pinned postgres and python images, no package installs)."
 evidence = "S03-11"
+owner = "R5"
+status = "tbd"
+
+[images.cirrus-teacher-web]
+current = "built locally from infrastructure/docker/teacher-web, not published"
+target = "TBD"
+placeholder = "ghcr.io/nine11-tech/cirrus-teacher-web:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+note = "The REST build of apps/web (S03-24), built by make web-image. The published digest is pinned with the other release images."
+evidence = "S03-24, #61"
 owner = "R5"
 status = "tbd"
 
