@@ -1,4 +1,4 @@
-"""Keystone token validation for Attendance; grants require an approved resolver."""
+"""Keystone token validation and the rights each CIRRUS service derives from it."""
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -17,6 +17,22 @@ from .policy import Identity
 _LIMIT = 1024 * 1024
 _TOKEN = re.compile(r"[A-Za-z0-9._~+/\-=]{1,8192}\Z", re.ASCII)
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z", re.ASCII)
+
+# Roles CIRRUS gives a meaning to. A token that holds two of them gets no rights.
+_KNOWN_ROLES = frozenset({"teacher", "admin", "student", "worker"})
+# The one definition of what a verified teacher may do: on themselves, and on each module
+# whose group assignment Keystone confirms. The contracts decide the operations.
+TEACHER_SELF = frozenset({"auth.self.read", "auth.access-check"})
+TEACHER_MODULE = frozenset({
+    "students.read", "students.roster.read", "recognition.read",
+    "attendance.create", "attendance.read", "attendance.upload", "attendance.reconcile",
+    "attendance.review", "attendance.finalize", "attendance.export",
+})
+# Each service's validator keeps only its own part.
+AUTH_PERMISSIONS = TEACHER_SELF | TEACHER_MODULE
+STUDENTS_PERMISSIONS = frozenset({"students.read", "students.roster.read"})
+RECOGNITION_PERMISSIONS = frozenset({"recognition.read"})
+ATTENDANCE_PERMISSIONS = TEACHER_MODULE - STUDENTS_PERMISSIONS - RECOGNITION_PERMISSIONS
 
 
 class IdentityUnavailable(Exception):
@@ -166,9 +182,12 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
 
 class KeystoneValidator:
     def __init__(self, credential, *, cafile, service_project, grant_resolver=None, module_map=None,
-                 max_evidence_age=None,
+                 max_evidence_age=None, permissions=ATTENDANCE_PERMISSIONS,
                  opener=None, clock=None):
         self.credential = credential
+        if type(permissions) is not frozenset or not permissions <= AUTH_PERMISSIONS:
+            raise ValueError("invalid service permissions")
+        self.permissions = permissions
         self.endpoint = _endpoint(credential["auth_url"])
         if not isinstance(service_project, str) or not _ID.fullmatch(service_project):
             raise ValueError("invalid Keystone service project")
@@ -263,15 +282,16 @@ class KeystoneValidator:
                 raise ValueError
             if _expiry(token["expires_at"]) <= self.clock():
                 return None
-            names = frozenset(r["name"] for r in roles) & {"teacher", "admin", "student", "worker"}
-            # A password alone does not establish a human or a module grant.
-            if "password" not in methods or "application_credential" in methods or "teacher" not in names:
+            methods_set = frozenset(methods)
+            role_names = frozenset(r["name"] for r in roles)
+            names = role_names & _KNOWN_ROLES
+            # Only a pure password login that holds teacher and no other CIRRUS role can be a
+            # teacher. Neither fact establishes a module grant.
+            if methods_set != {"password"} or names != {"teacher"}:
                 return Identity(subject, project, names, False)
             if self.grant_resolver is not None and (type(self.max_evidence_age) is not timedelta
                                                     or self.max_evidence_age <= timedelta(0)):
                 return Identity(subject, project, names, False)
-            methods_set = frozenset(methods)
-            role_names = frozenset(r["name"] for r in roles)
             grants = (self.grant_resolver(subject, project, methods_set, role_names)
                       if self.grant_resolver else None)
             if grants is None:
@@ -298,26 +318,33 @@ class KeystoneValidator:
                     or now - grants.observed_at > self.max_evidence_age
                     or grants.valid_until - grants.observed_at > self.max_evidence_age):
                 return Identity(subject, project, names, False)
-            permissions = {
-                module: frozenset({"attendance.upload"})
+            modules = {
+                module: TEACHER_MODULE & self.permissions
                 for module, mapping in self.module_map.items()
                 if mapping.project_id == project and mapping.required_role in grants.verified_roles
                 and any((group, project, mapping.required_role) in grants.assignments
                         for group in grants.group_ids)
             }
-            return Identity(subject, project, names, bool(permissions), module_permissions=permissions)
+            if not modules:
+                return Identity(subject, project, names, False)
+            return Identity(subject, project, names, True, TEACHER_SELF & self.permissions,
+                            module_permissions=modules)
         except Exception:
             raise IdentityUnavailable("Keystone identity response or grants invalid") from None
 
 
-def attendance_validator():
-    """Factory: default denies module access until an approved grant source is integrated."""
+def _configured_validator(permissions):
     credential = _credential(os.environ.get("CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE"))
     scopes_path = os.environ.get("CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE")
     module_map = _module_scopes(scopes_path) if scopes_path is not None else {}
     return KeystoneValidator(credential, cafile=os.environ.get("CIRRUS_KEYSTONE_CA_FILE"),
                              service_project=os.environ.get("CIRRUS_KEYSTONE_SERVICE_PROJECT_ID"),
-                             module_map=module_map)
+                             module_map=module_map, permissions=permissions)
+
+
+def attendance_validator():
+    """Factory: default denies module access until an approved grant source is integrated."""
+    return _configured_validator(ATTENDANCE_PERMISSIONS)
 
 
 class KeystoneGroupResolver:
@@ -350,7 +377,7 @@ class KeystoneGroupResolver:
         return result
 
     def __call__(self, subject, project, methods, roles):
-        if methods != frozenset({"password"}) or "teacher" not in roles:
+        if methods != frozenset({"password"}) or roles & _KNOWN_ROLES != {"teacher"}:
             return None
         if not any(m.project_id == project for m in self.validator.module_map.values()):
             return None
@@ -378,9 +405,9 @@ class KeystoneGroupResolver:
                              observed + self.validator.max_evidence_age, False)
 
 
-def live_attendance_validator():
-    """Explicit checkpoint opt-in; re-read Keystone grants for every upload."""
-    validator = attendance_validator()
+def _live_validator(permissions):
+    """Re-read Keystone grants for every request; nothing about a caller is remembered."""
+    validator = _configured_validator(permissions)
     if not validator.module_map:
         raise ValueError("live validator requires module scopes")
     validator.max_evidence_age = timedelta(seconds=15)
@@ -388,22 +415,21 @@ def live_attendance_validator():
     return validator
 
 
+def live_attendance_validator():
+    """Attendance rights only."""
+    return _live_validator(ATTENDANCE_PERMISSIONS)
+
+
 def recognition_validator():
-    """Recognition-only action mapping for the verified teacher/module assignment.
+    """recognition.read only."""
+    return _live_validator(RECOGNITION_PERMISSIONS)
 
-    Reuses live group/project evidence; role labels without that evidence grant nothing.
-    """
-    from dataclasses import replace
-    validator = live_attendance_validator()
 
-    class RecognitionReadValidator:
-        def validate(self, credential):
-            identity = validator.validate(credential)
-            if identity is None:
-                return None
-            permissions = {module: frozenset({'recognition.read'})
-                           for module, actions in identity.module_permissions.items()
-                           if 'attendance.upload' in actions}
-            return replace(identity, module_permissions=permissions)
+def students_validator():
+    """Student and roster reads only."""
+    return _live_validator(STUDENTS_PERMISSIONS)
 
-    return RecognitionReadValidator()
+
+def auth_validator():
+    """Self rights and the whole teacher set: /me and access checks answer for every service."""
+    return _live_validator(AUTH_PERMISSIONS)
