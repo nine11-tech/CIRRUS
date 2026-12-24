@@ -315,7 +315,10 @@ class RenderCheckTests(unittest.TestCase):
         # Every CIRRUS_* or KAFKA_* name in the entry points, except the optional ones, must be
         # in SERVICE_SETTINGS, so a new required setting cannot slip past the chart.
         import re
-        optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY'}
+        # CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE replaces CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE:
+        # the process takes exactly one. When the chart moves to it, require it here instead.
+        optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY',
+                    'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE'}
         # With persistence on, the consumer opens the store through __main__.results_store(),
         # which reads CIRRUS_RECOGNITION_DSN_FILE; that is the only name it takes from there.
         via_results_store = {'CIRRUS_RECOGNITION_DSN_FILE'}
