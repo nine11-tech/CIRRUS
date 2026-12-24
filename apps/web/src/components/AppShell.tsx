@@ -1,8 +1,9 @@
 import type { ReactNode } from "react";
+import type { TeacherBackend } from "../api/teacher-api.js";
 import { Icon } from "./Icon.js";
 import { ThemeSwitcher } from "./ThemeSwitcher.js";
 
-export function AppShell({ children }: { children: ReactNode }) {
+export function AppShell({ mode, children }: { mode: TeacherBackend["mode"]; children: ReactNode }) {
   return (
     <>
       <a className="skip-link" href="#main-content">Skip to main content</a>
@@ -13,7 +14,8 @@ export function AppShell({ children }: { children: ReactNode }) {
             <h1>CIRRUS</h1>
           </div>
           <div className="topbar-tools">
-            <span className="environment"><span aria-hidden="true" />Synthetic demo</span>
+            <span className="environment"><span aria-hidden="true" />
+              {mode === "demo" ? "Synthetic demo" : "Attendance"}</span>
             <ThemeSwitcher />
           </div>
         </div>

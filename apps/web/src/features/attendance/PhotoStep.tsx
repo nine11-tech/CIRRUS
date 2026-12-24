@@ -37,7 +37,7 @@ export function PhotoStep({ screen, busy, canReselect, onSelect, onUpload, onRev
           event.preventDefault();
           if (file && validFile) onUpload(file);
         }}>
-          <p>Use a synthetic image for this mock workflow.</p>
+          <p>Use an authorized synthetic image.</p>
           <div className="file-area">
             <span className="icon-tile"><Icon name="image" /></span>
             <label htmlFor="classroom-photo">Classroom photo</label>

@@ -1,0 +1,29 @@
+# S03-18 gateway check: Traefik static configuration (file provider, no Kubernetes).
+# Started by `make gateway-check` (scripts/gateway/gateway_check.py) from the pinned image.
+# The entry point timeouts are the ones ../traefik-config.yaml gives the k3s Traefik.
+# Plain HTTP on purpose: TLS on the gateway is S03-17.
+
+[global]
+  checkNewVersion = false
+  sendAnonymousUsage = false
+
+[log]
+  level = "ERROR"
+
+[entryPoints.web]
+  address = ":8000"
+  [entryPoints.web.transport.respondingTimeouts]
+    # Room for a 10 MiB photo on a slow classroom uplink; idle keep-alives close after 180 s.
+    readTimeout = "120s"
+    idleTimeout = "180s"
+
+# Readiness of the gateway itself, on a port the routes never use.
+[entryPoints.ping]
+  address = ":8082"
+
+[ping]
+  entryPoint = "ping"
+
+[providers.file]
+  filename = "/etc/traefik/dynamic.toml"
+  watch = false

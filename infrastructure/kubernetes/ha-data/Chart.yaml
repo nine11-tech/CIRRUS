@@ -1,0 +1,6 @@
+apiVersion: v2
+name: cirrus-ha-data
+description: S03-19 data-tier configuration prototype; integration requires S03-23
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

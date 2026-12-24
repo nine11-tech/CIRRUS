@@ -3,6 +3,7 @@ import type { DemoApiResponse, SimulatedIdentity, Student } from "../../api/type
 import type { SessionRoster } from "../../api/demo-contract.js";
 import type { StoredRecognitionCaseName } from "../../mocks/fixtures.js";
 import type { CurrentOfficialRoster } from "../../api/teacher-setup-contract.js";
+import type { KeystonePassword } from "../../api/rest-client.js";
 import type { ModuleScreen } from "./replay-state.js";
 
 import { Feedback } from "../../components/Feedback.js";
@@ -64,10 +65,46 @@ export function SignInStep({ loadIdentities, busy, onSignIn }: {
   );
 }
 
-export function ModuleStep({ screen, busy, onSelectModule, onModule, onCurrentRoster, onSession }: {
+/** REST mode: Keystone v3 password authentication, scoped to one project. */
+export function KeystoneSignInStep({ defaultProjectId, busy, onSignIn }: {
+  defaultProjectId: string;
+  busy: boolean;
+  onSignIn: (credentials: KeystonePassword) => void;
+}) {
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [projectId, setProjectId] = useState(defaultProjectId);
+  return (
+    <>
+      <p>Sign in with your Keystone account. CIRRUS stores no password; the token stays in this tab’s memory.</p>
+      <form className="demo-form" autoComplete="on" onSubmit={(event) => {
+        event.preventDefault();
+        if (!username || !password || !projectId) return;
+        const credentials = { username, password, projectId };
+        setPassword("");
+        onSignIn(credentials);
+      }}>
+        <label htmlFor="keystone-username">Username</label>
+        <input id="keystone-username" name="username" autoComplete="username" required disabled={busy}
+          value={username} onChange={(event) => setUsername(event.target.value)} />
+        <label htmlFor="keystone-password">Password</label>
+        <input id="keystone-password" name="password" type="password" autoComplete="current-password" required
+          disabled={busy} value={password} onChange={(event) => setPassword(event.target.value)} />
+        <label htmlFor="keystone-project">Project ID</label>
+        <input id="keystone-project" name="project" required disabled={busy} spellCheck={false}
+          value={projectId} onChange={(event) => setProjectId(event.target.value.trim())} />
+        <div className="demo-actions"><button disabled={busy || !username || !password || !projectId}>Sign in<Icon name="arrow" /></button></div>
+      </form>
+    </>
+  );
+}
+
+export function ModuleStep({ screen, busy, onSelectModule, onModule, onCurrentRoster, onSession, onCreateSession }: {
   screen: ModuleScreen;
   busy: boolean;
   onCurrentRoster: (moduleId: string) => void;
+  /** REST mode only: create a session bound to the current official roster. */
+  onCreateSession?: (moduleId: string) => void;
   onSelectModule: (id: string) => void;
   onModule: (id: string) => void;
   onSession: (id: string, moduleId: string) => void;
@@ -75,6 +112,7 @@ export function ModuleStep({ screen, busy, onSelectModule, onModule, onCurrentRo
   const moduleId = screen.selectedModuleId ?? "";
   const sessions = screen.selection?.moduleId === moduleId ? screen.selection.sessions : undefined;
   const [sessionId, setSessionId] = useState("");
+  const [typedSessionId, setTypedSessionId] = useState("");
   const modules = screen.listing;
   if (!modules) return null;
   if (modules.length === 0) {
@@ -131,8 +169,24 @@ export function ModuleStep({ screen, busy, onSelectModule, onModule, onCurrentRo
             <button disabled={busy || !moduleId}>Load sessions<Icon name="arrow" /></button>
             <button type="button" className="demo-secondary" disabled={busy || !moduleId}
               onClick={() => onCurrentRoster(moduleId)}>View current official roster</button>
+            {onCreateSession && <button type="button" disabled={busy || !moduleId}
+              onClick={() => onCreateSession(moduleId)}>Start a new attendance session</button>}
           </div>
         </form>
+        {onCreateSession && moduleId && (
+          // Attendance v1 has no session listing; an existing session is opened by its ID.
+          <form className="demo-form form-card" onSubmit={(event) => {
+            event.preventDefault();
+            const id = typedSessionId.trim();
+            if (id) onSession(id, moduleId);
+          }}>
+            <h3>Existing session</h3>
+            <label htmlFor="session-id">Existing session ID</label>
+            <input id="session-id" value={typedSessionId} disabled={busy} spellCheck={false}
+              onChange={(event) => setTypedSessionId(event.target.value)} />
+            <div className="demo-actions"><button disabled={busy || !typedSessionId.trim()}>Open session</button></div>
+          </form>
+        )}
         {sessions?.length === 0 && <Feedback tone="empty">No attendance sessions are available for this module.</Feedback>}
         {sessions && sessions.length > 0 && (
           <form className="demo-form form-card" onSubmit={(event) => {
@@ -196,8 +250,10 @@ export function CurrentRosterStep({ roster, canGoBack, onBack }: {
   );
 }
 
-export function RosterStep({ context, canViewFinal, busy, onContinue, onBack, onPhoto }: {
+export function RosterStep({ context, canViewFinal, busy, samples = true, onContinue, onBack, onPhoto }: {
   context: SessionRoster;
+  /** Demo only: stored synthetic samples instead of a photo. */
+  samples?: boolean;
   canViewFinal: boolean;
   busy: boolean;
   onContinue: () => void;
@@ -210,12 +266,15 @@ export function RosterStep({ context, canViewFinal, busy, onContinue, onBack, on
     <>
       <p className="metadata">{session.sessionId} · {roster.id} v{roster.version} · {roster.students.length} students</p>
       <RosterTable students={roster.students} />
-      {finalized && !canViewFinal && <p>Attendance is already finalized. Reset the demo to start a new replay.</p>}
+      {finalized && !canViewFinal && <p>{samples
+        ? "Attendance is already finalized. Reset the demo to start a new replay."
+        : "Attendance is already finalized for this session."}</p>}
       <div className="demo-actions">
         {!finalized && <button type="button" disabled={busy} onClick={onPhoto}><Icon name="image" />Choose a classroom photo</button>}
-        <button type="button" className={finalized ? undefined : "demo-secondary"} disabled={busy || (finalized && !canViewFinal)} onClick={onContinue}>
+        {(finalized || samples) && <button type="button" className={finalized ? undefined : "demo-secondary"}
+          disabled={busy || (finalized && !canViewFinal)} onClick={onContinue}>
           {finalized ? "View finalized attendance" : "Continue to sample"}
-        </button>
+        </button>}
         <button type="button" className="demo-secondary" disabled={busy} onClick={onBack}>Back to modules</button>
       </div>
     </>

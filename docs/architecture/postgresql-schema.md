@@ -1,10 +1,27 @@
 # S01-09 — ERD et schéma PostgreSQL
 
+S03-07 adds owner-local `retention_jobs` and `retention_audit` in Students and
+Attendance through new additive migrations. No initial migration or cross-service
+boundary changes. Expired synthetic object references are removed only after
+observed Swift API absence; retained intents and audit survive cleanup. Attendance
+photo deletion has a transaction-local expiry/absence guard, with review and
+finalization evidence preserved. See [ADR 0006](../decisions/0006-synthetic-retention.md)
+and the [runbook](../operations/privacy-retention.md).
+
 Statut : proposition R3, données synthétiques uniquement. Le registre ci-dessous
 identifie les responsables des décisions à confirmer. Ce travail définit le
 stockage et ses contraintes. S02-05 réutilise ce schéma pour le
 [service Students](../../services/students/README.md) et ajoute une table de
 reçus d'idempotence dans le schéma Students.
+
+S03-01 réutilise les tables et contraintes Attendance publiées sans les réécrire.
+La migration additive `attendance/003_service_runtime.sql` ajoute
+`mutation_receipts`, `result_receipts`, `review_drafts`, `draft_decisions`,
+`draft_resolutions`, `audit_log` et `finalization_outbox`, avec colonnes typées uniquement.
+Les brouillons restent séparés des revues complètes ; finalisation, audit,
+événement et reçu sont transactionnels. Le snapshot est vérifié par REST Students,
+jamais copié par une requête interservice. Voir l'[ADR 0006](../decisions/0006-attendance-runtime.md)
+et le [runbook Attendance](../../services/attendance/README.md).
 
 Sources : [brief](../source/requirements.txt),
 [roadmap canonique](../../roadmap.html#s01-09), [backlog](../sprints/backlog.json),
@@ -343,7 +360,10 @@ gère les conflits et sérialise les transitions dans ses transactions.
 Les contraintes uniques rejettent les doublons. Elles n'implémentent pas le rejeu
 idempotent de S01-08 : canonisation, détection de contenu divergent, reçus,
 outbox et absence de nouvel audit lors d'un rejeu relèvent des futurs services.
-Aucun événement Kafka ni contenu arbitraire JSON n'est stocké ici.
+S01-09 ne stocke aucun événement Kafka ni contenu arbitraire JSON. S03-01 ajoute
+une outbox normalisée : identité/version de l'événement et référence vers la
+finalisation immuable. L'enveloppe est reconstruite depuis ces preuves typées ;
+la règle interdisant les colonnes JSON génériques reste inchangée.
 
 Seules des références Swift sans URL signée sont permises dans les tables
 d'objets. Pas de BYTEA, large object OID, tableau de flottants, vecteur, JSON

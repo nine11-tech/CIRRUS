@@ -11,22 +11,24 @@ const flagLabels: Record<FlagReason, string> = {
   outside_roster: "Candidate outside the official roster",
 };
 
-export function ReviewStep({ view, draft, busy, onDraft, onSave }: {
+export function ReviewStep({ view, draft, busy, onDraft, onSave, onSaveDraft }: {
   view: ReviewView;
   draft: ReviewDraft;
   busy: boolean;
   onDraft: (draft: ReviewDraft) => void;
+  onSaveDraft?: (input: ReviewSubmission) => void;
   onSave: (input: ReviewSubmission) => void;
 }) {
-  const [failedSubmissions, setFailedSubmissions] = useState(0);
+  // The last invalid submission; its issues are rechecked as the teacher edits.
+  const [failedSubmission, setFailedSubmission] = useState<{ partial: boolean } | null>(null);
   const summary = useRef<HTMLDivElement>(null);
-  const validation = failedSubmissions > 0 ? reviewSubmission(view, draft) : null;
+  const validation = failedSubmission ? reviewSubmission(view, draft, failedSubmission.partial) : null;
   const issues = validation?.ok === false ? validation.issues : [];
 
   // Move focus on an invalid submission, and leave it on the edited field as errors clear.
   useEffect(() => {
-    if (failedSubmissions > 0) summary.current?.focus();
-  }, [failedSubmissions]);
+    if (failedSubmission) summary.current?.focus();
+  }, [failedSubmission]);
 
   function validationProps(id: string) {
     const invalid = issues.some(({ field }) => field === id);
@@ -48,12 +50,15 @@ export function ReviewStep({ view, draft, busy, onDraft, onSave }: {
     <form className="demo-form demo-review" noValidate onSubmit={(event) => {
       event.preventDefault();
       if (busy) return;
-      const prepared = reviewSubmission(view, draft);
+      const partial = (event.nativeEvent as SubmitEvent).submitter?.id === "save-draft";
+      const prepared = reviewSubmission(view, draft, partial);
       if (!prepared.ok) {
-        setFailedSubmissions((count) => count + 1);
+        setFailedSubmission({ partial });
         return;
       }
-      onSave(prepared.input);
+      setFailedSubmission(null);
+      if (partial && onSaveDraft) onSaveDraft(prepared.input);
+      else onSave(prepared.input);
     }}>
       <div className="review-overview">
         <p className="metadata">Result {view.result.id} · Snapshot {view.result.snapshotId} v{view.result.rosterVersion}</p>
@@ -177,7 +182,12 @@ export function ReviewStep({ view, draft, busy, onDraft, onSave }: {
         <label htmlFor="review-reason">Session review reason</label>
         <textarea id="review-reason" rows={2} required disabled={busy} {...validationProps("review-reason")}
           value={draft.reason} onChange={(event) => onDraft({ ...draft, reason: event.target.value })} />
-        <div className="demo-actions"><button disabled={busy}>Review final decisions</button></div>
+        {onSaveDraft && <p>To save a draft, give a session reason and finish each entry you started.
+          You can leave other entries blank.</p>}
+        <div className="demo-actions">
+          <button disabled={busy}>Review final decisions</button>
+          {onSaveDraft && <button id="save-draft" className="demo-secondary" disabled={busy}>Save draft</button>}
+        </div>
       </div>
     </form>
   );

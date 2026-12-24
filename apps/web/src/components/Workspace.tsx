@@ -1,4 +1,5 @@
 import type { ReactNode } from "react";
+import type { TeacherBackend } from "../api/teacher-api.js";
 import { Icon } from "./Icon.js";
 import type { IconName } from "./Icon.js";
 
@@ -13,9 +14,12 @@ const stages = [
   { id: "export", label: "CSV export", icon: "download" },
 ] as const satisfies readonly { id: string; label: string; icon: IconName }[];
 
+const authorizedUse = "Authorized use only. Recognition only proposes attendance; you review every student before finalizing.";
+
 export type WorkspaceStage = typeof stages[number]["id"];
 
-export function Workspace({ stage, subject, project, children }: {
+export function Workspace({ mode, stage, subject, project, children }: {
+  mode: TeacherBackend["mode"];
   stage: WorkspaceStage;
   subject?: string;
   project?: string;
@@ -41,13 +45,14 @@ export function Workspace({ stage, subject, project, children }: {
             <p>Teacher {subject} · Project {project}</p>
           </div>
         )}
+        {mode === "rest" && <p className="metadata">{authorizedUse}</p>}
       </aside>
       <div className="workspace-main">{children}</div>
     </div>
   );
 }
 
-export function SignInLayout({ children }: { children: ReactNode }) {
+export function SignInLayout({ mode, children }: { mode: TeacherBackend["mode"]; children: ReactNode }) {
   return (
     <div className="signin-layout">
       <div className="signin-feature">
@@ -55,7 +60,9 @@ export function SignInLayout({ children }: { children: ReactNode }) {
         <div>
           <p className="feature-label">Teacher workspace</p>
           <h2>Classroom attendance</h2>
-          <p>Use a synthetic roster to rehearse attendance from photo upload through human review and CSV export.</p>
+          <p>{mode === "demo"
+            ? "Use a synthetic roster to rehearse attendance from photo upload through human review and CSV export."
+            : authorizedUse}</p>
         </div>
         <ol className="signin-journey">
           <li><Icon name="image" />Upload photo</li>

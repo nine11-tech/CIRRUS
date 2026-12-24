@@ -1,0 +1,207 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CIRRUS release values (S03-11)",
+  "type": "object",
+  "required": ["pools", "services", "postgres", "kafka", "serviceSecurity", "credentialFileInstaller",
+               "kafkaTopics", "migrations", "databaseRoles", "reservations"],
+  "definitions": {
+    "image": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._+-]+@sha256:[0-9a-f]{64}$"
+    },
+    "pool": {"type": "string", "enum": ["general", "recognition"]},
+    "quantities": {
+      "type": "object",
+      "required": ["cpu", "memory"],
+      "properties": {
+        "cpu": {"type": ["string", "number"]},
+        "memory": {"type": "string"}
+      }
+    },
+    "resources": {
+      "type": "object",
+      "required": ["requests", "limits"],
+      "properties": {
+        "requests": {"$ref": "#/definitions/quantities"},
+        "limits": {"$ref": "#/definitions/quantities"}
+      }
+    },
+    "fileEnvName": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]{0,40}_FILE$"},
+    "configReference": {
+      "type": "object",
+      "required": ["configMap", "key"],
+      "additionalProperties": false,
+      "properties": {
+        "configMap": {"type": "string", "minLength": 1},
+        "key": {"type": "string", "minLength": 1}
+      }
+    },
+    "keyReference": {
+      "type": "object",
+      "required": ["name", "key"],
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "key": {"type": "string", "minLength": 1}
+      }
+    },
+    "toggle": {
+      "type": "object",
+      "required": ["enabled"],
+      "properties": {"enabled": {"type": "boolean"}}
+    },
+    "storage": {
+      "type": "object",
+      "required": ["storageClassName", "size"],
+      "properties": {
+        "storageClassName": {"type": "string", "minLength": 1},
+        "size": {"type": "string"}
+      }
+    }
+  },
+  "properties": {
+    "pools": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["nodeSelector"],
+        "properties": {
+          "nodeSelector": {"type": "object", "minProperties": 1},
+          "tolerations": {"type": "array"}
+        }
+      }
+    },
+    "imagePullPolicy": {"type": "string", "enum": ["IfNotPresent", "Always"]},
+    "serviceSecurity": {
+      "type": "object",
+      "required": ["runAsUser", "runAsGroup", "fsGroup"],
+      "properties": {
+        "runAsUser": {"type": "integer", "minimum": 1},
+        "runAsGroup": {"type": "integer", "minimum": 1},
+        "fsGroup": {"type": "integer", "minimum": 1}
+      }
+    },
+    "credentialFileInstaller": {
+      "type": "object",
+      "required": ["resources"],
+      "properties": {"resources": {"$ref": "#/definitions/resources"}}
+    },
+    "services": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["enabled", "pool", "replicas", "resources", "autoscaling", "ingress"],
+        "if": {"properties": {"enabled": {"const": true}}},
+        "then": {"required": ["image"]},
+        "properties": {
+          "enabled": {"type": "boolean"},
+          "image": {"$ref": "#/definitions/image"},
+          "pool": {"$ref": "#/definitions/pool"},
+          "replicas": {"type": "integer", "minimum": 0},
+          "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+          "command": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+          "args": {"type": "array", "items": {"type": "string"}},
+          "env": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]}},
+          "secretEnv": {"type": "object", "additionalProperties": {"$ref": "#/definitions/keyReference"}},
+          "credentialFiles": {"type": "object", "propertyNames": {"$ref": "#/definitions/fileEnvName"},
+                          "additionalProperties": {"$ref": "#/definitions/keyReference"}},
+          "configFiles": {"type": "object", "propertyNames": {"$ref": "#/definitions/fileEnvName"},
+                          "additionalProperties": {"$ref": "#/definitions/configReference"}},
+          "probes": {"type": "object"},
+          "modelCache": {"type": "object", "properties": {"sizeLimit": {"type": "string"}}},
+          "resources": {"$ref": "#/definitions/resources"},
+          "autoscaling": {"$ref": "#/definitions/toggle"},
+          "ingress": {"$ref": "#/definitions/toggle"}
+        }
+      }
+    },
+    "kafkaTopics": {
+      "type": "object",
+      "required": ["enabled", "bootstrap", "replicationFactor", "config", "topics", "heapOpts",
+                   "backoffLimit", "activeDeadlineSeconds", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "bootstrap": {"type": "string", "pattern": "^[a-z0-9.-]+:[0-9]+$"},
+        "replicationFactor": {"type": "integer", "minimum": 1},
+        "config": {"type": "object", "additionalProperties": {"type": "string"}},
+        "topics": {"type": "array", "minItems": 1, "items": {
+          "type": "object", "required": ["name", "partitions"], "additionalProperties": false,
+          "properties": {"name": {"type": "string", "pattern": "^[a-z][a-z0-9.-]*$"},
+                         "partitions": {"type": "integer", "minimum": 1}}}},
+        "heapOpts": {"type": "string"},
+        "backoffLimit": {"type": "integer", "minimum": 0},
+        "activeDeadlineSeconds": {"type": "integer", "minimum": 60},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "migrations": {
+      "type": "object",
+      "required": ["enabled", "workingDir", "backoffLimit", "activeDeadlineSeconds", "resources"],
+      "if": {"properties": {"enabled": {"const": true}}},
+      "then": {"required": ["image"]},
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/image"},
+        "workingDir": {"type": "string", "pattern": "^/"},
+        "backoffLimit": {"type": "integer", "minimum": 0},
+        "activeDeadlineSeconds": {"type": "integer", "minimum": 60},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "databaseRoles": {
+      "type": "object",
+      "required": ["enabled", "backoffLimit", "activeDeadlineSeconds", "logins"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "backoffLimit": {"type": "integer", "minimum": 0},
+        "activeDeadlineSeconds": {"type": "integer", "minimum": 60},
+        "logins": {"type": "object", "minProperties": 1,
+                   "propertyNames": {"pattern": "^[a-z][a-z0-9_]{0,62}$"},
+                   "additionalProperties": {"$ref": "#/definitions/keyReference"}}
+      }
+    },
+    "reservations": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object", "required": ["pool", "cpu", "memory"], "additionalProperties": false,
+        "properties": {"pool": {"$ref": "#/definitions/pool"}, "cpu": {"type": "string"},
+                       "memory": {"type": "string"}}
+      }
+    },
+    "postgres": {
+      "type": "object",
+      "required": ["enabled", "image", "pool", "database", "user", "superuserPasswordRef", "uid", "storage", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/image"},
+        "pool": {"$ref": "#/definitions/pool"},
+        "superuserPasswordRef": {"$ref": "#/definitions/keyReference"},
+        "uid": {"type": "integer", "minimum": 1},
+        "storage": {"$ref": "#/definitions/storage"},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    },
+    "kafka": {
+      "type": "object",
+      "required": ["enabled", "image", "pool", "clusterId", "heapOpts", "uid", "tls", "storage", "resources"],
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "image": {"$ref": "#/definitions/image"},
+        "pool": {"$ref": "#/definitions/pool"},
+        "clusterId": {"type": "string", "pattern": "^[A-Za-z0-9_-]{22}$"},
+        "uid": {"type": "integer", "minimum": 1},
+        "tls": {
+          "type": "object",
+          "required": ["keystoreRef", "ca"],
+          "additionalProperties": false,
+          "properties": {
+            "keystoreRef": {"$ref": "#/definitions/keyReference"},
+            "ca": {"$ref": "#/definitions/configReference"}
+          }
+        },
+        "storage": {"$ref": "#/definitions/storage"},
+        "resources": {"$ref": "#/definitions/resources"}
+      }
+    }
+  }
+}

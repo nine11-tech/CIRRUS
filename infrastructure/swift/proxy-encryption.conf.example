@@ -1,0 +1,12 @@
+# Merge these sections into a reviewed proxy configuration. This is not a
+# complete runnable proxy config and intentionally contains no root secret.
+[pipeline:main]
+pipeline = catch_errors gatekeeper healthcheck proxy-logging cache authtoken keystoneauth keymaster encryption proxy-logging proxy-server
+
+[filter:keymaster]
+use = egg:swift#keymaster
+keymaster_config_path = /etc/swift/keymaster.conf
+
+[filter:encryption]
+use = egg:swift#encryption
+disable_encryption = false

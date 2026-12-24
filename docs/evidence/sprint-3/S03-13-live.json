@@ -1,0 +1,291 @@
+{
+ "issue": "S03-13",
+ "k3s_image": "rancher/k3s:v1.35.10-k3s1@sha256:8262ca99a558dca0c0437443421986480b2359f9118f2371359f88a41514522f",
+ "keda": "2.21.1",
+ "kafka_image": "apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7",
+ "min": 1,
+ "max": 3,
+ "drained_at_s": 177,
+ "back_to_min_after_s": 171,
+ "peak_replicas": 3,
+ "status": "PASS",
+ "problems": [],
+ "samples": [
+  {
+   "t": 25,
+   "phase": "below",
+   "replicas": 1,
+   "metric": "9"
+  },
+  {
+   "t": 31,
+   "phase": "below",
+   "replicas": 1,
+   "metric": "9"
+  },
+  {
+   "t": 37,
+   "phase": "below",
+   "replicas": 1,
+   "metric": "9"
+  },
+  {
+   "t": 43,
+   "phase": "below",
+   "replicas": 1,
+   "metric": "9"
+  },
+  {
+   "t": 49,
+   "phase": "below",
+   "replicas": 1,
+   "metric": "9"
+  },
+  {
+   "t": 56,
+   "phase": "below",
+   "replicas": 1,
+   "metric": "9"
+  },
+  {
+   "t": 62,
+   "phase": "below",
+   "replicas": 1,
+   "metric": "9"
+  },
+  {
+   "t": 68,
+   "phase": "below",
+   "replicas": 1,
+   "metric": "9"
+  },
+  {
+   "t": 74,
+   "phase": "below",
+   "replicas": 1,
+   "metric": "9"
+  },
+  {
+   "t": 80,
+   "phase": "below",
+   "replicas": 1,
+   "metric": "9"
+  },
+  {
+   "t": 97,
+   "phase": "burst",
+   "replicas": 1,
+   "metric": "9"
+  },
+  {
+   "t": 105,
+   "phase": "burst",
+   "replicas": 3,
+   "metric": "60"
+  },
+  {
+   "t": 108,
+   "phase": "hold",
+   "replicas": 3,
+   "metric": "60"
+  },
+  {
+   "t": 116,
+   "phase": "hold",
+   "replicas": 3,
+   "metric": "20"
+  },
+  {
+   "t": 122,
+   "phase": "hold",
+   "replicas": 3,
+   "metric": "20"
+  },
+  {
+   "t": 128,
+   "phase": "hold",
+   "replicas": 3,
+   "metric": "20"
+  },
+  {
+   "t": 134,
+   "phase": "hold",
+   "replicas": 3,
+   "metric": "20"
+  },
+  {
+   "t": 140,
+   "phase": "hold",
+   "replicas": 3,
+   "metric": "20"
+  },
+  {
+   "t": 147,
+   "phase": "hold",
+   "replicas": 3,
+   "metric": "20"
+  },
+  {
+   "t": 178,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 184,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 191,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 198,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 205,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 212,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 220,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 226,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 233,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 240,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 246,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 252,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 259,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 265,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 271,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 278,
+   "phase": "drained",
+   "replicas": 3,
+   "metric": "0"
+  },
+  {
+   "t": 287,
+   "phase": "drained",
+   "replicas": 2,
+   "metric": "0"
+  },
+  {
+   "t": 293,
+   "phase": "drained",
+   "replicas": 2,
+   "metric": "0"
+  },
+  {
+   "t": 299,
+   "phase": "drained",
+   "replicas": 2,
+   "metric": "0"
+  },
+  {
+   "t": 305,
+   "phase": "drained",
+   "replicas": 2,
+   "metric": "0"
+  },
+  {
+   "t": 312,
+   "phase": "drained",
+   "replicas": 2,
+   "metric": "0"
+  },
+  {
+   "t": 318,
+   "phase": "drained",
+   "replicas": 2,
+   "metric": "0"
+  },
+  {
+   "t": 324,
+   "phase": "drained",
+   "replicas": 2,
+   "metric": "0"
+  },
+  {
+   "t": 330,
+   "phase": "drained",
+   "replicas": 2,
+   "metric": "0"
+  },
+  {
+   "t": 336,
+   "phase": "drained",
+   "replicas": 2,
+   "metric": "0"
+  },
+  {
+   "t": 342,
+   "phase": "drained",
+   "replicas": 2,
+   "metric": "0"
+  },
+  {
+   "t": 348,
+   "phase": "drained",
+   "replicas": 1,
+   "metric": "0"
+  }
+ ]
+}

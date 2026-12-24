@@ -122,6 +122,11 @@ and loopback-only.
 
 ## Carrying this to the cluster (S03-22, not built here)
 
+The Kafka part is now in the release chart: a TLS-only broker, the services' clients through
+[services/kafka_tls.py](../../services/kafka_tls.py), the topic Job and KEDA all trust the CA
+ConfigMap `cirrus-kafka-ca`. See [infrastructure/kubernetes/README.md](../../infrastructure/kubernetes/README.md).
+PostgreSQL and the HTTP endpoints are not done yet.
+
 The real host keeps the same split: a CA issues short-lived server certificates, and every
 client trusts only that CA.
 - **Issuing**: [cert-manager](https://cert-manager.io/) with a CA `ClusterIssuer`. Its key lives
