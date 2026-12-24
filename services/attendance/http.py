@@ -11,6 +11,7 @@ from uuid import uuid4
 
 from scripts.checks import contracts
 from services.auth.http import verified_identity, RequestError, unique_object, reject_constant
+from services.auth.keystone import log_identity_failure
 from services.auth.policy import Scope, allows, authenticate
 
 from . import store
@@ -245,7 +246,7 @@ def attendance_server(address, connect, token_validator, dependencies=None, *, u
                 sqlstate = getattr(error, "sqlstate", None)
                 if isinstance(sqlstate, str) and re.fullmatch(r"[0-9A-Z]{5}", sqlstate):
                     LOGGER.error("Attendance upload database failure (SQLSTATE %s)", sqlstate)
-                else:
+                elif not log_identity_failure(LOGGER, error):
                     LOGGER.error("Attendance upload dependency failure")
                 self.respond(503, {"code": ERROR_CODES[503], "correlation_id": correlation}, correlation)
             finally:
@@ -333,7 +334,8 @@ def attendance_server(address, connect, token_validator, dependencies=None, *, u
                     validate(response[media]['schema'], payload)
             except (RuntimeErrorResponse, RequestError) as error:
                 status, payload = error.status, {'code': ERROR_CODES[error.status], 'correlation_id': trace}
-            except Exception:
+            except Exception as error:
+                log_identity_failure(LOGGER, error)
                 status, payload = 503, {'code': ERROR_CODES[503], 'correlation_id': trace}
             self.respond(status, payload, trace)
 

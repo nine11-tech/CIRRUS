@@ -173,6 +173,17 @@ Keystone setup for the operator:
 - the validation credential must be allowed to validate tokens, read `/users/{id}/groups` and read
   `/projects/{id}/groups/{id}/roles`. Keystone's defaults allow only the first; see below.
 
+### When a Keystone call fails
+
+The client gets 503. The service that made the call writes one line, for example
+`Keystone group lookup failed: HTTP 403`:
+
+- the operation is `service login`, `token validation`, `group lookup` or `role lookup`;
+- the outcome is the HTTP status, `timeout`, or `no response` when the connection or its TLS check
+  failed (for example a wrong CA file). `HTTP 200` means that Keystone answered, but CIRRUS refused the content.
+
+The line never holds a token, an ID, a URL or a body. A caller who is only refused (401 or 403) writes nothing.
+
 ### Keystone policy for the two group lookups
 
 **NOT VERIFIED on a real Keystone**; checked only with the `oslo.policy` rule engine. In the defaults of Keystone `stable/2026.1`, the release line of our
