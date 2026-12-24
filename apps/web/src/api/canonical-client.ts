@@ -21,12 +21,15 @@ export function failure(code: DemoApiErrorCode, message: string): DemoApiRespons
   return { ok: false, error: { code, message } };
 }
 
-export function unavailable(): DemoApiResponse<never> {
-  return failure("unavailable", "The synthetic demo API is unavailable.");
-}
-
 export function contentType(response: Response): string | undefined {
   return response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
+}
+
+/** Setup-read errors. The demo and REST builds each supply their own wording. */
+export interface CoreMessages {
+  readonly unavailable: string;
+  readonly invalid: string;
+  readonly unexpected: string;
 }
 
 export interface RequestOptions {
@@ -36,7 +39,9 @@ export interface RequestOptions {
   readonly idempotencyKey?: string;
 }
 
-export function createCanonicalCore(transport: Transport, bearer: () => string | null) {
+export function createCanonicalCore(transport: Transport, bearer: () => string | null, messages: CoreMessages) {
+  const unavailable = () => failure("unavailable", messages.unavailable);
+
   function request(method: string, path: string, options: RequestOptions = {}): Promise<Response> {
     const { body, correlation, signal, idempotencyKey } = options;
     const headers = new Headers();
@@ -87,9 +92,9 @@ export function createCanonicalCore(transport: Transport, bearer: () => string |
         return failure("not_found", "The requested resource is unavailable.");
       }
     } catch {
-      return failure("invalid_response", "The synthetic API returned an invalid response.");
+      return failure("invalid_response", messages.invalid);
     }
-    return failure("invalid_response", "The synthetic API returned an unexpected response.");
+    return failure("invalid_response", messages.unexpected);
   }
 
   async function photoRequest<T>(

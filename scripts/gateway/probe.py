@@ -8,7 +8,9 @@ it). Each phase prints one JSON object on stdout and exits 0 when it passes, 1 w
   ready         the gateway answers /ping and has sent requests to both backends
   routing       each public API prefix reaches a backend through its own rule with the path
                 unchanged; unknown, look-alike and internal-only paths get the gateway's 404;
-                body limits (413) and the upstream response timeout (504) hold
+                Recognition answers GET only and the Keystone token path POST and DELETE only,
+                with X-Auth-Token and X-Subject-Token passed both ways; body limits (413) and
+                the upstream response timeout (504) hold
   distribution  N requests are spread roughly evenly over the two backends
   failover      steady load while one backend is stopped: failures are counted, they stop
                 within a bounded window, and every request after it succeeds on the other
@@ -36,13 +38,45 @@ ROUTED = {
     '/api/v1/attendance/sessions': 'attendance',
     '/api/v1/attendance/sessions/s-1/photos': 'attendance',
     '/api/v1/notifications/requests': 'notifications',
+    # Recognition read API, GET only (ingressroutes.yaml).
+    '/api/v1/recognition/jobs': 'recognition',
+    '/api/v1/recognition/jobs/j-1': 'recognition',
+    '/api/v1/recognition/results/r-1': 'recognition',
+    '/api/v1/recognition/jobs/' + 'J' * 64: 'recognition',  # the longest contract Id
+    # Teacher UI (S03-24, ingressroutes.yaml): the page and one level of hashed assets.
+    '/': 'teacher-web',
+    '/index.html': 'teacher-web',
+    '/assets/index-AbC_1.js': 'teacher-web',
+    '/assets/index-Zz9.css': 'teacher-web',
 }
-# Paths no rule may match: the gateway itself answers 404 and no backend sees them.
+# Paths no rule may match on GET: the gateway itself answers 404 and no backend sees them.
 UNROUTED = (
-    '/', '/api', '/api/v1', '/api/v1/unknown', '/api/v2/auth/me', '/api/v1/authx',
-    '/api/v1/students-admin', '/healthz', '/api/v1/recognition/jobs', '/api/v1/recognition',
+    '/api', '/api/v1', '/api/v1/unknown', '/api/v2/auth/me', '/api/v1/authx',
+    '/api/v1/students-admin', '/healthz', '/api/v1/recognition', '/api/v1/recognition/',
+    '/api/v1/recognition/jobsx', '/api/v1/recognition/models', '/api/v1/recognition/resultsx',
+    # One ID segment in the contract's Id syntax, nothing deeper (ingressroutes.yaml).
+    '/api/v1/recognition/jobs/', '/api/v1/recognition/results/', '/api/v1/recognition/jobs/a/b',
+    '/api/v1/recognition/results/r-1/x', '/api/v1/recognition/jobs/j-1/', '/api/v1/recognition/jobs/-j',
+    '/api/v1/recognition/jobs/j.1', '/api/v1/recognition/jobs/' + 'j' * 65,
+    # Keystone: only the token path, and not on GET (validation stays closed).
+    '/identity', '/identity/v3', '/identity/v3/auth/tokens', '/identity/v3/auth/tokens/x',
+    '/identity/v3/auth/tokensx', '/identity/v3/users', '/identity/v3/projects', '/v3/auth/tokens',
+    # Teacher UI: only its files; no MSW worker, no source, no listing, nothing deeper.
+    '/mockServiceWorker.js', '/index.htm', '/src/main.tsx', '/.env', '/package.json', '/assets',
+    '/assets/', '/assets/a/b.js', '/assets/.hidden', '/assets/-x.js', '/favicon.ico',
 )
-API_LIMIT, PHOTO_LIMIT = 1 * MiB, 10 * MiB
+IDENTITY_PATH = '/identity/v3/auth/tokens'
+# (method, path): the right path with a method the gateway must refuse (its 404).
+WRONG_METHOD = (
+    ('POST', '/api/v1/recognition/jobs'),  # service-only in the contract
+    ('DELETE', '/api/v1/recognition/jobs/j-1'),
+    ('HEAD', '/api/v1/recognition/jobs/j-1'),
+    ('HEAD', IDENTITY_PATH), ('PATCH', IDENTITY_PATH), ('PUT', IDENTITY_PATH), ('OPTIONS', IDENTITY_PATH),
+    ('POST', '/'), ('PUT', '/index.html'), ('DELETE', '/assets/index-AbC_1.js'), ('OPTIONS', '/'),
+)
+API_LIMIT = 1 * MiB
+# A 10 MiB photo inside a multipart body of up to 10 MiB + 64 KiB (services/attendance).
+PHOTO_LIMIT = 10 * MiB + 64 * 1024
 RESPONSE_TIMEOUT = 5.0  # check/dynamic.toml responseHeaderTimeout
 DETECTION_S = 2.5  # health check interval 1 s + timeout 0.5 s (check/dynamic.toml) + 1 s margin
 
@@ -51,19 +85,22 @@ class Gateway:
     def __init__(self, url):
         parts = urlsplit(url)
         self.host, self.port = parts.hostname, parts.port or 80
+        self.last_headers = {}  # response headers of the last request()
 
-    def request(self, method, path, body=None, timeout=3.0):
+    def request(self, method, path, body=None, timeout=3.0, headers=None):
         """(status, decoded JSON or None, raw text, seconds). Status 0 means no HTTP answer."""
         started = time.monotonic()
         conn = http.client.HTTPConnection(self.host, self.port, timeout=timeout)
+        self.last_headers = {}
         try:
-            headers = {'Connection': 'close'}
+            sent = {'Connection': 'close', **(headers or {})}
             if body is not None:
-                headers['Content-Type'] = 'application/octet-stream'
-            conn.request(method, path, body=body, headers=headers)
+                sent['Content-Type'] = 'application/octet-stream'
+            conn.request(method, path, body=body, headers=sent)
             response = conn.getresponse()
             raw = response.read().decode('utf-8', 'replace')
             status = response.status
+            self.last_headers = {name.lower(): value for name, value in response.getheaders()}
         except (OSError, http.client.HTTPException) as error:
             return 0, None, f'{type(error).__name__}: {error}', time.monotonic() - started
         finally:
@@ -126,9 +163,13 @@ def judge_routing(results):
             if not data or data.get('instance') not in INSTANCES:
                 problems.append(f'{case}: 200 without a backend identity')
                 continue
-            for key in ('route', 'path', 'body_bytes'):
+            for key in ('route', 'path', 'body_bytes', 'method', 'keystone_headers'):
                 if key in expect and data.get(key) != expect[key]:
                     problems.append(f'{case}: {key}={data.get(key)!r}, expected {expect[key]!r}')
+            for name, value in expect.get('reply_headers', {}).items():
+                got = r.get('reply_headers', {}).get(name.lower())
+                if got != value:
+                    problems.append(f'{case}: response header {name}={got!r}, expected {value!r}')
         elif data and 'instance' in data:
             problems.append(f'{case}: HTTP {status} came from backend {data["instance"]}, not the gateway')
         low, high = expect.get('seconds', (0, None))
@@ -236,16 +277,36 @@ def phase_ready(gw, args):
     return {'seen': sorted(i for i in seen if i)}, [f'gateway not routing to both backends within {args.timeout} s']
 
 
+def keystone_headers(auth=None, subject=None):
+    return {'X-Auth-Token': auth, 'X-Subject-Token': subject}
+
+
 def routing_cases():
+    """(case, method, path, size, expect[, request headers]). A negative size: headers only."""
     cases = [(f'GET {p}', 'GET', p, None, {'status': 200, 'route': r, 'path': p}) for p, r in ROUTED.items()]
     cases += [(f'GET {p}', 'GET', p, None, {'status': 404}) for p in UNROUTED]
+    cases += [(f'{m} {p}', m, p, None, {'status': 404}) for m, p in WRONG_METHOD]
+    # Keystone token API: sign-in returns the token in X-Subject-Token; revocation sends the
+    # caller's token in X-Auth-Token and the one to revoke in X-Subject-Token. Synthetic values.
+    caller, revoked = 'probe-caller-1', 'probe-revoked-1'
+    cases += [
+        ('POST token (sign-in)', 'POST', IDENTITY_PATH, 512,
+         {'status': 200, 'route': 'identity', 'method': 'POST', 'path': IDENTITY_PATH, 'body_bytes': 512,
+          'keystone_headers': keystone_headers(), 'reply_headers': {'X-Subject-Token': 'issued-by-{instance}'}}),
+        ('DELETE token (revoke)', 'DELETE', IDENTITY_PATH, None,
+         {'status': 200, 'route': 'identity', 'method': 'DELETE', 'path': IDENTITY_PATH,
+          'keystone_headers': keystone_headers(caller, revoked)},
+         {'X-Auth-Token': caller, 'X-Subject-Token': revoked}),
+        ('POST token 1 MiB + 1 (announced)', 'POST', IDENTITY_PATH, -(API_LIMIT + 1), {'status': 413}),
+    ]
     students, photos = '/api/v1/students/students', '/api/v1/attendance/sessions/s-1/photos'
     cases += [
         ('POST students 1 MiB', 'POST', students, API_LIMIT, {'status': 200, 'body_bytes': API_LIMIT}),
         ('POST students 1 MiB + 1 (announced)', 'POST', students, -(API_LIMIT + 1), {'status': 413}),
         ('POST photo 2 MiB', 'POST', photos, 2 * MiB, {'status': 200, 'route': 'attendance', 'body_bytes': 2 * MiB}),
-        ('POST photo 10 MiB', 'POST', photos, PHOTO_LIMIT, {'status': 200, 'body_bytes': PHOTO_LIMIT}),
-        ('POST photo 10 MiB + 1 (announced)', 'POST', photos, -(PHOTO_LIMIT + 1), {'status': 413}),
+        ('POST photo 10 MiB', 'POST', photos, 10 * MiB, {'status': 200, 'body_bytes': 10 * MiB}),
+        ('POST photo 10 MiB + 64 KiB', 'POST', photos, PHOTO_LIMIT, {'status': 200, 'body_bytes': PHOTO_LIMIT}),
+        ('POST photo 10 MiB + 64 KiB + 1 (announced)', 'POST', photos, -(PHOTO_LIMIT + 1), {'status': 413}),
         # A slow backend: the gateway gives up at the response header timeout, once (no retry).
         ('GET slow backend', 'GET', '/api/v1/auth/me?sleep=12', None,
          {'status': 504, 'seconds': (RESPONSE_TIMEOUT - 0.5, RESPONSE_TIMEOUT + 2)}),
@@ -255,14 +316,21 @@ def routing_cases():
 
 def phase_routing(gw, args):
     results = []
-    for case, method, path, size, expect in routing_cases():
+    for case, method, path, size, expect, *sent in routing_cases():
+        reply = {}
         if size is not None and size < 0:
             status, data, raw, seconds = gw.announce(method, path, -size)
         else:
             body = b'\0' * size if size is not None else None
-            status, data, raw, seconds = gw.request(method, path, body=body, timeout=20)
+            status, data, raw, seconds = gw.request(method, path, body=body, timeout=20,
+                                                    headers=sent[0] if sent else None)
+            reply = gw.last_headers
+        if 'reply_headers' in expect and data:
+            # The value names the backend that answered: fill it in before judging.
+            expect = dict(expect, reply_headers={k: v.format(instance=data.get('instance'))
+                                                 for k, v in expect['reply_headers'].items()})
         results.append({'case': case, 'expect': expect, 'status': status, 'data': data, 'raw': raw,
-                        'seconds': seconds})
+                        'seconds': seconds, 'reply_headers': reply})
     slow = next(r['seconds'] for r in results if r['case'] == 'GET slow backend')
     return {'cases': len(results), 'slow_backend_504_after_s': round(slow, 2)}, judge_routing(results)
 

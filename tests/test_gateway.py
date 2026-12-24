@@ -27,16 +27,19 @@ def load(name):
 probe, backend, orchestrator = load('probe'), load('sample_backend'), load('gateway_check')
 manifests = load('manifests')
 INGRESS, MIDDLEWARES, HELM = (manifests.load(n) for n in ('ingress.yaml', 'middlewares.yaml', 'traefik-config.yaml'))
-probe, backend, orchestrator = load('probe'), load('sample_backend'), load('gateway_check')
-manifests = load('manifests')
-INGRESS, MIDDLEWARES, HELM = (manifests.load(n) for n in ('ingress.yaml', 'middlewares.yaml', 'traefik-config.yaml'))
+ROUTES = manifests.load('ingressroutes.yaml')
 DYNAMIC = tomllib.loads((GATEWAY / 'check/dynamic.toml').read_text())
 STATIC = tomllib.loads((GATEWAY / 'check/traefik.toml').read_text())
 PREFIXES = manifests.contract_prefixes()
 
 
-def k8s_problems(ingress=None, middlewares=None, helm=None):
-    return manifests.kubernetes_problems(ingress or INGRESS, middlewares or MIDDLEWARES, helm or HELM, PREFIXES)
+def k8s_problems(ingress=None, middlewares=None, helm=None, routes=None):
+    return manifests.kubernetes_problems(ingress or INGRESS, middlewares or MIDDLEWARES, helm or HELM, PREFIXES,
+                                         ROUTES if routes is None else routes)
+
+
+def attendance_constant(module, name):
+    return manifests.service_constant(ROOT / f'services/attendance/{module}.py', name)
 
 
 def find(docs, kind, name):
@@ -47,14 +50,80 @@ class ManifestsAndCheckConfig(unittest.TestCase):
     def test_current_files_pass(self):
         self.assertEqual(manifests.problems(), [])
 
-    def test_public_routes_follow_the_contracts_and_recognition_stays_internal(self):
+    def test_public_routes_follow_the_contracts_and_recognition_is_read_only(self):
         self.assertEqual(set(PREFIXES), set(manifests.PUBLIC) | {'recognition'})
         routed = {p['path'] for d in INGRESS for r in d['spec']['rules'] for p in r['http']['paths']}
         self.assertEqual(routed, {PREFIXES[s] for s in manifests.PUBLIC})
         self.assertIn(PREFIXES['recognition'], probe.UNROUTED)
-        self.assertEqual(set(probe.ROUTED.values()), set(manifests.PUBLIC))
-        for lookalike in ('/api/v1/authx', '/api/v1/students-admin'):
+        self.assertEqual(set(probe.ROUTED.values()), set(manifests.PUBLIC) | {'recognition', 'teacher-web'})
+        for lookalike in ('/api/v1/authx', '/api/v1/students-admin', '/api/v1/recognition/jobsx'):
             self.assertIn(lookalike, probe.UNROUTED)
+        self.assertIn(('POST', PREFIXES['recognition'] + '/jobs'), probe.WRONG_METHOD)
+
+    def test_recognition_routes_are_the_contract_get_operations(self):
+        contract = json.loads((ROOT / 'contracts/http/v1/recognition.openapi.json').read_text())
+        gets = {path for path, ops in contract['paths'].items() if 'get' in ops}
+        self.assertEqual(gets, {'/jobs', '/jobs/{job_id}', '/results/{result_id}'})
+        self.assertTrue(contract['paths']['/jobs']['post']['x-authorization']['service_only'])
+        routed = {p[len(PREFIXES['recognition']):] for p, r in probe.ROUTED.items() if r == 'recognition'}
+        self.assertEqual(routed, {'/jobs', '/jobs/j-1', '/results/r-1', '/jobs/' + 'J' * 64})
+
+    def test_recognition_id_segment_is_the_contract_id(self):
+        import re
+        segment = manifests.id_segment()
+        self.assertEqual(segment, '[A-Za-z0-9][A-Za-z0-9_-]{0,63}')
+        contract = re.compile(json.loads((ROOT / 'contracts/common/v1.json').read_text())['$defs']['Id']['pattern'])
+        for value in ('j-1', 'J' * 64, 'a_b', '-j', 'j.1', 'J' * 65, '', 'a/b'):
+            self.assertEqual(bool(re.fullmatch(segment, value)), bool(contract.match(value)), value)
+        with mock.patch.object(manifests, 'COMMON', ROOT / 'tests/fixtures/gateway-id-unexpected.json'):
+            with self.assertRaises(ValueError):
+                manifests.id_segment()
+
+    def test_teacher_web_route_serves_only_the_image_files(self):
+        route = find(ROUTES, 'IngressRoute', 'cirrus-teacher-web')['spec']['routes'][0]
+        self.assertEqual(route['match'], "(Method(`GET`) || Method(`HEAD`)) && (Path(`/`) || Path(`/index.html`) "
+                                         "|| PathRegexp(`^/assets/[A-Za-z0-9][A-Za-z0-9._-]*$`))")
+        self.assertEqual(route['services'], [{'name': 'cirrus-teacher-web', 'port': 'http',
+                                              'serversTransport': 'api-transport'}])
+        # The API routes are unchanged: nothing under /api or /identity reaches the UI.
+        web = {p for p, r in probe.ROUTED.items() if r == 'teacher-web'}
+        self.assertTrue(all(not p.startswith(('/api', '/identity')) for p in web))
+        # The routed files are exactly the layout the image check accepts (web_image.ASSET).
+        for path in web:
+            self.assertTrue(path in ('/', '/index.html') or manifests.web_image.ASSET.fullmatch(path[1:]), path)
+        for path in ('/mockServiceWorker.js', '/assets/a/b.js', '/assets/', '/.env', '/healthz'):
+            self.assertIn(path, probe.UNROUTED)
+            self.assertFalse(manifests.web_image.ASSET.fullmatch(path[1:]), path)
+        self.assertIn(('POST', '/'), probe.WRONG_METHOD)
+
+    def test_identity_route_is_the_token_path_with_post_and_delete_only(self):
+        route = find(ROUTES, 'IngressRoute', 'cirrus-identity')['spec']['routes'][0]
+        self.assertEqual(route['match'], "(Method(`POST`) || Method(`DELETE`)) && Path(`/identity/v3/auth/tokens`)")
+        service = route['services'][0]
+        self.assertEqual((service['scheme'], service['serversTransport']), ('https', 'keystone-transport'))
+        transport = find(MIDDLEWARES, 'ServersTransport', 'keystone-transport')['spec']
+        self.assertNotIn('insecureSkipVerify', transport)
+        self.assertEqual(transport['rootCAs'], [{'configMap': 'cirrus-keystone-ca'}])
+        self.assertIn(('GET', probe.IDENTITY_PATH), [('GET', p) for p in probe.UNROUTED])
+        self.assertIn(('HEAD', probe.IDENTITY_PATH), probe.WRONG_METHOD)
+
+    def test_photo_limit_is_the_upload_endpoint_limit(self):
+        photo, overhead = attendance_constant('http', 'MAX_PHOTO_BYTES'), attendance_constant('photos', 'MAX_MULTIPART_OVERHEAD')
+        self.assertEqual((photo, overhead), (10 * 1048576, 64 * 1024))
+        self.assertEqual(manifests.LIMITS['photo-body-limit'], photo + overhead)
+        self.assertEqual(find(MIDDLEWARES, 'Middleware', 'photo-body-limit')['spec']['buffering']['maxRequestBodyBytes'],
+                         photo + overhead)
+
+    def test_service_constant_reads_only_integer_literals(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'm.py'
+            path.write_text('A = 10 * 1024 * 1024\nB = int("5")\n')
+            self.assertEqual(manifests.service_constant(path, 'A'), 10485760)
+            with self.assertRaises(ValueError):
+                manifests.service_constant(path, 'B')
+            with self.assertRaises(ValueError):
+                manifests.service_constant(path, 'C')
 
     def test_probe_limits_match_the_manifests(self):
         self.assertEqual(manifests.LIMITS, {'api-body-limit': probe.API_LIMIT, 'photo-body-limit': probe.PHOTO_LIMIT})
@@ -65,7 +134,7 @@ class ManifestsAndCheckConfig(unittest.TestCase):
         self.assertIn('Traefik v3.7.15', (GATEWAY / 'traefik-config.yaml').read_text())
 
     def test_manifests_name_no_image_and_no_latest(self):
-        for name in ('ingress.yaml', 'middlewares.yaml', 'traefik-config.yaml'):
+        for name in ('ingress.yaml', 'middlewares.yaml', 'traefik-config.yaml', 'ingressroutes.yaml'):
             text = (GATEWAY / name).read_text()
             self.assertNotIn('"image"', text)
             self.assertNotIn(':latest', text)
@@ -83,6 +152,24 @@ class Mutations(unittest.TestCase):
     def assertRejected(self, found, needle):
         self.assertTrue(found, 'mutation was not rejected')
         self.assertTrue(any(needle in p for p in found), found)
+
+    def test_teacher_web_route_widened_or_redirected(self):
+        def change(rule):
+            def apply(d):
+                d['spec']['routes'][0]['match'] = rule
+            return mutated(ROUTES, 'IngressRoute', 'cirrus-teacher-web', apply)
+        for rule in ("PathPrefix(`/`)", "Method(`GET`) && PathPrefix(`/`)",
+                     "(Method(`GET`) || Method(`HEAD`) || Method(`POST`)) && Path(`/`)"):
+            self.assertRejected(k8s_problems(routes=change(rule)), 'match')
+        def other_service(d):
+            d['spec']['routes'][0]['services'][0]['name'] = 'cirrus-auth'
+        self.assertRejected(k8s_problems(routes=mutated(ROUTES, 'IngressRoute', 'cirrus-teacher-web', other_service)),
+                            'services')
+        dynamic = deepcopy(DYNAMIC)
+        del dynamic['http']['routers']['teacher-web']
+        self.assertRejected(manifests.check_config_problems(dynamic, STATIC, PREFIXES), 'teacher-web')
+        without = [d for d in ROUTES if d['metadata']['name'] != 'cirrus-teacher-web']
+        self.assertRejected(k8s_problems(routes=without), 'IngressRoute objects')
 
     def test_tls_disabled(self):
         def change(d):
@@ -163,6 +250,77 @@ class Mutations(unittest.TestCase):
         dynamic = deepcopy(DYNAMIC)
         dynamic['http']['routers']['auth']['rule'] = 'PathPrefix(`/api/v1/auth`)'
         self.assertRejected(manifests.check_config_problems(dynamic, STATIC, PREFIXES), 'rule')
+
+    def test_method_routes_widened_or_redirected(self):
+        def recognition(rule):
+            def change(d):
+                d['spec']['routes'][0]['match'] = rule
+            return mutated(ROUTES, 'IngressRoute', 'cirrus-api-recognition', change)
+        # POST let through, the method dropped, the whole prefix opened, deeper paths let through.
+        for rule in ("(Method(`GET`) || Method(`POST`)) && PathPrefix(`/api/v1/recognition/`)",
+                     "Method(`GET`) && (Path(`/api/v1/recognition/jobs`) || PathPrefix(`/api/v1/recognition/jobs/`) "
+                     "|| PathPrefix(`/api/v1/recognition/results/`))",
+                     "Path(`/api/v1/recognition/jobs`) || PathPrefix(`/api/v1/recognition/jobs/`) "
+                     "|| PathPrefix(`/api/v1/recognition/results/`)",
+                     "Method(`GET`) && PathPrefix(`/api/v1/recognition`)"):
+            self.assertRejected(k8s_problems(routes=recognition(rule)), 'match')
+        def identity(change):
+            return k8s_problems(routes=mutated(ROUTES, 'IngressRoute', 'cirrus-identity', change))
+        def all_keystone(d):
+            d['spec']['routes'][0]['match'] = "PathPrefix(`/identity/v3/`)"
+        self.assertRejected(identity(all_keystone), 'match')
+        def with_get(d):
+            d['spec']['routes'][0]['match'] = \
+                "(Method(`POST`) || Method(`DELETE`) || Method(`GET`)) && Path(`/identity/v3/auth/tokens`)"
+        self.assertRejected(identity(with_get), 'match')
+        def plain_http(d):
+            d['spec']['routes'][0]['services'][0]['scheme'] = 'http'
+        self.assertRejected(identity(plain_http), 'scheme')
+        def no_tls(d):
+            del d['spec']['tls']
+        self.assertRejected(identity(no_tls), 'tls')
+        def strip_header(d):
+            d['spec']['routes'][0]['middlewares'].append({'name': 'strip-subject-token'})
+        self.assertRejected(identity(strip_header), 'middlewares')
+        def web_entry(d):
+            d['spec']['entryPoints'] = ['web', 'websecure']
+        self.assertRejected(k8s_problems(routes=mutated(ROUTES, 'IngressRoute', 'cirrus-api-recognition', web_entry)),
+                            'entryPoints')
+        extra = deepcopy(ROUTES) + [dict(deepcopy(ROUTES[1]), metadata={'name': 'keystone-all', 'namespace': 'cirrus'})]
+        self.assertRejected(k8s_problems(routes=extra), 'IngressRoute objects')
+        self.assertRejected(k8s_problems(routes=[]), 'IngressRoute objects')
+
+    def test_keystone_tls_weakened(self):
+        def skip(d):
+            d['spec']['insecureSkipVerify'] = True
+        self.assertRejected(k8s_problems(middlewares=mutated(MIDDLEWARES, 'ServersTransport', 'keystone-transport', skip)),
+                            'insecureSkipVerify')
+        def no_ca(d):
+            del d['spec']['rootCAs']
+        self.assertRejected(k8s_problems(middlewares=mutated(MIDDLEWARES, 'ServersTransport', 'keystone-transport', no_ca)),
+                            'rootCAs')
+        helm = deepcopy(HELM)
+        values = json.loads(helm[0]['spec']['valuesContent'])
+        values['additionalArguments'].remove('--providers.kubernetescrd.allowExternalNameServices=true')
+        helm[0]['spec']['valuesContent'] = json.dumps(values)
+        self.assertRejected(k8s_problems(helm=helm), 'additionalArguments')
+
+    def test_photo_limit_back_at_10_mib(self):
+        def change(d):
+            d['spec']['buffering']['maxRequestBodyBytes'] = 10 * 1048576
+        self.assertRejected(k8s_problems(middlewares=mutated(MIDDLEWARES, 'Middleware', 'photo-body-limit', change)),
+                            'maxRequestBodyBytes')
+        dynamic = deepcopy(DYNAMIC)
+        dynamic['http']['middlewares']['photo-body-limit']['buffering']['maxRequestBodyBytes'] = 10 * 1048576
+        self.assertRejected(manifests.check_config_problems(dynamic, STATIC, PREFIXES), 'maxRequestBodyBytes')
+
+    def test_check_config_method_routes_follow_the_ingressroutes(self):
+        dynamic = deepcopy(DYNAMIC)
+        dynamic['http']['routers']['identity']['rule'] = "Path(`/identity/v3/auth/tokens`)"
+        self.assertRejected(manifests.check_config_problems(dynamic, STATIC, PREFIXES), 'identity')
+        dynamic = deepcopy(DYNAMIC)
+        del dynamic['http']['routers']['recognition']
+        self.assertRejected(manifests.check_config_problems(dynamic, STATIC, PREFIXES), 'recognition')
 
     def test_not_json_flow_yaml_fails_closed(self):
         with self.assertRaises(manifests.ParseError):
@@ -278,15 +436,34 @@ class Judging(unittest.TestCase):
         self.assertIn('answered in 0.10 s', probe.judge_routing([self.result(slow, 504)])[0])
 
     def test_routing_cases_cover_limits_timeout_and_every_unrouted_path(self):
-        cases = {case: (path, size, expect) for case, _, path, size, expect in probe.routing_cases()}
-        unrouted = {path for path, _, expect in cases.values() if expect['status'] == 404}
+        cases = {case: (method, path, size, expect, *rest) for case, method, path, size, expect, *rest
+                 in probe.routing_cases()}
+        self.assertEqual(len(cases), len(probe.routing_cases()), 'case names must be unique')
+        unrouted = {path for method, path, _, expect, *_ in cases.values() if expect['status'] == 404 and method == 'GET'}
         self.assertEqual(unrouted, set(probe.UNROUTED))
-        refused = [size for _, size, expect in cases.values() if expect['status'] == 413]
-        self.assertEqual(sorted(refused), [-(probe.PHOTO_LIMIT + 1), -(probe.API_LIMIT + 1)])
-        accepted = [size for _, size, expect in cases.values() if expect.get('body_bytes')]
+        refused_methods = {(method, path) for method, path, _, expect, *_ in cases.values()
+                           if expect['status'] == 404 and method != 'GET'}
+        self.assertEqual(refused_methods, set(probe.WRONG_METHOD))
+        refused = [size for _, _, size, expect, *_ in cases.values() if expect['status'] == 413]
+        self.assertEqual(sorted(refused), [-(probe.PHOTO_LIMIT + 1), -(probe.API_LIMIT + 1), -(probe.API_LIMIT + 1)])
+        accepted = [size for _, _, size, expect, *_ in cases.values() if expect.get('body_bytes')]
         self.assertIn(probe.PHOTO_LIMIT, accepted)
+        self.assertIn(10 * 1048576, accepted)
         self.assertIn(probe.API_LIMIT, accepted)
-        self.assertTrue(any(expect['status'] == 504 for _, _, expect in cases.values()))
+        self.assertTrue(any(expect['status'] == 504 for _, _, _, expect, *_ in cases.values()))
+        revoke = cases['DELETE token (revoke)']
+        self.assertEqual(revoke[3]['keystone_headers'], revoke[4])  # what is sent must arrive
+
+    def test_routing_judges_keystone_headers_both_ways(self):
+        expect = {'status': 200, 'route': 'identity', 'keystone_headers': probe.keystone_headers('c', 's'),
+                  'reply_headers': {'X-Subject-Token': 'issued-by-a'}}
+        good = {'instance': 'a', 'route': 'identity', 'keystone_headers': probe.keystone_headers('c', 's')}
+        ok = dict(self.result(expect, 200, good), reply_headers={'x-subject-token': 'issued-by-a'})
+        self.assertEqual(probe.judge_routing([ok]), [])
+        stripped = dict(ok, data=dict(good, keystone_headers=probe.keystone_headers('c', None)))
+        self.assertIn('keystone_headers', probe.judge_routing([stripped])[0])
+        no_reply = dict(ok, reply_headers={})
+        self.assertIn('response header X-Subject-Token', probe.judge_routing([no_reply])[0])
 
 
 class SampleBackend(unittest.TestCase):
@@ -312,6 +489,19 @@ class SampleBackend(unittest.TestCase):
         self.assertEqual((status, body['instance'], body['path'], body['route']), (200, 'a', '/api/v1/auth/me', 'auth'))
         status, body = self.get('/api/v1/attendance/sessions/s/photos', data=b'x' * 70000)
         self.assertEqual((body['method'], body['body_bytes']), ('POST', 70000))
+
+    def test_keystone_headers_echoed_and_token_issued(self):
+        request = urllib.request.Request(self.base + '/identity/v3/auth/tokens', data=b'{}', method='POST')
+        with urllib.request.urlopen(request, timeout=5) as response:
+            body = json.loads(response.read())
+            self.assertEqual(response.headers['X-Subject-Token'], 'issued-by-a')
+        self.assertEqual(body['keystone_headers'], {'X-Auth-Token': None, 'X-Subject-Token': None})
+        request = urllib.request.Request(self.base + '/identity/v3/auth/tokens', method='DELETE',
+                                         headers={'X-Auth-Token': 'c', 'X-Subject-Token': 's'})
+        with urllib.request.urlopen(request, timeout=5) as response:
+            body = json.loads(response.read())
+            self.assertIsNone(response.headers['X-Subject-Token'])
+        self.assertEqual(body['keystone_headers'], {'X-Auth-Token': 'c', 'X-Subject-Token': 's'})
 
     def test_health_and_bad_sleep(self):
         self.assertEqual(self.get('/healthz'), (200, {'instance': 'a', 'status': 'ok'}))

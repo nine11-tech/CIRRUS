@@ -5,8 +5,11 @@
 GET /healthz answers {"status": "ok"}; it is the health check the gateway polls, standing in
 for a Kubernetes readiness probe. Every other path answers 200 with the instance, the method,
 the path as received, the route header the gateway set and the number of body bytes read, so
-the probe can see where a request went and what arrived. `?sleep=S` (at most 15 s) delays the
-answer, to test the gateway's response timeout. Standard library only.
+the probe can see where a request went and what arrived. It also echoes the Keystone headers
+X-Auth-Token and X-Subject-Token it received, and a POST to the Keystone token path answers
+with an X-Subject-Token header, as Keystone does, so the probe can see that the gateway passes
+them both ways. `?sleep=S` (at most 15 s) delays the answer, to test the gateway's response
+timeout. Standard library only.
 """
 import argparse
 import json
@@ -19,6 +22,8 @@ from urllib.parse import parse_qs, urlsplit
 
 MAX_SLEEP = 15.0
 CHUNK = 64 * 1024
+KEYSTONE_HEADERS = ('X-Auth-Token', 'X-Subject-Token')
+IDENTITY_PATH = '/identity/v3/auth/tokens'
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -28,9 +33,11 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):  # Quiet: the probe reports, the backend only answers.
         pass
 
-    def reply(self, status, body):
+    def reply(self, status, body, extra=()):
         data = json.dumps(body, sort_keys=True).encode()
         self.send_response(status)
+        for name, value in extra:
+            self.send_header(name, value)
         self.send_header('Content-Type', 'application/json')
         self.send_header('Content-Length', str(len(data)))
         self.end_headers()
@@ -55,8 +62,12 @@ class Handler(BaseHTTPRequestHandler):
             time.sleep(min(max(float(sleep), 0.0), MAX_SLEEP))
         except ValueError:
             return self.reply(400, {'error': 'sleep must be a number', 'instance': self.instance})
+        issued = [(KEYSTONE_HEADERS[1], f'issued-by-{self.instance}')] \
+            if self.command == 'POST' and url.path == IDENTITY_PATH else []
         self.reply(200, {'instance': self.instance, 'method': self.command, 'path': url.path,
-                         'route': self.headers.get('X-Cirrus-Route'), 'body_bytes': received})
+                         'route': self.headers.get('X-Cirrus-Route'), 'body_bytes': received,
+                         'keystone_headers': {name: self.headers.get(name) for name in KEYSTONE_HEADERS}},
+                   issued)
 
     do_GET = do_POST = do_PUT = do_PATCH = do_DELETE = handle_any
 

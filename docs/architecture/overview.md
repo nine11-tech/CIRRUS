@@ -1,4 +1,11 @@
 # Architecture target — PLANNED
+
+S03-14 adds a [shared observability library and executable synthetic proof](../operations/observability.md)
+for the adapters available on this branch: structured JSON, finite-label metrics,
+correlation/W3C context, bounded collection and evaluated alerts. It is not a sixth
+service or a claim of the deployed pipeline below. See
+[ADR 0007](../decisions/0007-observability.md) and
+[actual evidence](../evidence/sprint-3/S03-14.md).
 Teacher web upload → authorized API → private Swift object → Kafka processing request → recognition worker
 → recognition result → attendance reconciliation against official roster in PostgreSQL → human review → final P/A export.
 REST provides synchronous operations; Kafka carries object references and correlation IDs, never biometrics.

@@ -1,0 +1,192 @@
+{{- /* S03-11 Kafka: one KRaft broker+controller on the general VM with a local persistent volume. */ -}}
+{{- with .Values.kafka }}
+{{- if .enabled }}
+{{- $component := "cirrus-kafka" }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- $advertised := printf "%s-0.%s.%s.svc.cluster.local:9092" $component $component $.Release.Namespace }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $component }}
+  labels:
+    {{- include "cirrus.labels" $ctx | nindent 4 }}
+{{ include "cirrus.noApiCredential" $ }}
+---
+# Headless: the StatefulSet's governing Service; clients bootstrap from cirrus-kafka:9092 (TLS).
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $component }}
+  labels:
+    {{- include "cirrus.labels" $ctx | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "cirrus.selector" $ctx | nindent 4 }}
+  ports:
+    - name: kafka
+      port: 9092
+      targetPort: kafka
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $component }}
+  labels:
+    {{- include "cirrus.labels" $ctx | nindent 4 }}
+spec:
+  serviceName: {{ $component }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "cirrus.selector" $ctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cirrus.labels" $ctx | nindent 8 }}
+    spec:
+      serviceAccountName: {{ $component }}
+      {{- include "cirrus.noApiCredential" $ | nindent 6 }}
+      enableServiceLinks: false
+      {{- include "cirrus.podSecurity" (dict "uid" .uid) | nindent 6 }}
+      {{- include "cirrus.placement" (dict "root" $ "component" $component "pool" .pool) | nindent 6 }}
+      {{- $tls := required "kafka: tls is required (S03-17)" .tls }}
+      {{- $keystore := dict "KAFKA_TLS_KEYSTORE" $tls.keystoreRef }}
+      initContainers:
+        # As for the services' credentialFiles: only this container sees the Secret. It copies the
+        # keystore, mode 0400 and owned by the Kafka user, into an in-memory folder.
+        - name: install-secret-files
+          image: {{ include "cirrus.image" (dict "component" $component "image" .image) }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          command: ["sh", "-c", {{ include "cirrus.installCredentialFiles" $keystore | quote }}]
+          resources:
+            {{- toYaml $.Values.credentialFileInstaller.resources | nindent 12 }}
+          {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
+          volumeMounts:
+            - name: secret-files
+              mountPath: {{ include "cirrus.credentialFileDir" $ }}
+            - name: src-kafka-tls-keystore
+              mountPath: /run/cirrus/secret-sources/kafka_tls_keystore
+              readOnly: true
+      containers:
+        - name: kafka
+          image: {{ include "cirrus.image" (dict "component" $component "image" .image) }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          ports:
+            - name: kafka
+              containerPort: 9092
+          env:
+            - name: CLUSTER_ID
+              value: {{ .clusterId | quote }}
+            - name: KAFKA_NODE_ID
+              value: "1"
+            - name: KAFKA_PROCESS_ROLES
+              value: broker,controller
+            - name: KAFKA_CONTROLLER_QUORUM_VOTERS
+              value: 1@localhost:9093
+            - name: KAFKA_CONTROLLER_LISTENER_NAMES
+              value: CONTROLLER
+            {{- /* S03-17: TLS only on the network. The client listener is named TLS, not SSL: the
+                   image's start script expects a password-protected JKS keystore for any
+                   advertised SSL:// listener, and this broker uses a PEM keystore instead. The
+                   KRaft controller listener is plaintext on the pod's loopback only. */}}
+            - name: KAFKA_LISTENERS
+              value: TLS://:9092,CONTROLLER://localhost:9093
+            - name: KAFKA_ADVERTISED_LISTENERS
+              value: {{ printf "TLS://%s" $advertised | quote }}
+            - name: KAFKA_LISTENER_SECURITY_PROTOCOL_MAP
+              value: TLS:SSL,CONTROLLER:PLAINTEXT
+            - name: KAFKA_INTER_BROKER_LISTENER_NAME
+              value: TLS
+            - name: KAFKA_SSL_KEYSTORE_TYPE
+              value: PEM
+            - name: KAFKA_SSL_KEYSTORE_LOCATION
+              value: {{ printf "%s/kafka_tls_keystore" (include "cirrus.credentialFileDir" $) | quote }}
+            - name: KAFKA_SSL_TRUSTSTORE_TYPE
+              value: PEM
+            - name: KAFKA_SSL_TRUSTSTORE_LOCATION
+              value: /etc/kafka/ca/ca.pem
+            - name: KAFKA_SSL_PROTOCOL
+              value: TLSv1.3
+            - name: KAFKA_SSL_ENABLED_PROTOCOLS
+              value: TLSv1.3,TLSv1.2
+            - name: KAFKA_SSL_CLIENT_AUTH
+              value: none
+            - name: KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM
+              value: https
+            - name: KAFKA_LOG_DIRS
+              value: /var/lib/kafka/data
+            # Topics come from the S02-11 catalogue (infrastructure/kafka/topics.json), never on demand.
+            - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
+              value: "false"
+            - name: KAFKA_NUM_PARTITIONS
+              value: "1"
+            - name: KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR
+              value: "1"
+            - name: KAFKA_TRANSACTION_STATE_LOG_MIN_ISR
+              value: "1"
+            - name: KAFKA_HEAP_OPTS
+              value: {{ .heapOpts | quote }}
+            - name: TZ
+              value: UTC
+          readinessProbe:
+            tcpSocket:
+              port: kafka
+            initialDelaySeconds: 15
+            periodSeconds: 10
+          livenessProbe:
+            tcpSocket:
+              port: kafka
+            initialDelaySeconds: 60
+            periodSeconds: 20
+          resources:
+            {{- toYaml (required "kafka: resources are required" .resources) | nindent 12 }}
+          {{- /* The image's start script writes its generated config under /opt/kafka. */}}
+          {{- include "cirrus.containerSecurity" (dict "writableRoot" true) | nindent 10 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/kafka
+            - name: tmp
+              mountPath: /tmp
+            - name: secret-files
+              mountPath: {{ include "cirrus.credentialFileDir" $ }}
+              readOnly: true
+            - name: ca
+              mountPath: /etc/kafka/ca
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: secret-files
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: src-kafka-tls-keystore
+          # defaultMode 0440 (288): readable by the pod's fsGroup, the Kafka user, for the copy.
+          secret:
+            {{- dict "secretName" (required "kafka: tls.keystoreRef.name is required" $tls.keystoreRef.name) "defaultMode" 288 "items" (list (dict "key" (required "kafka: tls.keystoreRef.key is required" $tls.keystoreRef.key) "path" "value")) | toYaml | nindent 12 }}
+        {{- with $tls }}
+        - name: ca
+          configMap:
+            name: {{ required "kafka: tls.ca.configMap is required" .ca.configMap }}
+            items:
+              - key: {{ required "kafka: tls.ca.key is required" .ca.key }}
+                path: ca.pem
+        {{- end }}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "cirrus.selector" $ctx | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: {{ .storage.storageClassName }}
+        resources:
+          requests:
+            storage: {{ .storage.size }}
+{{- end }}
+{{- end }}

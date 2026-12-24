@@ -6,9 +6,17 @@ import {
 import type {
   CsvDownload, Decoder, FinalizeRequest, JobSubmission, ReviewSubmission,
 } from "./demo-contract.js";
-import { contentType, createCanonicalCore, unavailable } from "./canonical-client.js";
-import type { Transport } from "./canonical-client.js";
+import { contentType, createCanonicalCore, failure } from "./canonical-client.js";
+import type { CoreMessages, Transport } from "./canonical-client.js";
 import type { DemoApiResponse } from "./types.js";
+
+const demoMessages: CoreMessages = {
+  unavailable: "The synthetic demo API is unavailable.",
+  invalid: "The synthetic API returned an invalid response.",
+  unexpected: "The synthetic API returned an unexpected response.",
+};
+
+const unavailable = () => failure("unavailable", demoMessages.unavailable);
 
 async function decodeResponse<T>(response: Response, decode: Decoder<T>): Promise<DemoApiResponse<T>> {
   if (contentType(response) !== "application/json") {
@@ -26,7 +34,7 @@ async function decodeResponse<T>(response: Response, decode: Decoder<T>): Promis
 
 export function createDemoClient(transport: Transport = (path, options) => fetch(path, options)) {
   let handle: string | null = null;
-  const { request, methods } = createCanonicalCore(transport, () => handle);
+  const { request, methods } = createCanonicalCore(transport, () => handle, demoMessages);
 
   async function json<T>(
     method: string, path: string, decode: Decoder<T>, body?: object,

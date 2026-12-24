@@ -6,34 +6,145 @@ The manifests in infrastructure/kubernetes/gateway/ are JSON-flow YAML: each doc
 JSON object, separated by `---` lines, with comments only on lines that start with `#`. They
 are parsed, not pattern-matched, and every setting the gateway depends on is compared with
 SPEC below: TLS, ingress class, entry point, routes, body limits, buffer memory, upstream
-timeouts, the HelmChartConfig arguments (strict prefix matching, client timeouts). Unknown
-or missing keys are problems too, so a setting cannot be added or dropped unnoticed. No
-retry middleware may exist: the gateway must not replay public writes.
+timeouts, the HelmChartConfig arguments (strict prefix matching, client timeouts, ExternalName
+services). Unknown or missing keys are problems too, so a setting cannot be added or dropped
+unnoticed. No retry middleware may exist: the gateway must not replay public writes.
+
+Three routes need a method as well as a path, which a Kubernetes Ingress cannot express, so
+they are Traefik IngressRoutes (ingressroutes.yaml): the Recognition read API (GET only; its
+POST /jobs is service-only), the Keystone token API (POST to sign in, DELETE to revoke,
+nothing else under /identity/v3) and the teacher UI (S03-24: GET and HEAD on /, /index.html
+and /assets/<file>, the files of its image; scripts/checks/web_image.py checks the same layout).
+The photo limit is read from the attendance service, so the gateway and the upload
+validation cannot drift apart.
 
 check/dynamic.toml (the Traefik file-provider copy used by make gateway-check) must route
 and limit the same way; its documented differences are pinned here as well.
 Exit 0 = PASS, 1 = problems. Standard library only.
 """
+import ast
 import json
 from pathlib import Path
 import sys
 import tomllib
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'checks'))
+import web_image  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 GATEWAY = ROOT / 'infrastructure/kubernetes/gateway'
 CONTRACTS = ROOT / 'contracts/http/v1'
 NAMESPACE = 'cirrus'
-PUBLIC = ('auth', 'students', 'attendance', 'notifications')  # recognition is service-only
+ATTENDANCE = ROOT / 'services/attendance'
+PUBLIC = ('auth', 'students', 'attendance', 'notifications')  # Ingress routes; recognition: below
 MiB = 1024 * 1024
-LIMITS = {'api-body-limit': 1 * MiB, 'photo-body-limit': 10 * MiB}
+
+
+def service_constant(path, name):
+    """An integer constant (a literal or a product of literals) from a service module."""
+    for node in ast.parse(path.read_text(encoding='utf-8')).body:
+        if (isinstance(node, ast.Assign) and len(node.targets) == 1
+                and isinstance(node.targets[0], ast.Name) and node.targets[0].id == name):
+            value = node.value
+            factors = []
+            while isinstance(value, ast.BinOp) and isinstance(value.op, ast.Mult):
+                factors.append(value.right)
+                value = value.left
+            factors.append(value)
+            if all(isinstance(f, ast.Constant) and type(f.value) is int for f in factors):
+                product = 1
+                for f in factors:
+                    product *= f.value
+                return product
+            raise ValueError(f'{path.name}: {name} is not an integer literal product')
+    raise ValueError(f'{path.name}: {name} not found')
+
+
+# The upload endpoint accepts a photo of MAX_PHOTO_BYTES inside a multipart body of at most
+# MAX_PHOTO_BYTES + MAX_MULTIPART_OVERHEAD (services/attendance/http.py). The gateway must let
+# exactly that body through, or a full-size photo gets 413 before the service sees it.
+PHOTO_BODY = (service_constant(ATTENDANCE / 'http.py', 'MAX_PHOTO_BYTES')
+              + service_constant(ATTENDANCE / 'photos.py', 'MAX_MULTIPART_OVERHEAD'))
+LIMITS = {'api-body-limit': 1 * MiB, 'photo-body-limit': PHOTO_BODY}
 LIMIT_FOR = {'attendance': 'photo-body-limit'}  # every other route: api-body-limit
 BUFFER_MEMORY = 1 * MiB
 TRANSPORT = {'dialTimeout': '5s', 'responseHeaderTimeout': '30s', 'idleConnTimeout': '90s'}
 CLIENT_TIMEOUTS = {'readTimeout': '120s', 'idleTimeout': '180s'}
-HELM_ARGUMENTS = ['--providers.kubernetesingress.strictprefixmatching=true'] + [
+HELM_ARGUMENTS = ['--providers.kubernetesingress.strictprefixmatching=true',
+                  '--providers.kubernetescrd.allowExternalNameServices=true'] + [
     f'--entryPoints.{entry}.transport.respondingTimeouts.{key}={value}'
     for entry in ('websecure', 'web') for key, value in CLIENT_TIMEOUTS.items()]
 INGRESSES = {'cirrus-api': ('auth', 'students', 'notifications'), 'cirrus-api-attendance': ('attendance',)}
+# Keystone stays outside Kubernetes (DevStack). The browser reaches only its token API, through
+# the gateway, so sign-in and revocation are same-origin. Traefik forwards X-Auth-Token and
+# X-Subject-Token both ways unchanged; no middleware here touches headers.
+IDENTITY_PATH = '/identity/v3/auth/tokens'
+IDENTITY_METHODS = ('POST', 'DELETE')
+KEYSTONE_SERVICE, KEYSTONE_PORT, KEYSTONE_CA = 'cirrus-keystone', 443, 'cirrus-keystone-ca'
+RECOGNITION_SERVICE = 'cirrus-recognition-api'
+# The teacher UI: static files only (infrastructure/docker/teacher-web). Anything that is not one
+# of its files, including /mockServiceWorker.js, gets the gateway's 404 and never reaches it.
+WEB_SERVICE = 'cirrus-teacher-web'
+WEB_METHODS = ('GET', 'HEAD')
+
+
+COMMON = ROOT / 'contracts/common/v1.json'
+# The contract writes "end of string" as a lookahead, which Go's regexp (RE2) lacks.
+ID_END = '(?![\\s\\S])'
+
+
+def id_segment():
+    """The contract's Id pattern as an RE2 fragment without anchors. Fails closed on any
+    other shape, so a changed Id definition must be looked at, not silently translated."""
+    pattern = json.loads(COMMON.read_text(encoding='utf-8'))['$defs']['Id']['pattern']
+    body = pattern[1:-len(ID_END)] if pattern.startswith('^') and pattern.endswith(ID_END) else None
+    if not body or any(c in body for c in '/()|^$.?*+\\'):
+        raise ValueError(f'contracts/common/v1.json: Id pattern {pattern!r} has an unexpected shape')
+    return body
+
+
+def recognition_rule(prefix):
+    """GET only: the list and the two read endpoints of the Recognition contract, each with
+    exactly one ID segment (deeper paths such as /jobs/a/b match nothing)."""
+    return (f'Method(`GET`) && (Path(`{prefix}/jobs`) '
+            f'|| PathRegexp(`^{prefix}/(jobs|results)/{id_segment()}$`))')
+
+
+def identity_rule():
+    methods = ' || '.join(f'Method(`{m}`)' for m in IDENTITY_METHODS)
+    return f'({methods}) && Path(`{IDENTITY_PATH}`)'
+
+
+def web_rule():
+    """GET and HEAD on the teacher UI's files only: the page and one level of hashed assets.
+    The asset pattern is the image's own (web_image.ASSET), so every file it serves is routed."""
+    methods = ' || '.join(f'Method(`{m}`)' for m in WEB_METHODS)
+    return (f'({methods}) && (Path(`/`) || Path(`/index.html`) '
+            f'|| PathRegexp(`^/{web_image.ASSET.pattern}$`))')
+
+
+def route_rules(prefixes):
+    return {'recognition': recognition_rule(prefixes['recognition']), 'identity': identity_rule(),
+            'teacher-web': web_rule()}
+
+
+def expected_routes(prefixes):
+    rules = route_rules(prefixes)
+    def route(name, rule, service):
+        return {'apiVersion': 'traefik.io/v1alpha1', 'kind': 'IngressRoute',
+                'metadata': {'name': name, 'namespace': NAMESPACE},
+                'spec': {'entryPoints': ['websecure'], 'tls': {}, 'routes': [
+                    {'kind': 'Rule', 'match': rule, 'middlewares': [{'name': 'api-body-limit'}],
+                     'services': [service]}]}}
+    return [
+        route('cirrus-api-recognition', rules['recognition'],
+              {'name': RECOGNITION_SERVICE, 'port': 'http', 'serversTransport': 'api-transport'}),
+        route('cirrus-identity', rules['identity'],
+              {'name': KEYSTONE_SERVICE, 'port': KEYSTONE_PORT, 'scheme': 'https',
+               'passHostHeader': False, 'serversTransport': 'keystone-transport'}),
+        route('cirrus-teacher-web', rules['teacher-web'],
+              {'name': WEB_SERVICE, 'port': 'http', 'serversTransport': 'api-transport'}),
+    ]
 # The check's deliberate differences (README, "make gateway-check").
 CHECK_TRANSPORT = {'dialTimeout': '1s', 'responseHeaderTimeout': '5s', 'idleConnTimeout': '90s'}
 CHECK_HEALTH = {'path': '/healthz', 'interval': '1s', 'timeout': '500ms'}
@@ -97,6 +208,10 @@ def expected_middlewares():
     out.append({'apiVersion': 'traefik.io/v1alpha1', 'kind': 'ServersTransport',
                 'metadata': {'name': 'api-transport', 'namespace': NAMESPACE},
                 'spec': {'forwardingTimeouts': dict(TRANSPORT)}})
+    # TLS to Keystone, verified against the DevStack CA only (never insecureSkipVerify).
+    out.append({'apiVersion': 'traefik.io/v1alpha1', 'kind': 'ServersTransport',
+                'metadata': {'name': 'keystone-transport', 'namespace': NAMESPACE},
+                'spec': {'rootCAs': [{'configMap': KEYSTONE_CA}], 'forwardingTimeouts': dict(TRANSPORT)}})
     return out
 
 
@@ -130,7 +245,21 @@ def retry_problems(where, docs):
         if '"retry"' in text or 'retry@' in text or '-retry' in text else []
 
 
-def kubernetes_problems(ingress, middlewares, helm, prefixes):
+def kind_by_name(where, docs, kind, wanted):
+    """Exactly the `wanted` documents of `kind`, compared key by key."""
+    found = by_name(docs, kind)
+    names = [d['metadata']['name'] for d in wanted]
+    problems = []
+    if len(docs) != len(found) or set(found) != set(names):
+        problems.append(f'{where}: {kind} objects {sorted(map(str, found))}, expected {sorted(names)} and nothing else')
+    for doc in wanted:
+        name = doc['metadata']['name']
+        if name in found:
+            problems += diff(f'{where} {name}', found[name], doc)
+    return problems
+
+
+def kubernetes_problems(ingress, middlewares, helm, prefixes, routes):
     problems = []
     if set(prefixes) != set(PUBLIC) | {'recognition'}:
         problems.append(f'contracts: services {sorted(prefixes)}, expected {sorted(PUBLIC)} + recognition')
@@ -150,7 +279,9 @@ def kubernetes_problems(ingress, middlewares, helm, prefixes):
             problems.append(f'middlewares.yaml: {key[0]} {key[1]} is missing')
         else:
             problems += diff(f'middlewares.yaml {key[1]}', have[key], wanted[key])
+    problems += kind_by_name('ingressroutes.yaml', routes, 'IngressRoute', expected_routes(prefixes))
     problems += retry_problems('middlewares.yaml', middlewares) + retry_problems('ingress.yaml', ingress)
+    problems += retry_problems('ingressroutes.yaml', routes)
     problems += helm_problems(helm)
     return problems
 
@@ -180,11 +311,16 @@ def check_config_problems(dynamic, static, prefixes):
                'rule': f'Path(`{prefixes[name]}`) || PathPrefix(`{prefixes[name]}/`)',
                'middlewares': [f'route-{name}', LIMIT_FOR.get(name, 'api-body-limit')]}
         for name in PUBLIC}
+    # The method routes use the IngressRoute rules verbatim, so the check proves those rules.
+    wanted_routers.update({
+        name: {'entryPoints': ['web'], 'service': 'sample', 'rule': rule,
+               'middlewares': [f'route-{name}', 'api-body-limit']}
+        for name, rule in route_rules(prefixes).items()})
     problems += diff('check/dynamic.toml routers', routers, wanted_routers)
     wanted_mw = {name: {'buffering': {'maxRequestBodyBytes': limit, 'memRequestBodyBytes': BUFFER_MEMORY}}
                  for name, limit in LIMITS.items()}
     wanted_mw.update({f'route-{name}': {'headers': {'customRequestHeaders': {'X-Cirrus-Route': name}}}
-                      for name in PUBLIC})
+                      for name in PUBLIC + tuple(route_rules(prefixes))})
     problems += diff('check/dynamic.toml middlewares', middlewares, wanted_mw)
     pool = http.get('services', {}).get('sample', {}).get('loadBalancer', {})
     problems += diff('check/dynamic.toml pool', pool, {
@@ -200,10 +336,11 @@ def check_config_problems(dynamic, static, prefixes):
 def problems():
     try:
         ingress, middlewares, helm = load('ingress.yaml'), load('middlewares.yaml'), load('traefik-config.yaml')
+        routes = load('ingressroutes.yaml')
     except (OSError, ParseError) as error:
         return [str(error)]
     prefixes = contract_prefixes()
-    found = kubernetes_problems(ingress, middlewares, helm, prefixes)
+    found = kubernetes_problems(ingress, middlewares, helm, prefixes, routes)
     if found and found[0].startswith('contracts:'):
         return found
     dynamic = tomllib.loads((GATEWAY / 'check/dynamic.toml').read_text())

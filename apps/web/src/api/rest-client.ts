@@ -1,14 +1,12 @@
 // REST client for the deployed /api/v1 services (build with VITE_API_MODE=rest).
 // Contracts: contracts/http/v1/{auth,students,attendance,recognition}.openapi.json.
-// Attendance session, reconciliation, review, finalization and export routes
-// are served only by PR #147 (S03-01, not yet merged); this code follows the
-// dev contract, which #147 implements without changing it.
 import { DecodeError } from "./demo-contract.js";
 import type {
   CsvDownload, Decoder, FinalizeRequest, FlagReason, ReviewSubmission, ReviewView, SavedReview, SessionRoster,
 } from "./demo-contract.js";
 import { contentType, createCanonicalCore, failure, requestDeadlineMs, uploadDeadlineMs } from "./canonical-client.js";
-import type { Transport } from "./canonical-client.js";
+import type { CoreMessages, Transport } from "./canonical-client.js";
+import { defaultRestConfig } from "./rest-config.js";
 import {
   attendanceSessionsPath, exportFilename, readCurrentReview, readAttendanceSession, readExportCsv, readFinalization, readKeystoneToken,
   readReconciliation, readRecognitionResult, readReviewReceipt, recognitionResultsPath, rosterSnapshotsPath,
@@ -34,11 +32,13 @@ export interface KeystonePassword {
   readonly projectId: string;
 }
 
-export const defaultRestConfig: RestConfig = {
-  apiBase: "/api/v1", keystoneBase: "/identity/v3", userDomain: "Default",
-};
-
 const canonicalBase = "/api/v1";
+
+const restMessages: CoreMessages = {
+  unavailable: "The CIRRUS API is unavailable. Try again.",
+  invalid: "The CIRRUS API returned an invalid response.",
+  unexpected: "The CIRRUS API returned an unexpected response.",
+};
 
 const timedOut = (error: unknown) =>
   error instanceof DOMException && ["TimeoutError", "AbortError"].includes(error.name);
@@ -73,6 +73,8 @@ interface Call<T> {
   readonly raw?: boolean;
   /** Error code reported for 409/412 (stale revision or state). */
   readonly conflict?: DemoApiErrorCode;
+  /** Message for a 409 conflict when the generic stale-revision text would mislead. */
+  readonly conflictMessage?: string;
 }
 
 function reviewBody(input: ReviewSubmission) {
@@ -126,6 +128,9 @@ export function createRestClient(
   // One Idempotency-Key per logical mutation: a retry or re-click with the same operation and
   // body reuses it, so a lost response is replayed by the service instead of rejected as stale.
   const mutationKeys = new Map<string, string>();
+  // createSession attempts by caller key. The body is fixed by the first roster read: a retry
+  // after a lost response must be identical, or Attendance refuses the key with 409.
+  const sessionAttempts = new Map<string, { readonly module_id: string; readonly snapshot_id: string; readonly roster_version: number }>();
 
   function keyFor(spec: Call<unknown>): string | undefined {
     if (!spec.mutation) return undefined;
@@ -142,7 +147,7 @@ export function createRestClient(
   const rebased: Transport = (path, options) => transport(
     path.startsWith(`${canonicalBase}/`) ? config.apiBase + path.slice(canonicalBase.length) : path, options,
   );
-  const { request, setupRead, methods } = createCanonicalCore(rebased, () => bearer);
+  const { request, setupRead, methods } = createCanonicalCore(rebased, () => bearer, restMessages);
 
   async function call<T>(spec: Call<T>, signal?: AbortSignal): Promise<DemoApiResponse<T>> {
     const correlation = globalThis.crypto.randomUUID();
@@ -181,7 +186,7 @@ export function createRestClient(
       }
       if ((response.status === 409 && code === "conflict") ||
           (response.status === 412 && code === "precondition_failed")) {
-        return failure(spec.conflict ?? "invalid_input",
+        return failure(spec.conflict ?? "invalid_input", (response.status === 409 && spec.conflictMessage) ||
           "The session changed since it was loaded. Open the current review to continue.");
       }
       if ((response.status === 400 || response.status === 422) && code === "validation_error") {
@@ -237,6 +242,7 @@ export function createRestClient(
   function clearReviewState() {
     knownSessions.clear();
     mutationKeys.clear();
+    sessionAttempts.clear();
     snapshots.clear();
     reviewed.clear();
   }
@@ -304,15 +310,28 @@ export function createRestClient(
     discoverPhotoJob: methods.discoverPhotoJob,
     readPhotoJob: methods.readPhotoJob,
 
-    /** createAttendanceSession bound to the module's current official roster. Served by #147. */
+    /**
+     * createAttendanceSession bound to the module's current official roster. One key is one
+     * attempt: repeating it resends the same body without reading the roster again. A new
+     * choice, or the latest roster, needs a new key.
+     */
     createSession: (moduleId: string, idempotencyKey: string = globalThis.crypto.randomUUID()) => guarded(async () => {
-      const roster = unwrap(await methods.currentOfficialRoster(moduleId));
+      let body = sessionAttempts.get(idempotencyKey);
+      if (body === undefined) {
+        const roster = unwrap(await methods.currentOfficialRoster(moduleId));
+        // A concurrent call with this key may have fixed the body first.
+        body = sessionAttempts.get(idempotencyKey) ??
+          { module_id: moduleId, snapshot_id: roster.id, roster_version: roster.version };
+        sessionAttempts.set(idempotencyKey, body);
+      }
+      if (body.module_id !== moduleId) {
+        throw new CallFailure(failure("invalid_input", "This request belongs to another module. Start a new session."));
+      }
+      const { snapshot_id: snapshotId, roster_version: rosterVersion } = body;
       const created = unwrap(await call({
         method: "POST", path: attendanceSessionsPath, status: 201, mutation: true, idempotencyKey,
-        body: { module_id: moduleId, snapshot_id: roster.id, roster_version: roster.version },
-        decode: (value) => readAttendanceSession(value, {
-          moduleId, snapshotId: roster.id, rosterVersion: roster.version,
-        }),
+        body,
+        decode: (value) => readAttendanceSession(value, { moduleId, snapshotId, rosterVersion }),
       }));
       knownSessions.set(created.sessionId, moduleId);
       return created;
@@ -330,7 +349,7 @@ export function createRestClient(
       return { session: current, roster: await snapshot(current) };
     }),
 
-    /** Reconcile once with the completed result, then build the human review view. Served by #147. */
+    /** Reconcile once with the completed result, then build the human review view. */
     review: (sessionId: string, resultId?: string) => guarded(async (): Promise<ReviewView> => {
       let current = await session(sessionId);
       if (current.state === "draft") {
@@ -339,6 +358,11 @@ export function createRestClient(
           method: "POST", path: `${sessionPath(sessionId)}/reconciliations`, status: 200, mutation: true,
           body: { recognition_result_id: resultId, expected_revision: current.revision },
           conflict: "stale_review",
+          // Attendance returns 409 when the result's photo is no longer selected, and for other conflicts.
+          // This tab cannot select a photo stored elsewhere; it can choose another or reopen the session.
+          conflictMessage: "This photo result can no longer be used. If a newer photo was uploaded, continue " +
+            "with that one where it was uploaded, or choose another photo here. Otherwise, reopen the session " +
+            "from the module list.",
           decode: (value) => readAttendanceSession(value, current),
         }));
       }
@@ -360,7 +384,7 @@ export function createRestClient(
         ? null : unwrap(response);
       const savedReview = latest?.state === "stale" ? null : latest?.saved ?? null;
       const saved = savedReview?.review;
-      // #147 only serves reconciliation while review_required. A complete review
+      // Attendance only serves reconciliation while review_required. A complete review
       // already contains one resolution for every recorded flag.
       const reconciliation = complete ? null : unwrap(await call({
         method: "GET", path: `${sessionPath(sessionId)}/reconciliation`, status: 200,
@@ -418,7 +442,7 @@ export function createRestClient(
       return saved;
     }),
 
-    /** reviewAttendance: records the complete human review (state "reviewed"). Served by #147. */
+    /** reviewAttendance: records the complete human review (state "reviewed"). */
     saveReview: (sessionId: string, input: ReviewSubmission) => guarded(async (): Promise<SavedReview> => {
       const receipt = unwrap(await call({
         method: "POST", path: `${sessionPath(sessionId)}/reviews`, status: 201, mutation: true,
@@ -434,7 +458,7 @@ export function createRestClient(
       return saved;
     }),
 
-    /** finalizeAttendance with the recorded review_id. Served by #147. */
+    /** finalizeAttendance with the recorded review_id. */
     finalize: (sessionId: string, input: FinalizeRequest) => guarded(async (): Promise<FinalizedAttendance> => {
       const saved = reviewed.get(sessionId);
       const review = saved?.review;
@@ -463,7 +487,7 @@ export function createRestClient(
       };
     }),
 
-    /** exportAttendance (text/csv, no-store). Served by #147. */
+    /** exportAttendance (text/csv, no-store). */
     exportCsv: (sessionId: string) => guarded(async (): Promise<CsvDownload> => {
       const current = await session(sessionId);
       if (current.state !== "finalized") {

@@ -284,6 +284,47 @@ test("review and finalize timeouts free the UI and Retry reuses the Idempotency-
   await page.getByRole("button", { name: "Sign out" }).click();
 });
 
+test("a lost session creation is replayed with the original body after a roster change", async ({ page }) => {
+  const sent: { key: string | null; body: string | null }[] = [];
+  page.on("request", async (request) => {
+    if (request.method() !== "POST" || !request.url().endsWith("/attendance/sessions")) return;
+    sent.push({ body: request.postData(), key: await request.headerValue("idempotency-key") });
+  });
+  await signIn(page);
+  await page.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
+  // Attendance commits the session, but its answer never reaches the page.
+  let committed = "";
+  await page.route("**/attendance/sessions", async (route) => {
+    const response = await route.fetch();
+    expect(response.status()).toBe(201);
+    committed = (await response.json()).session_id;
+    await route.abort();
+  }, { times: 1 });
+  await page.getByRole("button", { name: "Start a new attendance session" }).click();
+  const alert = page.getByRole("alert");
+  await expect(alert.getByRole("button", { name: "Retry" })).toBeVisible();
+
+  // From now on the page would see a newer official roster (simulated answer).
+  let rosterReads = 0;
+  await page.route("**/rosters/current", async (route) => {
+    rosterReads++;
+    const response = await route.fetch();
+    const roster = await response.json();
+    await route.fulfill({ response, json: { ...roster, snapshot_id: "synthetic-newer", roster_version: roster.roster_version + 1 } });
+  });
+  const replay = page.waitForResponse((r) => r.request().method() === "POST" && r.url().endsWith("/attendance/sessions"));
+  await alert.getByRole("button", { name: "Retry" }).click();
+  const answer = await replay;
+  expect(answer.status()).toBe(201);
+  expect((await answer.json()).session_id).toBe(committed);
+  await expect(page.getByRole("heading", { name: "Session and official roster" })).toBeVisible();
+  expect(rosterReads).toBe(0);
+  expect(sent).toHaveLength(2);
+  expect(sent[0].key).toMatch(/^[0-9a-f-]{36}$/);
+  expect(sent[1]).toEqual(sent[0]);
+  await page.getByRole("button", { name: "Sign out" }).click();
+});
+
 test("a token whose identity carries a privileged role is revoked before any teacher read", async ({ page }) => {
   const reads: string[] = [];
   page.on("request", (request) => {
@@ -307,4 +348,70 @@ test("a token whose identity carries a privileged role is revoked before any tea
   await expect(page.getByRole("alert")).toBeVisible();
   await expect(page.getByRole("heading", { name: "Teacher sign-in" })).toBeVisible();
   expect(reads).toEqual([]);
+});
+
+test("a late result for a replaced photo is refused and the teacher continues with the newer photo", async ({ page, context, request }) => {
+  test.setTimeout(180_000);
+  // Broker stand-in control (r1_worker): hold delivery so photo A's result arrives after photo B is stored.
+  const broker = env("R1_BROKER_URL");
+  const control = async (action: "hold" | "release") =>
+    expect((await request.post(`${broker}/control/${action}`)).status()).toBe(204);
+  const pending = (tab: Page) =>
+    expect(tab.getByRole("alert")).toContainText("Recognition is still pending", { timeout: 30_000 });
+  await signIn(page);
+  const sessionId = await createSession(page);
+  const second = await context.newPage();
+  await control("hold");
+  try {
+    await upload(page);
+    const photoA = (await page.getByText(/^Photo received: /).textContent())!.replace("Photo received: ", "");
+    await pending(page);
+
+    await signIn(second);
+    await second.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
+    await second.getByLabel("Existing session ID").fill(sessionId);
+    await second.getByRole("button", { name: "Open session", exact: true }).click();
+    await expect(second.getByRole("heading", { name: "Session and official roster" })).toBeVisible();
+    await upload(second);
+    const photoB = (await second.getByText(/^Photo received: /).textContent())!.replace("Photo received: ", "");
+    expect(photoB).not.toBe(photoA);
+    await pending(second);
+  } finally {
+    await control("release");
+  }
+
+  // Photo A's result is now late: A is no longer the session's selected photo.
+  await page.getByRole("alert").getByRole("button", { name: "Retry" }).click();
+  await expect(page.getByRole("button", { name: "Open human review" })).toBeVisible({ timeout: 30_000 });
+  const refused = page.waitForResponse((r) => r.url().endsWith("/reconciliations"));
+  await page.getByRole("button", { name: "Open human review" }).click();
+  expect((await refused).status()).toBe(409);
+  await expect(page.getByRole("alert")).toContainText("This photo result can no longer be used. If a newer photo " +
+    "was uploaded, continue with that one where it was uploaded, or choose another photo here. Otherwise, reopen " +
+    "the session from the module list.");
+  await expect(page.getByRole("heading", { name: "Human attendance review" })).toHaveCount(0);
+  // The actions the message names exist on this screen.
+  await expect(page.getByRole("button", { name: "Choose another photo" })).toBeEnabled();
+  await expect(page.getByRole("button", { name: "Back to roster" })).toBeEnabled();
+
+  await second.getByRole("alert").getByRole("button", { name: "Retry" }).click();
+  await expect(second.getByRole("button", { name: "Open human review" })).toBeVisible({ timeout: 30_000 });
+  const accepted = second.waitForResponse((r) => r.url().endsWith("/reconciliations"));
+  await second.getByRole("button", { name: "Open human review" }).click();
+  expect((await accepted).status()).toBe(200);
+  await expect(second.getByRole("heading", { name: "Human attendance review" })).toBeVisible();
+  await fillScriptedReview(second);
+  await second.getByRole("button", { name: "Save draft" }).click();
+  await expect(second.getByText("Draft saved.", { exact: true })).toBeVisible();
+  await second.getByRole("button", { name: "Sign out" }).click();
+
+  // The first tab reopens the session from the module list and reaches B's saved review.
+  await page.getByRole("button", { name: "Back to roster" }).click();
+  await page.getByRole("button", { name: "Back to modules" }).click();
+  await page.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
+  await page.getByLabel("Existing session ID").fill(sessionId);
+  await page.getByRole("button", { name: "Open session", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Human attendance review" })).toBeVisible();
+  await expect(page.locator("#decision-SYN-006-confirm")).toBeChecked();
+  await page.getByRole("button", { name: "Sign out" }).click();
 });

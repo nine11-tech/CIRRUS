@@ -3,7 +3,7 @@
 Real services from the current checkout:
   auth        services.auth.http.auth_server (dev Auth v1 /me and /access-checks)
   students    services.students.http.students_server on the run's PostgreSQL
-Attendance runs separately through PR #147's own CLI (`python -m services.attendance --factory`).
+Attendance runs separately through its own CLI (`python -m services.attendance --factory`).
 
 LOCAL ADAPTERS (not CIRRUS services, never deployable):
   keystone     answers Keystone v3 POST/DELETE /identity/v3/auth/tokens for one synthetic

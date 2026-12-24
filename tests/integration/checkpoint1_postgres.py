@@ -121,7 +121,14 @@ def psql_wrapper(run_dir, name):
     return str(path)
 
 
-def seed_sql(binding, *, uploader_key, reference_key):
+# The SAIO rehearsal's teacher (checkpoint1_identity.SUBJECT). Attendance lets a teacher upload only
+# to a session they created, so the seeded session belongs to the teacher who will upload.
+TEACHER = 's0219-synthetic-teacher'
+
+
+def seed_sql(binding, *, uploader_key, reference_key, teacher=TEACHER):
+    if not isinstance(teacher, str) or not _ID.fullmatch(teacher):
+        raise ValueError('the teacher subject is not a contract Id')
     for field in ('session_id', 'module_id', 'snapshot_id'):
         if not _ID.fullmatch(binding[field]):
             raise ValueError(f'binding {field} is not a contract Id')
@@ -139,11 +146,11 @@ def seed_sql(binding, *, uploader_key, reference_key):
         "INSERT INTO attendance.roster_rows (snapshot_id, student_id, roster_position, student_name) "
         f"VALUES ({snapshot}, 's0219-student', 1, 'Synthetic Student');\n"
         "INSERT INTO attendance.sessions (session_id, snapshot_id, created_by, correlation_id) "
-        f"VALUES ({session}, {snapshot}, 's0219-runner', 's0219-seed');\n"
+        f"VALUES ({session}, {snapshot}, {literal(teacher)}, 's0219-seed');\n"
     )
 
 
-def prepare(psql, binding, *, uploader_key, reference_key):
+def prepare(psql, binding, *, uploader_key, reference_key, teacher=TEACHER):
     """Migrations (the repository's runner and order), then roles, grants and the seed, in one
     transaction. Returns the applied migration names."""
     sys.path.insert(0, str(ROOT / 'database'))
@@ -154,7 +161,7 @@ def prepare(psql, binding, *, uploader_key, reference_key):
     migrate.apply(DATABASE, psql=psql)
     result = subprocess.run([psql, '-X', '-qAt', '-1', '-v', 'ON_ERROR_STOP=1', '--dbname', DATABASE],
                             input=seed_sql(binding, uploader_key=uploader_key,
-                                           reference_key=reference_key),
+                                           reference_key=reference_key, teacher=teacher),
                             text=True, capture_output=True, timeout=60)
     if result.returncode:
         # psql echoes no statement text with -q; the error names the object, not the password.

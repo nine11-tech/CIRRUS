@@ -49,7 +49,7 @@ def postgres_connector(dsn):
 
 def session_context(db, session_id, *, lock=False):
     query = (
-        "SELECT s.session_id, s.snapshot_id, s.revision, roster.module_id, "
+        "SELECT s.session_id, s.snapshot_id, s.revision, s.created_by, roster.module_id, "
         "roster.roster_version, EXISTS (SELECT 1 FROM attendance.finalizations f "
         "WHERE f.session_id = s.session_id) AS finalized "
         "FROM attendance.sessions s JOIN attendance.roster_snapshots roster "
@@ -92,6 +92,13 @@ def reserve_upload(connect, *, requester_id, session_id, idempotency_key,
         if existing is not None:
             reservation = _reservation(existing)
             if reservation.request_digest != request_digest:
+                raise ServiceError(409)
+            if reservation.state == "stored" and db.execute(
+                "SELECT 1 FROM attendance.photo_objects WHERE photo_id = %s",
+                (reservation.photo_id,),
+            ).fetchone() is None:
+                # Retention may remove metadata while preserving the receipt.
+                # Never report an expired upload as available or select it again.
                 raise ServiceError(409)
             if reservation.state == "expired":
                 return reservation
@@ -136,6 +143,9 @@ def complete_upload(connect, reservation, ref, *, now=events.utc_now, make_id=ev
         if current is None:
             raise ServiceError(503)
         if current["state"] == "stored":
+            if db.execute("SELECT 1 FROM attendance.photo_objects WHERE photo_id = %s",
+                          (current["photo_id"],)).fetchone() is None:
+                raise ServiceError(409)
             return current["photo_id"], current["correlation_id"]
         if current["expected_etag"] != ref.etag:
             raise ServiceError(503)
@@ -157,11 +167,11 @@ def complete_upload(connect, reservation, ref, *, now=events.utc_now, make_id=ev
             "INSERT INTO attendance.outbox (event_id, photo_id, occurred_at) VALUES (%s, %s, %s)",
             (event_id, photo_id, occurred_at),
         )
-        db.execute(
-            "UPDATE attendance.sessions SET revision = revision + 1, current_result_id = NULL "
-            "WHERE session_id = %s",
-            (reservation.session_id,),
-        )
+        db.execute("INSERT INTO attendance.selected_photos (session_id, photo_id) VALUES (%s, %s) "
+                   "ON CONFLICT (session_id) DO UPDATE SET photo_id = EXCLUDED.photo_id",
+                   (reservation.session_id, photo_id))
+        db.execute("UPDATE attendance.sessions SET revision = revision + 1, current_result_id = NULL "
+                   "WHERE session_id = %s", (reservation.session_id,))
         db.execute(
             "UPDATE attendance.photo_upload_requests SET state = 'stored', stored_at = clock_timestamp() "
             "WHERE requester_id = %s AND session_id = %s AND idempotency_key = %s",

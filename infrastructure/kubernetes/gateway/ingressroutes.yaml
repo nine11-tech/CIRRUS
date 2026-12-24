@@ -1,0 +1,106 @@
+# S03-18: the routes that need a method as well as a path. A Kubernetes Ingress matches
+# paths only, so these are Traefik IngressRoutes (traefik.io/v1alpha1). Requests with any
+# other method or path match no router and get the gateway's 404; no backend sees them.
+# JSON-flow YAML, validated exactly by scripts/gateway/manifests.py; check/dynamic.toml uses
+# the same rule strings, so make gateway-check proves them on the pinned Traefik.
+#
+# Recognition read API: GET only, on /jobs and on /jobs/{id} and /results/{id} with exactly
+# one ID segment in the contract's Id syntax; deeper or malformed paths match nothing. The
+# contract's POST /jobs is service-only (the worker path) and stays unreachable from outside.
+# Each request is still authorized by the service itself (Keystone token, recognition.read
+# and module scope). The Service comes from the S03-11 chart.
+{
+  "apiVersion": "traefik.io/v1alpha1",
+  "kind": "IngressRoute",
+  "metadata": {
+    "name": "cirrus-api-recognition",
+    "namespace": "cirrus"
+  },
+  "spec": {
+    "entryPoints": ["websecure"],
+    "tls": {},
+    "routes": [
+      {
+        "kind": "Rule",
+        "match": "Method(`GET`) && (Path(`/api/v1/recognition/jobs`) || PathRegexp(`^/api/v1/recognition/(jobs|results)/[A-Za-z0-9][A-Za-z0-9_-]{0,63}$`))",
+        "middlewares": [{"name": "api-body-limit"}],
+        "services": [
+          {
+            "name": "cirrus-recognition-api",
+            "port": "http",
+            "serversTransport": "api-transport"
+          }
+        ]
+      }
+    ]
+  }
+}
+---
+# Keystone token API, for the teacher UI: POST signs in, DELETE revokes (logout, and a token
+# that carries both teacher and admin). Nothing else under /identity/v3 is reachable,
+# including GET and HEAD on the same path (token validation). X-Auth-Token and
+# X-Subject-Token pass through unchanged in both directions.
+# Keystone runs on DevStack, outside Kubernetes. cirrus-keystone is an ExternalName Service
+# that the deployer creates for the environment (README, "What the other pieces must
+# provide"); Traefik dials it over TLS and verifies the certificate against the DevStack CA
+# (keystone-transport). passHostHeader false: Keystone sees its own host name.
+{
+  "apiVersion": "traefik.io/v1alpha1",
+  "kind": "IngressRoute",
+  "metadata": {
+    "name": "cirrus-identity",
+    "namespace": "cirrus"
+  },
+  "spec": {
+    "entryPoints": ["websecure"],
+    "tls": {},
+    "routes": [
+      {
+        "kind": "Rule",
+        "match": "(Method(`POST`) || Method(`DELETE`)) && Path(`/identity/v3/auth/tokens`)",
+        "middlewares": [{"name": "api-body-limit"}],
+        "services": [
+          {
+            "name": "cirrus-keystone",
+            "port": 443,
+            "scheme": "https",
+            "passHostHeader": false,
+            "serversTransport": "keystone-transport"
+          }
+        ]
+      }
+    ]
+  }
+}
+---
+# Teacher UI (S03-24): the static REST build of apps/web, from the chart's cirrus-teacher-web
+# Service (infrastructure/docker/teacher-web). GET and HEAD on its files only: the page at /
+# and /index.html, and one level of Vite's content-hashed files under /assets/. The API
+# routes above are untouched, and anything else, /mockServiceWorker.js included, gets the
+# gateway's 404. The page calls /api/v1 and /identity/v3 on this same origin.
+{
+  "apiVersion": "traefik.io/v1alpha1",
+  "kind": "IngressRoute",
+  "metadata": {
+    "name": "cirrus-teacher-web",
+    "namespace": "cirrus"
+  },
+  "spec": {
+    "entryPoints": ["websecure"],
+    "tls": {},
+    "routes": [
+      {
+        "kind": "Rule",
+        "match": "(Method(`GET`) || Method(`HEAD`)) && (Path(`/`) || Path(`/index.html`) || PathRegexp(`^/assets/[A-Za-z0-9][A-Za-z0-9._-]*$`))",
+        "middlewares": [{"name": "api-body-limit"}],
+        "services": [
+          {
+            "name": "cirrus-teacher-web",
+            "port": "http",
+            "serversTransport": "api-transport"
+          }
+        ]
+      }
+    ]
+  }
+}

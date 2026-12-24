@@ -6,9 +6,12 @@ bearer tokens to fixed synthetic grants. It is not Keystone, issues nothing and
 must never be wired into a deployment. The stack runner writes the token file
 (owner-only, mode 0600) and removes it at cleanup.
 
-Also provides `attendance_config`, the trusted factory PR #147's
-`python -m services.attendance --factory` loads.
+Also provides `attendance_config`, the trusted factory that
+`python -m services.attendance --factory` loads, and `HandOffProducer`, the
+STAND-IN photo producer that Attendance's own dispatcher publishes through.
 """
+import base64
+import http.client
 import json
 import os
 import stat
@@ -71,8 +74,36 @@ def validator():
     return RunValidator(run_config())
 
 
+class HandOffProducer:
+    """STAND-IN for a Kafka producer: `produce` queues, `flush` POSTs each record to the
+    local broker stand-in (r1_worker) and reports delivery from its reply. Not Kafka."""
+
+    def __init__(self, origin):
+        self._address = origin.removeprefix('http://').split(':')
+        self._pending = []
+
+    def produce(self, topic, key, value, on_delivery):
+        self._pending.append((topic, key, value, on_delivery))
+
+    def flush(self, timeout):
+        pending, self._pending = self._pending, []
+        for topic, key, value, on_delivery in pending:
+            body = json.dumps({'topic': topic, 'key': base64.b64encode(key).decode(),
+                               'value': base64.b64encode(value).decode()})
+            connection = http.client.HTTPConnection(self._address[0], int(self._address[1]), timeout=timeout)
+            try:
+                connection.request('POST', '/deliver', body, {'Content-Type': 'application/json'})
+                status = connection.getresponse().status
+            except OSError:
+                status = None
+            finally:
+                connection.close()
+            on_delivery(None if status == 204 else f'stand-in broker returned {status}', None)
+        return 0
+
+
 def attendance_config():
-    """PR #147 runtime factory: connect, validator, project_id, dependencies, upload_service."""
+    """Attendance runtime factory: connect, validator, project_id, dependencies, upload_service, photo_producer."""
     from infrastructure.swift.http_adapter import SwiftObjectAdapter
     from services.attendance import runtime_store, store
     from services.attendance.clients import Dependencies, RestClient
@@ -103,4 +134,5 @@ def attendance_config():
         'project_id': config['project_id'],
         'dependencies': dependencies,
         'upload_service': upload_service,
+        'photo_producer': HandOffProducer(config['broker']) if upload_service else None,
     }

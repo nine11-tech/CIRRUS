@@ -1314,6 +1314,13 @@ class RealServicesTests(unittest.TestCase):
     def test_the_seed_refuses_values_that_are_not_contract_ids_or_safe_passwords(self):
         sql = pg.seed_sql(BINDING, **KEYS)
         self.assertIn(f"'{BINDING['session_id']}'", sql)
+        # The uploading teacher owns the seeded session: the rehearsal's own, or the delivered one.
+        from tests.integration import checkpoint1_identity
+        self.assertEqual(pg.TEACHER, checkpoint1_identity.SUBJECT)
+        self.assertIn(f"'{pg.TEACHER}', 's0219-seed');", sql)
+        self.assertIn("'delivered-teacher', 's0219-seed');", pg.seed_sql(BINDING, teacher='delivered-teacher', **KEYS))
+        with self.assertRaisesRegex(ValueError, 'teacher subject'):
+            pg.seed_sql(BINDING, teacher="x'); DROP TABLE attendance.sessions; --", **KEYS)
         for field in ('session_id', 'module_id', 'snapshot_id'):
             with self.assertRaisesRegex(ValueError, 'not a contract Id'):
                 pg.seed_sql({**BINDING, field: "x'); DROP TABLE attendance.sessions; --"}, **KEYS)

@@ -4,14 +4,14 @@ Reuses the S02-19 SAIO rehearsal (#37, run 8656df775660) building blocks from th
 checked-out tree: tests/integration/checkpoint1_postgres.py (pinned PostgreSQL +
 database/migrate.py) and checkpoint1_swift.py (pinned Swift all-in-one, TLS, TempAuth).
 
-    python -B tests/integration/r1_rest/r1_stack.py --tree PATH_TO_PR147_CHECKOUT \
-        --ui-dist apps/web/dist-rest -- CMD...
+    python -B tests/integration/r1_rest/r1_stack.py --ui-dist .local/dist-rest -- CMD...
 
-CMD runs with R1_BASE_URL, R1_USERNAME, R1_PASSWORD and R1_PROJECT_ID set. Synthetic
+CMD runs with R1_BASE_URL, R1_USERNAME, R1_PASSWORD, R1_PROJECT_ID and R1_BROKER_URL set. Synthetic
 data only. Not S03 evidence and not a DevStack deployment: Keystone, Kafka delivery
-and inference are simulated. Only Attendance comes from the separate checkout.
+and inference are simulated. --tree runs Attendance, and the migrations it adds, from another checkout.
 """
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -27,14 +27,16 @@ from uuid import uuid4
 
 HERE = Path(__file__).resolve().parent
 MODULE = 'synthetic-module'
+ATTENDANCE_RUNTIME = 'attendance/003_service_runtime.sql'
 # The Students contract example roster, in official order.
 ROSTER = [('SYN-003', 'Synthetic Student Gamma'), ('SYN-001', 'Synthetic Student Alpha'),
           ('SYN-006', 'Synthetic Student Zeta'), ('SYN-002', 'Synthetic Student Beta'),
           ('SYN-005', 'Synthetic Student Epsilon'), ('SYN-004', 'Synthetic Student Delta')]
 
 
-# Only the stack owner migrates or inspects all schemas. The relay can read
-# committed upload intents but cannot mark a Kafka delivery it did not make.
+# Only the stack owner migrates or inspects all schemas. Attendance marks its own
+# photo outbox rows published after the stand-in broker acknowledges them. It only reads
+# retention_jobs (the photo insert trigger does); the cleanup role owns that ledger (S03-07).
 GRANTS = {
     'students_api': """
         GRANT USAGE ON SCHEMA students TO students_api;
@@ -50,13 +52,14 @@ GRANTS = {
         GRANT USAGE ON SCHEMA attendance TO attendance_api;
         GRANT SELECT, INSERT ON ALL TABLES IN SCHEMA attendance TO attendance_api;
         GRANT USAGE ON ALL SEQUENCES IN SCHEMA attendance TO attendance_api;
+        REVOKE INSERT ON attendance.retention_jobs FROM attendance_api;
+        REVOKE ALL ON attendance.retention_audit FROM attendance_api;
+        REVOKE ALL ON SEQUENCE attendance.retention_audit_audit_id_seq FROM attendance_api;
         GRANT UPDATE(revision, current_result_id) ON attendance.sessions TO attendance_api;
         GRANT UPDATE(row_count) ON attendance.roster_snapshots TO attendance_api;
         GRANT UPDATE(state, stored_at) ON attendance.photo_upload_requests TO attendance_api;
-    """,
-    'photo_relay': """
-        GRANT USAGE ON SCHEMA attendance TO photo_relay;
-        GRANT SELECT ON attendance.outbox, attendance.photo_upload_requests TO photo_relay;
+        GRANT UPDATE(photo_id) ON attendance.selected_photos TO attendance_api;
+        GRANT UPDATE(published_at) ON attendance.outbox TO attendance_api;
     """,
     'recognition_api': """
         GRANT USAGE ON SCHEMA recognition TO recognition_api;
@@ -69,11 +72,89 @@ GRANTS = {
 }
 
 
+# What PostgreSQL itself says the Attendance login may do with the retention ledger, whatever
+# grants led there: direct, column, PUBLIC or inherited. A role membership is listed too, because
+# SET ROLE could use it even when it is not inherited.
+ATTENDANCE_RETENTION_RIGHTS = ('retention_jobs SELECT',)
+RETENTION_RIGHTS_SQL = """
+    WITH ledger(name) AS (VALUES ('retention_jobs'), ('retention_audit')),
+    held(item) AS (
+        SELECT name || ' ' || privilege FROM ledger, unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'DELETE',
+            'TRUNCATE', 'REFERENCES', 'TRIGGER']
+            -- PostgreSQL 17 added MAINTAIN; earlier versions refuse the name.
+            || CASE WHEN current_setting('server_version_num')::int >= 170000 THEN ARRAY['MAINTAIN'] END) AS privilege
+        WHERE has_table_privilege('attendance_api', 'attendance.' || name, privilege)
+        UNION
+        SELECT name || ' ' || privilege FROM ledger,
+            unnest(ARRAY['SELECT', 'INSERT', 'UPDATE', 'REFERENCES']) AS privilege
+        WHERE has_any_column_privilege('attendance_api', 'attendance.' || name, privilege)
+        UNION
+        SELECT 'retention_audit_audit_id_seq ' || privilege FROM unnest(ARRAY['USAGE', 'SELECT', 'UPDATE']) AS privilege
+        WHERE has_sequence_privilege('attendance_api', 'attendance.retention_audit_audit_id_seq', privilege)
+        UNION
+        SELECT 'member of ' || roleid::regrole FROM pg_auth_members WHERE member = 'attendance_api'::regrole
+    )
+    SELECT item FROM held ORDER BY item;
+"""
+
+
+class MigrationSetupError(RuntimeError):
+    """Names migration files only, so the runner may print it."""
+
+
+class GrantSetupError(RuntimeError):
+    """Names tables and privileges only, so the runner may print it."""
+
+
+def check_retention_rights(query):
+    """Fail unless the Attendance login can read retention_jobs and nothing else in the ledger."""
+    held = tuple(query(RETENTION_RIGHTS_SQL).splitlines())
+    if held != ATTENDANCE_RETENTION_RIGHTS:
+        raise GrantSetupError(f'attendance_api retention rights are {list(held)}, '
+                              f'expected {list(ATTENDANCE_RETENTION_RIGHTS)}')
+    return list(held)
+
+
+def load_migrate(checkout):
+    """That checkout's own database/migrate.py; it reads the SQL files next to it."""
+    spec = importlib.util.spec_from_file_location('r1_migrate', Path(checkout) / 'database/migrate.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def migration_runner(root, tree):
+    """The one runner that covers this checkout and the Attendance checkout.
+
+    Without --tree they are the same checkout. With --tree either chain may be longer, but the
+    shorter one must be the start of the longer one with identical files. Anything else would need SQL outside the runner's history, so it is an error.
+    """
+    ours, theirs = load_migrate(root), load_migrate(tree)
+    longer, shorter = (theirs, ours) if len(theirs.MIGRATIONS) > len(ours.MIGRATIONS) else (ours, theirs)
+    for position, name in enumerate(shorter.MIGRATIONS):
+        if longer.MIGRATIONS[position] != name:
+            raise MigrationSetupError(f'Migration chains diverge at {name}')
+        if longer.file_sql(name)[1] != shorter.file_sql(name)[1]:
+            raise MigrationSetupError(f'Migration differs between checkouts: {name}')
+    if ATTENDANCE_RUNTIME not in longer.MIGRATIONS:
+        raise MigrationSetupError(f'{ATTENDANCE_RUNTIME} is in neither checkout')
+    return longer
+
+
+def apply_migrations(runner, database, psql):
+    """Apply the chain through the runner only, then prove each file ran exactly once."""
+    runner.apply(database, psql=psql)
+    applied = [(name, operation) for name, _checksum, operation in runner.history(database, psql)]
+    if applied != [(name, 'apply') for name in runner.MIGRATIONS]:
+        raise MigrationSetupError('Migration history does not list each migration exactly once')
+    return [name for name, _operation in applied]
+
+
 def connections(process, roles):
     if process in ('students', 'attendance'):
         return {'dsn': roles[process + '_api']}
     if process == 'worker':
-        return {'dsn': roles['photo_relay'], 'worker_dsn': roles['recognition_worker']}
+        return {'worker_dsn': roles['recognition_worker']}
     return {}  # Recognition API reads its own private DSN file.
 
 
@@ -162,7 +243,8 @@ class Stack:
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument('--tree', required=True, type=Path, help='checkout providing services/ (PR #147)')
+    parser.add_argument('--tree', type=Path, default=HERE.parents[2],
+                        help='run Attendance from another checkout (default: this checkout)')
     parser.add_argument('--ui-dist', required=True, type=Path, help='VITE_API_MODE=rest build output')
     parser.add_argument('--python', default=sys.executable)
     parser.add_argument('--attendance-image',
@@ -175,7 +257,6 @@ def main():
     sys.path[:0] = [str(root / 'tests/integration'), str(root / 'database'), str(root)]
     import checkpoint1_postgres as pg
     import checkpoint1_swift as swift
-    import migrate
 
     run_dir = Path(tempfile.mkdtemp(prefix='cirrus-r1-rest-'))
     logs = run_dir / 'logs'
@@ -186,11 +267,13 @@ def main():
                               'started_at': time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())}
     status = 1
     try:
+        migrate = migration_runner(root, tree)
         project = uuid4().hex   # also the Swift account, as in the S02-19 rehearsal
         bearers = {name: secrets.token_urlsafe(32) for name in
                    ('teacher', 'admin', 'attendance-service', 'recognition-service')}
         ports = {name: free_port() for name in
-                 ('postgres', 'swift', 'auth', 'students', 'attendance', 'recognition', 'attendance-tls', 'keystone', 'gateway')}
+                 ('postgres', 'swift', 'auth', 'students', 'attendance', 'recognition', 'attendance-tls', 'keystone', 'gateway',
+                  'worker')}
 
         db_key = secrets.token_urlsafe(24)
         db_name = pg.container_name()
@@ -199,16 +282,15 @@ def main():
         if not pg.wait_ready(db_name):
             raise RuntimeError('PostgreSQL did not become ready')
         psql = pg.psql_wrapper(run_dir, db_name)
-        migrate.apply(pg.DATABASE, psql=psql)
-        extra = 'attendance/003_service_runtime.sql'
-        migrate.run(pg.DATABASE, (tree / 'database/migrations' / extra).read_text(), psql)
-        record['database'] = {'image': pg.image(), 'migrations': [*migrate.MIGRATIONS, extra]}
+        record['database'] = {'image': pg.image(), 'migrations': apply_migrations(migrate, pg.DATABASE, psql)}
 
         roles = {}
         for role, grants in GRANTS.items():
             key = secrets.token_hex(24)
             migrate.run(pg.DATABASE, f"CREATE ROLE {role} LOGIN PASSWORD '{key}';" + grants, psql)
             roles[role] = pg.dsn(address, role, key)
+        record['database']['attendance_retention_rights'] = check_retention_rights(
+            lambda sql: migrate.run(pg.DATABASE, sql, psql))
         reader_dsn = roles['recognition_api']
         tls = run_dir / 'attendance-tls'
         tls.mkdir()
@@ -244,6 +326,7 @@ def main():
                         'attendance': origin(ports['attendance'], 'attendance'),
                         'recognition': origin(ports['recognition'], 'recognition')},
             'keystone': keystone,
+            'broker': f'http://127.0.0.1:{ports["worker"]}',
         }
         env = {'PATH': os.environ['PATH'], 'HOME': str(run_dir), 'LANG': 'C.UTF-8',
                'CIRRUS_ENV': 'development', 'CIRRUS_DATA_MODE': 'synthetic',
@@ -291,9 +374,9 @@ def main():
                 wait_port(port, process, seconds=60)
         record['services'] = {name: 'real' for name in ('auth', 'students', 'recognition')}
         record['services'].update({
-            'attendance': 'unmerged #147 runtime',
+            'attendance': 'real, from ' + ('this checkout' if tree == root else 'a separate checkout'),
             'worker': 'real worker, STAND-IN inference',
-            'photo.stored': 'STAND-IN local relay, no Kafka',
+            'photo.stored': 'Attendance dispatcher, STAND-IN producer and broker (local HTTP hand-off, no Kafka)',
             'keystone': 'STAND-IN /identity/v3, token validation and grants',
             'gateway': 'local harness including Attendance TLS proxy',
         })
@@ -304,7 +387,8 @@ def main():
         base = f'http://127.0.0.1:{ports["gateway"]}'
         print(json.dumps({'ready': base}), flush=True)
         if command:
-            child_env = os.environ | {'R1_BASE_URL': base, 'R1_USERNAME': keystone['username'], 'R1_PROJECT_ID': project}
+            child_env = os.environ | {'R1_BASE_URL': base, 'R1_USERNAME': keystone['username'], 'R1_PROJECT_ID': project,
+                                      'R1_BROKER_URL': config['broker']}
             child_env['R1_PASSWORD'] = keystone['password']
             status = subprocess.run(command, env=child_env).returncode
             record['command_exit'] = status
@@ -329,8 +413,12 @@ def main():
         after = record['database']['after'] = json.loads(counts.stdout)
         if after['recognition_results'] != after['photo_objects']:
             raise RuntimeError('Recognition row count does not match stored photos')
+        if after['photo_outbox_unpublished']:
+            raise RuntimeError('The photo dispatcher left photo.stored rows unpublished')
     except Exception as error:
         record['error'] = type(error).__name__
+        if isinstance(error, (MigrationSetupError, GrantSetupError)):
+            record['error_detail'] = str(error)
     finally:
         for name, process in stack.processes.items():
             if process.poll() is not None:
