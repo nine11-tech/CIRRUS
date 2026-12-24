@@ -2,8 +2,8 @@
 
 S03-11: the pinned CIRRUS release for the three-VM k3s cluster. One Helm chart,
 [charts/cirrus](charts/cirrus), deploys the five services (auth, students, attendance,
-notifications, recognition, plus the Recognition read API), PostgreSQL, Kafka and two release
-Jobs (Kafka topics, database migrations). Nothing here is deployed yet. The chart is
+notifications, recognition, plus the Recognition read API), the teacher UI (teacher-web),
+PostgreSQL, Kafka and two release Jobs (Kafka topics, database migrations). Nothing here is deployed yet. The chart is
 linted, rendered and checked in CI, and no cluster runs it.
 
 ```bash
@@ -32,7 +32,7 @@ on the designated host.
 | --- | --- |
 | `charts/cirrus/values.yaml` | Defaults: pools, resources, Secret references, PostgreSQL and Kafka images |
 | `charts/cirrus/values.schema.json` | Shapes Helm enforces before rendering (digest pattern, requests and limits, Secret refs) |
-| `charts/cirrus/templates/` | `services.yaml` (one Deployment, Service and ServiceAccount per service), `postgres.yaml`, `kafka.yaml`, `jobs.yaml` (topic and migration hooks), `reservations.yaml` (capacity held for planned workloads), shared rules in `_helpers.tpl` |
+| `charts/cirrus/templates/` | `services.yaml` (one Deployment, Service and ServiceAccount per service), `postgres.yaml`, `kafka.yaml`, `jobs.yaml` (topic, migration and database-role hooks), `reservations.yaml` (capacity held for planned workloads), shared rules in `_helpers.tpl` |
 | `fixtures/values-fixture.yaml` | The values the render check uses: placeholder service images only |
 | [scripts/checks/k8s_render.py](../../scripts/checks/k8s_render.py) | The render check, with [tests](../../tests/test_k8s_render.py) |
 
@@ -56,12 +56,16 @@ and memory for both. The check sums memory limits × replicas per pool and fails
 exceeds the VM's RAM in
 [single-host-plan.json](../architecture/single-host-plan.json) minus 1 GiB for Ubuntu and the
 k3s agent. It also fails if the CPU requests exceed the VM's vCPUs. The general pool holds
-the services, the read API, PostgreSQL, Kafka and the release Jobs (counted as if they ran
-with everything else, although they exit after install), plus `reservations`: 128 MiB for
-teacher-web and 512 MiB for an observability backend. Those two are in the plan but have no
-workload yet; a reservation keeps their share out of the services' reach, and the check fails
-if a plan component on a worker is neither rendered nor reserved. The reservation figures
-are planning numbers, not measurements.
+the services, the read API, teacher-web, PostgreSQL, Kafka and the release Jobs (counted as
+if they ran with everything else, although they exit after install), plus `reservations`:
+512 MiB for an observability backend. It is in the plan but has no workload yet; a reservation
+keeps its share out of the services' reach, and the check fails if a plan component on a
+worker is neither rendered nor reserved. The reservation figure is a planning number, not a
+measurement. With the defaults the general pool's memory limits come to 4,160 MiB of its
+5,120 MiB (6 GiB minus the 1 GiB reserve) and its CPU requests to 975m of 2,000m. That
+includes the migrations and database roles Jobs (128 MiB each), each pod sized with its
+credential-file init container, and teacher-web's 64 MiB limit, which replaced its 128 MiB
+reservation.
 Recognition is sized to the S03-13 ScaledObject's per-pod budget (requests equal limits,
 1000m and 1536Mi), and the check counts it at the ScaledObject's `maxReplicaCount` (3), so
 4.5 GiB of 8 GiB.
@@ -72,6 +76,7 @@ Recognition is sized to the S03-13 ScaledObject's per-pod budget (requests equal
 | students | general | 50m / 128Mi | 500m / 256Mi |
 | attendance | general | 100m / 128Mi | 500m / 384Mi |
 | notifications | general | 50m / 96Mi | 500m / 256Mi |
+| teacher-web | general | 25m / 32Mi | 250m / 64Mi (nginx, one worker, static files) |
 | postgres | general | 100m / 256Mi | 1 / 512Mi (as in Compose) |
 | kafka | general | 250m / 768Mi | 1 / 1Gi (as in Compose, heap 512m) |
 | recognition | recognition | 1000m / 1536Mi | 1000m / 1536Mi (S03-13 budget) |
@@ -116,9 +121,45 @@ Secrets are created out of band in the `cirrus` namespace, from files that never
 | `cirrus-module-scopes` | `module-scopes.json` | attendance and read API: module to project and role (`CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE`) |
 | `cirrus-service-identities` | `service-identities.json` | attendance and read API: the calling services' Keystone user IDs and rights (`CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE`) |
 | `cirrus-recognition-keystone` | `credential.json` | read API: the recognition-service user's application credential, role `worker` (`CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE`) |
+| `cirrus-kafka-tls` | `keystore.pem` | the Kafka broker's private key (unencrypted PKCS#8) followed by its certificate chain (`kafka.tls.keystoreRef`) |
 
 The Swift CA bundle is not secret: it comes from the ConfigMap `cirrus-swift-ca` (key
-`ca.pem`), mounted read-only (`configFiles`).
+`ca.pem`), mounted read-only (`configFiles`). The Kafka CA bundle comes the same way from the
+ConfigMap `cirrus-kafka-ca` (key `ca.pem`, `kafka.tls.ca`), described below.
+
+**Kafka takes TLS only.** These are the [S03-17 settings](../../scripts/tls/README.md) carried into
+the chart, as groundwork for S03-22. The broker's one network listener, `cirrus-kafka:9092`,
+is TLS 1.3 or 1.2. The KRaft controller listener is plaintext, but it is bound to the pod's
+loopback, so the pod network cannot reach it. The listener is named `TLS`, not `SSL`, because
+the image's start script wants a password-protected JKS keystore for any advertised `SSL://`
+listener, and this broker uses a PEM keystore. The keystore is a credential file like the services' files: the
+init container copies it, mode 0400, into the in-memory `/run/cirrus/secrets`. The broker trusts
+the CA ConfigMap as its truststore.
+Every client verifies the broker against the same ConfigMap and checks its host name:
+
+- attendance, notifications and recognition get `CIRRUS_KAFKA_CA_FILE` (`configFiles`). Their Kafka
+  clients merge `services/kafka_tls.py`'s settings: `security.protocol=ssl`, that CA,
+  certificate verification and `https` host-name checking. The settings are added after the
+  rest of the client config, so they cannot be overridden. With the variable unset (local
+  Compose, tests) the clients stay plaintext. With it set to an unusable file they refuse to
+  start;
+- the topic Job passes `--command-config` with the same settings to every `kafka-topics.sh` run;
+- the S03-13 ScaledObject reads the lag with `tls: enable` and the TriggerAuthentication
+  `cirrus-recognition-kafka`, which gives KEDA that ConfigMap's `ca.pem` and nothing else.
+
+The broker certificate must name `cirrus-kafka`, `cirrus-kafka.cirrus.svc.cluster.local` and
+`cirrus-kafka-0.cirrus-kafka.cirrus.svc.cluster.local`, and be valid for `serverAuth`. The CA
+private key never enters the cluster. With a key and certificate made outside the repo:
+
+```bash
+cat broker.key broker.pem > keystore.pem   # broker.key: PKCS#8, unencrypted
+kubectl -n cirrus create secret generic cirrus-kafka-tls --from-file=keystore.pem=keystore.pem
+kubectl -n cirrus create configmap cirrus-kafka-ca --from-file=ca.pem=ca.pem
+kubectl apply -n cirrus -f infrastructure/kubernetes/autoscaling/recognition-kafka-triggerauthentication.yaml
+```
+
+The chart does not issue or rotate the certificate. A new keystore takes effect when the broker
+restarts.
 
 **Credential files are copied, not mounted.** The attendance and recognition services read
 their DSN and Swift credential from files, and refuse a file that is a symlink, has more than
@@ -141,6 +182,14 @@ credential (the scopes and service map files).
 kubectl -n cirrus create secret generic cirrus-postgres --from-file=password=<file outside the repo>
 ```
 
+The password file must not end in a newline (write it with `printf '%s'`, not `echo`). The
+postgres image sets the superuser password at `initdb` from a password file and drops the
+newline, while the hook Jobs send `PGPASSWORD` with it. In the
+[k3s rehearsal](../../docs/evidence/sprint-3/S03-21.md) this failed the migrations Job with
+`password authentication failed for user "cirrus"`. Install into the namespace `cirrus`, as
+these commands do: the recognition worker's `KAFKA_BOOTSTRAP_SERVERS` is the full name
+`cirrus-kafka.cirrus.svc.cluster.local`, which KEDA needs.
+
 **Settings follow the code.** The attendance, recognition and read API settings are the
 names their entry points read (`services/attendance/__main__.py`,
 `services/recognition/consumer.py` and `runtime.py`, `services/recognition/__main__.py`), plus,
@@ -155,7 +204,10 @@ reads `CIRRUS_RECOGNITION_DSN_FILE`, a recognition-writer DSN.
 Values with no safe default (project IDs, the Swift endpoint and container, retention,
 the identity factories, the Keystone service project, the similarity threshold, the Attendance URL the read API calls) are
 empty in `values.yaml`, and an empty value stops the render, so each environment must set
-them. The worker does not listen on a port, so it has no `port` and no Service.
+them. The worker does not listen on a port, so it has no `port` and no Service. The auth,
+students and notifications settings (`CIRRUS_LISTEN_PORT`, `CIRRUS_DB_*`,
+`CIRRUS_KAFKA_BOOTSTRAP`) remain this chart's proposal: their entry points on dev read no
+settings yet. Each service owner confirms them when they build the image.
 
 **The Recognition read API (`recognition-api`)** is the worker's image with another entry
 point (`command: python3 -B -m services.recognition`), listening on 8080 as
@@ -190,9 +242,9 @@ the token file and the render check refuses it on the read API (`FORBIDDEN_SETTI
 Attendance reads no service credential yet: it makes no call to another service with one, so
 the chart gives it none until its code does. The one service map file serves both workloads,
 because each validator keeps only its own permissions from an entry (`_service_identity`). The worker (`recognition`) loads
-no Keystone factory and gets none of these. Students and Auth have Keystone factories
-(`students_validator`, `auth_validator`), but no entry point on this branch loads them, so the
-chart wires nothing for them yet (see "Not yet").
+no Keystone factory and gets none of these. Since #199, the Students and Auth entry points
+load `students_validator` and `auth_validator` and refuse to start without the Keystone
+settings (`services/startup.py`); this chart does not give them those settings yet (see "Not yet").
 
 **The recognition model.** The worker loads the selected detector and recognizer of
 [models.lock.json](../../services/recognition/experiments/models.lock.json) from the folder
@@ -278,8 +330,8 @@ fsGroup handling or the `local-path` provisioner, and the worker's models were n
 that the Job this rehearsal reads still uses the chart's user, a read-only root and 128 MiB,
 and downloads into the folder it mounts.
 
-**Release Jobs.** `helm install` and `helm upgrade` run two hooks after the release resources
-exist, and wait for them:
+**Release Jobs.** `helm install` and `helm upgrade` run three hooks after the release
+resources exist, in hook-weight order, and wait for each:
 
 - `cirrus-kafka-topics` runs the pinned Kafka image's `kafka-topics.sh` for each topic in
   `kafkaTopics.topics`: create if missing, then fail if the partition count differs (an
@@ -288,28 +340,63 @@ exist, and wait for them:
   [topics.json](../kafka/topics.json) with each topic's DLQ.
 - `cirrus-migrations` runs `database/migrate.py apply --database cirrus` as the PostgreSQL
   bootstrap user. Its image is a release input with no default (`images.cirrus-migrations`):
-  Python 3, the psql client and the repository's `database/` folder in `/opt/cirrus`.
+  Python 3, the psql client and the repository's `database/` folder in `/opt/cirrus`, built
+  from [docker/migrations](../docker/migrations/README.md).
+- `cirrus-database-roles` (after the migrations) runs `database/roles.py apply` with the same
+  image: one login role per [database/roles/](../../database/roles) file, holding exactly the
+  grants in it (anything else on the application schemas is revoked, so a removed grant goes
+  on the next upgrade). Every role membership the role holds, and every membership in it, is
+  revoked too, so a login cannot `SET ROLE` to another role and no other role can act as it;
+  the Job fails, changing nothing, if one cannot be revoked. Each role's password comes from the DSN Secret its service reads
+  (`databaseRoles.logins`): the role is the DSN's user, and PostgreSQL receives only a
+  SCRAM-SHA-256 verifier, never the password. Rotating a DSN Secret and running
+  `helm upgrade` rotates the role. The render check requires the roles to equal the
+  catalogue, each to read its service's Secret, and the Job to run after the migrations.
+  Grants exist for the roles whose service code and least privilege are on dev:
+  `attendance_api` (the Attendance HTTP service and its photo dispatcher: S02-19 uploads and
+  the S03-01 sessions, review, drafts, finalization and CSV), `recognition_worker` and
+  `recognition_api`.
+  [tests/test_postgresql_attendance_role.py](../../tests/test_postgresql_attendance_role.py)
+  reruns Attendance's own PostgreSQL tests with the service connected as `attendance_api`;
+  removing any one of its privileges makes them fail.
 
-Both retry (`backoffLimit` 10, 15 minutes at most) while PostgreSQL or Kafka start, and the
-services fail their own startup checks until both have run. Measured in Linux containers on
+All three retry (`backoffLimit` 10, 15 minutes at most) while PostgreSQL or Kafka start, and
+the services fail their own startup checks until they have run. Measured in Linux containers on
 2026-12-23, outside a cluster: the topic script created the catalogue on a fresh pinned
 broker as uid 1000 with a read-only root and a 384 MiB limit, a rerun passed unchanged, and a
-topic with other partitions failed it; the migration command applied the seven migrations to
+topic with other partitions failed it; the migration command applied the seven migrations then
+on dev (before #147's `attendance/003`) to
 a fresh pinned PostgreSQL as uid 10001 with a 128 MiB limit, and a rerun applied nothing.
+The image built from `docker/migrations` for linux/amd64 (native, on an Intel x86_64 host)
+and linux/arm64 (QEMU emulation on the same host, not an arm64 CPU) then ran the migrations and the roles
+the way the Jobs do (credentials copied into an in-memory folder at mode 0400, read-only
+root, no capabilities, 128 MiB): both applied, reruns changed nothing, each role logged in
+over TCP with SCRAM, and `recognition_api` was refused a `DELETE`.
+[tests/test_postgresql_roles.py](../../tests/test_postgresql_roles.py) covers the roles
+against an isolated cluster (exact grants, rotation, revocation, no password in the server
+log, bad inputs); it runs with the other PostgreSQL tests.
 
 **Install and removal order.** Create the Secrets and ConfigMaps the values reference first
 (the chart creates none): `cirrus-postgres`, the per-service credential Secrets including
 `cirrus-recognition-writer-db` and `cirrus-recognition-reader-db`, the four Keystone Secrets
 above, the `cirrus-gateway-ca`, `cirrus-swift-ca` and `cirrus-keystone-ca` ConfigMaps, and the
 filled `cirrus-recognition-models` claim. The read API no longer reads a
-`cirrus-recognition-attendance-token` Secret; delete it once the new release runs. The database
-roles behind the DSNs are an operator step today (the migrations create schemas and tables,
-not login roles). Then `helm install`; the hooks run after the Deployments are created.
+`cirrus-recognition-attendance-token` Secret; delete it once the new release runs. Each DSN
+Secret names its role as the user (`attendance_api`, `recognition_worker`,
+`recognition_api`) with a 16-128 character URL-safe password; the roles Job creates the roles
+from them. Then `helm install`; the hooks run after the Deployments are created.
+Do not pass `--wait` or `--atomic` (which implies `--wait`): Helm would then wait for the
+Deployments to become ready before it runs the post-install hooks, but the services stay
+unready until the hook Jobs have created the topics, the schema and the roles, so the install
+times out (and `--atomic` rolls it back). Give a longer `--timeout` instead, since Helm waits
+for each hook Job in turn and each may retry for up to 15 minutes while PostgreSQL or Kafka
+start, for example `helm install cirrus <chart> --namespace cirrus -f <values> --timeout 20m`;
+the same applies to `helm upgrade`.
+The Recognition read API's `CIRRUS_ATTENDANCE_BASE_URL` must end in `/api/v1/attendance`
+(for example `https://<gateway host>/api/v1/attendance`): the API refuses to start otherwise,
+and the render check rejects any other value.
 `helm uninstall` removes the workloads but keeps the hook Jobs' last run and the PostgreSQL
-and Kafka volumes; delete the Jobs, then the PVCs, only when the data is to go. The auth, students and notifications settings
-(`CIRRUS_LISTEN_PORT`, `CIRRUS_DB_*`, `CIRRUS_KAFKA_BOOTSTRAP`) remain this chart's proposal:
-their entry points on dev read no settings yet. Each service owner confirms them when they
-build the image.
+and Kafka volumes; delete the Jobs, then the PVCs, only when the data is to go.
 
 **One release per namespace, fixed names.** Resources are named `cirrus-<component>`, so
 services can reach `cirrus-postgres:5432` and `cirrus-kafka:9092` without templated hostnames.
@@ -332,13 +419,26 @@ same helm container and turns each manifest into JSON. The check covers:
 - no Secret is rendered and credentials come from `secretKeyRef` or the copied credential files;
 - a Secret volume is mounted only by an init container;
 - attendance, recognition and the read API get every setting their entry points and Keystone
-  factories read, the worker persists results, and the read API has no test-only Attendance
-  token file;
+  factories read, the worker persists results, the read API's Attendance URL ends in
+  `/api/v1/attendance`, and the read API has no test-only Attendance token file;
 - every file the code reads as private (`PRIVATE_FILES`: the Keystone credentials, module
   scopes and service map, the DSNs and the Swift credentials) is a `credentialFiles` copy,
   never a ConfigMap;
 - the worker's model folder is a read-only mount of a read-only PersistentVolumeClaim;
+- teacher-web is static files only: one container, no env, no init container, no Secret or
+  ConfigMap volume, the image's user (10001:10001) and port (8080), a readiness probe on
+  `/healthz` and a Service with a port named `http` for the gateway
+  ([web_image.py](../../scripts/checks/web_image.py) defines what the image provides);
 - the topic Job creates exactly the `topics.json` catalogue;
+- Kafka is TLS only: every listener reachable from the pod network maps to `SSL`. A plaintext
+  listener must be bound to loopback. The advertised and inter-broker listeners are `SSL`, TLS
+  1.2 and 1.3 only, PEM stores, and `https` host-name checking. The keystore is a copied
+  credential file and the truststore is a mounted ConfigMap key. Every workload with a Kafka
+  bootstrap setting sets `CIRRUS_KAFKA_CA_FILE` from that same key. Every `kafka-topics.sh` run
+  uses `--command-config` with `security.protocol=SSL`, host-name checking and that CA. The
+  TriggerAuthentication names the same ConfigMap and key;
+- the roles Job sets exactly the `database/roles/` roles, each from its service's DSN Secret,
+  after the migrations;
 - the S03-13 ScaledObject's target is rendered with requests and limits equal to its per-pod
   budget, and the Kafka address it reads (`bootstrapServersFromEnv`) is a fully qualified
   `<service>.cirrus.svc.cluster.local:<port>` of a rendered Service, because the KEDA operator
@@ -350,37 +450,68 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 44 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 67 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
 VM budget, recognition sized apart from S03-13, a short Kafka name KEDA cannot resolve,
-persistence off or without its DSN, the read API without its CA or on the recognition guest,
-a topic left out or resized, changed retention, no migration image, a reservation dropped
-or over budget, a Keystone credential, module scopes or service map from a ConfigMap, a
-Keystone setting left out, the test-only token file next to the service credential, and a
-model cache that is missing or not a claim.
+persistence off or without its DSN, the read API without its CA, with an Attendance URL
+missing its path or on the recognition guest,
+a topic left out or resized, changed retention, no migration image, a role left out, unknown
+or read from another Secret, a service DSN moved without its role, the roles Job off, a
+reservation over budget, Kafka without its TLS settings or keystore key, a Kafka client
+without the CA or trusting another CA, the broker CA moved without KEDA's, teacher-web
+left out, also reserved, without an image or limits, over budget, on the recognition guest,
+with a setting, a Secret, a credential file or a ConfigMap, on another port, without a
+readiness probe, or as another user, a Keystone credential, module scopes or service map
+from a ConfigMap, a Keystone setting left out, the test-only token file next to the service
+credential, and a model cache that is missing or not a claim.
 It passes only if each copy fails at the expected stage (helm or the check) for the expected
 reason. [tests/test_k8s_render.py](../../tests/test_k8s_render.py) runs under `make ci` with no
 Docker. It mutates manifests one rule at a time, for the rules values cannot reach (for
-example privileged containers, hostPath, a rendered Secret, `envFrom`).
+example privileged containers, hostPath, a rendered Secret, `envFrom`, a plaintext or
+`0.0.0.0` controller listener, TLS 1.1, or one `kafka-topics.sh` run without TLS).
 
 ## Not yet
 
 - The hook Jobs on k3s: the measurements above ran in plain containers, not a cluster.
-- Database login roles and their grants as a Job: the DSN Secrets assume they exist.
-- Probes for the other services: only the read API has a health endpoint (`probes` takes them).
+- A pushed migrations image: `images.cirrus-migrations` is a placeholder until the release
+  build, and the arm64 image has run only under emulation.
+- A role for the S03-07 retention maintenance job (`services/retention.py`): the chart does
+  not run it, and its grants (docs/operations/privacy-retention.md) need their own role.
+- Roles for students and notifications: their entry points read no database settings on dev
+  yet, so there is no least privilege to grant.
+- Attendance's full runtime in the chart. `python -m services.attendance` (what the chart
+  runs) starts the HTTP server without the roster and result clients, so creating a session
+  or binding a recognition result answers 503; only the trusted-factory entry point
+  (`runtime_main`) wires them. The finalization dispatcher (`--mode outbox`, which publishes
+  `attendance.generated`) is not deployed either, and would need its own role (SELECT and
+  delivery-column UPDATE on `attendance.finalization_outbox`).
+- Probes for the other services: only the read API and teacher-web have a health endpoint
+  (`probes` takes them).
 - The recognition model claim on k3s: the fill Job is rehearsed in local containers with
   synthetic files only, not run on a cluster or against Hugging Face. The worker's startup
   check against `models.lock.json` is the verification.
-- Keystone for Students and Auth: their factories exist (`students_validator`,
-  `auth_validator`), but no entry point loads one yet, so the chart sets no Keystone setting
-  for them. Attendance's own service credential (`CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE`)
-  waits until Attendance calls another service with it.
+- Keystone for Students and Auth: since #199 their entry points load `students_validator` and
+  `auth_validator` and need the Keystone settings (Students also the service map and its
+  DSN file), but this chart sets none of them yet. Attendance's own service credential
+  (`CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE`) waits until Attendance calls another service
+  with it.
 - A real Keystone: the settings are rendered and checked, not used against Keystone yet;
   the validation user's policy change is in the Auth README and is not verified.
-- The teacher-web and observability workloads: the chart holds their reservations only.
-- NetworkPolicies, TLS on the Kafka listener and PodDisruptionBudgets.
+- The observability workload: the chart holds its reservation only.
+- A published teacher-web image: `make web-image` builds and checks it locally
+  ([infrastructure/docker/teacher-web](../docker/teacher-web/README.md)). The release build,
+  `make web-image-release VITE_KEYSTONE_PROJECT_ID=<id>`, needs the deployment's Keystone
+  project ID and fixes it in the image. Its digest is pinned with the other release images.
+- NetworkPolicies and PodDisruptionBudgets.
+- TLS for PostgreSQL and the services' HTTP in the chart: only Kafka is done.
+- KEDA reading the lag over TLS has not been run. The live check now uses a TLS broker,
+  the TriggerAuthentication and the CA ConfigMap, but it needs the KEDA release download.
+  The TriggerAuthentication is not validated against a schema, because only KEDA's ScaledObject
+  schema is vendored.
+- Issuing and rotating the Kafka certificate (cert-manager, as `scripts/tls/README.md`
+  describes). With more than one broker, the controller listener must also move to TLS.
 - Validation of the chart against the Kubernetes API schemas. kubeconform is pinned in
   `versions.toml` (S03-13 uses it for the ScaledObject), but the chart check needs a pinned
   Kubernetes schema bundle, because it runs without network access.

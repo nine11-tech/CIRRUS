@@ -39,7 +39,35 @@ SERVICE_PERMISSIONS = frozenset({"students.roster.read", "recognition.read", "at
 
 
 class IdentityUnavailable(Exception):
-    """A sanitized identity dependency failure; callers must deny access."""
+    """A sanitized identity dependency failure; callers must deny access.
+
+    `operation` and `outcome` are fixed words chosen in this module, plus at most an HTTP
+    status number. They never hold a token, an ID, a URL or a body, so they may be logged.
+    """
+
+    def __init__(self, message, operation="call", outcome="no response"):
+        super().__init__(message)
+        self.operation, self.outcome = operation, outcome
+
+
+def log_identity_failure(logger, error):
+    """Write one line for a failed Keystone call. Return False for any other exception."""
+    if not isinstance(error, IdentityUnavailable):
+        return False
+    logger.error("Keystone %s failed: %s", error.operation, error.outcome)
+    return True
+
+
+def _operation(method, path):
+    """The logged name of a Keystone call. The path itself holds IDs and is never logged."""
+    if path == "/auth/tokens":
+        return "service login" if method == "POST" else "token validation"
+    return "group lookup" if path.startswith("/users/") else "role lookup"
+
+
+def _no_answer(error):
+    reason = error.reason if isinstance(error, urllib.error.URLError) else error
+    return "timeout" if isinstance(reason, TimeoutError) else "no response"
 
 
 @dataclass(frozen=True)
@@ -143,8 +171,8 @@ def _credential(path):
         raise ValueError("invalid Keystone credential file") from None
 
 
-def _private_object(path):
-    """Read a private JSON object without following symlinks in any path component."""
+def private_bytes(path):
+    """Read a private file without following symlinks in any path component."""
     if (not isinstance(path, str) or not os.path.isabs(path)
             or path != os.path.normpath(path) or path == os.path.sep):
         raise ValueError
@@ -170,7 +198,11 @@ def _private_object(path):
         os.close(directory)
     if len(raw) > 16384:
         raise ValueError
-    data = _json(raw)
+    return raw
+
+
+def _private_object(path):
+    data = _json(private_bytes(path))
     if type(data) is not dict:
         raise ValueError
     return data
@@ -239,6 +271,7 @@ class RenewableToken:
         self._issue, self._clock, self._margin = issue, clock, margin
         self._lock = Lock()
         self._current = None
+        self._failure = None  # (operation, outcome) of the last renewal, for callers that waited
         self._finished = 0
 
     def _usable(self, margin):
@@ -257,10 +290,14 @@ class RenewableToken:
             if bearer is not None:
                 return bearer
             if waited:
-                raise IdentityUnavailable("Keystone service authentication failed")
-            self._current = None
+                raise IdentityUnavailable("Keystone service authentication failed",
+                                          *(self._failure or ("service login", "no response")))
+            self._current = self._failure = None
             try:
                 self._current = self._issue()
+            except IdentityUnavailable as error:
+                self._failure = error.operation, error.outcome
+                raise
             finally:
                 self._finished += 1
             return self._current[0]
@@ -289,6 +326,7 @@ class KeystoneClient:
         self.opener = opener
 
     def _request(self, method, *, headers=None, payload=None, path="/auth/tokens"):
+        status = None
         try:
             request = urllib.request.Request(self.endpoint + path, method=method,
                                              headers=headers or {}, data=payload)
@@ -304,8 +342,12 @@ class KeystoneClient:
                 raise ValueError
             # A redirect is never followed; callers refuse every status they do not expect.
             return status, response_headers, body
-        except Exception:
-            raise IdentityUnavailable("Keystone identity dependency unavailable") from None
+        except Exception as error:
+            outcome = _no_answer(error)
+            if outcome != "timeout" and status is not None:
+                outcome = f"HTTP {status:d}"
+            raise IdentityUnavailable("Keystone identity dependency unavailable",
+                                      _operation(method, path), outcome) from None
 
     def issue(self, project, role):
         """Authenticate; accept only a token for exactly this project, method and role."""
@@ -325,7 +367,8 @@ class KeystoneClient:
                 raise ValueError
             return bearer, _expiry(token["expires_at"])
         except (ValueError, KeyError, TypeError, UnicodeError, RecursionError, AttributeError):
-            raise IdentityUnavailable("Keystone service authentication failed") from None
+            raise IdentityUnavailable("Keystone service authentication failed",
+                                      "service login", f"HTTP {status:d}") from None
 
 
 class KeystoneValidator(KeystoneClient):
@@ -381,7 +424,8 @@ class KeystoneValidator(KeystoneClient):
         if status == 404:
             return None
         if status != 200:
-            raise IdentityUnavailable("Keystone token validation failed")
+            raise IdentityUnavailable("Keystone token validation failed",
+                                      "token validation", f"HTTP {status:d}")
         try:
             token = _json(body)["token"]
             user, scope = token.get("user"), token.get("project")
@@ -455,15 +499,15 @@ class KeystoneValidator(KeystoneClient):
         except IdentityUnavailable:
             raise  # Already sanitized: fixed text, at most with an HTTP status.
         except Exception:
-            raise IdentityUnavailable("Keystone identity response or grants invalid") from None
+            raise IdentityUnavailable("Keystone identity response or grants invalid",
+                                      "token validation", f"HTTP {status:d}") from None
 
     def _service_identity(self, subject, project, role_names):
         """Rights of a reviewed service user, or none. Never a human."""
         denied = Identity(subject, project, role_names & _KNOWN_ROLES, False)
         grant = self.service_map.get(subject)
-        # `service` is the validation credential's role; it must never carry application rights.
-        if (grant is None or grant.project_id != project
-                or role_names & (_KNOWN_ROLES | {"service"}) != {"worker"}):
+        # Compare every role in the token: any role besides `worker`, known or not, gives no rights.
+        if grant is None or grant.project_id != project or role_names != {"worker"}:
             return denied
         permissions = grant.permissions & self.permissions
         if not permissions:
@@ -500,21 +544,29 @@ class KeystoneGroupResolver:
 
     def _collection(self, path, key):
         status, body = self.validator._get(path)
+        operation, outcome = _operation("GET", path), f"HTTP {status:d}"
         if status != 200:
-            raise IdentityUnavailable(f"Keystone grant lookup failed with HTTP {status:d}")
-        data = _json(body)
-        if (type(data) is not dict or type(data.get(key)) is not list
-                or type(data.get("links")) is not dict
-                or data["links"].get("next") is not None
-                or len(data[key]) > 64):
-            raise ValueError("incomplete Keystone grant collection")
-        result = {}
-        for item in data[key]:
-            if (type(item) is not dict or not isinstance(item.get("id"), str)
-                    or not _ID.fullmatch(item["id"]) or item["id"] in result):
-                raise ValueError("ambiguous Keystone grant collection")
-            result[item["id"]] = item
-        return result
+            raise IdentityUnavailable(f"Keystone grant lookup failed with HTTP {status:d}", operation, outcome)
+        try:
+            data = _json(body)
+            if (type(data) is not dict or type(data.get(key)) is not list
+                    or type(data.get("links")) is not dict
+                    or data["links"].get("next") is not None
+                    or len(data[key]) > 64):
+                raise ValueError("incomplete Keystone grant collection")
+            result, names = {}, set()
+            for item in data[key]:
+                if (type(item) is not dict or not isinstance(item.get("id"), str)
+                        or not _ID.fullmatch(item["id"]) or item["id"] in result):
+                    raise ValueError("ambiguous Keystone grant collection")
+                if key == "roles":
+                    if not isinstance(item.get("name"), str) or item["name"] in names:
+                        raise ValueError("ambiguous Keystone role")
+                    names.add(item["name"])
+                result[item["id"]] = item
+            return result
+        except (ValueError, UnicodeError, RecursionError):
+            raise IdentityUnavailable("Keystone identity response or grants invalid", operation, outcome) from None
 
     def __call__(self, subject, project, methods, roles):
         if methods != frozenset({"password"}) or roles & _KNOWN_ROLES != {"teacher"}:
@@ -526,12 +578,8 @@ class KeystoneGroupResolver:
         assignments = set()
         for group in groups:
             values = self._collection(f"/projects/{project}/groups/{group}/roles", "roles")
-            names = set()
             for role in values.values():
-                name = role.get("name")
-                if not isinstance(name, str) or name in names:
-                    raise ValueError("ambiguous Keystone role")
-                names.add(name)
+                name = role["name"]
                 if name in roles and any(m.project_id == project and m.required_role == name
                                          for m in self.validator.module_map.values()):
                     assignments.add((group, project, name))

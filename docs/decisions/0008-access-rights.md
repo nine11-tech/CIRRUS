@@ -27,6 +27,8 @@ on the CIRRUS project and one application credential. Rights come from a private
 project, modules and permissions. The map accepts only `students.roster.read`, `recognition.read` and
 `attendance.read`; anything else stops the process at startup. A service identity is never human, so the
 contracts keep review, draft and finalization closed to it. The role `worker` alone gives nothing.
+A received service token gets its mapped rights only if `worker` is its only role. Any other role in the
+token, known to CIRRUS or not, such as `reader`, leaves it without rights.
 
 **The validation credential stays separate.** Its role is `service`. It validates tokens and reads groups,
 and never receives an application right, even if someone lists it in the map.

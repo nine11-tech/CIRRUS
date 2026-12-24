@@ -150,6 +150,10 @@ services:
       CIRRUS_KEYSTONE_CA_FILE:
         configMap: cirrus-keystone-ca
         key: ca.pem
+      # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
+      CIRRUS_KAFKA_CA_FILE:
+        configMap: cirrus-kafka-ca
+        key: ca.pem
     probes: {}
     resources:
       requests: {cpu: 100m, memory: 128Mi}
@@ -173,6 +177,11 @@ services:
       CIRRUS_DB_PASSWORD:
         name: cirrus-notifications-db
         key: password
+    configFiles:
+      # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
+      CIRRUS_KAFKA_CA_FILE:
+        configMap: cirrus-kafka-ca
+        key: ca.pem
     probes: {}
     resources:
       requests: {cpu: 50m, memory: 96Mi}
@@ -218,6 +227,10 @@ services:
       CIRRUS_SWIFT_CA_FILE:
         configMap: cirrus-swift-ca
         key: ca.pem
+      # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
+      CIRRUS_KAFKA_CA_FILE:
+        configMap: cirrus-kafka-ca
+        key: ca.pem
     probes: {}
     # An existing PersistentVolumeClaim that holds the four pinned files of
     # services/recognition/experiments/models.lock.json (the selected detector and recognizer
@@ -251,7 +264,8 @@ services:
       CIRRUS_RECOGNITION_PROJECT_ID: ""
       # The API reads the session and photo binding from Attendance over verified HTTPS only
       # (docs/decisions/0007-recognition-read-model.md). In the cluster Attendance serves plain HTTP, so this is the gateway's
-      # HTTPS address, e.g. https://<gateway host>, with its CA in cirrus-gateway-ca.
+      # HTTPS address with the Attendance path, e.g. https://<gateway host>/api/v1/attendance (the API
+      # refuses to start without that path: services/recognition/bindings.py), with its CA in cirrus-gateway-ca.
       CIRRUS_ATTENDANCE_BASE_URL: ""
       # Trusted local factory for the Recognition Keystone validator (module:function).
       CIRRUS_RECOGNITION_AUTH_FACTORY: ""
@@ -296,6 +310,30 @@ services:
     resources:
       requests: {cpu: 50m, memory: 96Mi}
       limits: {cpu: 500m, memory: 256Mi}
+    autoscaling: {enabled: false}
+    ingress: {enabled: false}
+
+  teacher-web:
+    # The teacher UI (S03-24): the REST build of apps/web served by nginx
+    # (infrastructure/docker/teacher-web, make web-image). Static files only: no settings, no
+    # credential, no API; the browser calls /api/v1 and /identity/v3 on the same gateway, which
+    # routes / to this Service (gateway/ingressroutes.yaml, cirrus-teacher-web).
+    enabled: true
+    pool: general
+    replicas: 1
+    port: 8080
+    args: []
+    env: {}
+    probes:
+      readinessProbe:
+        httpGet: {path: /healthz, port: http}
+        periodSeconds: 5
+        failureThreshold: 3
+    # nginx with one worker serving a few hundred KiB; the limit leaves room for keep-alive
+    # connections from a classroom.
+    resources:
+      requests: {cpu: 25m, memory: 32Mi}
+      limits: {cpu: 250m, memory: 64Mi}
     autoscaling: {enabled: false}
     ingress: {enabled: false}
 
@@ -367,12 +405,24 @@ migrations:
     requests: {cpu: 50m, memory: 64Mi}
     limits: {cpu: 500m, memory: 128Mi}
 
+# database/roles.py apply, after the migrations: one login role per database/roles/<role>.sql.
+# Each login is the DSN Secret its service reads; the role's password is the DSN's password.
+# make k8s-render requires these roles to equal database/roles/ and each Secret to be the one
+# its service mounts. Same image, working directory and resources as the migrations.
+databaseRoles:
+  enabled: true
+  backoffLimit: 10
+  activeDeadlineSeconds: 900
+  logins:
+    attendance_api: {name: cirrus-attendance-db, key: dsn}
+    recognition_worker: {name: cirrus-recognition-writer-db, key: dsn}
+    recognition_api: {name: cirrus-recognition-reader-db, key: dsn}
+
 # Capacity held on a pool for planned workloads the chart does not render yet, counted by the
 # placement budget so the services cannot spend it. Planning figures, not measurements:
-#   teacher-web    the static teacher UI (S03-24), built with the release images
 #   observability  a metrics backend; S03-14 telemetry is in-process today (loopback /metrics)
+# teacher-web is rendered now (services.teacher-web), so it holds no reservation.
 reservations:
-  teacher-web: {pool: general, cpu: 50m, memory: 128Mi}
   observability: {pool: general, cpu: 100m, memory: 512Mi}
 
 kafka:
@@ -384,6 +434,17 @@ kafka:
   heapOpts: -Xms256m -Xmx512m
   # Official image user (appuser).
   uid: 1000
+  # TLS only (S03-17). The broker has no plaintext listener on the network: clients connect to
+  # 9092 over TLS 1.2+ and verify the broker against `ca`; the KRaft controller listener is bound
+  # to the pod's loopback. Both objects must already exist in the namespace (the chart creates
+  # neither). The certificate must name cirrus-kafka, cirrus-kafka.<namespace>.svc.cluster.local
+  # and cirrus-kafka-0.cirrus-kafka.<namespace>.svc.cluster.local (infrastructure/kubernetes/README.md).
+  tls:
+    # Secret: the broker's PEM private key (unencrypted) followed by its certificate chain.
+    keystoreRef: {name: cirrus-kafka-tls, key: keystore.pem}
+    # ConfigMap: the PEM CA bundle. The services, the topics Job and the S03-13 ScaledObject
+    # verify the broker against it, and the broker uses it as its own truststore.
+    ca: {configMap: cirrus-kafka-ca, key: ca.pem}
   storage:
     storageClassName: local-path
     size: 5Gi

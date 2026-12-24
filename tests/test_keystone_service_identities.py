@@ -95,6 +95,20 @@ class ServiceIdentityTests(unittest.TestCase):
             with self.subTest(label=label):
                 self.assert_no_rights(credential)
 
+    def test_only_the_single_role_worker_keeps_the_mapped_rights(self):
+        mapped = {ATTENDANCE_SERVICE: {'students': {'students.roster.read'}, 'recognition': {'recognition.read'}},
+                  RECOGNITION_SERVICE: {'attendance': {'attendance.read'}}}
+        for name, expected in mapped.items():
+            for service in FACTORIES:
+                with self.subTest(identity=name, service=service, roles=('worker',)):
+                    identity = self.validator(service).validate(self.keystone.service_token(name))
+                    self.assertEqual(identity.module_permissions,
+                                     {MODULE: expected[service]} if service in expected else {})
+            for extra in ('reader', 'member', 'synthetic-unknown-role'):
+                for roles in (('worker', extra), (extra, 'worker')):
+                    with self.subTest(identity=name, roles=roles):
+                        self.assert_no_rights(self.keystone.service_token(name, roles=roles))
+
     def test_the_validation_credential_has_no_application_rights(self):
         issued = self.keystone.service_token(VALIDATION, project=SERVICE_PROJECT, roles=('service',))
         self.assert_no_rights(issued)

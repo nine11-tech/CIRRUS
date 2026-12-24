@@ -51,30 +51,72 @@ def workload(name, image, pool, kind='Deployment', memory='256Mi', cpu='100m', c
     }
 
 
-def with_secret_file(doc, *env_names):
-    """The chart's credentialFiles shape: Secret volume in the init container only, in-memory copy."""
+def with_secret_files(doc, sources, env=True):
+    """The chart's credentialFiles shape for several files: {file name: Secret}. With env, the
+    main container gets <NAME>=<in-memory path> for each (a service); without, it does not (the
+    roles Job passes paths as arguments)."""
     spec = doc['spec']['template']['spec']
     main = spec['containers'][0]
-    spec['initContainers'] = [dict(copy.deepcopy(main), name='install-secret-files', env=[],
-                                   volumeMounts=[{'name': 'secret-files', 'mountPath': k8s.CREDENTIAL_FILE_DIR},
-                                                 {'name': 'src', 'mountPath': '/run/cirrus/secret-sources/x',
-                                                  'readOnly': True}])]
-    main['env'] = main['env'] + [{'name': name, 'value': f'{k8s.CREDENTIAL_FILE_DIR}/{name.lower()}'}
-                                 for name in env_names or ('CIRRUS_SWIFT_CREDENTIAL_FILE',)]
+    mounts = [{'name': 'secret-files', 'mountPath': k8s.CREDENTIAL_FILE_DIR}]
+    for index, (name, ref) in enumerate(sorted(sources.items())):
+        mounts.append({'name': f'src-{index}', 'mountPath': f'/run/cirrus/secret-sources/{name.lower()}',
+                       'readOnly': True})
+        items = [{'key': 'dsn', 'path': 'value'}]
+        spec['volumes'].append({'name': f'src-{index}', 'secret': {'secretName': ref, 'defaultMode': 288, 'items': items}})
+        if env:
+            main['env'] = main['env'] + [{'name': name, 'value': f'{k8s.CREDENTIAL_FILE_DIR}/{name.lower()}'}]
+    spec['initContainers'] = [dict(copy.deepcopy(main), name='install-secret-files', env=[], volumeMounts=mounts)]
     main['volumeMounts'] = [{'name': 'secret-files', 'mountPath': k8s.CREDENTIAL_FILE_DIR, 'readOnly': True}]
-    spec['volumes'] += [{'name': 'secret-files', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '1Mi'}},
-                        {'name': 'src', 'secret': {'secretName': 'cirrus-recognition-swift', 'defaultMode': 288,
-                                                   'items': [{'key': 'credential.json', 'path': 'value'}]}}]
+    spec['volumes'].append({'name': 'secret-files', 'emptyDir': {'medium': 'Memory', 'sizeLimit': '1Mi'}})
     return doc
 
 
+def service_with_settings(name, files, **settings):
+    """A service with every SERVICE_SETTINGS entry: plain values, and `files` as credential files."""
+    env = [{'name': n, 'value': settings.get(n, 'synthetic')}
+           for n in sorted(k8s.SERVICE_SETTINGS[name] - set(files))]
+    image = PLACEHOLDER.replace('auth', name.removeprefix('cirrus-').removesuffix('-api'))  # the read API is the worker's image
+    doc = workload(name, image, 'general', env=env)
+    return with_secret_files(doc, files)
+
+
+ROLE_DSN_SOURCES = {'attendance_api': 'cirrus-attendance-db', 'recognition_worker': 'cirrus-recognition-writer-db',
+                    'recognition_api': 'cirrus-recognition-reader-db'}
+
+
+def roles_job(sources=None, weight='1'):
+    sources = sources or ROLE_DSN_SOURCES
+    job = workload(k8s.ROLES_JOB, PLACEHOLDER.replace('auth', 'migrations'), 'general', kind='Job',
+                   memory='128Mi', container='roles')
+    del job['spec']['replicas']
+    job['metadata']['annotations'] = {'helm.sh/hook-weight': weight}
+    command = ['python3', '-B', 'database/roles.py', 'apply', '--database', 'cirrus']
+    for role in sorted(sources):
+        command += ['--login', f'{role}={k8s.CREDENTIAL_FILE_DIR}/{role}']
+    job['spec']['template']['spec']['containers'][0]['command'] = command
+    return with_secret_files(job, sources, env=False)
+
+
+def migrations_job():
+    job = workload('cirrus-migrations', PLACEHOLDER.replace('auth', 'migrations'), 'general', kind='Job',
+                   memory='128Mi', container='migrate')
+    del job['spec']['replicas']
+    job['metadata']['annotations'] = {'helm.sh/hook-weight': '0'}
+    return job
+
+
 KAFKA_FQDN = 'cirrus-kafka.cirrus.svc.cluster.local:9092'
+ATTENDANCE_URL = 'https://gateway.fixture.invalid/api/v1/attendance'
 MODEL_CACHE = '/var/cache/cirrus-models'
+# The Keystone validator's private files, as values.yaml names their Secrets.
+KEYSTONE_FILES = {'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE': 'cirrus-keystone-validation',
+                  'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE': 'cirrus-module-scopes',
+                  'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE': 'cirrus-service-identities'}
 
 
 def recognition():
-    files = ('CIRRUS_SWIFT_CREDENTIAL_FILE', 'CIRRUS_RECOGNITION_DSN_FILE')
-    settings = sorted(k8s.SERVICE_SETTINGS['cirrus-recognition'] - set(files))
+    files = {'CIRRUS_SWIFT_CREDENTIAL_FILE', 'CIRRUS_RECOGNITION_DSN_FILE'}
+    settings = sorted(k8s.SERVICE_SETTINGS['cirrus-recognition'] - files)
     fixed = {'KAFKA_BOOTSTRAP_SERVERS': KAFKA_FQDN, 'CIRRUS_RECOGNITION_PERSIST_RESULTS': '1',
              k8s.MODEL_SETTING: MODEL_CACHE}
     env = [{'name': name, 'value': fixed.get(name, 'synthetic')} for name in settings]
@@ -83,7 +125,8 @@ def recognition():
     budget = {'cpu': '1000m', 'memory': '1536Mi'}
     doc['spec']['template']['spec']['containers'][0]['resources'] = {'requests': dict(budget),
                                                                      'limits': dict(budget)}
-    with_secret_file(doc, *files)
+    with_kafka_ca(with_secret_files(doc, {'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-recognition-swift',
+                                          'CIRRUS_RECOGNITION_DSN_FILE': 'cirrus-recognition-writer-db'}))
     # The chart's modelCache: the operator's claim, read-only in the volume and the mount.
     spec = doc['spec']['template']['spec']
     spec['containers'][0]['volumeMounts'].append({'name': 'model-cache', 'mountPath': MODEL_CACHE,
@@ -101,6 +144,43 @@ def model_mount(docs):
     return next(m for m in container(docs, 'cirrus-recognition')['volumeMounts'] if m['name'] == 'model-cache')
 
 
+KAFKA_CA = {'name': 'cirrus-kafka-ca', 'items': [{'key': 'ca.pem', 'path': 'ca.pem'}]}
+KAFKA_CA_PATH = '/etc/cirrus/config/cirrus_kafka_ca_file/value'
+
+
+def mount_kafka_ca(doc, folder, path='ca.pem', name='kafka-ca'):
+    spec = doc['spec']['template']['spec']
+    main = spec['containers'][0]
+    main['volumeMounts'] = main.get('volumeMounts', []) + [{'name': name, 'mountPath': folder, 'readOnly': True}]
+    spec['volumes'].append({'name': name, 'configMap': dict(KAFKA_CA, items=[{'key': 'ca.pem', 'path': path}])})
+    return doc
+
+
+def with_kafka_ca(doc):
+    """A Kafka client as the chart's configFiles render it: CIRRUS_KAFKA_CA_FILE from the CA ConfigMap."""
+    main = doc['spec']['template']['spec']['containers'][0]
+    main['env'] = [e for e in main['env'] if e['name'] != 'CIRRUS_KAFKA_CA_FILE'] + [
+        {'name': 'CIRRUS_KAFKA_CA_FILE', 'value': KAFKA_CA_PATH}]
+    return mount_kafka_ca(doc, KAFKA_CA_PATH.rsplit('/', 1)[0], 'value', 'cfg-cirrus-kafka-ca-file')
+
+
+def kafka_broker():
+    """The broker as kafka.yaml renders it (S03-17): TLS only on the network."""
+    env = {'KAFKA_LISTENERS': 'TLS://:9092,CONTROLLER://localhost:9093',
+           'KAFKA_ADVERTISED_LISTENERS': 'TLS://cirrus-kafka-0.cirrus-kafka.cirrus.svc.cluster.local:9092',
+           'KAFKA_LISTENER_SECURITY_PROTOCOL_MAP': 'TLS:SSL,CONTROLLER:PLAINTEXT',
+           'KAFKA_INTER_BROKER_LISTENER_NAME': 'TLS', 'KAFKA_SSL_KEYSTORE_TYPE': 'PEM',
+           'KAFKA_SSL_KEYSTORE_LOCATION': f'{k8s.CREDENTIAL_FILE_DIR}/kafka_tls_keystore',
+           'KAFKA_SSL_TRUSTSTORE_TYPE': 'PEM', 'KAFKA_SSL_TRUSTSTORE_LOCATION': '/etc/kafka/ca/ca.pem',
+           'KAFKA_SSL_ENABLED_PROTOCOLS': 'TLSv1.3,TLSv1.2', 'KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM': 'https'}
+    doc = workload('cirrus-kafka', KAFKA, 'general', kind='StatefulSet', memory='1Gi', container='kafka',
+                   writable=True, env=[{'name': k, 'value': v} for k, v in env.items()])
+    doc = with_secret_files(doc, {'KAFKA_TLS_KEYSTORE': 'cirrus-kafka-tls'}, env=False)
+    # Only the broker itself writes to its root (WRITABLE_ROOT); the installer does not.
+    doc['spec']['template']['spec']['initContainers'][0]['securityContext']['readOnlyRootFilesystem'] = True
+    return mount_kafka_ca(doc, '/etc/kafka/ca', name='ca')
+
+
 def kafka_service():
     return {'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'cirrus-kafka'},
             'spec': {'clusterIP': 'None', 'ports': [{'name': 'kafka', 'port': 9092}]}}
@@ -109,18 +189,23 @@ def kafka_service():
 def topics():
     """The rendered topic ConfigMap and Job, from the catalogue (what jobs.yaml renders)."""
     lines, replication, config = k8s.expected_topics(ROOT)
-    script = f'--replication-factor {replication}' + ''.join(f' --config "{k}={v}"' for k, v in config.items())
+    script = ("printf '%s\\n' security.protocol=SSL ssl.truststore.type=PEM "
+              'ssl.truststore.location=/etc/cirrus/kafka-ca/ca.pem ssl.endpoint.identification.algorithm=https '
+              '> /tmp/client.properties; "$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties '
+              f'--create --replication-factor {replication}'
+              + ''.join(f' --config "{k}={v}"' for k, v in config.items())
+              + '; "$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties --describe')
     job = workload(k8s.TOPICS_JOB, KAFKA, 'general', kind='Job', memory='384Mi', container='kafka-topics')
     del job['spec']['replicas']
     job['spec']['template']['spec']['containers'][0]['args'] = [script]
+    mount_kafka_ca(job, '/etc/cirrus/kafka-ca')
     return [job, {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': k8s.TOPICS_JOB},
                   'data': {'topics.txt': '\n'.join(lines) + '\n'}}]
 
 
 def reserved(**entries):
     """The capacity ConfigMap. Plan components this synthetic release leaves out are reserved."""
-    data = {'attendance': 'pool=general cpu=100m memory=384Mi',
-            'notifications': 'pool=general cpu=50m memory=256Mi',
+    data = {'notifications': 'pool=general cpu=50m memory=256Mi',
             'teacher-web': 'pool=general cpu=50m memory=128Mi',
             'observability': 'pool=general cpu=100m memory=512Mi', **entries}
     return {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': k8s.RESERVATIONS},
@@ -139,9 +224,18 @@ def release():
         kafka_service(),
         workload('cirrus-postgres', POSTGRES, 'general', kind='StatefulSet', memory='512Mi',
                  container='postgres'),
-        workload('cirrus-kafka', KAFKA, 'general', kind='StatefulSet', memory='1Gi',
-                 container='kafka', writable=True),
+        kafka_broker(),
+        with_kafka_ca(service_with_settings('cirrus-attendance', {
+            'CIRRUS_DATABASE_DSN_FILE': 'cirrus-attendance-db',
+            'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-attendance-swift', **KEYSTONE_FILES})),
+        service_with_settings('cirrus-recognition-api',
+                              dict((('CIRRUS_RECOGNITION_DSN_FILE', 'cirrus-recognition-reader-db'),
+                                    ('CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE', 'cirrus-recognition-keystone')),
+                                   **KEYSTONE_FILES),
+                              CIRRUS_ATTENDANCE_BASE_URL=ATTENDANCE_URL),
         *topics(),
+        migrations_job(),
+        roles_job(),
         reserved(),
     ]
 
@@ -290,10 +384,12 @@ class RenderCheckTests(unittest.TestCase):
         self.assertEqual(k8s.check_secrets(release()), [])
 
     def test_secret_volume_mounted_in_the_service_fails(self):
+        name = next(v['name'] for v in pod(release(), 'cirrus-recognition')['volumes'] if v.get('secret'))
+
         def change(docs):
             container(docs, 'cirrus-recognition')['volumeMounts'].append(
-                {'name': 'src', 'mountPath': '/etc/cirrus/credential', 'readOnly': True})
-        self.assertRejects(self.mutate(change), 'mounts Secret volume "src" directly')
+                {'name': name, 'mountPath': '/etc/cirrus/credential', 'readOnly': True})
+        self.assertRejects(self.mutate(change), f'mounts Secret volume "{name}" directly')
 
     def test_secret_file_mount_must_be_read_only(self):
         def change(docs):
@@ -348,9 +444,11 @@ class RenderCheckTests(unittest.TestCase):
         self.assertIn('return _configured_validator(', keystone)
         via_factory = set(re.findall(names, body))
         self.assertEqual(via_factory, k8s.KEYSTONE_SETTINGS)
-        sources = {'cirrus-attendance': ['services/attendance/__main__.py'],
-                   'cirrus-recognition': ['services/recognition/consumer.py', 'services/recognition/runtime.py'],
-                   # The bearer for Attendance comes from service_token_provider.
+        # Both Kafka clients read CIRRUS_KAFKA_CA_FILE through the shared services/kafka_tls.py;
+        # the read API's bearer for Attendance comes from service_token_provider.
+        sources = {'cirrus-attendance': ['services/attendance/__main__.py', 'services/kafka_tls.py'],
+                   'cirrus-recognition': ['services/recognition/consumer.py', 'services/recognition/runtime.py',
+                                          'services/kafka_tls.py'],
                    'cirrus-recognition-api': ['services/recognition/__main__.py',
                                               'services/auth/service_token.py']}
         for name, files in sources.items():
@@ -380,11 +478,12 @@ class RenderCheckTests(unittest.TestCase):
 
     def keystone_api(self, **files):
         """A read API with the Keystone settings; files maps a private setting to its env value."""
-        env = [{'name': n, 'value': 'synthetic'} for n in sorted(
+        fixed = {'CIRRUS_ATTENDANCE_BASE_URL': ATTENDANCE_URL}
+        env = [{'name': n, 'value': fixed.get(n, 'synthetic')} for n in sorted(
             k8s.SERVICE_SETTINGS['cirrus-recognition-api'] - k8s.PRIVATE_FILES)]
         doc = workload('cirrus-recognition-api', PLACEHOLDER.replace('auth', 'recognition'), 'general', env=env)
         names = sorted(k8s.SERVICE_SETTINGS['cirrus-recognition-api'] & k8s.PRIVATE_FILES)
-        with_secret_file(doc, *names)
+        with_secret_files(doc, {n: f'cirrus-{n.lower()}' for n in names})
         for item in doc['spec']['template']['spec']['containers'][0]['env']:
             if item['name'] in files:
                 item['value'] = files[item['name']]
@@ -454,6 +553,72 @@ class RenderCheckTests(unittest.TestCase):
             with self.subTest(change=label):
                 self.assertRejects(self.mutate(change), reason)
 
+    # Kafka TLS (S03-17): what a values override cannot reach, the template could still break.
+    def kafka_env(self, docs):
+        return {e['name']: e for e in container(docs, 'cirrus-kafka')['env']}
+
+    def test_a_network_listener_without_tls_fails(self):
+        for listeners, fragment in (
+                ('TLS://:9092,PLAINTEXT://:9094,CONTROLLER://localhost:9093', 'listener PLAINTEXT is None on every address'),
+                ('TLS://:9092,CONTROLLER://:9093', 'listener CONTROLLER is PLAINTEXT on every address:9093'),
+                ('TLS://:9092,CONTROLLER://0.0.0.0:9093', 'listener CONTROLLER is PLAINTEXT on 0.0.0.0:9093'),
+                ('TLS://:9092,CONTROLLER//localhost', 'is not NAME://host:port')):
+            docs = release()
+            self.kafka_env(docs)['KAFKA_LISTENERS']['value'] = listeners
+            with self.subTest(listeners):
+                self.assertRejects(docs, fragment)
+
+    def test_broker_tls_settings_are_checked(self):
+        for setting, value, fragment in (
+                ('KAFKA_LISTENER_SECURITY_PROTOCOL_MAP', 'TLS:PLAINTEXT,CONTROLLER:PLAINTEXT', 'listener TLS is PLAINTEXT'),
+                ('KAFKA_ADVERTISED_LISTENERS', 'CONTROLLER://cirrus-kafka-0:9093', 'advertised listener CONTROLLER'),
+                ('KAFKA_INTER_BROKER_LISTENER_NAME', 'CONTROLLER', 'inter-broker listener must be SSL'),
+                ('KAFKA_SSL_ENABLED_PROTOCOLS', 'TLSv1.3,TLSv1.1', 'KAFKA_SSL_ENABLED_PROTOCOLS'),
+                ('KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM', '', "IDENTIFICATION_ALGORITHM must be 'https'"),
+                ('KAFKA_SSL_KEYSTORE_TYPE', 'JKS', "KAFKA_SSL_KEYSTORE_TYPE must be 'PEM'"),
+                ('KAFKA_SSL_KEYSTORE_LOCATION', '/etc/kafka/keystore.pem', 'copied from a Secret by the init container'),
+                ('KAFKA_SSL_TRUSTSTORE_LOCATION', '/opt/ca.pem', 'mounted ConfigMap (the CA)')):
+            docs = release()
+            self.kafka_env(docs)[setting]['value'] = value
+            with self.subTest(setting):
+                self.assertRejects(docs, fragment)
+
+    def test_topic_job_must_use_verified_tls(self):
+        job = container(release(), k8s.TOPICS_JOB)['args'][0]
+        for label, script, fragment in (
+                ('one run in plaintext', job.replace('--command-config /tmp/client.properties --describe', '--describe'),
+                 'every kafka-topics.sh run'),
+                ('no SSL protocol', job.replace('security.protocol=SSL', 'security.protocol=PLAINTEXT'),
+                 'every kafka-topics.sh run'),
+                ('no host name check', job.replace('identification.algorithm=https', 'identification.algorithm='),
+                 'host name'),
+                ('another CA file', job.replace('/etc/cirrus/kafka-ca/ca.pem', '/etc/ssl/ca.pem'),
+                 'ssl.truststore.location must be ca.pem of ConfigMap cirrus-kafka-ca')):
+            docs = release()
+            container(docs, k8s.TOPICS_JOB)['args'] = [script]
+            with self.subTest(label):
+                self.assertRejects(docs, fragment)
+
+    def test_every_kafka_client_verifies_the_broker(self):
+        def drop_ca(docs):
+            main = container(docs, 'cirrus-attendance')
+            main['env'] = [e for e in main['env'] if e['name'] != 'CIRRUS_KAFKA_CA_FILE']
+        self.assertRejects(self.mutate(drop_ca), 'cirrus-attendance/app: Kafka client without CIRRUS_KAFKA_CA_FILE')
+        other = self.mutate(lambda d: next(v for v in pod(d, 'cirrus-recognition')['volumes']
+                                           if v['name'] == 'cfg-cirrus-kafka-ca-file')['configMap'].update(name='other'))
+        self.assertRejects(other, 'cirrus-recognition/app: CIRRUS_KAFKA_CA_FILE must be key ca.pem of ConfigMap cirrus-kafka-ca')
+        # Any workload with a bootstrap setting counts, not only the services listed in SERVICE_SETTINGS.
+        extra = release() + [workload('cirrus-notifications', PLACEHOLDER.replace('auth', 'notifications'), 'general',
+                                      env=[{'name': 'CIRRUS_KAFKA_BOOTSTRAP', 'value': 'cirrus-kafka:9092'}])]
+        self.assertRejects(extra, 'cirrus-notifications/app: Kafka client without')
+
+    def test_keda_must_trust_the_broker_ca(self):
+        docs = release()
+        for volume in pod(docs, 'cirrus-kafka')['volumes']:
+            if volume['name'] == 'ca':
+                volume['configMap']['name'] = 'cirrus-kafka-ca-v2'
+        self.assertRejects(docs, 'TriggerAuthentication')
+
     def test_topic_drift_fails(self):
         docs = release()
         topic_map = next(d for d in docs if d['kind'] == 'ConfigMap' and d['metadata']['name'] == k8s.TOPICS_JOB)
@@ -481,11 +646,106 @@ class RenderCheckTests(unittest.TestCase):
         over = placement_problems(base + [reserved(observability='pool=general cpu=100m memory=4Gi')])
         self.assertTrue(any('pool general: memory limits' in p for p in over))
 
+    def test_teacher_web_holds_nothing_and_matches_its_image(self):
+        def teacher_web():
+            doc = workload(k8s.TEACHER_WEB, PLACEHOLDER.replace('auth', 'teacher-web'), 'general',
+                           memory='64Mi', container='teacher-web')
+            spec = doc['spec']['template']['spec']
+            spec['securityContext'].update(runAsGroup=10001)
+            spec['containers'][0].update(ports=[{'name': 'http', 'containerPort': 8080}], readinessProbe={
+                'httpGet': {'path': '/healthz', 'port': 'http'}})
+            service = {'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': k8s.TEACHER_WEB},
+                       'spec': {'ports': [{'name': 'http', 'port': 8080, 'targetPort': 'http'}]}}
+            return [doc, service]
+
+        def problems(change=None):
+            docs = teacher_web()
+            if change:
+                change(docs[0]['spec']['template']['spec'], docs)
+            return k8s.check_teacher_web(docs)
+
+        self.assertEqual(problems(), [])
+        self.assertEqual(k8s.check_teacher_web(release()), [])  # not rendered: placement reports it
+        cases = {
+            'holds no setting': lambda s, _: s['containers'][0]['env'].append({'name': 'X', 'value': 'y'}),
+            'holds no setting or credential (env envFrom)':
+                lambda s, _: s['containers'][0].update(envFrom=[{'secretRef': {'name': 'x'}}]),
+            'exactly one container': lambda s, _: s.update(initContainers=[copy.deepcopy(s['containers'][0])]),
+            'must be an emptyDir': lambda s, _: s['volumes'].append({'name': 'c', 'configMap': {'name': 'x'}}),
+            'ports': lambda s, _: s['containers'][0].update(ports=[{'name': 'http', 'containerPort': 80}]),
+            'needs a readinessProbe': lambda s, _: s['containers'][0].pop('readinessProbe'),
+            'runs as 0:10001': lambda s, _: s['securityContext'].update(runAsUser=0),
+            'needs a Service': lambda _, docs: docs.pop(),
+            'must be a Deployment': lambda _, docs: docs[0].update(kind='StatefulSet'),
+        }
+        for reason, change in cases.items():
+            with self.subTest(reason):
+                self.assertTrue(any(reason in p for p in problems(change)), problems(change))
+
     def test_persistence_value_is_checked(self):
         docs = release()
         env = find(docs, 'cirrus-recognition')['spec']['template']['spec']['containers'][0]['env']
         next(e for e in env if e['name'] == 'CIRRUS_RECOGNITION_PERSIST_RESULTS')['value'] = '0'
         self.assertTrue(any('CIRRUS_RECOGNITION_PERSIST_RESULTS' in p for p in k8s.check_service_settings(docs)))
+
+    def test_attendance_url_must_be_what_the_read_api_accepts(self):
+        def with_url(url):
+            def change(docs):
+                env = container(docs, 'cirrus-recognition-api')['env']
+                next(e for e in env if e['name'] == 'CIRRUS_ATTENDANCE_BASE_URL')['value'] = url
+            return k8s.check_service_settings(self.mutate(change))
+        self.assertEqual(k8s.check_service_settings(release()), [])
+        self.assertEqual(with_url(ATTENDANCE_URL + '/'), [])
+        for url, why in (('https://gateway.fixture.invalid', 'must end in /api/v1/attendance'),
+                         ('https://gateway.fixture.invalid/api/v1', 'must end in /api/v1/attendance'),
+                         ('https://gateway.fixture.invalid/api/v1/attendance/sessions', 'must end in'),
+                         ('http://gateway.fixture.invalid/api/v1/attendance', 'https:// URL with a host'),
+                         ('https:///api/v1/attendance', 'https:// URL with a host'),
+                         ('https://user@gateway.fixture.invalid/api/v1/attendance', 'no credentials'),
+                         ('https://gateway.fixture.invalid/api/v1/attendance?x=1', 'no credentials, query'),
+                         ('https://[gateway/api/v1/attendance', 'is not a URL'),
+                         ('', 'https:// URL with a host')):
+            with self.subTest(url=url):
+                found = with_url(url)
+                self.assertTrue(any('CIRRUS_ATTENDANCE_BASE_URL=' in p and why in p for p in found), found)
+
+    def test_attendance_url_rule_agrees_with_the_read_api(self):
+        # The rule copies the check in AttendanceBindings; both must accept and refuse the same URLs.
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from services.recognition.bindings import AttendanceBindings
+        for url in (ATTENDANCE_URL, ATTENDANCE_URL + '/', 'https://gateway.fixture.invalid:8443/api/v1/attendance',
+                    'https://gateway.fixture.invalid', 'https://gateway.fixture.invalid/api/v1',
+                    'https://gateway.fixture.invalid/attendance', 'http://gateway.fixture.invalid/api/v1/attendance',
+                    'https://user@gateway.fixture.invalid/api/v1/attendance',
+                    'https://gateway.fixture.invalid/api/v1/attendance#f', 'https:///api/v1/attendance'):
+            with self.subTest(url=url):
+                try:
+                    AttendanceBindings(url, cafile=None, bearer_source=lambda: 'synthetic')
+                    accepted = True
+                except ValueError:
+                    accepted = False
+                self.assertEqual(k8s.attendance_base_url_problem(url) is None, accepted)
+
+    def test_roles_follow_the_catalogue_and_the_services(self):
+        self.assertEqual(k8s.check_roles(ROOT, release()), [])
+        cases = {
+            'role left out': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
+                              + [roles_job({k: v for k, v in ROLE_DSN_SOURCES.items() if k != 'recognition_api'})],
+                              'differ from database/roles'),
+            'other Secret': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
+                             + [roles_job(dict(ROLE_DSN_SOURCES, recognition_api='cirrus-recognition-writer-db'))],
+                             'recognition_api reads Secret'),
+            'before the migrations': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
+                                      + [roles_job(weight='0')], 'must run after cirrus-migrations'),
+            'service gone': ([d for d in release() if d['metadata']['name'] != 'cirrus-recognition-api'],
+                             'cirrus-recognition-api, which is not rendered'),
+            'no roles Job': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB],
+                             'the database roles Job must be rendered'),
+        }
+        for name, (docs, message) in cases.items():
+            with self.subTest(name):
+                self.assertTrue(any(message in p for p in k8s.check_roles(ROOT, docs)), k8s.check_roles(ROOT, docs))
 
     def test_topics_follow_the_catalogue(self):
         lines, replication, config = k8s.expected_topics(ROOT)

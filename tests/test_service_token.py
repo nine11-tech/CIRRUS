@@ -14,7 +14,6 @@ from unittest.mock import patch
 from services.auth.keystone import IdentityUnavailable
 from services.auth.service_token import ServiceTokenProvider, service_token_provider
 from services.recognition import __main__ as recognition
-from services.recognition.api import APIError
 from services.recognition.bindings import AttendanceBindings
 from tests.keystone_fixtures import PROJECT, RECOGNITION_SERVICE, FakeKeystone, Reply, private_json
 
@@ -212,12 +211,13 @@ class RecognitionBearerTests(unittest.TestCase):
         self.keystone.advance(hours=3)
         self.assertEqual(bindings.resolve('session', 'photo', 'poll')['module_id'], 'module')
         self.assertEqual(self.keystone.calls, [ISSUE] * 2)
-        # Keystone down once the token is due: 503, not the old token.
+        # Keystone down once the token is due: an identity error, which the API logs and answers
+        # with 503 (test_keystone_failure_logs), not the old token.
         self.keystone.advance(hours=3)
         self.keystone.fault = lambda *_: TimeoutError()
-        with self.assertRaises(APIError) as error:
+        with self.assertRaises(IdentityUnavailable) as error:
             bindings.resolve('session', 'photo', 'poll')
-        self.assertEqual(error.exception.status, 503)
+        self.assertEqual((error.exception.operation, error.exception.outcome), ('service login', 'timeout'))
 
     def test_the_process_refuses_to_start_without_a_source(self):
         environment = {'PATH': os.environ['PATH'], 'CIRRUS_RECOGNITION_PROJECT_ID': PROJECT,
