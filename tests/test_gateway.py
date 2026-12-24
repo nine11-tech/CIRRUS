@@ -55,7 +55,7 @@ class ManifestsAndCheckConfig(unittest.TestCase):
         routed = {p['path'] for d in INGRESS for r in d['spec']['rules'] for p in r['http']['paths']}
         self.assertEqual(routed, {PREFIXES[s] for s in manifests.PUBLIC})
         self.assertIn(PREFIXES['recognition'], probe.UNROUTED)
-        self.assertEqual(set(probe.ROUTED.values()), set(manifests.PUBLIC) | {'recognition'})
+        self.assertEqual(set(probe.ROUTED.values()), set(manifests.PUBLIC) | {'recognition', 'teacher-web'})
         for lookalike in ('/api/v1/authx', '/api/v1/students-admin', '/api/v1/recognition/jobsx'):
             self.assertIn(lookalike, probe.UNROUTED)
         self.assertIn(('POST', PREFIXES['recognition'] + '/jobs'), probe.WRONG_METHOD)
@@ -78,6 +78,23 @@ class ManifestsAndCheckConfig(unittest.TestCase):
         with mock.patch.object(manifests, 'COMMON', ROOT / 'tests/fixtures/gateway-id-unexpected.json'):
             with self.assertRaises(ValueError):
                 manifests.id_segment()
+
+    def test_teacher_web_route_serves_only_the_image_files(self):
+        route = find(ROUTES, 'IngressRoute', 'cirrus-teacher-web')['spec']['routes'][0]
+        self.assertEqual(route['match'], "(Method(`GET`) || Method(`HEAD`)) && (Path(`/`) || Path(`/index.html`) "
+                                         "|| PathRegexp(`^/assets/[A-Za-z0-9][A-Za-z0-9._-]*$`))")
+        self.assertEqual(route['services'], [{'name': 'cirrus-teacher-web', 'port': 'http',
+                                              'serversTransport': 'api-transport'}])
+        # The API routes are unchanged: nothing under /api or /identity reaches the UI.
+        web = {p for p, r in probe.ROUTED.items() if r == 'teacher-web'}
+        self.assertTrue(all(not p.startswith(('/api', '/identity')) for p in web))
+        # The routed files are exactly the layout the image check accepts (web_image.ASSET).
+        for path in web:
+            self.assertTrue(path in ('/', '/index.html') or manifests.web_image.ASSET.fullmatch(path[1:]), path)
+        for path in ('/mockServiceWorker.js', '/assets/a/b.js', '/assets/', '/.env', '/healthz'):
+            self.assertIn(path, probe.UNROUTED)
+            self.assertFalse(manifests.web_image.ASSET.fullmatch(path[1:]), path)
+        self.assertIn(('POST', '/'), probe.WRONG_METHOD)
 
     def test_identity_route_is_the_token_path_with_post_and_delete_only(self):
         route = find(ROUTES, 'IngressRoute', 'cirrus-identity')['spec']['routes'][0]
@@ -135,6 +152,24 @@ class Mutations(unittest.TestCase):
     def assertRejected(self, found, needle):
         self.assertTrue(found, 'mutation was not rejected')
         self.assertTrue(any(needle in p for p in found), found)
+
+    def test_teacher_web_route_widened_or_redirected(self):
+        def change(rule):
+            def apply(d):
+                d['spec']['routes'][0]['match'] = rule
+            return mutated(ROUTES, 'IngressRoute', 'cirrus-teacher-web', apply)
+        for rule in ("PathPrefix(`/`)", "Method(`GET`) && PathPrefix(`/`)",
+                     "(Method(`GET`) || Method(`HEAD`) || Method(`POST`)) && Path(`/`)"):
+            self.assertRejected(k8s_problems(routes=change(rule)), 'match')
+        def other_service(d):
+            d['spec']['routes'][0]['services'][0]['name'] = 'cirrus-auth'
+        self.assertRejected(k8s_problems(routes=mutated(ROUTES, 'IngressRoute', 'cirrus-teacher-web', other_service)),
+                            'services')
+        dynamic = deepcopy(DYNAMIC)
+        del dynamic['http']['routers']['teacher-web']
+        self.assertRejected(manifests.check_config_problems(dynamic, STATIC, PREFIXES), 'teacher-web')
+        without = [d for d in ROUTES if d['metadata']['name'] != 'cirrus-teacher-web']
+        self.assertRejected(k8s_problems(routes=without), 'IngressRoute objects')
 
     def test_tls_disabled(self):
         def change(d):

@@ -2,8 +2,8 @@
 
 S03-11: the pinned CIRRUS release for the three-VM k3s cluster. One Helm chart,
 [charts/cirrus](charts/cirrus), deploys the five services (auth, students, attendance,
-notifications, recognition, plus the Recognition read API), PostgreSQL, Kafka and two release
-Jobs (Kafka topics, database migrations). Nothing here is deployed yet. The chart is
+notifications, recognition, plus the Recognition read API), the teacher UI (teacher-web),
+PostgreSQL, Kafka and two release Jobs (Kafka topics, database migrations). Nothing here is deployed yet. The chart is
 linted, rendered and checked in CI, and no cluster runs it.
 
 ```bash
@@ -56,12 +56,16 @@ and memory for both. The check sums memory limits × replicas per pool and fails
 exceeds the VM's RAM in
 [single-host-plan.json](../architecture/single-host-plan.json) minus 1 GiB for Ubuntu and the
 k3s agent. It also fails if the CPU requests exceed the VM's vCPUs. The general pool holds
-the services, the read API, PostgreSQL, Kafka and the release Jobs (counted as if they ran
-with everything else, although they exit after install), plus `reservations`: 128 MiB for
-teacher-web and 512 MiB for an observability backend. Those two are in the plan but have no
-workload yet; a reservation keeps their share out of the services' reach, and the check fails
-if a plan component on a worker is neither rendered nor reserved. The reservation figures
-are planning numbers, not measurements.
+the services, the read API, teacher-web, PostgreSQL, Kafka and the release Jobs (counted as
+if they ran with everything else, although they exit after install), plus `reservations`:
+512 MiB for an observability backend. It is in the plan but has no workload yet; a reservation
+keeps its share out of the services' reach, and the check fails if a plan component on a
+worker is neither rendered nor reserved. The reservation figure is a planning number, not a
+measurement. With the defaults the general pool's memory limits come to 4,160 MiB of its
+5,120 MiB (6 GiB minus the 1 GiB reserve) and its CPU requests to 975m of 2,000m. That
+includes the migrations and database roles Jobs (128 MiB each), each pod sized with its
+credential-file init container, and teacher-web's 64 MiB limit, which replaced its 128 MiB
+reservation.
 Recognition is sized to the S03-13 ScaledObject's per-pod budget (requests equal limits,
 1000m and 1536Mi), and the check counts it at the ScaledObject's `maxReplicaCount` (3), so
 4.5 GiB of 8 GiB.
@@ -72,6 +76,7 @@ Recognition is sized to the S03-13 ScaledObject's per-pod budget (requests equal
 | students | general | 50m / 128Mi | 500m / 256Mi |
 | attendance | general | 100m / 128Mi | 500m / 384Mi |
 | notifications | general | 50m / 96Mi | 500m / 256Mi |
+| teacher-web | general | 25m / 32Mi | 250m / 64Mi (nginx, one worker, static files) |
 | postgres | general | 100m / 256Mi | 1 / 512Mi (as in Compose) |
 | kafka | general | 250m / 768Mi | 1 / 1Gi (as in Compose, heap 512m) |
 | recognition | recognition | 1000m / 1536Mi | 1000m / 1536Mi (S03-13 budget) |
@@ -291,6 +296,10 @@ same helm container and turns each manifest into JSON. The check covers:
 - a Secret volume is mounted only by an init container;
 - attendance, recognition and the read API get every setting their entry points read, and
   the worker persists results; the read API's Attendance URL ends in `/api/v1/attendance`;
+- teacher-web is static files only: one container, no env, no init container, no Secret or
+  ConfigMap volume, the image's user (10001:10001) and port (8080), a readiness probe on
+  `/healthz` and a Service with a port named `http` for the gateway
+  ([web_image.py](../../scripts/checks/web_image.py) defines what the image provides);
 - the topic Job creates exactly the `topics.json` catalogue;
 - Kafka is TLS only: every listener reachable from the pod network maps to `SSL`. A plaintext
   listener must be bound to loopback. The advertised and inter-broker listeners are `SSL`, TLS
@@ -312,7 +321,7 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 42 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 54 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
@@ -321,8 +330,11 @@ persistence off or without its DSN, the read API without its CA, with an Attenda
 missing its path or on the recognition guest,
 a topic left out or resized, changed retention, no migration image, a role left out, unknown
 or read from another Secret, a service DSN moved without its role, the roles Job off, a
-reservation dropped or over budget, Kafka without its TLS settings or keystore key, a Kafka
-client without the CA or trusting another CA, and the broker CA moved without KEDA's.
+reservation over budget, Kafka without its TLS settings or keystore key, a Kafka client
+without the CA or trusting another CA, the broker CA moved without KEDA's, and teacher-web
+left out, also reserved, without an image or limits, over budget, on the recognition guest,
+with a setting, a Secret, a credential file or a ConfigMap, on another port, without a
+readiness probe, or as another user.
 It passes only if each copy fails at the expected stage (helm or the check) for the expected
 reason. [tests/test_k8s_render.py](../../tests/test_k8s_render.py) runs under `make ci` with no
 Docker. It mutates manifests one rule at a time, for the rules values cannot reach (for
@@ -344,10 +356,15 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`, a plainte
   (`runtime_main`) wires them. The finalization dispatcher (`--mode outbox`, which publishes
   `attendance.generated`) is not deployed either, and would need its own role (SELECT and
   delivery-column UPDATE on `attendance.finalization_outbox`).
-- Probes for the other services: only the read API has a health endpoint (`probes` takes them).
+- Probes for the other services: only the read API and teacher-web have a health endpoint
+  (`probes` takes them).
 - The recognition model: the cache is an empty `emptyDir`; nothing in the chart places and
   verifies the pinned model in it yet.
-- The teacher-web and observability workloads: the chart holds their reservations only.
+- The observability workload: the chart holds its reservation only.
+- A published teacher-web image: `make web-image` builds and checks it locally
+  ([infrastructure/docker/teacher-web](../docker/teacher-web/README.md)). The release build,
+  `make web-image-release VITE_KEYSTONE_PROJECT_ID=<id>`, needs the deployment's Keystone
+  project ID and fixes it in the image. Its digest is pinned with the other release images.
 - A production identity factory for attendance (`CIRRUS_ATTENDANCE_AUTH_FACTORY`): dev has
   only the checkpoint's test factory.
 - NetworkPolicies and PodDisruptionBudgets.
