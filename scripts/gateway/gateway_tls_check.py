@@ -5,25 +5,27 @@
 Needs Docker and the pinned images in infrastructure/versions.toml; nothing else on the host.
 
 1. scripts/tls/gateway-cert.sh runs in the pinned Python image (no network, read-only, as
-   nobody). It makes a CIRRUS gateway CA for the gateway's IP and DNS name, then two
-   certificates: one with only the IP SAN, one with only the DNS SAN. It streams back a tar
-   with the CA certificate and the two certificates and keys; the CA key never leaves that
-   container, and nothing is written to the host disk.
+   nobody). It makes the IP-only CIRRUS gateway CA for the gateway's IP and the gateway
+   certificate for that IP. Then, outside the script, openssl signs a "forged" certificate by
+   hand with the CA key, for the IP and a DNS name. It streams back a tar with the CA
+   certificate and the two certificates and keys; the CA key never leaves that container, and
+   nothing is written to the host disk.
 2. On a private internal Docker network, at a fixed address, the pinned Traefik with
    infrastructure/kubernetes/gateway/check-tls/ (websecure on :443 only), in front of the S03-18
    sample backend. It runs three times:
      default  without the TLSStore: Traefik serves its self-signed TRAEFIK DEFAULT CERT;
-     ip       the TLSStore with the IP-only certificate;
-     dns      the TLSStore with the DNS-only certificate.
+     ip       the TLSStore with the gateway certificate;
+     forged   the TLSStore with the forged certificate.
 3. scripts/gateway/tls_cases.py, in a probe container that has only the CA certificate:
-   a client trusting only that CA refuses the default certificate and accepts ours, by IP
-   and by name; a name or address not in the certificate is refused; whatever SNI the client
-   sends, the gateway serves the same certificate; plain HTTP on :80 finds no listener.
+   a client trusting only that CA refuses the default certificate and accepts ours by IP;
+   by a name that resolves to the gateway it refuses ours; it refuses the forged certificate
+   by IP and by name (the CA permits no DNS name); whatever SNI the client sends, the
+   gateway serves the same certificate; plain HTTP on :80 finds no listener.
 4. Every container and the network are removed, also on failure.
 
 --mutant breaks one thing on purpose; the check must then FAIL:
   no-store     the ip run without the TLSStore (as if tlsstore.yaml were missing)
-  wrong-cert   the ip run serves the DNS-only certificate (issued for the wrong name)
+  wrong-cert   the ip run serves the forged certificate (outside the CA's constraints)
   listen-80    Traefik also has a plain-HTTP entry point on :80
   no-hostname  the client does not check the host name or IP address
   no-verify    the client verifies nothing
@@ -45,9 +47,9 @@ GATEWAY_SCRIPTS = ROOT / 'scripts/gateway'
 TLS_SCRIPTS = ROOT / 'scripts/tls'
 NOBODY = 65534
 HARDENING = ['--cap-drop', 'ALL', '--security-opt', 'no-new-privileges:true', '--pids-limit', '128']
-DNS, OTHER = 'gateway.cirrus.test', 'gateway.other.test'  # OTHER resolves to the gateway too
+NAME = 'gateway.cirrus.test'  # resolves to the gateway; the IP-only CA permits no DNS name
 PORT, CLOSED_PORTS = 443, [80, 8000, 8443]  # 8000/8443: where the k3s chart's Traefik listens
-VARIANTS = ('default', 'ip', 'dns')
+VARIANTS = ('default', 'ip', 'forged')
 MUTANTS = ('no-store', 'wrong-cert', 'listen-80', 'no-hostname', 'no-verify')
 LISTEN_80 = '\n[entryPoints.web]\n  address = ":80"\n'
 TIMEOUT = 180
@@ -96,15 +98,22 @@ def untar(data):
     return files
 
 
-WANTED = ('ca/ca.pem', 'ip/tls.crt', 'ip/tls.key', 'dns/tls.crt', 'dns/tls.key')
+WANTED = ('ca/ca.pem', 'ip/tls.crt', 'ip/tls.key', 'forged/tls.crt', 'forged/tls.key')
 
 
 def certificate_script(ip):
     """The shell run in the generator container. Only WANTED leaves it: never ca/ca.key."""
-    return ('set -eu; cd /tmp; mkdir ca ip dns; '
-            f'sh /tls/gateway-cert.sh ca ca IP:{ip} DNS:{DNS} >&2; '
+    forged_ext = ('basicConstraints=critical,CA:FALSE\\nkeyUsage=critical,digitalSignature\\n'
+                  f'extendedKeyUsage=serverAuth\\nsubjectAltName=IP:{ip},DNS:{NAME}\\n')
+    return ('set -eu; cd /tmp; mkdir ca ip forged; '
+            f'sh /tls/gateway-cert.sh ca ca IP:{ip} >&2; '
             f'sh /tls/gateway-cert.sh issue ca ip IP:{ip} >&2; '
-            f'sh /tls/gateway-cert.sh issue ca dns DNS:{DNS} >&2; '
+            # By hand, with the CA key, past every check of the script: the client must refuse it.
+            'openssl req -new -noenc -newkey ec -pkeyopt ec_paramgen_curve:P-256 -subj /CN=forged '
+            '-keyout forged/tls.key -out forged/tls.csr 2>/dev/null; '
+            f'printf "{forged_ext}" > forged/tls.ext; '
+            'openssl x509 -req -in forged/tls.csr -CA ca/ca.pem -CAkey ca/ca.key -sha256 -days 1 '
+            '-extfile forged/tls.ext -out forged/tls.crt 2>/dev/null; '
             f'tar -cf - {" ".join(WANTED)}')
 
 
@@ -121,7 +130,7 @@ def generate_certificates(prefix, ip):
 
 
 def gateway_files(variant, certs, mutant):
-    """What the Traefik container gets: the check config, and for ip/dns the store and certificate."""
+    """What the Traefik container gets: the check config, and for ip/forged the store and certificate."""
     static = (CONFIG / 'traefik.toml').read_text(encoding='utf-8')
     if mutant == 'listen-80':
         static += LISTEN_80
@@ -129,7 +138,7 @@ def gateway_files(variant, certs, mutant):
              'config/dynamic/routes.toml': ((CONFIG / 'routes.toml').read_bytes(), 0o644)}
     if variant == 'default' or (variant == 'ip' and mutant == 'no-store'):
         return files
-    source = 'dns' if (variant == 'ip' and mutant == 'wrong-cert') else variant
+    source = 'forged' if (variant == 'ip' and mutant == 'wrong-cert') else variant
     files['config/dynamic/store.toml'] = ((CONFIG / 'store.toml').read_bytes(), 0o644)
     files['config/certs/tls.crt'] = (certs[f'{source}/tls.crt'], 0o644)
     files['config/certs/tls.key'] = (certs[f'{source}/tls.key'], 0o600)
@@ -138,7 +147,7 @@ def gateway_files(variant, certs, mutant):
 
 def probe_spec(variant, ip, mutant):
     return {'variant': variant, 'cafile': '/tls/ca.pem', 'certfile': f'/tls/{variant}.crt'
-            if variant != 'default' else '/tls/ip.crt', 'ip': ip, 'dns': DNS, 'other': OTHER, 'port': PORT,
+            if variant != 'default' else '/tls/ip.crt', 'ip': ip, 'name': NAME, 'port': PORT,
             'closed_ports': CLOSED_PORTS,
             'mutant': mutant if mutant in ('no-hostname', 'no-verify') else None}
 
@@ -183,14 +192,14 @@ class Check:
         app = {f'app/{name}': (path.read_bytes(), 0o644) for name, path in (
             ('tls_probe.py', TLS_SCRIPTS / 'tls_probe.py'), ('tls_cases.py', GATEWAY_SCRIPTS / 'tls_cases.py'))}
         app.update({'tls/ca.pem': (certs['ca/ca.pem'], 0o644), 'tls/ip.crt': (certs['ip/tls.crt'], 0o644),
-                    'tls/dns.crt': (certs['dns/tls.crt'], 0o644)})
+                    'tls/forged.crt': (certs['forged/tls.crt'], 0o644)})
         self.probe = self.create('probe', NOBODY, app, ['--memory', '96m', self.python, 'sleep', '3600'])
 
     def gateway(self, variant, certs):
         name = f'gateway-{variant}'
         # Traefik binds :443 (and :80 for the listen-80 mutant) as nobody, without capabilities.
         return self.create(name, NOBODY, gateway_files(variant, certs, self.mutant), [
-            '--memory', '256m', '--ip', self.ip, '--network-alias', DNS, '--network-alias', OTHER,
+            '--memory', '256m', '--ip', self.ip, '--network-alias', NAME,
             '--sysctl', 'net.ipv4.ip_unprivileged_port_start=0', self.traefik,
             '--configFile=/config/traefik.toml'])
 
@@ -238,7 +247,8 @@ def main(argv=None):
     try:
         check.create_network()
         certs = generate_certificates(check.prefix, check.ip)
-        print(f'certificates: CA for IP:{check.ip} DNS:{DNS}; ip-only and dns-only server certificates', flush=True)
+        print(f'certificates: IP-only CA for IP:{check.ip}; the gateway certificate; a forged one '
+              f'(IP:{check.ip}, DNS:{NAME}) signed by hand with the CA key', flush=True)
         check.start(certs)
         for variant in VARIANTS:
             failures += check.cases(variant, certs)

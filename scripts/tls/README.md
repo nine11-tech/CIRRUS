@@ -79,11 +79,15 @@ the bridge before any case runs.
 The certificate Traefik serves on `websecure` comes from a separate CA, made on the integration
 host, because it must outlive one test run: the CA lasts 30 days (at most 90), each certificate
 7 days (at most 30). Unlike `make-test-ca.sh`, the CA key is kept, so a certificate can be
-reissued without handing clients a new CA. In return the CA is name-constrained to the gateway's
-IP and/or DNS SANs and limited to `serverAuth`, so a leaked key could sign nothing else. A
-constraint list without an `IP:` or a `DNS:` entry would leave that whole type unconstrained,
-so the script adds a placeholder that matches nothing usable (`0.0.0.0`, `invalid.`).
-`tests/test_gateway_tls.py` shows a CA without it signing `evil.example`. Deployer steps,
+reissued without handing clients a new CA. In return the CA is IP-only and limited to
+`serverAuth`: its name constraints permit the gateway's IP with a full mask (/32 or /128) and
+no DNS name, so a leaked key could sign nothing else that a TLS client accepts. `DNS:` is
+refused, because a DNS constraint is a subtree (a CA for `gateway.example` also signs
+`x.gateway.example`). A constraint list without a DNS entry would leave every DNS name
+permitted, so names under the reserved `invalid.` are permitted and then excluded, which leaves
+none. `tests/test_gateway_tls.py` shows CAs without the entry, or without the exclusion,
+signing `evil.example` and `x.invalid`, and the script's CA refusing certificates signed by
+hand for a DNS name or another address. Deployer steps,
 client trust and `make gateway-tls-check`:
 [infrastructure/kubernetes/gateway/README.md](../../infrastructure/kubernetes/gateway/README.md#gateway-certificate-s03-17).
 

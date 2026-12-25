@@ -93,8 +93,9 @@ client ──TLS──▶ floating IP (Neutron) ──▶ cirrus-general:443 (se
   node carries the label. Label only `cirrus-general`, which also holds the floating IP:
   `kubectl label node cirrus-general svccontroller.k3s.cattle.io/enablelb=true`.
 - **No host-based routing.** One floating IP, one entry point, routing by path, as the HTTP
-  contracts define it (`servers[0].url` in `contracts/http/v1/*.openapi.json`). A host name, if
-  there is one, only goes into the certificate (S03-17).
+  contracts define it (`servers[0].url` in `contracts/http/v1/*.openapi.json`). Clients open
+  the gateway by its floating IP: the gateway CA is IP-only (S03-17), so no host name is in
+  any certificate.
 
 ## What the gateway enforces
 
@@ -162,19 +163,28 @@ which every CIRRUS client refuses.
 **Decision.** The issuer is a CIRRUS gateway CA made on the integration host with
 [scripts/tls/gateway-cert.sh](../../../scripts/tls/gateway-cert.sh), not a public CA (the
 floating IP is on a classroom network with no public name) and not cert-manager (one more
-controller on the cluster for one certificate). The CA is name-constrained to the gateway's
-SANs and limited to `serverAuth`, so a browser that imports it does not trust it for anything
-else (as far as that browser enforces name constraints; OpenSSL does, browsers were not tested
-here). The CA key stays on that host, outside the repository. The script refuses a directory
+controller on the cluster for one certificate).
+
+**The CA is IP-only.** Its name constraints (RFC 5280, critical) permit exactly the floating
+IP, with a full mask (/32, or /128 for IPv6), and no DNS name: names under the reserved
+`invalid.` are both permitted and excluded, which leaves none. With `serverAuth` only, a
+browser that imports the CA trusts it for that one address and nothing else (as far as that
+browser enforces name constraints; OpenSSL does, browsers were not tested here). Even a
+certificate signed by hand with the CA key, for a DNS name or another address, fails
+verification. **Clients must open the gateway by its floating IP**, `https://<floating IP>/`.
+`DNS:` arguments are refused, because a DNS name constraint is a subtree (RFC 5280 §4.2.1.10):
+a CA for `gateway.example` could also sign `x.gateway.example`. A host name could be added
+later, with that limit documented. URI and email SANs are not constrained; TLS clients do not
+match a server against them. The CA key stays on that host, outside the repository. The script refuses a directory
 unless git answers "not a git repository" for it: inside a clone, a `.git` directory, a clone
 owned by another user ("dubious ownership", for example as root) or any other git error are all
-refused. Without git, the host must set `CIRRUS_CERT_NO_GIT=1`. The address is not in git: the SANs are given at issue time, `IP:` for
-the floating IP, `DNS:` for a host name, or both.
+refused. Without git, the host must set `CIRRUS_CERT_NO_GIT=1`. The address is not in git: it is
+given at issue time as `IP:<floating IP>`.
 
 ### Deployer steps, on the integration host
 
 ```bash
-GW_SANS="IP:<floating IP>"                      # and/or DNS:<host name>, space-separated
+GW_SANS="IP:<floating IP>"                      # IP only; the script refuses DNS:
 CA=/root/cirrus-gateway-ca OUT="$(mktemp -d)"   # CA: kept until the checkpoint ends; OUT: thrown away
 mkdir -m 700 "$CA"
 sh scripts/tls/gateway-cert.sh ca "$CA" $GW_SANS                 # once: CA valid 30 days (CIRRUS_CA_DAYS, ≤ 90)
@@ -188,8 +198,9 @@ openssl x509 -in "$CA/ca.pem" -noout -fingerprint -sha256    # publish with ca.p
 - Create the Secret **before** the `TLSStore`. A store whose Secret is missing makes Traefik
   log an error and serve its default certificate.
 - `issue` checks the certificate against the CA (`openssl verify -x509_strict -purpose
-  sslserver`) and against each SAN before it succeeds. A SAN the CA was not made for fails
-  there (`permitted subtree violation`), so a typo in the address cannot reach the cluster.
+  sslserver`) and against each address (`-verify_ip`) before it succeeds. An address the CA
+  was not made for fails there (`permitted subtree violation`), so a typo cannot reach the
+  cluster.
 - **Renewing** before the 7 days run out: issue again from the same CA into a new `OUT`, then
   `kubectl -n cirrus create secret tls cirrus-gateway-tls --cert=… --key=… --dry-run=client -o yaml | kubectl apply -f -`.
   Clients keep the same CA. A new address needs a new CA (the constraints name the address).
@@ -226,7 +237,7 @@ provider). Running k3s needs a privileged container, so `make gateway-tls-check`
 
 - **Burst uploader (#194):** always pass `--ca-file <ca.pem>` with an `https://<floating IP>`
   `--base-url`. With a CA file, Python's `ssl.create_default_context` loads only that file and
-  no system CAs, and it checks the host name or IP. Without it, the uploader uses the system
+  no system CAs, and it checks the IP. Without it, the uploader uses the system
   CAs and refuses the gateway.
 - **Teacher-web in a browser:** the teacher's browser opens `https://<floating IP>/` and calls
   `/api/v1` and `/identity/v3` on the same origin. It accepts the gateway only once the CA is
@@ -238,26 +249,28 @@ provider). Running k3s needs a privileged container, so `make gateway-tls-check`
     `certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "CIRRUS gateway CA" -i ca.pem`.
   - Never click through a certificate warning: that is the impostor case the CA exists to stop.
   A browser also keeps trusting public CAs; that cannot be switched off for one site. The
-  gateway's certificate chains only to the CIRRUS CA, and the CA can sign only the gateway.
+  gateway's certificate chains only to the CIRRUS CA, and the CA can sign only the gateway's
+  IP. Opened by a host name, even one that resolves to the gateway, the page is refused.
 
 ### `make gateway-tls-check`
 
-[gateway_tls_check.py](../../../scripts/gateway/gateway_tls_check.py) issues a CA for a fixed
-address on a private Docker network and the name `gateway.cirrus.test`, then an IP-only and a
-DNS-only certificate, inside the pinned Python image (the CA key never leaves that container,
-nothing touches the host disk). It runs the pinned Traefik with [check-tls/](check-tls/) three
+[gateway_tls_check.py](../../../scripts/gateway/gateway_tls_check.py) issues the IP-only CA
+for a fixed address on a private Docker network and the gateway certificate for it, inside
+the pinned Python image. There, openssl also signs a "forged" certificate by hand with the
+CA key, outside the script, for the address and `gateway.cirrus.test`, a name that resolves to
+the gateway. The CA key never leaves that container, and nothing touches the host disk. It runs the pinned Traefik with [check-tls/](check-tls/) three
 times, and [tls_cases.py](../../../scripts/gateway/tls_cases.py) probes it from a container
 that has only the CA certificate, with `client_context()` from `scripts/tls/tls_probe.py`:
 
 | Run | Expected |
 | --- | --- |
 | `default` (no store) | the client refuses the self-signed default by IP and by name (`untrusted`); a client verifying nothing gets 200 (the negative control); the default is served whatever the SNI |
-| `ip` | `ok` by IP; `mismatch` by the DNS name and by `gateway.other.test`; our certificate is served with no SNI, the gateway's name, or an unknown name |
-| `dns` | `ok` by name; `mismatch` by IP and by `gateway.other.test`; our certificate for every SNI |
+| `ip` | `ok` by IP; by the name `gateway.cirrus.test`, `mismatch`; our certificate is served with no SNI, the gateway's name, or an unknown name |
+| `forged` | `rejected` by IP and by name (verify error 47: the CA permits no DNS name); served for every SNI |
 | every run | plain HTTP on :443 gets Traefik's own 404 and reaches no backend; nothing listens on :80, 8000 or 8443 |
 
 `--mutant` makes one thing wrong, and the check must then fail: `no-store`, `wrong-cert` (the IP
-run serves the DNS-only certificate), `listen-80`, `no-hostname` and `no-verify` (broken clients).
+run serves the forged certificate), `listen-80`, `no-hostname` and `no-verify` (broken clients).
 
 ## `make gateway-check`
 

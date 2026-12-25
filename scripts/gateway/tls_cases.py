@@ -7,14 +7,16 @@ The client is scripts/tls/tls_probe.py's client_context(): it trusts the CIRRUS 
 only (no system CAs) and checks the host name or IP address, as teacher-web's browser and
 the burst uploader must. SPEC_JSON:
 
-  {"variant": "default" | "ip" | "dns", "cafile": PATH, "certfile": PATH (the certificate the
-   gateway should serve), "ip": ADDRESS, "dns": NAME (in the CA), "other": NAME (resolves to
-   the gateway, in no certificate), "port": 443, "closed_ports": [80, ...],
+  {"variant": "default" | "ip" | "forged", "cafile": PATH, "certfile": PATH (the certificate
+   the gateway should serve), "ip": ADDRESS, "name": NAME (resolves to the gateway; the CA
+   is IP-only, so no valid certificate has it), "port": 443, "closed_ports": [80, ...],
    "mutant": null | "no-hostname" | "no-verify"}
 
 Variants: "default" is Traefik without the TLSStore (it serves its self-signed TRAEFIK DEFAULT
-CERT); "ip" serves a certificate whose only SAN is the gateway's IP address; "dns" one whose
-only SAN is its DNS name. Outcomes are tls_probe's (ok, untrusted, mismatch, refused, served,
+CERT); "ip" serves the gateway certificate, whose only SAN is the gateway's IP address;
+"forged" a certificate signed by hand with the CIRRUS CA key, outside gateway-cert.sh, for
+the gateway's IP and NAME: the CA's name constraints must make a client refuse it either way.
+Outcomes are tls_probe's (ok, untrusted, mismatch, rejected, refused, served,
 unreachable, ...) plus, for the served certificate, ours / traefik-default / other, and for
 plain HTTP on the TLS port, gateway-404 (Traefik's own 404; no backend was reached).
 A mutant swaps in a broken client, so the cases it should break can be seen failing.
@@ -101,7 +103,7 @@ def apply_mutant(name):
 
 def cases(spec):
     """(case, expected, probe). client_context is looked up at call time (see apply_mutant)."""
-    ip, dns, other, port = spec['ip'], spec['dns'], spec['other'], spec['port']
+    ip, name, port = spec['ip'], spec['name'], spec['port']
     ca, variant = spec['cafile'], spec['variant']
     ours = pem_fingerprint(spec['certfile'])
 
@@ -109,25 +111,26 @@ def cases(spec):
         return lambda: tls_probe.probe_tls(host, port, tls_probe.client_context(ca), 'http')
 
     if variant == 'default':
-        out = [('trusted-ip', 'untrusted', tls(ip)), ('trusted-dns', 'untrusted', tls(dns)),
+        out = [('trusted-ip', 'untrusted', tls(ip)), ('by-name', 'untrusted', tls(name)),
                # Negative control: the route works for a client that verifies nothing, so the
                # refusals above come from the client's verification, not from a dead gateway.
                ('control-no-verify', 'ok',
                 lambda: tls_probe.probe_tls(ip, port, tls_probe.unverified_context(), 'http'))]
         served = 'traefik-default'
     elif variant == 'ip':
-        out = [('trusted-ip', 'ok', tls(ip)), ('wrong-name-dns', 'mismatch', tls(dns)),
-               ('wrong-name-other', 'mismatch', tls(other))]
+        # Clients open the gateway by its IP. By a name that resolves to it, they refuse it.
+        out = [('trusted-ip', 'ok', tls(ip)), ('by-name', 'mismatch', tls(name))]
         served = 'ours'
-    elif variant == 'dns':
-        out = [('trusted-dns', 'ok', tls(dns)), ('wrong-name-ip', 'mismatch', tls(ip)),
-               ('wrong-name-other', 'mismatch', tls(other))]
+    elif variant == 'forged':
+        # Signed by the CIRRUS CA for the right IP, but also for a DNS name: the CA permits no
+        # DNS name, so the chain fails (verify error 47), whichever way the client connects.
+        out = [('forged-ip', 'rejected', tls(ip)), ('forged-by-name', 'rejected', tls(name))]
         served = 'ours'
     else:
         raise ValueError(f'unknown variant {variant}')
     # Whatever the client sends as SNI (none for an IP, the gateway's name, a name Traefik
     # has no certificate for), the gateway serves the same certificate.
-    for case, sni in (('served-no-sni', None), ('served-sni-dns', dns), ('served-sni-unknown', 'unknown.' + other)):
+    for case, sni in (('served-no-sni', None), ('served-sni-name', name), ('served-sni-unknown', 'unknown.' + name)):
         out.append((case, served, lambda sni=sni: served_certificate(ip, port, sni, ours)))
     out.append((f'plaintext-{port}', 'gateway-404', lambda: plain_on_tls_port(ip, port)))
     for closed in spec['closed_ports']:

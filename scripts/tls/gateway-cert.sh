@@ -4,15 +4,19 @@
 #   gateway-cert.sh ca CA_DIR SAN...                 make the CA (CA_DIR must be empty)
 #   gateway-cert.sh issue CA_DIR OUT_DIR SAN...      issue the gateway certificate (OUT_DIR empty)
 #
-# SAN is IP:<address> (IPv4 or IPv6) or DNS:<name>, one per argument, at least one. Give
-# the gateway's floating IP, its host name, or both. Nothing here knows the address: it is
-# given at issue time, and the same list must be given to `ca` and to `issue`.
+# SAN is IP:<address> (IPv4 or IPv6), one per argument, at least one: the gateway's floating
+# IP. Nothing here knows the address: it is given at issue time, and the same list must be
+# given to `ca` and to `issue`. Clients open the gateway by that IP, never by a host name.
 #
-# The CA is name-constrained to exactly those SANs (RFC 5280 nameConstraints, critical) and
-# limited to serverAuth, so a browser or uploader that trusts it trusts it for the gateway
-# only, not for any other site. When no DNS name is given, the only DNS name it may sign is
-# under the reserved `invalid.` (RFC 6761); when no IP is given, only 0.0.0.0. That closes
-# the gap where a constraint list without an entry of one type permits every name of it.
+# The CA is IP-only. Its nameConstraints (RFC 5280, critical) permit exactly the given
+# addresses, each with a full mask (/32 for IPv4, /128 for IPv6, so one address and no
+# neighbour), and no DNS name at all: DNS names under the reserved `invalid.` (RFC 6761) are
+# both permitted and excluded, which leaves none, and a hostname-like subject CN is held to the
+# same rule by OpenSSL. DNS: arguments are refused. A DNS constraint is a subtree (adding labels
+# on the left stays inside it, so a CA for gateway.example could sign x.gateway.example); a host
+# name could be added later only with that limit documented. With serverAuth only, a browser or
+# uploader that trusts this CA trusts it for the gateway's IP only. TLS clients match a server
+# by its DNS and IP SANs (and CN), not by URI or email SANs, which are left unconstrained.
 #
 # Output (PEM):
 #   CA_DIR/ca.pem    the CA certificate: the only trust anchor clients get (public)
@@ -26,7 +30,7 @@
 # it runs out. Leaf: CA:FALSE, keyUsage digitalSignature, extendedKeyUsage serverAuth, the
 # SANs exactly as given, subject CN "CIRRUS gateway" (not a host name; clients match SANs).
 # Before it reports success, `issue` checks the certificate with `openssl verify -x509_strict
-# -purpose sslserver` against the CA, once with -verify_ip / -verify_hostname per SAN.
+# -purpose sslserver` against the CA, once with -verify_ip per SAN.
 # Directories inside a git repository are refused; only git's "not a git repository" answer
 # counts as outside (without git, set CIRRUS_CERT_NO_GIT=1 on a machine that has no clone).
 # Needs OpenSSL 3 (the pinned Python image has it).
@@ -34,7 +38,7 @@ set -eu
 umask 077
 
 usage() {
-    echo "usage: $0 ca CA_DIR SAN... | $0 issue CA_DIR OUT_DIR SAN...   (SAN: IP:<address> or DNS:<name>)" >&2
+    echo "usage: $0 ca CA_DIR SAN... | $0 issue CA_DIR OUT_DIR SAN...   (SAN: IP:<address>)" >&2
     exit 2
 }
 
@@ -87,7 +91,7 @@ ipv4() {  # ipv4 ADDRESS: exit 0 for a dotted quad with octets 0..255
     done
 }
 
-check_sans() {  # check_sans SAN...: exit 2 on anything but IP:/DNS: entries, or a repeat
+check_sans() {  # check_sans SAN...: exit 2 on anything but IP: entries, or a repeat
     [ $# -ge 1 ] || usage
     seen=' '
     for san in "$@"; do
@@ -98,12 +102,8 @@ check_sans() {  # check_sans SAN...: exit 2 on anything but IP:/DNS: entries, or
                     *:*) case "$value" in *[!0-9A-Fa-f:]*|*:::*) fail "invalid IPv6 address '$value'" ;; esac ;;
                     *) ipv4 "$value" || fail "invalid IPv4 address '$value'" ;;
                 esac ;;
-            DNS:*)
-                case "$value" in
-                    ''|.*|*.|-*|*-|*..*|*.-*|*-.*|*[!A-Za-z0-9.-]*) fail "invalid DNS name '$value' (no wildcards)" ;;
-                esac
-                [ "${#value}" -le 253 ] || fail "DNS name '$value' is longer than 253 characters" ;;
-            *) fail "invalid SAN '$san': use IP:<address> or DNS:<name>" ;;
+            DNS:*) fail "'$san' refused: the gateway CA is IP-only (a DNS name constraint also permits every name under it); give the floating IP as IP:<address>" ;;
+            *) fail "invalid SAN '$san': use IP:<address>" ;;
         esac
         key="$(printf '%s' "$san" | tr '[:upper:]' '[:lower:]')"
         case "$seen" in *" $key "*) fail "SAN '$san' is given twice" ;; esac
@@ -111,19 +111,18 @@ check_sans() {  # check_sans SAN...: exit 2 on anything but IP:/DNS: entries, or
     done
 }
 
-constraints() {  # constraints SAN...: the CA's nameConstraints value
-    out='critical' ip=0 dns=0
+constraints() {  # constraints SAN...: the CA's nameConstraints value (SANs already checked: IP only)
+    out='critical'
     for san in "$@"; do
         value="${san#*:}"
-        case "$san" in
-            IP:*:*) out="$out,permitted;IP:$value/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"; ip=1 ;;
-            IP:*) out="$out,permitted;IP:$value/255.255.255.255"; ip=1 ;;
-            DNS:*) out="$out,permitted;DNS:$value"; dns=1 ;;
+        case "$value" in
+            *:*) out="$out,permitted;IP:$value/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff" ;;
+            *) out="$out,permitted;IP:$value/255.255.255.255" ;;
         esac
     done
-    [ "$ip" = 1 ] || out="$out,permitted;IP:0.0.0.0/255.255.255.255"
-    [ "$dns" = 1 ] || out="$out,permitted;DNS:invalid"
-    printf '%s' "$out"
+    # No DNS name: a list with no DNS entry would permit every DNS name, and the only one the
+    # permitted entry allows, anything under invalid., is excluded again.
+    printf '%s' "$out,permitted;DNS:invalid,excluded;DNS:invalid"
 }
 
 make_ca() {  # make_ca CA_DIR SAN...
@@ -170,11 +169,7 @@ issue() {  # issue CA_DIR OUT_DIR SAN...
     fi
     # One verify per SAN, judged by the exit status: no OpenSSL output text is parsed.
     for san in "$@"; do
-        case "$san" in
-            IP:*) check="-verify_ip" ;;
-            DNS:*) check="-verify_hostname" ;;
-        esac
-        if ! openssl verify -x509_strict -purpose sslserver -CAfile "$ca/ca.pem" "$check" "${san#*:}" \
+        if ! openssl verify -x509_strict -purpose sslserver -CAfile "$ca/ca.pem" -verify_ip "${san#*:}" \
                 "$out/tls.crt" >/dev/null 2>&1; then
             rm -f "$out/tls.crt" "$out/tls.key"
             fail "the certificate does not match $san"

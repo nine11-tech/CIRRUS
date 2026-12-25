@@ -39,7 +39,7 @@ def load(name):
 
 
 manifests, cases_module, orchestrator = load('manifests'), load('tls_cases'), load('gateway_tls_check')
-IP, DNS = '127.0.0.1', 'localhost'
+IP, NAME = '127.0.0.1', 'localhost'  # NAME: resolves to IP, in no valid certificate
 
 
 def openssl3():
@@ -59,6 +59,37 @@ def run_script(*args, env=None):
 def x509(path, *options):
     return subprocess.run(['openssl', 'x509', '-in', str(path), '-noout', *options], capture_output=True,
                           text=True, check=True).stdout
+
+
+def verify(ca_pem, crt, *options):
+    """openssl verify as a TLS client would (strict, serverAuth): (exit status, output)."""
+    result = subprocess.run(['openssl', 'verify', '-x509_strict', '-purpose', 'sslserver', '-CAfile', str(ca_pem),
+                             *options, str(crt)], capture_output=True, text=True)
+    return result.returncode, result.stdout + result.stderr
+
+
+def hand_sign(ca_dir, san, out_dir, cn='forged'):
+    """A leaf signed with the CA key directly, outside gateway-cert.sh and its checks."""
+    subprocess.run(['openssl', 'req', '-new', '-noenc', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256',
+                    '-subj', f'/CN={cn}', '-keyout', str(out_dir / 'tls.key'), '-out', str(out_dir / 'tls.csr')],
+                   capture_output=True, check=True)
+    (out_dir / 'tls.ext').write_text('basicConstraints=critical,CA:FALSE\nkeyUsage=critical,digitalSignature\n'
+                                     f'extendedKeyUsage=serverAuth\nsubjectAltName={san}\n')
+    subprocess.run(['openssl', 'x509', '-req', '-in', str(out_dir / 'tls.csr'), '-CA', str(ca_dir / 'ca.pem'),
+                    '-CAkey', str(ca_dir / 'ca.key'), '-sha256', '-days', '1', '-extfile', str(out_dir / 'tls.ext'),
+                    '-out', str(out_dir / 'tls.crt')], capture_output=True, check=True)
+    return out_dir / 'tls.crt'
+
+
+def make_ca_by_hand(ca_dir, name_constraints):
+    """A CA with the script's extensions but the given nameConstraints (for mutants)."""
+    subprocess.run(['openssl', 'req', '-x509', '-new', '-noenc', '-newkey', 'ec', '-pkeyopt',
+                    'ec_paramgen_curve:P-256', '-days', '1', '-subj', '/CN=mutant',
+                    '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
+                    '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
+                    '-addext', f'nameConstraints={name_constraints}',
+                    '-keyout', str(ca_dir / 'ca.key'), '-out', str(ca_dir / 'ca.pem')], capture_output=True, check=True)
+    return ca_dir
 
 
 class Dirs:
@@ -84,7 +115,7 @@ class GatewayCertScript(unittest.TestCase):
     def setUpClass(cls):
         cls.dirs = Dirs()
         cls.ca = cls.dirs.new()
-        result = run_script('ca', cls.ca, f'IP:{IP}', f'DNS:{DNS}')
+        result = run_script('ca', cls.ca, f'IP:{IP}')
         if result.returncode:
             raise RuntimeError(result.stderr)
 
@@ -105,34 +136,98 @@ class GatewayCertScript(unittest.TestCase):
         self.assertRegex(ext, r'Basic Constraints: critical\n\s+CA:TRUE, pathlen:0\n')
         self.assertRegex(ext, r'Key Usage: critical\n\s+Certificate Sign, CRL Sign\n')
         self.assertRegex(ext, r'Extended Key Usage: ?\n\s+TLS Web Server Authentication\n')
+        # IP-only: the one address with a full mask, and no DNS name (permitted, then excluded).
         self.assertRegex(ext, r'Name Constraints: critical\n\s+Permitted:\n\s+IP:127\.0\.0\.1/255\.255\.255\.255\n'
-                              r'\s+DNS:localhost\n')
+                              r'\s+DNS:invalid\n\s+Excluded:\n\s+DNS:invalid\n')
         self.assertIn('NIST CURVE: P-256', x509(self.ca / 'ca.pem', '-text'))
 
-    def test_issues_ip_dns_and_both(self):
-        for sans in ([f'IP:{IP}'], [f'DNS:{DNS}'], [f'IP:{IP}', f'DNS:{DNS}']):
+    def test_issues_the_ip_certificate(self):
+        result, out = self.issue(f'IP:{IP}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(p.name for p in out.iterdir()), ['tls.crt', 'tls.key'])
+        self.assertEqual((out / 'tls.key').stat().st_mode & 0o777, 0o600)
+        self.assertEqual(x509(out / 'tls.crt', '-ext', 'subjectAltName').splitlines()[1].strip(), f'IP Address:{IP}')
+        ext = x509(out / 'tls.crt', '-ext', 'basicConstraints,keyUsage,extendedKeyUsage')
+        self.assertRegex(ext, r'Basic Constraints: critical\n\s+CA:FALSE\n')
+        self.assertRegex(ext, r'(?<!Extended )Key Usage: critical\n\s+Digital Signature\n')
+        self.assertRegex(ext, r'Extended Key Usage: ?\n\s+TLS Web Server Authentication\n')
+        text = x509(out / 'tls.crt', '-text')
+        self.assertIn('NIST CURVE: P-256', text)
+        self.assertIn('ecdsa-with-SHA256', text)
+        # The default subject format depends on the OpenSSL version ("O=CIRRUS, CN=..." on
+        # 3.5, "O = CIRRUS, CN = ..." on 1.1.1 and the hosted runner); RFC 2253 does not.
+        self.assertEqual(x509(out / 'tls.crt', '-subject', '-nameopt', 'RFC2253').strip(),
+                         'subject=CN=CIRRUS gateway,O=CIRRUS')
+        self.assertEqual(verify(self.ca / 'ca.pem', out / 'tls.crt', '-verify_ip', IP)[0], 0)
+        self.assertEqual(verify(self.ca / 'ca.pem', out / 'tls.crt', '-verify_ip', '127.0.0.2')[0], 2)
+        self.assertEqual(verify(self.ca / 'ca.pem', out / 'tls.crt', '-verify_hostname', 'localhost')[0], 2)
+
+    def test_dns_arguments_are_refused(self):
+        for sans in (['DNS:localhost'], [f'IP:{IP}', 'DNS:gateway.example'], ['DNS:x.gateway.example']):
+            with self.subTest(sans=sans):
+                ca = self.dirs.new()
+                result = run_script('ca', ca, *sans)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('IP-only', result.stderr)
+                self.assertEqual(list(ca.iterdir()), [])
+                result, out = self.issue(*sans)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('IP-only', result.stderr)
+                self.assertEqual(list(out.iterdir()), [])
+
+    def test_ca_refuses_another_address(self):
+        for sans in (['IP:127.0.0.2'], ['IP:127.0.0.0'], ['IP:127.0.0.255'], ['IP:::1'],
+                     [f'IP:{IP}', 'IP:127.0.0.2']):
             with self.subTest(sans=sans):
                 result, out = self.issue(*sans)
+                self.assertEqual(result.returncode, 2)
+                self.assertRegex(result.stderr, r'(?i)permitted subtree violation')
+                self.assertEqual(list(out.iterdir()), [], 'a refused certificate must not be left behind')
+
+    def test_a_certificate_signed_by_hand_outside_the_constraints_does_not_verify(self):
+        """The CA key used directly with openssl, past every check of the script."""
+        for san, cn in (('DNS:evil.example', 'forged'), ('DNS:localhost', 'forged'), ('DNS:x.invalid', 'forged'),
+                        ('DNS:invalid', 'forged'), (f'IP:{IP},DNS:x.localhost', 'forged'),
+                        ('IP:127.0.0.2', 'forged'), ('IP:::1', 'forged'), ('IP:::ffff:127.0.0.1', 'forged'),
+                        (f'IP:{IP}', 'evil.example')):
+            with self.subTest(san=san, cn=cn):
+                crt = hand_sign(self.ca, san, self.dirs.new(), cn=cn)
+                code, output = verify(self.ca / 'ca.pem', crt)
+                self.assertEqual(code, 2, output)
+                # 47: outside every permitted subtree; 48: under invalid., permitted and excluded.
+                self.assertRegex(output, r'(?i)error (47 .*permitted|48 .*excluded) subtree violation')
+        crt = hand_sign(self.ca, f'IP:{IP}', self.dirs.new())  # the control: inside the constraints
+        self.assertEqual(verify(self.ca / 'ca.pem', crt, '-verify_ip', IP)[0], 0)
+
+    def test_why_dns_names_are_excluded_and_not_only_left_out(self):
+        """Mutant CAs, made by hand: with no DNS entry every DNS name is permitted, and with only
+        the permitted placeholder every name under invalid. is. A DNS constraint is a subtree
+        (RFC 5280 4.2.1.10): a CA for gateway.example also signs x.gateway.example."""
+        for constraint, san in ((f'permitted;IP:{IP}/255.255.255.255', 'DNS:evil.example'),
+                                (f'permitted;IP:{IP}/255.255.255.255,permitted;DNS:invalid', 'DNS:x.invalid'),
+                                ('permitted;DNS:gateway.example,permitted;IP:0.0.0.0/255.255.255.255',
+                                 'DNS:x.gateway.example')):
+            with self.subTest(constraint=constraint):
+                ca = make_ca_by_hand(self.dirs.new(), f'critical,{constraint}')
+                crt = hand_sign(ca, san, self.dirs.new())
+                self.assertEqual(verify(ca / 'ca.pem', crt)[0], 0, f'the mutant CA was expected to sign {san}')
+
+    def test_ip_masks_are_exact(self):
+        """/32 and /128: the one address, not its neighbours."""
+        for address, others, mask in (
+                ('192.0.2.10', ('192.0.2.11', '192.0.2.9', '192.0.2.0'), '255.255.255.255'),
+                ('2001:db8::5', ('2001:db8::4', '2001:db8::6', '2001:db8::'),
+                 'FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF:FFFF')):
+            with self.subTest(address=address):
+                ca = self.dirs.new()
+                self.assertEqual(run_script('ca', ca, f'IP:{address}').returncode, 0)
+                self.assertRegex(x509(ca / 'ca.pem', '-ext', 'nameConstraints'), rf'(?i)/{mask}\n')
+                result, out = self.issue(f'IP:{address}', ca=ca)
                 self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(sorted(p.name for p in out.iterdir()), ['tls.crt', 'tls.key'])
-                self.assertEqual((out / 'tls.key').stat().st_mode & 0o777, 0o600)
-                ext = x509(out / 'tls.crt', '-ext', 'basicConstraints,keyUsage,extendedKeyUsage')
-                listed = ', '.join({'IP': 'IP Address', 'DNS': 'DNS'}[san.split(':')[0]] + ':' + san.split(':', 1)[1]
-                                   for san in sans)
-                self.assertEqual(x509(out / 'tls.crt', '-ext', 'subjectAltName').splitlines()[1].strip(), listed)
-                self.assertRegex(ext, r'Basic Constraints: critical\n\s+CA:FALSE\n')
-                self.assertRegex(ext, r'(?<!Extended )Key Usage: critical\n\s+Digital Signature\n')
-                self.assertRegex(ext, r'Extended Key Usage: ?\n\s+TLS Web Server Authentication\n')
-                text = x509(out / 'tls.crt', '-text')
-                self.assertIn('NIST CURVE: P-256', text)
-                self.assertIn('ecdsa-with-SHA256', text)
-                # The default subject format depends on the OpenSSL version ("O=CIRRUS, CN=..." on
-                # 3.5, "O = CIRRUS, CN = ..." on 1.1.1 and the hosted runner); RFC 2253 does not.
-                self.assertEqual(x509(out / 'tls.crt', '-subject', '-nameopt', 'RFC2253').strip(),
-                                 'subject=CN=CIRRUS gateway,O=CIRRUS')
-                verify = subprocess.run(['openssl', 'verify', '-x509_strict', '-purpose', 'sslserver', '-CAfile',
-                                         str(self.ca / 'ca.pem'), str(out / 'tls.crt')], capture_output=True, text=True)
-                self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+                for other in others:
+                    self.assertEqual(self.issue(f'IP:{other}', ca=ca)[0].returncode, 2, other)
+                    self.assertEqual(verify(ca / 'ca.pem', hand_sign(ca, f'IP:{other}', self.dirs.new()))[0], 2, other)
+        self.assertIn('IP Address:2001:DB8:0:0:0:0:0:5', x509(out / 'tls.crt', '-ext', 'subjectAltName'))
 
     def test_lifetimes_default_and_bounds(self):
         def days(path):
@@ -152,50 +247,10 @@ class GatewayCertScript(unittest.TestCase):
         result = run_script('ca', self.dirs.new(), f'IP:{IP}', env={'CIRRUS_CA_DAYS': '91'})
         self.assertEqual(result.returncode, 2)
 
-    def test_ca_refuses_a_name_it_was_not_made_for(self):
-        for sans in (['DNS:evil.example'], ['IP:127.0.0.2'], [f'IP:{IP}', 'DNS:evil.example'], ['IP:::1']):
-            with self.subTest(sans=sans):
-                result, out = self.issue(*sans)
-                self.assertEqual(result.returncode, 2)
-                self.assertRegex(result.stderr, r'(?i)permitted subtree violation')
-                self.assertEqual(list(out.iterdir()), [], 'a refused certificate must not be left behind')
-
-    def test_ip_only_ca_cannot_sign_any_dns_name(self):
-        ca = self.dirs.new()
-        self.assertEqual(run_script('ca', ca, f'IP:{IP}').returncode, 0)
-        self.assertIn('DNS:invalid', x509(ca / 'ca.pem', '-ext', 'nameConstraints'))
-        result, out = self.issue('DNS:evil.example', ca=ca)
-        self.assertEqual(result.returncode, 2)
-        self.assertRegex(result.stderr, r'(?i)permitted subtree violation')
-        dns_only = self.dirs.new()
-        self.assertEqual(run_script('ca', dns_only, f'DNS:{DNS}').returncode, 0)
-        self.assertIn('IP:0.0.0.0/255.255.255.255', x509(dns_only / 'ca.pem', '-ext', 'nameConstraints'))
-        result, out = self.issue('IP:192.0.2.1', ca=dns_only)
-        self.assertEqual(result.returncode, 2)
-
-    def test_mutant_ca_without_the_placeholder_would_sign_anything(self):
-        """Why the placeholder: a constraint list with only IP entries leaves DNS unconstrained."""
-        ca = self.dirs.new()
-        subprocess.run(['openssl', 'req', '-x509', '-new', '-noenc', '-newkey', 'ec', '-pkeyopt',
-                        'ec_paramgen_curve:P-256', '-days', '1', '-subj', '/CN=mutant',
-                        '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
-                        '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
-                        '-addext', f'nameConstraints=critical,permitted;IP:{IP}/255.255.255.255',
-                        '-keyout', str(ca / 'ca.key'), '-out', str(ca / 'ca.pem')], capture_output=True, check=True)
-        result, out = self.issue('DNS:evil.example', ca=ca)
-        self.assertEqual(result.returncode, 0, 'the mutant CA was expected to sign evil.example')
-
-    def test_ipv6(self):
-        ca = self.dirs.new()
-        self.assertEqual(run_script('ca', ca, 'IP:2001:db8::5').returncode, 0)
-        result, out = self.issue('IP:2001:db8::5', ca=ca)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('IP Address:2001:DB8:0:0:0:0:0:5', x509(out / 'tls.crt', '-ext', 'subjectAltName'))
-
     def test_refuses_bad_input(self):
-        for sans in (['IP:300.1.1.1'], ['IP:1.2.3'], ['IP:01.2.3.4'], ['IP:1.2.3.4.5'], ['DNS:*.example'],
-                     ['DNS:a..b'], ['DNS:-a.b'], ['DNS:a b'], ['example.org'], ['URI:https://x'],
-                     ['DNS:a.b', 'DNS:A.B'], ['IP:::1:::2'], []):
+        for sans in (['IP:300.1.1.1'], ['IP:1.2.3'], ['IP:01.2.3.4'], ['IP:1.2.3.4.5'], ['example.org'],
+                     ['URI:https://x'], ['email:a@b.c'], [f'IP:{IP}', f'IP:{IP}'], ['IP:::1', 'IP:::1'],
+                     ['IP:::1:::2'], ['IP:2001:db8::g'], []):
             with self.subTest(sans=sans):
                 ca = self.dirs.new()
                 result = run_script('ca', ca, *sans)
@@ -206,7 +261,6 @@ class GatewayCertScript(unittest.TestCase):
         self.assertEqual(run_script('ca', busy, f'IP:{IP}').returncode, 2)
         self.assertEqual(run_script('issue', self.dirs.new(), self.dirs.new(), f'IP:{IP}').returncode, 2)  # no CA
         self.assertEqual(run_script('sign', self.ca).returncode, 2)
-
 
 
 ISOLATED_GIT = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}  # no safe.directory = "*"
@@ -461,17 +515,18 @@ class ProbeCases(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.dirs = Dirs()
-        ca, ip, dns, fake = (cls.dirs.new() for _ in range(4))
-        for args in (('ca', ca, f'IP:{IP}', f'DNS:{DNS}'), ('issue', ca, ip, f'IP:{IP}'), ('issue', ca, dns, f'DNS:{DNS}')):
+        ca, ip, forged, fake = (cls.dirs.new() for _ in range(4))
+        for args in (('ca', ca, f'IP:{IP}'), ('issue', ca, ip, f'IP:{IP}')):
             result = run_script(*args)
             if result.returncode:
                 raise RuntimeError(result.stderr)
+        hand_sign(ca, f'IP:{IP},DNS:{NAME}', forged)  # as the live check's forged certificate
         # Stands in for Traefik's built-in default: self-signed, with its subject.
         subprocess.run(['openssl', 'req', '-x509', '-new', '-noenc', '-newkey', 'ec', '-pkeyopt',
                         'ec_paramgen_curve:P-256', '-days', '1', '-subj', '/CN=TRAEFIK DEFAULT CERT',
-                        '-addext', f'subjectAltName=IP:{IP},DNS:{DNS}',
+                        '-addext', f'subjectAltName=IP:{IP},DNS:{NAME}',
                         '-keyout', str(fake / 'tls.key'), '-out', str(fake / 'tls.crt')], capture_output=True, check=True)
-        cls.ca, cls.certs = ca / 'ca.pem', {'ip': ip, 'dns': dns, 'default': fake}
+        cls.ca, cls.certs = ca / 'ca.pem', {'ip': ip, 'forged': forged, 'default': fake}
         cls.stack = contextlib.ExitStack()
         cls.ports = {name: serve(HealthyTLS(d / 'tls.crt', d / 'tls.key'), cls.stack) for name, d in cls.certs.items()}
 
@@ -481,7 +536,7 @@ class ProbeCases(unittest.TestCase):
         cls.dirs.close()
 
     def spec(self, variant, served=None, mutant=None):
-        return {'variant': variant, 'cafile': str(self.ca), 'ip': IP, 'dns': DNS, 'other': 'gateway.other.test',
+        return {'variant': variant, 'cafile': str(self.ca), 'ip': IP, 'name': NAME,
                 'port': self.ports[served or variant], 'closed_ports': [],
                 'certfile': str(self.certs['ip' if variant == 'default' else variant] / 'tls.crt'), 'mutant': mutant}
 
@@ -498,7 +553,7 @@ class ProbeCases(unittest.TestCase):
             self.addCleanup(patcher.stop)
 
     def test_every_variant_passes(self):
-        for variant in ('default', 'ip', 'dns'):
+        for variant in ('default', 'ip', 'forged'):
             with self.subTest(variant=variant):
                 results = self.tls_results(self.spec(variant))
                 self.assertEqual({c: got for c, (want, got) in results.items()},
@@ -506,9 +561,9 @@ class ProbeCases(unittest.TestCase):
 
     def test_case_tables(self):
         names = {v: [c for c, _, _ in cases_module.cases({**self.spec(v), 'closed_ports': [80]})] for v in
-                 ('default', 'ip', 'dns')}
-        self.assertEqual(names['ip'][:3], ['trusted-ip', 'wrong-name-dns', 'wrong-name-other'])
-        self.assertEqual(names['dns'][:3], ['trusted-dns', 'wrong-name-ip', 'wrong-name-other'])
+                 ('default', 'ip', 'forged')}
+        self.assertEqual(names['ip'][:2], ['trusted-ip', 'by-name'])
+        self.assertEqual(names['forged'][:2], ['forged-ip', 'forged-by-name'])
         self.assertIn('control-no-verify', names['default'])
         for v in names:
             self.assertIn('plaintext-80', names[v])
@@ -519,20 +574,20 @@ class ProbeCases(unittest.TestCase):
         return sorted(c for c, (want, got) in self.tls_results(spec).items() if want != got)
 
     def test_mutant_wrong_certificate_served(self):
-        self.assertEqual(self.failing(self.spec('ip', served='dns')),
-                         ['served-no-sni', 'served-sni-dns', 'served-sni-unknown', 'trusted-ip', 'wrong-name-dns'])
+        self.assertEqual(self.failing(self.spec('ip', served='forged')),
+                         ['by-name', 'served-no-sni', 'served-sni-name', 'served-sni-unknown', 'trusted-ip'])
 
     def test_mutant_store_missing_serves_the_default(self):
         self.assertEqual(self.failing(self.spec('ip', served='default')),
-                         ['served-no-sni', 'served-sni-dns', 'served-sni-unknown', 'trusted-ip', 'wrong-name-dns',
-                          'wrong-name-other'])
+                         ['by-name', 'served-no-sni', 'served-sni-name', 'served-sni-unknown', 'trusted-ip'])
 
     def test_mutant_client_without_hostname_check(self):
-        self.assertEqual(self.failing(self.spec('ip', mutant='no-hostname')), ['wrong-name-dns', 'wrong-name-other'])
-        self.assertEqual(self.failing(self.spec('dns', mutant='no-hostname')), ['wrong-name-ip', 'wrong-name-other'])
+        self.assertEqual(self.failing(self.spec('ip', mutant='no-hostname')), ['by-name'])
+        self.assertEqual(self.failing(self.spec('forged', mutant='no-hostname')), [])  # the chain still fails
 
     def test_mutant_client_without_verification(self):
-        self.assertEqual(self.failing(self.spec('default', mutant='no-verify')), ['trusted-dns', 'trusted-ip'])
+        self.assertEqual(self.failing(self.spec('default', mutant='no-verify')), ['by-name', 'trusted-ip'])
+        self.assertEqual(self.failing(self.spec('forged', mutant='no-verify')), ['forged-by-name', 'forged-ip'])
 
     def test_unknown_variant_or_mutant(self):
         with self.assertRaises(ValueError):
@@ -558,7 +613,7 @@ class ProbeCases(unittest.TestCase):
         spec = self.spec('ip', mutant='no-hostname') | {'closed_ports': []}
         with mock.patch.object(cases_module, 'plain_on_tls_port', return_value=('gateway-404', 'stub')):
             failures = cases_module.run(spec, out=out)
-        self.assertEqual(len(failures), 2)
+        self.assertEqual(len(failures), 1)
         self.assertIn('variant=ip case=trusted-ip expected=ok got=ok', out.getvalue())
 
 
@@ -572,8 +627,10 @@ class Orchestration(unittest.TestCase):
         script = orchestrator.certificate_script('10.231.5.10')
         self.assertNotIn('ca.key', script.split('tar -cf -', 1)[1])
         self.assertIn('IP:10.231.5.10', script)
-        self.assertIn(f'DNS:{orchestrator.DNS}', script)
-        self.assertEqual(orchestrator.WANTED, ('ca/ca.pem', 'ip/tls.crt', 'ip/tls.key', 'dns/tls.crt', 'dns/tls.key'))
+        self.assertNotIn('DNS:', script.split('openssl req', 1)[0], 'the script itself gets IP: only')
+        self.assertIn(f'subjectAltName=IP:10.231.5.10,DNS:{orchestrator.NAME}', script)  # the forged one
+        self.assertEqual(orchestrator.WANTED,
+                         ('ca/ca.pem', 'ip/tls.crt', 'ip/tls.key', 'forged/tls.crt', 'forged/tls.key'))
 
     def test_gateway_files_per_variant_and_mutant(self):
         default = orchestrator.gateway_files('default', CERTS, None)
@@ -582,16 +639,18 @@ class Orchestration(unittest.TestCase):
         self.assertEqual(ip['config/certs/tls.crt'], (b'ip/tls.crt', 0o644))
         self.assertEqual(ip['config/certs/tls.key'], (b'ip/tls.key', 0o600))
         self.assertIn('config/dynamic/store.toml', ip)
-        self.assertEqual(orchestrator.gateway_files('dns', CERTS, None)['config/certs/tls.crt'][0], b'dns/tls.crt')
+        self.assertEqual(orchestrator.gateway_files('forged', CERTS, None)['config/certs/tls.crt'][0], b'forged/tls.crt')
         self.assertNotIn('config/dynamic/store.toml', orchestrator.gateway_files('ip', CERTS, 'no-store'))
-        self.assertIn('config/dynamic/store.toml', orchestrator.gateway_files('dns', CERTS, 'no-store'))
-        self.assertEqual(orchestrator.gateway_files('ip', CERTS, 'wrong-cert')['config/certs/tls.crt'][0], b'dns/tls.crt')
+        self.assertIn('config/dynamic/store.toml', orchestrator.gateway_files('forged', CERTS, 'no-store'))
+        self.assertEqual(orchestrator.gateway_files('ip', CERTS, 'wrong-cert')['config/certs/tls.crt'][0],
+                         b'forged/tls.crt')
         self.assertIn(b':80', orchestrator.gateway_files('ip', CERTS, 'listen-80')['config/traefik.toml'][0])
         self.assertEqual(list(tomllib.loads(ip['config/traefik.toml'][0].decode())['entryPoints']), ['websecure'])
 
     def test_probe_spec(self):
-        spec = orchestrator.probe_spec('dns', '10.231.5.10', 'no-hostname')
-        self.assertEqual((spec['certfile'], spec['port'], spec['mutant']), ('/tls/dns.crt', 443, 'no-hostname'))
+        spec = orchestrator.probe_spec('forged', '10.231.5.10', 'no-hostname')
+        self.assertEqual((spec['certfile'], spec['port'], spec['mutant'], spec['name']),
+                         ('/tls/forged.crt', 443, 'no-hostname', orchestrator.NAME))
         self.assertIsNone(orchestrator.probe_spec('ip', '10.231.5.10', 'no-store')['mutant'])  # a gateway mutant
         self.assertEqual(orchestrator.probe_spec('default', '10.231.5.10', None)['certfile'], '/tls/ip.crt')
 

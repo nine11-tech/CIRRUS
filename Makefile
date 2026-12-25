@@ -59,7 +59,7 @@ kafka-reliability-check:
 	python3 tests/integration/kafka_reliability.py
 gateway-check:
 	python3 scripts/gateway/gateway_check.py
-# S03-17: the gateway certificate on the pinned Traefik (default TLSStore, IP and DNS SANs, :80 closed).
+# S03-17: the gateway certificate on the pinned Traefik (default TLSStore, IP-only CA, :80 closed).
 gateway-tls-check:
 	python3 -B scripts/gateway/gateway_tls_check.py
 autoscaling-check:
