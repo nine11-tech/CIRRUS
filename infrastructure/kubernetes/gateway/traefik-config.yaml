@@ -10,7 +10,7 @@
 #   flags with "field not found"). It lets any IngressRoute target an ExternalName Service;
 #   only the cirrus namespace defines IngressRoutes, and make gateway-config pins them;
 # - 120 s read / 180 s idle: room for a 10 MiB photo on a slow classroom uplink.
-# TLS certificates and refusing plain HTTP on :80 are S03-17.
+# S03-17: the certificate is the default TLSStore (tlsstore.yaml); :80 is closed at the security group.
 {
   "apiVersion": "helm.cattle.io/v1",
   "kind": "HelmChartConfig",

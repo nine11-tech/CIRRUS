@@ -60,6 +60,9 @@ sample backends in containers: routing, body limits, timeouts, load distribution
 `make tls-check` starts an HTTPS sample service, Kafka and PostgreSQL with TLS only, using a throwaway test CA. It then proves
 that verified clients connect, while untrusted certificates, wrong hostnames and plaintext are refused. It needs only Docker;
 see [scripts/tls/README.md](../../scripts/tls/README.md) for the design and the settings services should reuse.
+`make gateway-tls-check` runs the pinned Traefik with the gateway's default `TLSStore`: a client that trusts only the CIRRUS
+gateway CA refuses Traefik's self-signed default and accepts the certificate from `scripts/tls/gateway-cert.sh`, by IP and by
+name, and nothing listens on :80. The deployer steps are in the gateway README, "Gateway certificate (S03-17)".
 
 make clean removes Python caches only. .env and local credentials remain ignored. Inspect git diff before every commit.
 

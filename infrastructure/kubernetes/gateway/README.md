@@ -10,9 +10,11 @@ failover are defined here and tested by `make gateway-check`.
 | [ingressroutes.yaml](ingressroutes.yaml) | Three Traefik `IngressRoute` objects for routes that also need a method: Recognition reads (GET only), the Keystone token API (POST and DELETE only) and the teacher UI's files at `/` (GET and HEAD only) |
 | [middlewares.yaml](middlewares.yaml) | Traefik `Middleware` (body limits) and `ServersTransport` (upstream timeouts; TLS to Keystone) |
 | [traefik-config.yaml](traefik-config.yaml) | `HelmChartConfig` for the k3s-bundled Traefik: segment-exact prefixes, ExternalName services, entry point timeouts |
+| [tlsstore.yaml](tlsstore.yaml) | S03-17: the default `TLSStore`, whose certificate is the deployer's Secret `cirrus-gateway-tls` (by name; the Secret is never in git) |
 | [check/](check/) | The same routes for a Traefik file provider, used by `make gateway-check` |
+| [check-tls/](check-tls/) | S03-17: websecure on :443 only, one TLS route and the default store, used by `make gateway-tls-check` |
 
-The four manifests are JSON-flow YAML: each document is a JSON object, and comments sit
+The five manifests are JSON-flow YAML: each document is a JSON object, and comments sit
 only on lines starting with `#`. That lets `make gateway-config` (part of `make validate`,
 [manifests.py](../../../scripts/gateway/manifests.py)) parse them exactly. It compares every
 setting the gateway relies on with one spec, and rejects unknown or missing keys. Settings
@@ -90,8 +92,9 @@ client ──TLS──▶ floating IP (Neutron) ──▶ cirrus-general:443 (se
 - **Only one node publishes ports 80/443.** k3s ServiceLB runs on every node unless some
   node carries the label. Label only `cirrus-general`, which also holds the floating IP:
   `kubectl label node cirrus-general svccontroller.k3s.cattle.io/enablelb=true`.
-- **No host names.** One floating IP, one entry point, routing by path, as the HTTP contracts
-  define it (`servers[0].url` in `contracts/http/v1/*.openapi.json`).
+- **No host-based routing.** One floating IP, one entry point, routing by path, as the HTTP
+  contracts define it (`servers[0].url` in `contracts/http/v1/*.openapi.json`). A host name, if
+  there is one, only goes into the certificate (S03-17).
 
 ## What the gateway enforces
 
@@ -138,13 +141,110 @@ Open items for the pieces S03-21 brings together (as of PR #120's review):
   --tcp=443:443`, and `kubectl -n cirrus create configmap cirrus-keystone-ca
   --from-file=ca.crt=<DevStack CA bundle>`. The host must be a name in Keystone's
   certificate. Without the ConfigMap, Traefik cannot verify Keystone and the route fails closed.
-- **S03-17 (TLS):** the certificate (a `tls` secret on the Ingresses, or the default
-  `TLSStore`) and refusing plain HTTP on :80. The routes already use `websecure` with
-  `router.tls: "true"`. Until a certificate exists, Traefik serves its default self-signed one.
+- **S03-17 (TLS):** the certificate is the default `TLSStore` ([tlsstore.yaml](tlsstore.yaml))
+  with the deployer's Secret `cirrus-gateway-tls`; see "Gateway certificate (S03-17)" below.
+  Plain HTTP on :80 is refused at the security group (the R2 item below) and still has to
+  be checked on the k3s rehearsal, because the k3s chart publishes Traefik's `web` entry point.
 - **R2, Terraform:** S02-16 deliberately creates no router, external network attachment or
   floating IP, and opens only SSH. Exposure needs a router to the external network, a
   floating IP on `cirrus-general`'s port, and one TCP/443 ingress rule from the classroom
   CIDR. This is not in this change.
+
+## Gateway certificate (S03-17)
+
+Traefik serves one certificate on `websecure`, for every route: the `defaultCertificate` of
+the `TLSStore` named `default` ([tlsstore.yaml](tlsstore.yaml)). No Ingress or IngressRoute names
+a certificate of its own, and a client that connects by IP address sends no SNI, so every
+client gets this one. Without the store, Traefik serves its self-signed `TRAEFIK DEFAULT CERT`,
+which every CIRRUS client refuses.
+
+**Decision.** The issuer is a CIRRUS gateway CA made on the integration host with
+[scripts/tls/gateway-cert.sh](../../../scripts/tls/gateway-cert.sh), not a public CA (the
+floating IP is on a classroom network with no public name) and not cert-manager (one more
+controller on the cluster for one certificate). The CA is name-constrained to the gateway's
+SANs and limited to `serverAuth`, so a browser that imports it does not trust it for anything
+else (as far as that browser enforces name constraints; OpenSSL does, browsers were not tested
+here). The CA key stays on that host, outside the repository; the script refuses a directory
+inside a git work tree. The address is not in git: the SANs are given at issue time, `IP:` for
+the floating IP, `DNS:` for a host name, or both.
+
+### Deployer steps, on the integration host
+
+```bash
+GW_SANS="IP:<floating IP>"                      # and/or DNS:<host name>, space-separated
+CA=/root/cirrus-gateway-ca OUT="$(mktemp -d)"   # CA: kept until the checkpoint ends; OUT: thrown away
+mkdir -m 700 "$CA"
+sh scripts/tls/gateway-cert.sh ca "$CA" $GW_SANS                 # once: CA valid 30 days (CIRRUS_CA_DAYS, ≤ 90)
+sh scripts/tls/gateway-cert.sh issue "$CA" "$OUT" $GW_SANS       # certificate valid 7 days (CIRRUS_CERT_DAYS, ≤ 30)
+kubectl -n cirrus create secret tls cirrus-gateway-tls --cert="$OUT/tls.crt" --key="$OUT/tls.key"
+rm -rf "$OUT"                                   # the key now lives only in the Secret
+kubectl apply -f infrastructure/kubernetes/gateway/tlsstore.yaml
+openssl x509 -in "$CA/ca.pem" -noout -fingerprint -sha256    # publish with ca.pem to the clients
+```
+
+- Create the Secret **before** the `TLSStore`. A store whose Secret is missing makes Traefik
+  log an error and serve its default certificate.
+- `issue` checks the certificate against the CA (`openssl verify -x509_strict -purpose
+  sslserver`) and against each SAN before it succeeds. A SAN the CA was not made for fails
+  there (`permitted subtree violation`), so a typo in the address cannot reach the cluster.
+- **Renewing** before the 7 days run out: issue again from the same CA into a new `OUT`, then
+  `kubectl -n cirrus create secret tls cirrus-gateway-tls --cert=… --key=… --dry-run=client -o yaml | kubectl apply -f -`.
+  Clients keep the same CA. A new address needs a new CA (the constraints name the address).
+- **Afterwards:** delete `$CA`, the Secret and the store; clients remove the CA.
+
+### Checks on the real gateway (k3s rehearsal and checkpoint)
+
+```bash
+curl --cacert "$CA/ca.pem" -sS -o /dev/null -w '%{http_code}\n' https://<floating IP>/   # 200 (teacher UI)
+openssl s_client -connect <floating IP>:443 -CAfile "$CA/ca.pem" -verify_return_error -verify_ip <floating IP> </dev/null
+curl -m 5 http://<floating IP>/                 # must fail to connect, never print an HTTP answer
+kubectl auth can-i get secrets -n cirrus --as=system:serviceaccount:kube-system:traefik   # yes
+```
+
+Not proven yet, to settle on the k3s rehearsal: that the k3s Traefik accepts the `TLSStore` in
+`cirrus` and reloads a replaced Secret without a restart (the check uses the file provider),
+and what answers on :80. The k3s chart publishes the `web` entry point on :80, and on it
+Traefik has no router, so it answers plain HTTP with its own 404. Only the security group
+(one TCP/443 rule, the R2 item above) turns that into a refused connection from the
+classroom. Removing the port from the chart (`ports.web.expose`) is not done here: its value
+schema for the bundled chart was not checked offline.
+
+### Clients trust only this CA
+
+- **Burst uploader (#194):** always pass `--ca-file <ca.pem>` with an `https://<floating IP>`
+  `--base-url`. With a CA file, Python's `ssl.create_default_context` loads only that file and
+  no system CAs, and it checks the host name or IP. Without it, the uploader uses the system
+  CAs and refuses the gateway.
+- **Teacher-web in a browser:** the teacher's browser opens `https://<floating IP>/` and calls
+  `/api/v1` and `/identity/v3` on the same origin. It accepts the gateway only once the CA is
+  imported as a website authority. Compare the SHA-256 fingerprint the deployer published first.
+  - Firefox: Settings → Privacy & Security → Certificates → View Certificates → Authorities →
+    Import, tick "Trust this CA to identify websites".
+  - Chrome or Edge on Windows: `certutil -user -addstore Root ca.pem`; on macOS: `security
+    add-trusted-cert -r trustRoot -k ~/Library/Keychains/login.keychain-db ca.pem`; on Linux:
+    `certutil -d sql:$HOME/.pki/nssdb -A -t "C,," -n "CIRRUS gateway CA" -i ca.pem`.
+  - Never click through a certificate warning: that is the impostor case the CA exists to stop.
+  A browser also keeps trusting public CAs; that cannot be switched off for one site. The
+  gateway's certificate chains only to the CIRRUS CA, and the CA can sign only the gateway.
+
+### `make gateway-tls-check`
+
+[gateway_tls_check.py](../../../scripts/gateway/gateway_tls_check.py) issues a CA for a fixed
+address on a private Docker network and the name `gateway.cirrus.test`, then an IP-only and a
+DNS-only certificate, inside the pinned Python image (the CA key never leaves that container,
+nothing touches the host disk). It runs the pinned Traefik with [check-tls/](check-tls/) three
+times, and [tls_cases.py](../../../scripts/gateway/tls_cases.py) probes it from a container
+that has only the CA certificate, with `client_context()` from `scripts/tls/tls_probe.py`:
+
+| Run | Expected |
+| --- | --- |
+| `default` (no store) | the client refuses the self-signed default by IP and by name (`untrusted`); a client verifying nothing gets 200 (the negative control); the default is served whatever the SNI |
+| `ip` | `ok` by IP; `mismatch` by the DNS name and by `gateway.other.test`; our certificate is served with no SNI, the gateway's name, or an unknown name |
+| `dns` | `ok` by name; `mismatch` by IP and by `gateway.other.test`; our certificate for every SNI |
+| every run | plain HTTP on :443 gets Traefik's own 404 and reaches no backend; nothing listens on :80, 8000 or 8443 |
+
+`--mutant` makes one thing wrong, and the check must then fail: `no-store`, `wrong-cert` (the IP
+run serves the DNS-only certificate), `listen-80`, `no-hostname` and `no-verify` (broken clients).
 
 ## `make gateway-check`
 

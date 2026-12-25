@@ -1,0 +1,8 @@
+# S03-17 gateway certificate check: the default TLSStore, as ../tlsstore.yaml defines it.
+# The files are the kubernetes.io/tls Secret's two keys, issued for each run by
+# scripts/tls/gateway-cert.sh and copied into the container from memory.
+# The "default" variant of the check leaves this file out, to show what Traefik serves then.
+
+[tls.stores.default.defaultCertificate]
+  certFile = "/config/certs/tls.crt"
+  keyFile = "/config/certs/tls.key"

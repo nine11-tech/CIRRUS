@@ -1,0 +1,550 @@
+"""S03-17 gateway certificate, offline: the issuing script, the TLSStore validation, the probe
+cases against local TLS servers on 127.0.0.1, and the live check's orchestration (no Docker).
+
+The live check (pinned Traefik with the default TLSStore) is `make gateway-tls-check`.
+Tests that issue certificates need the OpenSSL 3 command line (the pinned Python image and
+the CI runner have it).
+"""
+import contextlib
+from copy import deepcopy
+import importlib.util
+import io
+import os
+from pathlib import Path
+import shutil
+import socket
+import socketserver
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import tomllib
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+GATEWAY = ROOT / 'infrastructure/kubernetes/gateway'
+SCRIPT = ROOT / 'scripts/tls/gateway-cert.sh'
+sys.path.insert(0, str(ROOT / 'scripts/tls'))
+import tls_probe  # noqa: E402
+
+
+def load(name):
+    spec = importlib.util.spec_from_file_location(f'gateway_tls_{name}', ROOT / f'scripts/gateway/{name}.py')
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+manifests, cases_module, orchestrator = load('manifests'), load('tls_cases'), load('gateway_tls_check')
+IP, DNS = '127.0.0.1', 'localhost'
+
+
+def openssl3():
+    if not shutil.which('openssl'):
+        return False
+    return subprocess.run(['openssl', 'version'], capture_output=True, text=True).stdout.startswith('OpenSSL 3')
+
+
+needs_openssl = unittest.skipUnless(openssl3(), 'needs the OpenSSL 3 command line')
+
+
+def run_script(*args, env=None):
+    return subprocess.run(['sh', str(SCRIPT), *map(str, args)], capture_output=True, text=True,
+                          env={**os.environ, **(env or {})})
+
+
+def x509(path, *options):
+    return subprocess.run(['openssl', 'x509', '-in', str(path), '-noout', *options], capture_output=True,
+                          text=True, check=True).stdout
+
+
+class Dirs:
+    """Fresh empty directories under one temporary root, outside any git work tree."""
+
+    def __init__(self):
+        self.root = Path(tempfile.mkdtemp(prefix='cirrus-gwcert-'))
+        self.count = 0
+
+    def new(self):
+        self.count += 1
+        path = self.root / f'd{self.count}'
+        path.mkdir()
+        return path
+
+    def close(self):
+        shutil.rmtree(self.root)
+
+
+@needs_openssl
+class GatewayCertScript(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dirs = Dirs()
+        cls.ca = cls.dirs.new()
+        result = run_script('ca', cls.ca, f'IP:{IP}', f'DNS:{DNS}')
+        if result.returncode:
+            raise RuntimeError(result.stderr)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.dirs.close()
+
+    def issue(self, *sans, ca=None, env=None):
+        out = self.dirs.new()
+        return run_script('issue', ca or self.ca, out, *sans, env=env), out
+
+    def test_ca_files_modes_and_extensions(self):
+        self.assertEqual(sorted(p.name for p in self.ca.iterdir()), ['ca.key', 'ca.pem'])
+        self.assertEqual(self.ca.stat().st_mode & 0o777, 0o700)
+        self.assertEqual((self.ca / 'ca.key').stat().st_mode & 0o777, 0o600)
+        text = x509(self.ca / 'ca.pem', '-text')
+        self.assertIn('CA:TRUE, pathlen:0', text)
+        self.assertIn('Certificate Sign, CRL Sign', text)
+        self.assertIn('NIST CURVE: P-256', text)
+        self.assertRegex(text, r'X509v3 Name Constraints: critical\s+Permitted:\s+IP:127\.0\.0\.1/255\.255\.255\.255\s+DNS:localhost')
+        self.assertIn('TLS Web Server Authentication', text)
+
+    def test_issues_ip_dns_and_both(self):
+        for sans in ([f'IP:{IP}'], [f'DNS:{DNS}'], [f'IP:{IP}', f'DNS:{DNS}']):
+            with self.subTest(sans=sans):
+                result, out = self.issue(*sans)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(sorted(p.name for p in out.iterdir()), ['tls.crt', 'tls.key'])
+                self.assertEqual((out / 'tls.key').stat().st_mode & 0o777, 0o600)
+                text = x509(out / 'tls.crt', '-text')
+                listed = ', '.join({'IP': 'IP Address', 'DNS': 'DNS'}[san.split(':')[0]] + ':' + san.split(':', 1)[1]
+                                   for san in sans)
+                self.assertEqual(x509(out / 'tls.crt', '-ext', 'subjectAltName').splitlines()[1].strip(), listed)
+                self.assertIn('CA:FALSE', text)
+                self.assertRegex(text, r'Key Usage: critical\s+Digital Signature\n')
+                self.assertRegex(text, r'Extended Key Usage: \s+TLS Web Server Authentication\n')
+                self.assertIn('NIST CURVE: P-256', text)
+                self.assertIn('ecdsa-with-SHA256', text)
+                self.assertIn('CN=CIRRUS gateway', x509(out / 'tls.crt', '-subject'))
+                verify = subprocess.run(['openssl', 'verify', '-x509_strict', '-purpose', 'sslserver', '-CAfile',
+                                         str(self.ca / 'ca.pem'), str(out / 'tls.crt')], capture_output=True, text=True)
+                self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
+
+    def test_lifetimes_default_and_bounds(self):
+        def days(path):
+            out = subprocess.run(['openssl', 'x509', '-in', str(path), '-noout', '-checkend', str(7 * 86400 - 3600)],
+                                 capture_output=True, text=True)
+            late = subprocess.run(['openssl', 'x509', '-in', str(path), '-noout', '-checkend', str(7 * 86400 + 3600)],
+                                  capture_output=True, text=True)
+            return out.returncode, late.returncode
+        result, out = self.issue(f'IP:{IP}')
+        self.assertEqual(days(out / 'tls.crt'), (0, 1))  # valid for 7 days, not 7 days + 1 hour
+        result, out = self.issue(f'IP:{IP}', env={'CIRRUS_CERT_DAYS': '1'})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for bad in ('31', '0', '07', 'x'):
+            result, out = self.issue(f'IP:{IP}', env={'CIRRUS_CERT_DAYS': bad})
+            self.assertEqual(result.returncode, 2, bad)
+            self.assertEqual(list(out.iterdir()), [])
+        result = run_script('ca', self.dirs.new(), f'IP:{IP}', env={'CIRRUS_CA_DAYS': '91'})
+        self.assertEqual(result.returncode, 2)
+
+    def test_ca_refuses_a_name_it_was_not_made_for(self):
+        for sans in (['DNS:evil.example'], ['IP:127.0.0.2'], [f'IP:{IP}', 'DNS:evil.example'], ['IP:::1']):
+            with self.subTest(sans=sans):
+                result, out = self.issue(*sans)
+                self.assertEqual(result.returncode, 2)
+                self.assertIn('permitted subtree violation', result.stderr)
+                self.assertEqual(list(out.iterdir()), [], 'a refused certificate must not be left behind')
+
+    def test_ip_only_ca_cannot_sign_any_dns_name(self):
+        ca = self.dirs.new()
+        self.assertEqual(run_script('ca', ca, f'IP:{IP}').returncode, 0)
+        self.assertIn('DNS:invalid', x509(ca / 'ca.pem', '-ext', 'nameConstraints'))
+        result, out = self.issue('DNS:evil.example', ca=ca)
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('permitted subtree violation', result.stderr)
+        dns_only = self.dirs.new()
+        self.assertEqual(run_script('ca', dns_only, f'DNS:{DNS}').returncode, 0)
+        self.assertIn('IP:0.0.0.0/255.255.255.255', x509(dns_only / 'ca.pem', '-ext', 'nameConstraints'))
+        result, out = self.issue('IP:192.0.2.1', ca=dns_only)
+        self.assertEqual(result.returncode, 2)
+
+    def test_mutant_ca_without_the_placeholder_would_sign_anything(self):
+        """Why the placeholder: a constraint list with only IP entries leaves DNS unconstrained."""
+        ca = self.dirs.new()
+        subprocess.run(['openssl', 'req', '-x509', '-new', '-noenc', '-newkey', 'ec', '-pkeyopt',
+                        'ec_paramgen_curve:P-256', '-days', '1', '-subj', '/CN=mutant',
+                        '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0',
+                        '-addext', 'keyUsage=critical,keyCertSign,cRLSign',
+                        '-addext', f'nameConstraints=critical,permitted;IP:{IP}/255.255.255.255',
+                        '-keyout', str(ca / 'ca.key'), '-out', str(ca / 'ca.pem')], capture_output=True, check=True)
+        result, out = self.issue('DNS:evil.example', ca=ca)
+        self.assertEqual(result.returncode, 0, 'the mutant CA was expected to sign evil.example')
+
+    def test_ipv6(self):
+        ca = self.dirs.new()
+        self.assertEqual(run_script('ca', ca, 'IP:2001:db8::5').returncode, 0)
+        result, out = self.issue('IP:2001:db8::5', ca=ca)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('IP Address:2001:DB8:0:0:0:0:0:5', x509(out / 'tls.crt', '-ext', 'subjectAltName'))
+
+    def test_refuses_bad_input(self):
+        for sans in (['IP:300.1.1.1'], ['IP:1.2.3'], ['IP:01.2.3.4'], ['IP:1.2.3.4.5'], ['DNS:*.example'],
+                     ['DNS:a..b'], ['DNS:-a.b'], ['DNS:a b'], ['example.org'], ['URI:https://x'],
+                     ['DNS:a.b', 'DNS:A.B'], ['IP:::1:::2'], []):
+            with self.subTest(sans=sans):
+                ca = self.dirs.new()
+                result = run_script('ca', ca, *sans)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(list(ca.iterdir()), [])
+        busy = self.dirs.new()
+        (busy / 'x').write_text('')
+        self.assertEqual(run_script('ca', busy, f'IP:{IP}').returncode, 2)
+        self.assertEqual(run_script('issue', self.dirs.new(), self.dirs.new(), f'IP:{IP}').returncode, 2)  # no CA
+        self.assertEqual(run_script('sign', self.ca).returncode, 2)
+
+    @unittest.skipUnless(shutil.which('git'), 'needs git')
+    def test_refuses_a_directory_inside_a_git_work_tree(self):
+        repo = self.dirs.new()
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
+        (repo / 'ca').mkdir()
+        result = run_script('ca', repo / 'ca', f'IP:{IP}')
+        self.assertEqual(result.returncode, 2)
+        self.assertIn('git work tree', result.stderr)
+        self.assertEqual(list((repo / 'ca').iterdir()), [])
+
+
+def store_problems(docs):
+    return manifests.tlsstore_problems(docs)
+
+
+STORE = manifests.load('tlsstore.yaml')
+
+
+class TLSStoreValidation(unittest.TestCase):
+    def assertRejected(self, found, needle):
+        self.assertTrue(found, 'mutation was not rejected')
+        self.assertTrue(any(needle in p for p in found), found)
+
+    def test_current_files_pass(self):
+        self.assertEqual(manifests.problems(), [])
+        self.assertEqual(store_problems(STORE), [])
+        self.assertEqual(STORE, [manifests.expected_tlsstore()])
+
+    def test_store_missing_renamed_or_without_the_secret(self):
+        self.assertRejected(store_problems([]), 'self-signed default')
+        renamed = deepcopy(STORE)
+        renamed[0]['metadata']['name'] = 'cirrus'
+        self.assertRejected(store_problems(renamed), 'ignored by Traefik')
+        for change in ({}, {'secretName': ''}, {'secretName': 'other-tls'}, None):
+            store = deepcopy(STORE)
+            if change is None:
+                del store[0]['spec']['defaultCertificate']
+            else:
+                store[0]['spec']['defaultCertificate'] = change
+            self.assertRejected(store_problems(store), 'secretName')
+        extra = deepcopy(STORE)
+        extra[0]['spec']['certificates'] = [{'secretName': 'other-tls'}]
+        self.assertRejected(store_problems(extra), 'certificates')
+        other_ns = deepcopy(STORE)
+        other_ns[0]['metadata']['namespace'] = 'kube-system'
+        self.assertRejected(store_problems(other_ns), 'namespace')
+        self.assertRejected(store_problems(STORE + STORE), 'exactly one TLSStore')
+
+    def test_store_file_missing_fails_closed(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / 'gateway'
+            shutil.copytree(GATEWAY, copy)
+            (copy / 'tlsstore.yaml').unlink()
+            with mock.patch.object(manifests, 'GATEWAY', copy):
+                found = manifests.problems()
+        self.assertRejected(found, 'tlsstore.yaml')
+
+    def test_insecure_skip_verify_anywhere(self):
+        for value in (True, False):
+            found = manifests.insecure_problems({'tlsstore.yaml': [{'spec': {'insecureSkipVerify': value}}]})
+            self.assertRejected(found, 'insecureSkipVerify')
+        store = tomllib.loads((GATEWAY / 'check-tls/store.toml').read_text())
+        store['serversTransport'] = {'insecureSkipVerify': True}
+        self.assertRejected(manifests.insecure_problems({'check-tls/store.toml': store}), 'check-tls/store.toml')
+        self.assertEqual(manifests.insecure_problems({'tlsstore.yaml': STORE}), [])
+
+    def test_committed_secret_or_pem_data(self):
+        committed = [{'apiVersion': 'v1', 'kind': 'Secret', 'type': 'kubernetes.io/tls',
+                   'metadata': {'name': 'cirrus-gateway-tls'}}]
+        self.assertRejected(manifests.committed_secret_problems({"tlsstore.yaml": committed}), 'Secret object')
+        with tempfile.TemporaryDirectory() as tmp:
+            copy = Path(tmp) / 'gateway'
+            shutil.copytree(GATEWAY, copy)
+            (copy / 'check-tls/tls.crt').write_text('-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n')
+            with mock.patch.object(manifests, 'GATEWAY', copy):
+                self.assertRejected(manifests.committed_secret_problems({}), 'PEM data')
+
+    def test_check_config_plain_http_entry_point_or_route_without_tls(self):
+        static = tomllib.loads((GATEWAY / 'check-tls/traefik.toml').read_text())
+        routes = tomllib.loads((GATEWAY / 'check-tls/routes.toml').read_text())
+        store = tomllib.loads((GATEWAY / 'check-tls/store.toml').read_text())
+        self.assertEqual(manifests.check_tls_problems(static, routes, store), [])
+        web = deepcopy(static)
+        web['entryPoints']['web'] = {'address': ':80'}
+        self.assertRejected(manifests.check_tls_problems(web, routes, store), 'entryPoints.web')
+        plain = deepcopy(routes)
+        del plain['http']['routers']['all']['tls']
+        self.assertRejected(manifests.check_tls_problems(static, plain, store), 'tls')
+        self.assertRejected(manifests.check_tls_problems(static, routes, {}), 'tls')
+        # The live check's listen-80 mutant appends exactly this and must differ from the pinned file.
+        mutant = tomllib.loads((GATEWAY / 'check-tls/traefik.toml').read_text() + orchestrator.LISTEN_80)
+        self.assertRejected(manifests.check_tls_problems(mutant, routes, store), 'entryPoints.web')
+
+    def test_routes_use_websecure_with_tls_and_name_no_certificate(self):
+        for doc in manifests.load('ingress.yaml'):
+            annotations = doc['metadata']['annotations']
+            self.assertEqual(annotations['traefik.ingress.kubernetes.io/router.tls'], 'true')
+            self.assertNotIn('tls', doc['spec'])  # no secretName: the default store's certificate
+        for doc in manifests.load('ingressroutes.yaml'):
+            self.assertEqual(doc['spec']['entryPoints'], ['websecure'])
+            self.assertEqual(doc['spec']['tls'], {})
+
+
+# --- the probe cases, against local TLS servers on 127.0.0.1 ---------------------------------
+
+class Quiet:
+    allow_reuse_address = True
+
+    def handle_error(self, request, client_address):
+        pass
+
+
+class HealthyTLS(Quiet, socketserver.ThreadingTCPServer):
+    """A TLS server that answers every request with 200, as the route to the backend does."""
+
+    def __init__(self, certfile, keyfile):
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                self.rfile.readline()
+                self.wfile.write(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok')
+        super().__init__(('127.0.0.1', 0), Handler)
+        context = tls_probe.server_context(certfile, keyfile)
+        self.socket = context.wrap_socket(self.socket, server_side=True)
+
+
+class PlainAnswer(Quiet, socketserver.ThreadingTCPServer):
+    def __init__(self, answer):
+        class Handler(socketserver.StreamRequestHandler):
+            def handle(self):
+                self.rfile.readline()
+                self.wfile.write(answer)
+        super().__init__(('127.0.0.1', 0), Handler)
+
+
+REAL_CONNECT = socket.create_connection
+
+
+def loopback(address, timeout=None, *args, **kwargs):
+    """Every name and address resolves to 127.0.0.1, like the aliases on the check network."""
+    return REAL_CONNECT(('127.0.0.1', address[1]), timeout, *args, **kwargs)
+
+
+def serve(server, stack):
+    threading.Thread(target=server.serve_forever, kwargs={'poll_interval': 0.05}, daemon=True).start()
+    stack.callback(server.server_close)
+    stack.callback(server.shutdown)
+    return server.server_address[1]
+
+
+@needs_openssl
+class ProbeCases(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.dirs = Dirs()
+        ca, ip, dns, fake = (cls.dirs.new() for _ in range(4))
+        for args in (('ca', ca, f'IP:{IP}', f'DNS:{DNS}'), ('issue', ca, ip, f'IP:{IP}'), ('issue', ca, dns, f'DNS:{DNS}')):
+            result = run_script(*args)
+            if result.returncode:
+                raise RuntimeError(result.stderr)
+        # Stands in for Traefik's built-in default: self-signed, with its subject.
+        subprocess.run(['openssl', 'req', '-x509', '-new', '-noenc', '-newkey', 'ec', '-pkeyopt',
+                        'ec_paramgen_curve:P-256', '-days', '1', '-subj', '/CN=TRAEFIK DEFAULT CERT',
+                        '-addext', f'subjectAltName=IP:{IP},DNS:{DNS}',
+                        '-keyout', str(fake / 'tls.key'), '-out', str(fake / 'tls.crt')], capture_output=True, check=True)
+        cls.ca, cls.certs = ca / 'ca.pem', {'ip': ip, 'dns': dns, 'default': fake}
+        cls.stack = contextlib.ExitStack()
+        cls.ports = {name: serve(HealthyTLS(d / 'tls.crt', d / 'tls.key'), cls.stack) for name, d in cls.certs.items()}
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.stack.close()
+        cls.dirs.close()
+
+    def spec(self, variant, served=None, mutant=None):
+        return {'variant': variant, 'cafile': str(self.ca), 'ip': IP, 'dns': DNS, 'other': 'gateway.other.test',
+                'port': self.ports[served or variant], 'closed_ports': [],
+                'certfile': str(self.certs['ip' if variant == 'default' else variant] / 'tls.crt'), 'mutant': mutant}
+
+    def tls_results(self, spec):
+        """Every case but plain HTTP on the TLS port (a Python TLS server is not Traefik)."""
+        cases_module.apply_mutant(spec.get('mutant'))
+        return {case: (expected, probe()[0]) for case, expected, probe in cases_module.cases(spec)
+                if not case.startswith('plaintext-')}
+
+    def setUp(self):
+        for patcher in (mock.patch.object(tls_probe, 'client_context', tls_probe.client_context),
+                        mock.patch.object(tls_probe.socket, 'create_connection', loopback)):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_every_variant_passes(self):
+        for variant in ('default', 'ip', 'dns'):
+            with self.subTest(variant=variant):
+                results = self.tls_results(self.spec(variant))
+                self.assertEqual({c: got for c, (want, got) in results.items()},
+                                 {c: want for c, (want, got) in results.items()})
+
+    def test_case_tables(self):
+        names = {v: [c for c, _, _ in cases_module.cases({**self.spec(v), 'closed_ports': [80]})] for v in
+                 ('default', 'ip', 'dns')}
+        self.assertEqual(names['ip'][:3], ['trusted-ip', 'wrong-name-dns', 'wrong-name-other'])
+        self.assertEqual(names['dns'][:3], ['trusted-dns', 'wrong-name-ip', 'wrong-name-other'])
+        self.assertIn('control-no-verify', names['default'])
+        for v in names:
+            self.assertIn('plaintext-80', names[v])
+            self.assertIn('served-sni-unknown', names[v])
+        self.assertEqual(orchestrator.CLOSED_PORTS[0], 80)
+
+    def failing(self, spec):
+        return sorted(c for c, (want, got) in self.tls_results(spec).items() if want != got)
+
+    def test_mutant_wrong_certificate_served(self):
+        self.assertEqual(self.failing(self.spec('ip', served='dns')),
+                         ['served-no-sni', 'served-sni-dns', 'served-sni-unknown', 'trusted-ip', 'wrong-name-dns'])
+
+    def test_mutant_store_missing_serves_the_default(self):
+        self.assertEqual(self.failing(self.spec('ip', served='default')),
+                         ['served-no-sni', 'served-sni-dns', 'served-sni-unknown', 'trusted-ip', 'wrong-name-dns',
+                          'wrong-name-other'])
+
+    def test_mutant_client_without_hostname_check(self):
+        self.assertEqual(self.failing(self.spec('ip', mutant='no-hostname')), ['wrong-name-dns', 'wrong-name-other'])
+        self.assertEqual(self.failing(self.spec('dns', mutant='no-hostname')), ['wrong-name-ip', 'wrong-name-other'])
+
+    def test_mutant_client_without_verification(self):
+        self.assertEqual(self.failing(self.spec('default', mutant='no-verify')), ['trusted-dns', 'trusted-ip'])
+
+    def test_unknown_variant_or_mutant(self):
+        with self.assertRaises(ValueError):
+            cases_module.cases(self.spec('ip') | {'variant': 'none'})
+        with self.assertRaises(ValueError):
+            cases_module.apply_mutant('nothing')
+
+    def test_plain_http_on_the_tls_port(self):
+        with contextlib.ExitStack() as stack:
+            traefik = serve(PlainAnswer(b'HTTP/1.1 404 Not Found\r\nContent-Length: 19\r\n\r\n404 page not found\n'),
+                            stack)
+            backend = serve(PlainAnswer(b'HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok'), stack)
+            other404 = serve(PlainAnswer(b'HTTP/1.1 404 Not Found\r\nContent-Length: 9\r\n\r\nno route\n'), stack)
+            silent = serve(PlainAnswer(b''), stack)
+            self.assertEqual(cases_module.plain_on_tls_port(IP, traefik)[0], 'gateway-404')
+            self.assertEqual(cases_module.plain_on_tls_port(IP, backend)[0], 'served')
+            self.assertEqual(cases_module.plain_on_tls_port(IP, other404)[0], 'served')
+            self.assertEqual(cases_module.plain_on_tls_port(IP, silent)[0], 'refused')
+        self.assertEqual(cases_module.plain_on_tls_port(IP, self.ports['ip'])[0], 'refused')  # TLS-only server
+
+    def test_run_reports_each_case_and_returns_failures(self):
+        out = io.StringIO()
+        spec = self.spec('ip', mutant='no-hostname') | {'closed_ports': []}
+        with mock.patch.object(cases_module, 'plain_on_tls_port', return_value=('gateway-404', 'stub')):
+            failures = cases_module.run(spec, out=out)
+        self.assertEqual(len(failures), 2)
+        self.assertIn('variant=ip case=trusted-ip expected=ok got=ok', out.getvalue())
+
+
+# --- the live check's orchestration, without Docker ----------------------------------------
+
+CERTS = {name: name.encode() for name in orchestrator.WANTED}
+
+
+class Orchestration(unittest.TestCase):
+    def test_certificate_script_never_exports_the_ca_key(self):
+        script = orchestrator.certificate_script('10.231.5.10')
+        self.assertNotIn('ca.key', script.split('tar -cf -', 1)[1])
+        self.assertIn('IP:10.231.5.10', script)
+        self.assertIn(f'DNS:{orchestrator.DNS}', script)
+        self.assertEqual(orchestrator.WANTED, ('ca/ca.pem', 'ip/tls.crt', 'ip/tls.key', 'dns/tls.crt', 'dns/tls.key'))
+
+    def test_gateway_files_per_variant_and_mutant(self):
+        default = orchestrator.gateway_files('default', CERTS, None)
+        self.assertEqual(sorted(default), ['config/dynamic/routes.toml', 'config/traefik.toml'])
+        ip = orchestrator.gateway_files('ip', CERTS, None)
+        self.assertEqual(ip['config/certs/tls.crt'], (b'ip/tls.crt', 0o644))
+        self.assertEqual(ip['config/certs/tls.key'], (b'ip/tls.key', 0o600))
+        self.assertIn('config/dynamic/store.toml', ip)
+        self.assertEqual(orchestrator.gateway_files('dns', CERTS, None)['config/certs/tls.crt'][0], b'dns/tls.crt')
+        self.assertNotIn('config/dynamic/store.toml', orchestrator.gateway_files('ip', CERTS, 'no-store'))
+        self.assertIn('config/dynamic/store.toml', orchestrator.gateway_files('dns', CERTS, 'no-store'))
+        self.assertEqual(orchestrator.gateway_files('ip', CERTS, 'wrong-cert')['config/certs/tls.crt'][0], b'dns/tls.crt')
+        self.assertIn(b':80', orchestrator.gateway_files('ip', CERTS, 'listen-80')['config/traefik.toml'][0])
+        self.assertEqual(list(tomllib.loads(ip['config/traefik.toml'][0].decode())['entryPoints']), ['websecure'])
+
+    def test_probe_spec(self):
+        spec = orchestrator.probe_spec('dns', '10.231.5.10', 'no-hostname')
+        self.assertEqual((spec['certfile'], spec['port'], spec['mutant']), ('/tls/dns.crt', 443, 'no-hostname'))
+        self.assertIsNone(orchestrator.probe_spec('ip', '10.231.5.10', 'no-store')['mutant'])  # a gateway mutant
+        self.assertEqual(orchestrator.probe_spec('default', '10.231.5.10', None)['certfile'], '/tls/ip.crt')
+
+    def test_tar_owner_modes_and_round_trip(self):
+        data = orchestrator.tar_of({'config/certs/tls.key': (b'k', 0o600), 'config/traefik.toml': (b't', 0o644)}, 65534)
+        with tarfile.open(fileobj=io.BytesIO(data)) as tar:
+            members = {m.name: m for m in tar.getmembers()}
+        self.assertEqual(sorted(members), ['config', 'config/certs', 'config/certs/tls.key', 'config/traefik.toml'])
+        self.assertEqual(members['config/certs/tls.key'].mode, 0o600)
+        self.assertTrue(all(m.uid == 65534 for m in members.values()))
+        self.assertEqual(orchestrator.untar(data), {'config/certs/tls.key': b'k', 'config/traefik.toml': b't'})
+
+    def fake_docker(self, calls, fail_on=None, cert_tar=None):
+        def docker(*args, data=None, check=True, timeout=None):
+            calls.append(args)
+            if fail_on and fail_on(args):
+                raise RuntimeError(f'docker {args[0]} failed: boom')
+            stdout = cert_tar if args[:2] == ('run', '--rm') else b'29.0\n'
+            return mock.Mock(returncode=0, stdout=stdout, stderr=b'')
+        return docker
+
+    def test_cleanup_after_a_failed_start_removes_only_its_own(self):
+        calls = []
+        cert_tar = orchestrator.tar_of({name: (b'x', 0o644) for name in orchestrator.WANTED}, 65534)
+        fail = self.fake_docker(calls, fail_on=lambda a: a[0] == 'start' and a[1].endswith('-probe'), cert_tar=cert_tar)
+        with mock.patch.object(orchestrator, 'docker', side_effect=fail), mock.patch('builtins.print'):
+            self.assertEqual(orchestrator.main([]), 1)
+        removed = [a[2] for a in calls if a[:2] == ('rm', '-f')]
+        prefix = removed[0].rsplit('-', 1)[0]
+        self.assertRegex(prefix, r'^cirrus-gwtls-[0-9a-f]{10}$')
+        self.assertEqual(sorted(removed), [f'{prefix}-backend', f'{prefix}-probe'])
+        self.assertIn(('network', 'rm', f'{prefix}-net'), calls)
+        create = next(a for a in calls if a[:2] == ('network', 'create'))
+        self.assertIn('--internal', create)
+
+    def test_generator_that_leaks_the_ca_key_fails(self):
+        calls = []
+        leaky = orchestrator.tar_of({**{n: (b'x', 0o644) for n in orchestrator.WANTED}, 'ca/ca.key': (b'k', 0o600)}, 1)
+        with mock.patch.object(orchestrator, 'docker', side_effect=self.fake_docker(calls, cert_tar=leaky)):
+            with self.assertRaisesRegex(RuntimeError, 'expected'):
+                orchestrator.generate_certificates('cirrus-gwtls-x', '10.231.5.10')
+
+    def test_containers_are_hardened_and_the_gateway_binds_443_without_capabilities(self):
+        for flag in ('ALL', 'no-new-privileges:true'):
+            self.assertIn(flag, orchestrator.HARDENING)
+        calls = []
+        check = orchestrator.Check()
+        check.ip = '10.231.5.10'
+        with mock.patch.object(orchestrator, 'docker', side_effect=self.fake_docker(calls)):
+            check.gateway('ip', CERTS)
+        create = next(a for a in calls if a[0] == 'create')
+        self.assertIn('net.ipv4.ip_unprivileged_port_start=0', create)
+        self.assertIn(f'{orchestrator.NOBODY}:{orchestrator.NOBODY}', create)
+        self.assertIn(check.traefik, create)
+
+    def test_no_docker_is_a_failure_not_a_skip(self):
+        with mock.patch.object(orchestrator, 'docker', side_effect=OSError('no docker')), \
+                mock.patch('builtins.print'):
+            self.assertEqual(orchestrator.main([]), 2)
+
+
+if __name__ == '__main__':
+    unittest.main()

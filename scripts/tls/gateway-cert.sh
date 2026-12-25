@@ -1,0 +1,174 @@
+#!/bin/sh
+# S03-17: the CIRRUS gateway CA and the certificate Traefik serves on websecure.
+#
+#   gateway-cert.sh ca CA_DIR SAN...                 make the CA (CA_DIR must be empty)
+#   gateway-cert.sh issue CA_DIR OUT_DIR SAN...      issue the gateway certificate (OUT_DIR empty)
+#
+# SAN is IP:<address> (IPv4 or IPv6) or DNS:<name>, one per argument, at least one. Give
+# the gateway's floating IP, its host name, or both. Nothing here knows the address: it is
+# given at issue time, and the same list must be given to `ca` and to `issue`.
+#
+# The CA is name-constrained to exactly those SANs (RFC 5280 nameConstraints, critical) and
+# limited to serverAuth, so a browser or uploader that trusts it trusts it for the gateway
+# only, not for any other site. When no DNS name is given, the only DNS name it may sign is
+# under the reserved `invalid.` (RFC 6761); when no IP is given, only 0.0.0.0. That closes
+# the gap where a constraint list without an entry of one type permits every name of it.
+#
+# Output (PEM):
+#   CA_DIR/ca.pem    the CA certificate: the only trust anchor clients get (public)
+#   CA_DIR/ca.key    its private key, mode 0600. It stays on the integration host: never in
+#                    git, never in a Secret, never copied to a client.
+#   OUT_DIR/tls.crt  the gateway certificate, OUT_DIR/tls.key its PKCS#8 key (mode 0600):
+#                    the two keys of the kubernetes.io/tls Secret cirrus-gateway-tls.
+#
+# Keys are ECDSA P-256, signatures SHA-256. The CA lasts CIRRUS_CA_DAYS (default 30, at most
+# 90), the certificate CIRRUS_CERT_DAYS (default 7, at most 30): reissue it, not the CA, when
+# it runs out. Leaf: CA:FALSE, keyUsage digitalSignature, extendedKeyUsage serverAuth, the
+# SANs exactly as given, subject CN "CIRRUS gateway" (not a host name; clients match SANs).
+# Before it reports success, `issue` checks the certificate with `openssl verify -x509_strict
+# -purpose sslserver` against the CA and matches every SAN with -checkip / -checkhost.
+# Needs OpenSSL 3 (the pinned Python image has it).
+set -eu
+umask 077
+
+usage() {
+    echo "usage: $0 ca CA_DIR SAN... | $0 issue CA_DIR OUT_DIR SAN...   (SAN: IP:<address> or DNS:<name>)" >&2
+    exit 2
+}
+
+fail() {
+    echo "$*" >&2
+    exit 2
+}
+
+days() {  # days VALUE DEFAULT MAX: a whole number of days, 1..MAX
+    value="${1:-$2}"
+    case "$value" in ''|*[!0-9]*|0*) fail "invalid number of days '$value'" ;; esac
+    [ "$value" -le "$3" ] || fail "at most $3 days, got $value"
+    printf '%s' "$value"
+}
+
+empty_dir() {
+    [ -d "$1" ] || fail "$1 is not a directory"
+    [ -z "$(ls -A "$1")" ] || fail "$1 is not empty"
+    # The CA key must never be committed: refuse a directory inside a git work tree.
+    if command -v git >/dev/null 2>&1 && git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+        fail "$1 is inside a git work tree; keep keys outside the repository"
+    fi
+}
+
+ipv4() {  # ipv4 ADDRESS: exit 0 for a dotted quad with octets 0..255
+    case "$1" in ''|*[!0-9.]*|.*|*.|*..*) return 1 ;; esac
+    old_ifs="$IFS"; IFS=.
+    # shellcheck disable=SC2086
+    set -- $1
+    IFS="$old_ifs"
+    [ $# -eq 4 ] || return 1
+    for octet in "$@"; do
+        case "$octet" in 0) ;; 0*|????*) return 1 ;; esac
+        [ "$octet" -le 255 ] || return 1
+    done
+}
+
+check_sans() {  # check_sans SAN...: exit 2 on anything but IP:/DNS: entries, or a repeat
+    [ $# -ge 1 ] || usage
+    seen=' '
+    for san in "$@"; do
+        value="${san#*:}"
+        case "$san" in
+            IP:*)
+                case "$value" in
+                    *:*) case "$value" in *[!0-9A-Fa-f:]*|*:::*) fail "invalid IPv6 address '$value'" ;; esac ;;
+                    *) ipv4 "$value" || fail "invalid IPv4 address '$value'" ;;
+                esac ;;
+            DNS:*)
+                case "$value" in
+                    ''|.*|*.|-*|*-|*..*|*.-*|*-.*|*[!A-Za-z0-9.-]*) fail "invalid DNS name '$value' (no wildcards)" ;;
+                esac
+                [ "${#value}" -le 253 ] || fail "DNS name '$value' is longer than 253 characters" ;;
+            *) fail "invalid SAN '$san': use IP:<address> or DNS:<name>" ;;
+        esac
+        key="$(printf '%s' "$san" | tr '[:upper:]' '[:lower:]')"
+        case "$seen" in *" $key "*) fail "SAN '$san' is given twice" ;; esac
+        seen="$seen$key "
+    done
+}
+
+constraints() {  # constraints SAN...: the CA's nameConstraints value
+    out='critical' ip=0 dns=0
+    for san in "$@"; do
+        value="${san#*:}"
+        case "$san" in
+            IP:*:*) out="$out,permitted;IP:$value/ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff"; ip=1 ;;
+            IP:*) out="$out,permitted;IP:$value/255.255.255.255"; ip=1 ;;
+            DNS:*) out="$out,permitted;DNS:$value"; dns=1 ;;
+        esac
+    done
+    [ "$ip" = 1 ] || out="$out,permitted;IP:0.0.0.0/255.255.255.255"
+    [ "$dns" = 1 ] || out="$out,permitted;DNS:invalid"
+    printf '%s' "$out"
+}
+
+make_ca() {  # make_ca CA_DIR SAN...
+    dir="$1"; shift
+    empty_dir "$dir"
+    check_sans "$@"
+    ca_days="$(days "${CIRRUS_CA_DAYS:-}" 30 90)"
+    run="$(openssl rand -hex 4)"
+    openssl req -x509 -new -noenc -newkey ec -pkeyopt ec_paramgen_curve:P-256 -sha256 -days "$ca_days" \
+        -subj "/O=CIRRUS/CN=CIRRUS gateway CA $run" \
+        -addext 'basicConstraints=critical,CA:TRUE,pathlen:0' \
+        -addext 'keyUsage=critical,keyCertSign,cRLSign' \
+        -addext 'extendedKeyUsage=serverAuth' \
+        -addext "nameConstraints=$(constraints "$@")" \
+        -keyout "$dir/ca.key" -out "$dir/ca.pem" 2>/dev/null
+    chmod 700 "$dir"
+    chmod 600 "$dir/ca.key"
+    chmod 644 "$dir/ca.pem"
+    echo "CA $dir/ca.pem, valid $ca_days days, for: $*" >&2
+}
+
+issue() {  # issue CA_DIR OUT_DIR SAN...
+    ca="$1" out="$2"; shift 2
+    [ -f "$ca/ca.pem" ] && [ -f "$ca/ca.key" ] || fail "$ca has no ca.pem and ca.key (run: $0 ca $ca SAN...)"
+    empty_dir "$out"
+    check_sans "$@"
+    cert_days="$(days "${CIRRUS_CERT_DAYS:-}" 7 30)"
+    sans="$(printf '%s,' "$@")"
+    printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' \
+        'extendedKeyUsage=serverAuth' "subjectAltName=${sans%,}" \
+        'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid' > "$out/tls.ext"
+    openssl req -new -noenc -newkey ec -pkeyopt ec_paramgen_curve:P-256 -sha256 \
+        -subj '/O=CIRRUS/CN=CIRRUS gateway' -keyout "$out/tls.key" -out "$out/tls.csr" 2>/dev/null
+    openssl x509 -req -in "$out/tls.csr" -CA "$ca/ca.pem" -CAkey "$ca/ca.key" -sha256 -days "$cert_days" \
+        -set_serial "0x$(openssl rand -hex 16)" -extfile "$out/tls.ext" -out "$out/tls.crt" 2>/dev/null
+    rm -f "$out/tls.csr" "$out/tls.ext"
+    chmod 600 "$out/tls.key"
+    chmod 644 "$out/tls.crt"
+    # The CA's name constraints refuse a SAN it was not made for; verify says so here.
+    if ! openssl verify -x509_strict -purpose sslserver -CAfile "$ca/ca.pem" "$out/tls.crt" >/dev/null 2>&1; then
+        detail="$(openssl verify -x509_strict -purpose sslserver -CAfile "$ca/ca.pem" "$out/tls.crt" 2>&1 || true)"
+        rm -f "$out/tls.crt" "$out/tls.key"
+        fail "the certificate does not verify against $ca/ca.pem (a SAN the CA was not made for?): $detail"
+    fi
+    for san in "$@"; do
+        case "$san" in
+            IP:*) check="-checkip" ;;
+            DNS:*) check="-checkhost" ;;
+        esac
+        if ! openssl x509 -in "$out/tls.crt" -noout "$check" "${san#*:}" | grep -q ' does match '; then
+            rm -f "$out/tls.crt" "$out/tls.key"
+            fail "the certificate does not match $san"
+        fi
+    done
+    echo "certificate $out/tls.crt, valid $cert_days days, for: $*" >&2
+}
+
+openssl version | grep -q '^OpenSSL 3' || { echo "OpenSSL 3 is required" >&2; exit 1; }
+[ $# -ge 1 ] || usage
+command="$1"; shift
+case "$command" in
+    ca) [ $# -ge 2 ] || usage; make_ca "$@" ;;
+    issue) [ $# -ge 3 ] || usage; issue "$@" ;;
+    *) usage ;;
+esac

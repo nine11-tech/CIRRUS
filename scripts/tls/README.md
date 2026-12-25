@@ -74,6 +74,22 @@ and that alias is the hostname-mismatch case. The network is `--internal`. The p
 installs confluent-kafka on the default bridge, then moves to the internal network and leaves
 the bridge before any case runs.
 
+## The gateway certificate ([gateway-cert.sh](gateway-cert.sh))
+
+The certificate Traefik serves on `websecure` comes from a separate CA, made on the integration
+host, because it must outlive one test run: the CA lasts 30 days (at most 90), each certificate
+7 days (at most 30). Unlike `make-test-ca.sh`, the CA key is kept, so a certificate can be
+reissued without handing clients a new CA. In return the CA is name-constrained to the gateway's
+IP and/or DNS SANs and limited to `serverAuth`, so a leaked key could sign nothing else. A
+constraint list without an `IP:` or a `DNS:` entry would leave that whole type unconstrained,
+so the script adds a placeholder that matches nothing usable (`0.0.0.0`, `invalid.`).
+`tests/test_gateway_tls.py` shows a CA without it signing `evil.example`. Deployer steps,
+client trust and `make gateway-tls-check`:
+[infrastructure/kubernetes/gateway/README.md](../../infrastructure/kubernetes/gateway/README.md#gateway-certificate-s03-17).
+
+`tls_probe.classify()` reports an IP address that is not in the certificate (OpenSSL code 64)
+as `mismatch`, like a host name (code 62). Before this change it was `rejected`.
+
 ## The test CA ([make-test-ca.sh](make-test-ca.sh))
 
 ```bash
@@ -148,7 +164,8 @@ client trusts only that CA.
   `ssl.keystore.location`, or it is restarted. The Python services restart when the Secret
   changes, for example through a checksum annotation in the Helm chart.
 - **Gateway (S03-18)**: it terminates external TLS with its own certificate, and it reaches the
-  services over this internal TLS with `client_context()`.
+  services over this internal TLS with `client_context()`. That certificate is built: see the
+  next section.
 
 ## Not covered here
 
