@@ -94,7 +94,7 @@ def template_errors(template, fixture, schema_fixture=None):
     if set(fixture.get("parameters", {})) != PARAMETERS:
         errors.append("fixture must supply every template parameter exactly once")
     for name, constraint in CONSTRAINTS.items():
-        if {constraint: {}} not in parameters.get(name, {}).get("constraints", []):
+        if {"custom_constraint": constraint} not in parameters.get(name, {}).get("constraints", []):
             errors.append(f"{name} must declare the {constraint} constraint")
     resources = template.get("resources", {})
     if set(resources) != SERVERS or any(value.get("type") != "OS::Nova::Server" for value in resources.values()):

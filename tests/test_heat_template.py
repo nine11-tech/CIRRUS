@@ -164,11 +164,17 @@ class HeatTemplateTests(unittest.TestCase):
 
     def test_required_custom_constraints_are_declared(self):
         for name, constraint in checks.CONSTRAINTS.items():
-            self.assertIn({constraint: {}}, self.template["parameters"][name]["constraints"])
+            self.assertIn({"custom_constraint": constraint}, self.template["parameters"][name]["constraints"])
 
     def test_missing_custom_constraint_is_rejected(self):
         changed = deepcopy(self.template)
         changed["parameters"]["image_id"]["constraints"] = []
+        self.assertIn("image_id must declare the glance.image constraint",
+                      checks.template_errors(changed, self.fixture))
+
+    def test_legacy_invalid_constraint_syntax_is_rejected(self):
+        changed = deepcopy(self.template)
+        changed["parameters"]["image_id"]["constraints"] = [{"glance.image": {}}]
         self.assertIn("image_id must declare the glance.image constraint",
                       checks.template_errors(changed, self.fixture))
 
