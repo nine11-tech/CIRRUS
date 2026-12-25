@@ -21,8 +21,15 @@ retry after a network error recovers the original photo instead of storing a sec
 after the previous 201 arrived, so the acknowledgements are never faster than the rate.
 
 Nothing is sent at or after --deadline (UTC; the collector prints it with START UPLOADS): no
-upload or retry starts once it is reached, and no request is allowed to run past it. The run
-is refused up front if the paced plan cannot fit before it.
+upload or retry starts once it is reached, or with less than MIN_REQUEST (0.25 s) left (it
+is then not sent: no connection is opened), and no request runs past it. Each attempt gets one
+absolute limit on the monotonic clock, the deadline or --request-timeout from its start,
+whichever is sooner, and the transport holds it as a total wall-clock bound across the name
+lookup, connect, TLS handshake, send, response headers and body: before every socket step the
+timeout is set to the time left, and the body is read in small chunks with the limit checked
+between them, so a slow or trickling peer cannot stretch a request past it. At the deadline
+the connection is closed, the photo is not recorded, and the file stays incomplete. The run is
+refused up front if the paced plan cannot fit before the deadline.
 
 It writes --uploads, the file scripts/kubernetes/burst_collect.py reads:
 {"uploads": [{"photo_id", "session_id", "at"}, ...]}, one row per 201, photo_id and session_id
@@ -32,8 +39,9 @@ Only a run that got every planned 201, with no error and before the deadline, wr
 last time with "complete": true and "completed_at". That is the completion signal: the
 collector does not settle before it sees it, and refuses a file without it.
 
-Any status other than 201 stops the run. A network error is retried with the same key up to
---retries times, then stops the run. So does reaching --deadline. Each one is reported and
+Any status other than 201 stops the run. A network error, including an attempt that ran past
+--request-timeout, is retried with the same key up to --retries times, then stops the run.
+So does reaching --deadline. Each one is reported and
 the exit is 1, also when a retry recovered. Exit 0 = exactly --photos 201s, no error, file
 marked complete; 1 = an upload failed or the deadline was reached; 2 = bad arguments or
 inputs (nothing was sent).
@@ -53,9 +61,11 @@ import os
 from pathlib import Path
 import re
 import secrets
+import socket
 import ssl
 import struct
 import sys
+import threading
 import time
 from urllib.parse import quote, urlsplit
 import zlib
@@ -73,6 +83,12 @@ MAX_PHOTO_BYTES = 10 * 1024 * 1024
 MAX_SIDE = 4096
 PHOTO_NAME = re.compile(r'synthetic-(\d{5})\.png')
 PNG_SIGNATURE = b'\x89PNG\r\n\x1a\n'
+# The transport: bytes per send and per read, and the most response it will hold.
+SEND_CHUNK = 65536
+READ_CHUNK = 4096
+MAX_RESPONSE = 65536
+# No request starts with less than this left before --deadline: it could not finish anyway.
+MIN_REQUEST = 0.25
 
 
 class InputError(ValueError):
@@ -216,6 +232,141 @@ def multipart(photo, name, correlation):
     return f'multipart/form-data; boundary={boundary}', body
 
 
+class Overdue(TimeoutError):
+    """An exchange reached its time limit and its connection was closed part-way."""
+
+
+def resolve(host, port, left):
+    """getaddrinfo cannot take a timeout, so it runs in a thread that is waited for at most
+    left() seconds; a lookup still running then is abandoned (its thread is a daemon)."""
+    result = {}
+
+    def lookup():
+        try:
+            result['addresses'] = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        except OSError as error:
+            result['error'] = error
+    thread = threading.Thread(target=lookup, daemon=True)
+    thread.start()
+    thread.join(left())
+    if thread.is_alive():
+        raise Overdue(f'time limit reached resolving {host}')
+    if 'error' in result:
+        raise result['error']
+    return result['addresses']
+
+
+def dechunk(data):
+    """The body of a complete chunked message, or None while more is needed."""
+    out, pos = bytearray(), 0
+    while True:
+        eol = data.find(b'\r\n', pos)
+        if eol < 0:
+            return None
+        try:
+            size = int(bytes(data[pos:eol]).split(b';')[0].strip(), 16)
+        except ValueError:
+            raise http.client.HTTPException('bad chunk size in the response') from None
+        pos = eol + 2
+        if size == 0:  # then optional trailer fields, ended by an empty line
+            return bytes(out) if data.startswith(b'\r\n', pos) or data.find(b'\r\n\r\n', pos) >= 0 else None
+        if len(data) < pos + size + 2:
+            return None
+        out += data[pos:pos + size]
+        pos += size + 2
+
+
+def parse_response(raw, eof):
+    """(status, body) once `raw` holds a whole HTTP/1.x response, None while more is needed.
+    The body is framed by Transfer-Encoding: chunked, Content-Length, or the connection close."""
+    end = raw.find(b'\r\n\r\n')
+    if end < 0:
+        if eof:
+            raise http.client.HTTPException('connection closed before the response headers')
+        return None
+    lines = bytes(raw[:end]).decode('iso-8859-1').split('\r\n')
+    match = re.fullmatch(r'HTTP/1\.[01] (\d{3})(?: .*)?', lines[0])
+    if not match:
+        raise http.client.HTTPException('not an HTTP/1.x response')
+    status, fields = int(match[1]), {}
+    for line in lines[1:]:
+        name, colon, value = line.partition(':')
+        if not colon:
+            raise http.client.HTTPException('bad response header')
+        fields.setdefault(name.strip().lower(), []).append(value.strip())
+    rest = raw[end + 4:]
+    if 100 <= status < 200:  # an interim response; the real one follows
+        return parse_response(rest, eof)
+    if any('chunked' in v.lower() for v in fields.get('transfer-encoding', ())):
+        body = dechunk(rest)
+    elif 'content-length' in fields:
+        try:
+            (length,) = {int(v) for v in fields['content-length']}
+        except ValueError:
+            raise http.client.HTTPException('bad Content-Length in the response') from None
+        body = bytes(rest[:length]) if len(rest) >= length else None
+    else:
+        body = bytes(rest) if eof else None
+    if body is None and eof:
+        raise http.client.HTTPException('connection closed before the end of the response')
+    return None if body is None else (status, body)
+
+
+def exchange(scheme, host, port, context, request, limit, monotonic=time.monotonic):
+    """Send one request (bytes) and read its response, never past `limit`: an absolute
+    time.monotonic() value, fixed once for the whole exchange. Before every blocking step (the
+    name lookup, each connect, the TLS handshake, each send, each read) the socket timeout is set
+    to the time left before `limit`, and `limit` is checked again between steps, so neither a slow
+    connect nor a peer that trickles header or body bytes can keep the exchange past it. Reads
+    are at most READ_CHUNK bytes; a response over MAX_RESPONSE bytes is refused. At the limit the
+    connection is closed and Overdue raised. Returns (status, body bytes)."""
+    def left():
+        rest = limit - monotonic()
+        if rest <= 0:
+            raise Overdue('time limit reached; connection closed')
+        return rest
+    sock = None
+    try:
+        for family, kind, proto, _name, address in resolve(host, port, left):
+            sock = socket.socket(family, kind, proto)
+            try:
+                sock.settimeout(left())
+                sock.connect(address)
+                break
+            except OSError:
+                sock.close()
+                sock = None
+                if monotonic() >= limit:
+                    raise
+        if sock is None:
+            raise ConnectionError(f'cannot connect to {host}:{port}')
+        if context is not None:
+            sock = context.wrap_socket(sock, server_hostname=host, do_handshake_on_connect=False)
+            sock.settimeout(left())
+            sock.do_handshake()
+        view = memoryview(request)
+        while view:
+            sock.settimeout(left())
+            view = view[sock.send(view[:SEND_CHUNK]):]
+        raw = bytearray()
+        while True:
+            sock.settimeout(left())
+            data = sock.recv(READ_CHUNK)
+            raw += data
+            if len(raw) > MAX_RESPONSE:
+                raise http.client.HTTPException(f'response over {MAX_RESPONSE} bytes')
+            done = parse_response(raw, eof=not data)
+            if done:
+                return done
+    except TimeoutError:
+        if monotonic() >= limit:
+            raise Overdue('time limit reached; connection closed') from None
+        raise
+    finally:
+        if sock is not None:
+            sock.close()
+
+
 class Uploader:
     def __init__(self, *, base_url, sessions, photos, rate, files, credential, out, run_id,
                  deadline, ca_file='', retries=2, retry_wait=2.0, request_timeout=30.0,
@@ -253,25 +404,26 @@ class Uploader:
         self.say(self.errors[-1] + '; stopping')
         return True
 
-    def send(self, session, content_type, body, key, timeout):
-        """(status, parsed JSON or None). Raises OSError or HTTPException on a network error."""
-        cls = http.client.HTTPSConnection if self.scheme == 'https' else http.client.HTTPConnection
-        extra = {'context': self.context} if self.scheme == 'https' else {}
-        conn = cls(self.host, self.port, timeout=timeout, **extra)
+    def send(self, session, content_type, body, key, limit):
+        """(status, parsed JSON or None), never past `limit` (time.monotonic()). Raises Overdue at
+        the limit, OSError or HTTPException on another network error."""
+        port = self.port or (443 if self.scheme == 'https' else 80)
+        authority = f'[{self.host}]' if ':' in self.host else self.host
+        if self.port:
+            authority += f':{self.port}'
+        head = ''.join(f'{name}: {value}\r\n' for name, value in (
+            ('Host', authority), ('Authorization', 'Bearer ' + self.credential),
+            ('Content-Type', content_type), ('Content-Length', str(len(body))),
+            ('X-Correlation-ID', key), ('Idempotency-Key', key), ('Accept', 'application/json'),
+            ('Accept-Encoding', 'identity'), ('Connection', 'close')))
+        path = self.prefix + API.format(quote(session, safe=''))
+        request = f'POST {path} HTTP/1.1\r\n{head}\r\n'.encode('ascii') + body
+        status, raw = exchange(self.scheme, self.host, port, self.context, request, limit)
         try:
-            conn.request('POST', self.prefix + API.format(quote(session, safe='')), body=body, headers={
-                'Authorization': 'Bearer ' + self.credential, 'Content-Type': content_type,
-                'Content-Length': str(len(body)), 'X-Correlation-ID': key, 'Idempotency-Key': key,
-                'Accept': 'application/json'})
-            response = conn.getresponse()
-            raw = response.read(65536)
-            try:
-                payload = json.loads(raw)
-            except ValueError:
-                payload = None
-            return response.status, payload
-        finally:
-            conn.close()
+            payload = json.loads(raw)
+        except ValueError:
+            payload = None
+        return status, payload
 
     def upload_one(self, n):
         """Upload n (1-based). True when its 201 was recorded."""
@@ -282,18 +434,26 @@ class Uploader:
         label = f'upload {n}/{self.photos} session {session}'
         for attempt in range(self.retries + 1):
             if attempt:
-                if self.past_deadline(label, self.retry_wait):
+                if self.past_deadline(label, self.retry_wait + MIN_REQUEST):
                     return False
                 self.clock.sleep(self.retry_wait)
-            elif self.past_deadline(label, 0):
+            elif self.past_deadline(label, MIN_REQUEST):
                 return False
+            # One absolute limit for the whole attempt: the deadline or --request-timeout, whichever
+            # comes first. The transport holds it across connect, TLS, send, headers and body.
+            budget = min(self.request_timeout, self.remaining())
+            limit = time.monotonic() + budget
             try:
-                # A request never outlives the deadline. One cut short may still have been stored;
-                # the collector then sees it published but not acknowledged, and the check fails.
-                # (Never below 10 ms: the clock may pass the deadline just after the check.)
-                timeout = max(0.01, min(self.request_timeout, self.remaining()))
-                status, payload = self.send(session, content_type, body, key, timeout)
+                status, payload = self.send(session, content_type, body, key, limit)
             except (OSError, http.client.HTTPException) as error:
+                if isinstance(error, Overdue) and budget < self.request_timeout:
+                    # Cut short by the deadline: closed, not recorded, the file stays incomplete.
+                    # The server may still have stored it; the collector then sees it published
+                    # but not acknowledged, and the check fails.
+                    self.errors.append(f'{label}: deadline {utc(self.deadline)} reached during '
+                                       f'attempt {attempt + 1}; connection closed, not recorded')
+                    self.say(self.errors[-1] + '; stopping')
+                    return False
                 self.errors.append(f'{label}: network error on attempt {attempt + 1} '
                                    f'({type(error).__name__}: {str(error)[:200]})')
                 self.say(self.errors[-1] + ('; retrying with the same Idempotency-Key'
@@ -414,7 +574,8 @@ def parser():
     u.add_argument('--run-id', default='', help='reuse to replay a run with the same keys')
     u.add_argument('--retries', type=int, default=2)
     u.add_argument('--retry-wait', type=float, default=2.0)
-    u.add_argument('--request-timeout', type=float, default=30.0)
+    u.add_argument('--request-timeout', type=float, default=30.0,
+                   help='total seconds one attempt may take, connect to last body byte')
     u.add_argument('--deadline', required=True,
                    help='UTC time no upload may pass, e.g. 2027-01-03T19:10:00Z (the collector prints it)')
     return p

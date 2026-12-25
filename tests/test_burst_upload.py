@@ -6,8 +6,14 @@ import io
 import json
 import os
 from pathlib import Path
+import select
+import shutil
+import socket
+import ssl
+import subprocess
 import tempfile
 import threading
+import time
 import unittest
 
 from scripts.kubernetes import burst_collect
@@ -41,8 +47,8 @@ class Stub:
     """Attendance stand-in. script: per request, 201 | an int status | 'drop' (store, then close
     the connection without a response, as a lost reply). Keys map to one stored photo each."""
 
-    def __init__(self, clock, script=()):
-        self.clock, self.script = clock, list(script)
+    def __init__(self, clock, script=(), tls=None):
+        self.clock, self.script, self.tls = clock, list(script), tls
         self.requests, self.stored = [], {}
         stub = self
 
@@ -76,6 +82,8 @@ class Stub:
                 self.wfile.write(data)
 
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        if tls is not None:
+            self.server.socket = tls.wrap_socket(self.server.socket, server_side=True)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
 
     def __enter__(self):
@@ -88,7 +96,112 @@ class Stub:
 
     @property
     def url(self):
-        return f'http://127.0.0.1:{self.server.server_address[1]}'
+        scheme = 'https' if self.tls else 'http'
+        return f'{scheme}://127.0.0.1:{self.server.server_address[1]}'
+
+
+def response_201(session=SESSIONS[0], chunked=False, pad=0):
+    """A 201 for one upload. pad adds a long header, so trickling the head takes a while."""
+    body = json.dumps({'photo_id': 'photo-0001', 'state': 'stored', 'session_id': session,
+                       'correlation_id': 'burst-r1-00001'}).encode()
+    framing = (b'Transfer-Encoding: chunked\r\n' if chunked
+               else b'Content-Length: %d\r\n' % len(body))
+    if chunked:
+        body = b'%x\r\n%s\r\n0\r\n\r\n' % (len(body), body)
+    return (b'HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n' + framing
+            + b'X-Pad: ' + b'p' * pad + b'\r\n\r\n', body)
+
+
+class Peer:
+    """A real TCP (or TLS) peer on loopback, in real time. Per connection it reads the request,
+    then sends the response head and body with `gap` seconds before each byte (0: at once). After
+    `stall_after` bytes it falls silent; after `cap` seconds it closes. silent=True accepts and then
+    neither reads nor writes (a TLS handshake that never completes)."""
+
+    def __init__(self, head=b'', body=b'', gap=0.0, stall_after=None, cap=8.0, silent=False,
+                 first=None):
+        self.head, self.body, self.gap, self.stall_after = head, body, gap, stall_after
+        self.cap, self.silent, self.first = cap, silent, first  # first: an answer sent at once
+        self.requests, self.closed, self.connections = [], threading.Event(), 0
+        self.listener = socket.create_server(('127.0.0.1', 0))
+        self.thread = threading.Thread(target=self.accept, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_exc):
+        self.closed.set()
+        self.listener.close()
+
+    @property
+    def port(self):
+        return self.listener.getsockname()[1]
+
+    def accept(self):
+        while not self.closed.is_set():
+            try:
+                conn, _ = self.listener.accept()
+            except OSError:
+                return
+            self.connections += 1
+            threading.Thread(target=self.serve, args=(conn,), daemon=True).start()
+
+    def serve(self, conn):
+        stop = time.monotonic() + self.cap
+        with conn:
+            if self.silent:
+                self.closed.wait(self.cap)
+                return
+            request = b''
+            while b'\r\n\r\n' not in request:
+                request += conn.recv(65536)
+            head, _, rest = request.partition(b'\r\n\r\n')
+            length = int(next(line.split(b':')[1] for line in head.split(b'\r\n')
+                              if line.lower().startswith(b'content-length:')))
+            while len(rest) < length:
+                rest += conn.recv(65536)
+            self.requests.append(head)
+            data = self.head + self.body
+            if self.first is not None and len(self.requests) == 1:
+                conn.sendall(self.first)
+                return
+            if not self.gap and self.stall_after is None:
+                conn.sendall(data)
+                return
+            for sent, byte in enumerate(data):
+                if time.monotonic() >= stop or self.closed.is_set():
+                    return
+                if self.stall_after is not None and sent >= self.stall_after:
+                    self.closed.wait(max(0.0, stop - time.monotonic()))
+                    return
+                time.sleep(self.gap)
+                try:
+                    conn.sendall(bytes([byte]))
+                except OSError:
+                    return  # the uploader closed the connection
+
+
+def make_tls(folder):
+    """A throwaway CA and a 127.0.0.1 server certificate it signed: (CA file, server context)."""
+    folder = Path(folder)
+    ca_key, ca_crt, key, csr, crt, ext = (folder / n for n in (
+        'ca.key', 'ca.crt', 'server.key', 'server.csr', 'server.crt', 'server.ext'))
+    ext.write_text('basicConstraints = critical, CA:FALSE\nextendedKeyUsage = serverAuth\n'
+                   'subjectAltName = IP:127.0.0.1\n')
+
+    def openssl(*args):
+        subprocess.run(['openssl', *args], check=True, capture_output=True)
+    openssl('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+            '-keyout', str(ca_key), '-out', str(ca_crt), '-days', '1', '-subj', '/CN=s03-24-test-ca',
+            '-addext', 'basicConstraints=critical,CA:TRUE,pathlen:0', '-addext', 'keyUsage=critical,keyCertSign')
+    openssl('req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes',
+            '-keyout', str(key), '-out', str(csr), '-subj', '/CN=127.0.0.1')
+    openssl('x509', '-req', '-in', str(csr), '-CA', str(ca_crt), '-CAkey', str(ca_key), '-CAcreateserial',
+            '-out', str(crt), '-days', '1', '-extfile', str(ext))
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(str(crt), str(key))
+    return ca_crt, context
 
 
 class BurstUploadTest(unittest.TestCase):
@@ -106,14 +219,15 @@ class BurstUploadTest(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_upload(self, stub, photos=5, rate=600, extra=(), deadline='2030-01-03T20:00:00Z'):
+    def run_upload(self, stub, photos=5, rate=600, extra=(), deadline='2030-01-03T20:00:00Z', clock=None):
         stdout, stderr = io.StringIO(), io.StringIO()
-        argv = ['upload', '--base-url', stub.url, '--sessions', ','.join(SESSIONS),
+        url = stub if isinstance(stub, str) else stub.url
+        argv = ['upload', '--base-url', url, '--sessions', ','.join(SESSIONS),
                 '--photos', str(photos), '--rate', str(rate), '--photo-dir', str(self.photos),
                 '--uploads', str(self.out), '--auth-file', str(self.auth), '--run-id', 'r1',
                 '--retry-wait', '1', '--deadline', deadline, *extra]
         with redirect_stderr(stderr):
-            code = uploader.main(argv, clock=self.clock, stdout=stdout)
+            code = uploader.main(argv, clock=clock or self.clock, stdout=stdout)
         return code, stdout.getvalue() + stderr.getvalue()
 
     def body(self):
@@ -307,6 +421,245 @@ class BurstUploadTest(unittest.TestCase):
                          [p.read_bytes() for p in sorted(self.photos.iterdir())])
         with self.assertRaises(uploader.InputError):
             uploader.synthesize(other, 1, 32, 24)
+
+
+MARGIN = timedelta(seconds=0.5)
+
+
+class RealTimeDeadlineTest(unittest.TestCase):
+    """--deadline against real sockets and the real clock: a request in flight is cut at it."""
+    setUp, tearDown, run_upload, body = (BurstUploadTest.setUp, BurstUploadTest.tearDown,
+                                         BurstUploadTest.run_upload, BurstUploadTest.body)
+
+    def soon(self, seconds=2):
+        """A --deadline seconds..seconds+1 away (the flag has whole seconds)."""
+        at = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=seconds + 1)
+        return at, at.strftime('%Y-%m-%dT%H:%M:%SZ')
+
+    def upload_until(self, url, extra=()):
+        deadline, flag = self.soon()
+        code, output = self.run_upload(url, photos=1, rate=60, deadline=flag, extra=extra,
+                                       clock=uploader.Clock)
+        return deadline, datetime.now(timezone.utc), code, output
+
+    def assert_cut_at_deadline(self, deadline, finished, code, output):
+        self.assertEqual(code, 1, output)
+        self.assertLessEqual(finished, deadline + MARGIN, f'ran past the deadline\n{output}')
+        self.assertIn('upload 1/1 session burst-session-1: deadline '
+                      f'{deadline:%Y-%m-%dT%H:%M:%SZ} reached during attempt 1; connection closed, '
+                      'not recorded; stopping', output)
+        self.assertEqual(self.body()['uploads'], [])
+        self.assertIs(self.body()['complete'], False)
+        self.assertIsNone(burst_collect.upload_completion(self.out))
+
+    def test_a_fast_server_completes_and_the_file_is_marked_complete(self):
+        head, body = response_201(chunked=True)
+        with Peer(head, body) as peer:
+            deadline, finished, code, output = self.upload_until(f'http://127.0.0.1:{peer.port}')
+        self.assertEqual(code, 0, output)
+        self.assertEqual(len(peer.requests), 1)
+        self.assertLess(finished, deadline)
+        self.assertEqual([r['photo_id'] for r in self.body()['uploads']], ['photo-0001'])
+        self.assertIs(self.body()['complete'], True)
+
+    def test_trickled_response_headers_are_cut_at_the_deadline(self):
+        # 10 header bytes a second: the head alone would take about 40 s.
+        head, body = response_201(pad=400)
+        with Peer(head, body, gap=0.1) as peer:
+            result = self.upload_until(f'http://127.0.0.1:{peer.port}')
+        self.assert_cut_at_deadline(*result)
+        self.assertEqual(len(peer.requests), 1, 'no retry after the deadline')
+
+    def test_a_trickled_response_body_is_cut_at_the_deadline(self):
+        # Head at once, then a body byte about every 2 ms: data never stops for long, so only the
+        # deadline, checked between reads, ends it.
+        head = (b'HTTP/1.1 201 Created\r\nContent-Type: application/json\r\n'
+                b'Content-Length: 60000\r\n\r\n')
+        with Peer(b'', head + b' ' * 60000, gap=0.002) as peer:
+            result = self.upload_until(f'http://127.0.0.1:{peer.port}')
+        self.assert_cut_at_deadline(*result)
+
+    def test_a_peer_that_trickles_then_stalls_is_cut_at_the_deadline(self):
+        # About a second of header bytes, then silence: the read that waits must not outlive the
+        # deadline, so its timeout has to be what is left, not what was left at connect.
+        head, body = response_201(pad=400)
+        with Peer(head, body, gap=0.05, stall_after=20) as peer:
+            result = self.upload_until(f'http://127.0.0.1:{peer.port}')
+        self.assert_cut_at_deadline(*result)
+
+    def full_queue(self):
+        """A listener whose accept queue holds one unaccepted connection, so the kernel drops
+        new SYNs (a connect then waits, retrying the SYN after about 1 s, 3 s, ...)."""
+        listener = socket.socket()
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(0)
+        self.addCleanup(listener.close)
+        filler = socket.create_connection(listener.getsockname(), timeout=2)
+        self.addCleanup(filler.close)
+        probe = socket.socket()
+        probe.setblocking(False)
+        probe.connect_ex(listener.getsockname())
+        _, writable, _ = select.select([], [probe], [], 0.4)
+        probe.close()
+        if writable:
+            self.skipTest('this kernel completed a connect to a full accept queue')
+        return listener
+
+    def test_a_connect_that_never_completes_is_abandoned_at_the_deadline(self):
+        listener = self.full_queue()
+        result = self.upload_until(f'http://127.0.0.1:{listener.getsockname()[1]}')
+        self.assert_cut_at_deadline(*result)
+
+    @unittest.skipUnless(shutil.which('openssl'), 'TLS fixtures need OpenSSL')
+    def test_a_slow_connect_then_a_silent_tls_handshake_is_cut_at_the_deadline(self):
+        # The queue frees after 0.5 s, so the connect lands on the SYN retry about 1 s in; the
+        # peer then never answers the ClientHello. The handshake must get only what is left
+        # then, not what was left when the connect began.
+        ca, _context = make_tls(self.dir)
+        listener = self.full_queue()
+        accepted = []
+        timer = threading.Timer(0.5, lambda: accepted.append(listener.accept()[0]))
+        timer.start()
+        self.addCleanup(lambda: [c.close() for c in accepted])
+        self.addCleanup(timer.cancel)
+        result = self.upload_until(f'https://127.0.0.1:{listener.getsockname()[1]}',
+                                   extra=('--ca-file', str(ca)))
+        self.assert_cut_at_deadline(*result)
+
+    @unittest.skipUnless(shutil.which('openssl'), 'TLS fixtures need OpenSSL')
+    def test_a_tls_handshake_that_never_completes_is_cut_at_the_deadline(self):
+        ca, _context = make_tls(self.dir)
+        with Peer(silent=True) as peer:
+            result = self.upload_until(f'https://127.0.0.1:{peer.port}', extra=('--ca-file', str(ca)))
+        self.assert_cut_at_deadline(*result)
+
+    @unittest.skipUnless(shutil.which('openssl'), 'TLS fixtures need OpenSSL')
+    def test_https_with_the_ca_file_completes(self):
+        ca, context = make_tls(self.dir)
+        with Stub(FakeClock(), tls=context) as stub:
+            deadline, finished, code, output = self.upload_until(stub.url, extra=('--ca-file', str(ca)))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(stub.requests[0]['headers'].get_all('Authorization'), [f'Bearer {BEARER_VALUE}'])
+        self.assertIs(self.body()['complete'], True)
+
+    def test_a_request_timeout_short_of_the_deadline_is_retried_as_a_network_error(self):
+        head, body = response_201(pad=400)
+        with Peer(head, body, gap=0.1) as peer:
+            deadline, finished, code, output = self.upload_until(
+                f'http://127.0.0.1:{peer.port}', extra=('--request-timeout', '0.3', '--retries', '1',
+                                                        '--retry-wait', '0'))
+        self.assertEqual(code, 1, output)
+        self.assertEqual(len(peer.requests), 2)
+        self.assertIn('network error on attempt 2 (Overdue', output)
+        self.assertLess(finished, deadline)
+        self.assertIs(self.body()['complete'], False)
+        # The aborted attempt and its retry carry the same key and correlation ID.
+        for name in (b'Idempotency-Key', b'X-Correlation-ID'):
+            values = {line.split(b': ', 1)[1] for head in peer.requests for line in head.split(b'\r\n')
+                      if line.startswith(name + b':')}
+            self.assertEqual(values, {b'burst-r1-00001'}, name)
+
+    def test_no_connection_is_opened_with_too_little_time_left(self):
+        # Already past, and 0.1 s away (under MIN_REQUEST): neither starts a request (no 10 ms floor).
+        for left in (-1.0, 0.1):
+            with self.subTest(left=left), Peer(*response_201()) as peer:
+                out, stdout = self.dir / f'uploads{left}.json', io.StringIO()
+                run = uploader.Uploader(
+                    base_url=f'http://127.0.0.1:{peer.port}', sessions=SESSIONS[:1], photos=1, rate=60,
+                    files=uploader.load_photos(self.photos), credential=BEARER_VALUE, out=out,
+                    run_id='r1', deadline=datetime.now(timezone.utc) + timedelta(seconds=left),
+                    clock=uploader.Clock, stdout=stdout)
+                self.assertEqual(run.run(), 1)
+                time.sleep(0.1)  # a connect would have been accepted by now
+                self.assertEqual(peer.connections, 0)
+                self.assertIn('upload 1/1 session burst-session-1: deadline', stdout.getvalue())
+                self.assertIn('reached; not sent; stopping', stdout.getvalue())
+                body = json.loads(out.read_text(encoding='utf-8'))
+                self.assertEqual((body['uploads'], body['complete']), ([], False))
+
+    def test_a_201_before_the_deadline_stays_evidence_when_the_next_upload_is_cut(self):
+        first = b''.join(response_201())
+        head, body = response_201(session=SESSIONS[1], pad=400)
+        with Peer(head, body, gap=0.1, first=first) as peer:
+            deadline, _ = self.soon()
+            code, output = self.run_upload(f'http://127.0.0.1:{peer.port}', photos=2, rate=60,
+                                           deadline=f'{deadline:%Y-%m-%dT%H:%M:%SZ}', clock=uploader.Clock)
+            finished = datetime.now(timezone.utc)
+        self.assertEqual(code, 1, output)
+        self.assertLessEqual(finished, deadline + MARGIN, output)
+        self.assertIn('upload 1/2 session burst-session-1: 201 photo photo-0001', output)
+        self.assertIn('upload 2/2 session burst-session-2: deadline '
+                      f'{deadline:%Y-%m-%dT%H:%M:%SZ} reached during attempt 1; connection closed, '
+                      'not recorded; stopping', output)
+        rows = self.body()['uploads']
+        self.assertEqual([(r['photo_id'], r['session_id']) for r in rows], [('photo-0001', SESSIONS[0])])
+        self.assertLess(datetime.strptime(rows[0]['at'], '%Y-%m-%dT%H:%M:%SZ').replace(tzinfo=timezone.utc),
+                        deadline)
+        self.assertIs(self.body()['complete'], False)
+        self.assertIsNone(burst_collect.upload_completion(self.out))
+
+
+
+class TransportLimitTest(unittest.TestCase):
+    """exchange() against a real peer, with a monotonic clock that moves one second per check."""
+    REQUEST = b'POST / HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\n\r\n'
+    HEAD = b'HTTP/1.1 201 Created\r\nContent-Length: 60000\r\n\r\n'
+
+    def ticking(self):
+        calls = []
+
+        def monotonic():
+            calls.append(None)
+            return float(len(calls))
+        return calls, monotonic
+
+    def test_the_limit_is_checked_between_reads_while_data_still_flows(self):
+        # The peer sends 60 kB at once: at most 4 kB per read means 15+ reads, more steps than the
+        # 10 s limit allows on this clock. Data never pauses, so only the check can end it.
+        calls, monotonic = self.ticking()
+        with Peer(self.HEAD, b' ' * 60000) as peer:
+            with self.assertRaises(uploader.Overdue):
+                uploader.exchange('http', '127.0.0.1', peer.port, None, self.REQUEST, 10.0, monotonic)
+        self.assertLessEqual(len(calls), 12)
+
+    def test_the_same_exchange_completes_with_room_left(self):
+        calls, monotonic = self.ticking()
+        with Peer(self.HEAD, b' ' * 60000) as peer:
+            status, body = uploader.exchange('http', '127.0.0.1', peer.port, None, self.REQUEST,
+                                             1000.0, monotonic)
+        self.assertEqual((status, len(body)), (201, 60000))
+        self.assertGreater(len(calls), 15, 'the limit is checked at every read')
+
+    def test_a_spent_limit_opens_no_connection(self):
+        with Peer(self.HEAD, b' ' * 60000) as peer:
+            with self.assertRaises(uploader.Overdue):
+                uploader.exchange('http', '127.0.0.1', peer.port, None, self.REQUEST, time.monotonic() - 1)
+            time.sleep(0.1)
+        self.assertEqual(peer.connections, 0)
+
+
+
+class ResponseParsingTest(unittest.TestCase):
+    def test_framings(self):
+        ok = b'HTTP/1.1 201 Created\r\n'
+        self.assertEqual(uploader.parse_response(ok + b'Content-Length: 2\r\n\r\n{}', False), (201, b'{}'))
+        self.assertIsNone(uploader.parse_response(ok + b'Content-Length: 4\r\n\r\n{}', False))
+        self.assertEqual(uploader.parse_response(
+            ok + b'Transfer-Encoding: chunked\r\n\r\n1\r\n{\r\n1;x=y\r\n}\r\n0\r\n\r\n', False), (201, b'{}'))
+        self.assertIsNone(uploader.parse_response(ok + b'Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n', False))
+        self.assertEqual(uploader.parse_response(
+            b'HTTP/1.1 100 Continue\r\n\r\n' + ok + b'Content-Length: 0\r\n\r\n', False), (201, b''))
+        self.assertIsNone(uploader.parse_response(ok + b'\r\n{}', False))
+        self.assertEqual(uploader.parse_response(ok + b'\r\n{}', True), (201, b'{}'))
+
+    def test_broken_responses_are_refused(self):
+        for raw, eof in ((b'HTTP/1.1 201 Created\r\nContent-Length: 4\r\n\r\n{}', True),
+                         (b'HTTP/1.1 201', True), (b'SSH-2.0\r\n\r\n', False),
+                         (b'HTTP/1.1 201 Created\r\nContent-Length: 1\r\nContent-Length: 2\r\n\r\n{}', False),
+                         (b'HTTP/1.1 201 Created\r\nno colon\r\n\r\n', False),
+                         (b'HTTP/1.1 201 Created\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n', False)):
+            with self.subTest(raw=raw), self.assertRaises(uploader.http.client.HTTPException):
+                uploader.parse_response(raw, eof)
 
 
 if __name__ == '__main__':

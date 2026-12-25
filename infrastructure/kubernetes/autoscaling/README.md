@@ -209,9 +209,19 @@ settle before it sees it, and refuses (exit 2) a file without it.
    original photo instead of storing a second one. It rewrites `--uploads` after every
    201, so the file lists every 201 received even if the run stops. Any other status stops
    the run; so does a network error that the retries don't recover. No upload or retry
-   starts at or after `--deadline`, no request may run past it, and the run is refused up
-   front if the paced plan cannot fit before it. A 201 that still arrives after the
-   deadline is recorded, and the run fails. Exit 0 = exactly `--photos` 201s, no error,
+   starts at or after `--deadline`, or with less than 0.25 s left before it (no connection
+   is opened then), and no request runs past it: each attempt has one
+   absolute limit on the monotonic clock (the deadline, or `--request-timeout` from its
+   start if that is sooner) that bounds the whole exchange, from the name lookup and
+   connect through the TLS handshake, the send, the response headers and the body. Before
+   each socket step the timeout is set to the time left, and the response is read in small
+   chunks with the limit checked between them, so a slow connect or a server that trickles
+   bytes cannot stretch a request past the deadline. At the deadline the connection is
+   closed, that photo is not recorded, and the file stays incomplete (the server may still
+   have stored it; the check then fails, as it should). A `--request-timeout` cut short of
+   the deadline is a network error and is retried. The run is refused up front if the
+   paced plan cannot fit before the deadline. A 201 that still arrives after the deadline
+   (for example after a wall-clock step) is recorded, and the run fails. Exit 0 = exactly `--photos` 201s, no error,
    file marked complete; 1 = an error happened or the deadline was reached, also after a
    retry recovered (the output says which upload; the file is not marked complete); 2 =
    bad arguments or inputs, nothing sent. It refuses an
