@@ -81,7 +81,8 @@ def service_with_settings(name, files, **settings):
 
 
 ROLE_DSN_SOURCES = {'attendance_api': 'cirrus-attendance-db', 'recognition_worker': 'cirrus-recognition-writer-db',
-                    'recognition_api': 'cirrus-recognition-reader-db'}
+                    'recognition_api': 'cirrus-recognition-reader-db', 'notifications_worker': 'cirrus-notifications-db',
+                    'students_api': 'cirrus-students-db', 'attendance_finalizer': 'cirrus-attendance-finalizer-db'}
 
 
 def roles_job(sources=None, weight='1'):
@@ -142,6 +143,16 @@ def model_volume(docs):
 
 def model_mount(docs):
     return next(m for m in container(docs, 'cirrus-recognition')['volumeMounts'] if m['name'] == 'model-cache')
+
+
+def notifications():
+    """The Notifications consumers as the chart renders them: their entry point, the DSN as a
+    credential-file copy and the Kafka CA."""
+    doc = with_kafka_ca(service_with_settings('cirrus-notifications',
+                                              {'CIRRUS_NOTIFICATIONS_DSN_FILE': 'cirrus-notifications-db'},
+                                              KAFKA_BOOTSTRAP_SERVERS='cirrus-kafka:9092'))
+    doc['spec']['template']['spec']['containers'][0]['command'] = list(k8s.SERVICE_COMMANDS['cirrus-notifications'])
+    return doc
 
 
 KAFKA_CA = {'name': 'cirrus-kafka-ca', 'items': [{'key': 'ca.pem', 'path': 'ca.pem'}]}
@@ -221,8 +232,7 @@ def topics():
 
 def reserved(**entries):
     """The capacity ConfigMap. Plan components this synthetic release leaves out are reserved."""
-    data = {'notifications': 'pool=general cpu=50m memory=256Mi',
-            'teacher-web': 'pool=general cpu=50m memory=128Mi',
+    data = {'teacher-web': 'pool=general cpu=50m memory=128Mi',
             'observability': 'pool=general cpu=100m memory=512Mi', **entries}
     return {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': k8s.RESERVATIONS},
             'data': {k: v for k, v in data.items() if v is not None}}
@@ -244,6 +254,7 @@ def release():
         with_keystone_ca(with_kafka_ca(service_with_settings('cirrus-attendance', {
             'CIRRUS_DATABASE_DSN_FILE': 'cirrus-attendance-db',
             'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-attendance-swift', **KEYSTONE_FILES}))),
+        notifications(),
         with_keystone_ca(service_with_settings('cirrus-recognition-api',
                               dict((('CIRRUS_RECOGNITION_DSN_FILE', 'cirrus-recognition-reader-db'),
                                     ('CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE', 'cirrus-recognition-keystone')),
@@ -466,7 +477,8 @@ class RenderCheckTests(unittest.TestCase):
                    'cirrus-recognition': ['services/recognition/consumer.py', 'services/recognition/runtime.py',
                                           'services/kafka_tls.py'],
                    'cirrus-recognition-api': ['services/recognition/__main__.py',
-                                              'services/auth/service_token.py']}
+                                              'services/auth/service_token.py'],
+                   'cirrus-notifications': ['services/notifications/notifications/__main__.py', 'services/kafka_tls.py']}
         for name, files in sources.items():
             read = set()
             for file in files:
@@ -474,8 +486,8 @@ class RenderCheckTests(unittest.TestCase):
             if name == 'cirrus-recognition':
                 self.assertIn('results_store', (ROOT / 'services/recognition/consumer.py').read_text())
                 read |= via_results_store
-            else:
-                read |= via_factory
+            elif any(setting.endswith('_AUTH_FACTORY') for setting in read):
+                read |= via_factory  # the service loads a Keystone factory (attendance, read API)
             with self.subTest(service=name):
                 self.assertEqual(read - optional - refused, k8s.SERVICE_SETTINGS[name])
                 self.assertFalse(refused & k8s.SERVICE_SETTINGS[name])
@@ -485,7 +497,7 @@ class RenderCheckTests(unittest.TestCase):
         read = set()
         for file in ('services/auth/keystone.py', 'services/auth/service_token.py',
                      'services/recognition/__main__.py', 'services/recognition/runtime.py',
-                     'services/attendance/__main__.py'):
+                     'services/attendance/__main__.py', 'services/notifications/notifications/__main__.py'):
             read |= set(re.findall(r'["\'](CIRRUS_[A-Z0-9_]+_FILE)["\']', (ROOT / file).read_text()))
         self.assertLessEqual(k8s.PRIVATE_FILES, read)
         # The CA bundles are read by ssl, which follows symlinks: a ConfigMap is fine there.
@@ -664,7 +676,7 @@ class RenderCheckTests(unittest.TestCase):
                                            if v['name'] == 'cfg-cirrus-kafka-ca-file')['configMap'].update(name='other'))
         self.assertRejects(other, 'cirrus-recognition/app: CIRRUS_KAFKA_CA_FILE must be key ca.pem of ConfigMap cirrus-kafka-ca')
         # Any workload with a bootstrap setting counts, not only the services listed in SERVICE_SETTINGS.
-        extra = release() + [workload('cirrus-notifications', PLACEHOLDER.replace('auth', 'notifications'), 'general',
+        extra = [d for d in release() if d['metadata']['name'] != 'cirrus-notifications'] + [workload('cirrus-notifications', PLACEHOLDER.replace('auth', 'notifications'), 'general',
                                       env=[{'name': 'CIRRUS_KAFKA_BOOTSTRAP', 'value': 'cirrus-kafka:9092'}])]
         self.assertRejects(extra, 'cirrus-notifications/app: Kafka client without')
 
@@ -744,6 +756,35 @@ class RenderCheckTests(unittest.TestCase):
         next(e for e in env if e['name'] == 'CIRRUS_RECOGNITION_PERSIST_RESULTS')['value'] = '0'
         self.assertTrue(any('CIRRUS_RECOGNITION_PERSIST_RESULTS' in p for p in k8s.check_service_settings(docs)))
 
+    def test_notifications_runs_its_entry_point(self):
+        self.assertEqual(k8s.check_service_settings(release()), [])
+        for command in (None, ['python3', '-m', 'notifications', '--bootstrap', 'x:1', '--db', '/tmp/n.db']):
+            with self.subTest(command=command):
+                docs = self.mutate(lambda d: container(d, 'cirrus-notifications').update(command=command))
+                self.assertRejects(docs, 'cirrus-notifications: must run python3 -B -m services.notifications')
+        # The command names a module that exists and takes the flag.
+        module, flag = k8s.SERVICE_COMMANDS['cirrus-notifications'][3:]
+        source = (ROOT / module.replace('.', '/') / '__main__.py').read_text(encoding='utf-8')
+        self.assertIn(f"'{flag}'", source)
+
+    def test_a_role_dsn_must_be_the_credential_file_copy(self):
+        copy_path = f'{k8s.CREDENTIAL_FILE_DIR}/cirrus_notifications_dsn_file'
+        dsn = 'CIRRUS_NOTIFICATIONS_DSN_FILE'
+
+        def env(docs):
+            return container(docs, 'cirrus-notifications')['env']
+        self.assertIn({'name': dsn, 'value': copy_path}, env(release()))
+        cases = {
+            'a ConfigMap file': lambda d: next(e for e in env(d) if e['name'] == dsn).update(
+                value='/etc/cirrus/config/cirrus_notifications_dsn_file/value'),
+            'a secretKeyRef value': lambda d: next(e for e in env(d) if e['name'] == dsn).update(
+                value=None, valueFrom={'secretKeyRef': {'name': 'cirrus-notifications-db', 'key': 'dsn'}}),
+            'a second, plain copy': lambda d: env(d).append({'name': dsn, 'value': '/tmp/dsn'}),
+            'left out': lambda d: env(d).remove({'name': dsn, 'value': copy_path}),
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                self.assertRejects(self.mutate(change), f'cirrus-notifications: {dsn} must be the credential-file copy')
     def test_attendance_url_must_be_what_the_read_api_accepts(self):
         def with_url(url):
             def change(docs):
@@ -792,6 +833,14 @@ class RenderCheckTests(unittest.TestCase):
             'other Secret': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
                              + [roles_job(dict(ROLE_DSN_SOURCES, recognition_api='cirrus-recognition-writer-db'))],
                              'recognition_api reads Secret'),
+            'job-only login from another Secret': (
+                [d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
+                + [roles_job(dict(ROLE_DSN_SOURCES, students_api='cirrus-students-password'))],
+                "students_api reads Secret 'cirrus-students-password', expected 'cirrus-students-db'"),
+            'job-only login left out': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
+                                        + [roles_job({k: v for k, v in ROLE_DSN_SOURCES.items()
+                                                      if k != 'attendance_finalizer'})],
+                                        'differ from database/roles'),
             'before the migrations': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
                                       + [roles_job(weight='0')], 'must run after cirrus-migrations'),
             'service gone': ([d for d in release() if d['metadata']['name'] != 'cirrus-recognition-api'],

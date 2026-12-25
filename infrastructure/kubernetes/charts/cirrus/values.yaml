@@ -163,21 +163,20 @@ services:
     ingress: {enabled: false}
 
   notifications:
+    # The two consumer groups (services/notifications/notifications/__main__.py, --from-environment).
+    # It serves no HTTP API yet (S02-04), so it has no port and no Service.
     enabled: true
     pool: general
     replicas: 1
-    port: 8080
+    command: ["python3", "-B", "-m", "services.notifications.notifications", "--from-environment"]
     args: []
     env:
-      CIRRUS_LISTEN_PORT: "8080"
-      CIRRUS_DB_HOST: cirrus-postgres
-      CIRRUS_DB_NAME: cirrus
-      CIRRUS_DB_USER: notifications
-      CIRRUS_KAFKA_BOOTSTRAP: cirrus-kafka:9092
-    secretEnv:
-      CIRRUS_DB_PASSWORD:
+      KAFKA_BOOTSTRAP_SERVERS: cirrus-kafka:9092
+    credentialFiles:
+      # PostgreSQL DSN for the notifications_worker role (database/roles/notifications_worker.sql).
+      CIRRUS_NOTIFICATIONS_DSN_FILE:
         name: cirrus-notifications-db
-        key: password
+        key: dsn
     configFiles:
       # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
       CIRRUS_KAFKA_CA_FILE:
@@ -417,8 +416,12 @@ databaseRoles:
   activeDeadlineSeconds: 900
   logins:
     attendance_api: {name: cirrus-attendance-db, key: dsn}
+    # No workload reads these two yet (README, Not yet): the Job creates the roles from them.
+    attendance_finalizer: {name: cirrus-attendance-finalizer-db, key: dsn}
+    notifications_worker: {name: cirrus-notifications-db, key: dsn}
     recognition_worker: {name: cirrus-recognition-writer-db, key: dsn}
     recognition_api: {name: cirrus-recognition-reader-db, key: dsn}
+    students_api: {name: cirrus-students-db, key: dsn}
 
 # Capacity held on a pool for planned workloads the chart does not render yet, counted by the
 # placement budget so the services cannot spend it. Planning figures, not measurements:
