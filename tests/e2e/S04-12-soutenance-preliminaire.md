@@ -16,7 +16,7 @@ Les rôles suivent S01-01 et la feuille de route. R3 présente la sécurité app
 
 ## Affirmations et preuves
 
-Audit du 21 décembre 2026 sur [dev à 2a4b7c7](https://github.com/nine11-tech/CIRRUS/tree/2a4b7c7453abe0bba46e858c77c97ffc69c97d8e). Les liens relatifs désignent la base de #157. Pour les chemins et lignes de l’audit et des réponses, lire `git show 2a4b7c7:chemin | cat -n`, sauf révision indiquée. Les résultats locaux restent limités à leur scénario. Toute observation de la cible reste **A CONFIRMER #79**.
+Audit du 21 décembre 2026 sur [dev à 2a4b7c7](https://github.com/nine11-tech/CIRRUS/tree/2a4b7c7453abe0bba46e858c77c97ffc69c97d8e). Les liens relatifs désignent la base de #157. Pour les chemins et lignes de l’audit, lire `git show 2a4b7c7:chemin | cat -n`, sauf révision indiquée. Ce relevé reste daté. L’état actuel figure dans la [mise à jour du 25 décembre](#mise-à-jour-du-25-décembre-2026). Les résultats locaux restent limités à leur scénario. Toute observation de la cible reste **A CONFIRMER #79**.
 
 | Diapo | Affirmation et statut | Preuve ou source à cette révision | Remplacement ou complément #79 attendu |
 | --- | --- | --- | --- |
@@ -34,6 +34,21 @@ Audit du 21 décembre 2026 sur [dev à 2a4b7c7](https://github.com/nine11-tech/C
 | 12 | CI de fondation et catalogue fusionnés · résilience, élasticité et observabilité à vérifier sur site, KEDA testé avec substitut. | [CI de fondation](../../.github/workflows/foundation.yml), [catalogue Kafka](../../infrastructure/kafka/topics.json), [PR #121](https://github.com/nine11-tech/CIRRUS/pull/121), [#124](https://github.com/nine11-tech/CIRRUS/pull/124), [#152](https://github.com/nine11-tech/CIRRUS/pull/152), [#155](https://github.com/nine11-tech/CIRRUS/pull/155) | Résultats CI/CD candidat, tests de panne, relance et rejeu, signal de retard Kafka, réponse de l’autoscaling et alertes effectivement observées. |
 | 13 | Recette et contrôles de qualification définis · deux résultats réels indisponibles. | [S04-18](../../roadmap.html#s04-18), [reproduction](../../docs/operations/reproduction.md), [runbook de recette](../../docs/operations/release-acceptance.md), [preuve synthétique S04-15](../../docs/evidence/sprint-4/S04-15.md) | Dossiers distincts sur deux installations propres, tests obligatoires, cibles gelées, versions et écarts, puis compte rendu du testeur indépendant. |
 | 14 | Soutenance · vidéo et tests réels planifiés. | [Brief](../../docs/source/requirements.txt), [S04-13](../../roadmap.html#s04-13), [S04-16](../../roadmap.html#s04-16), [S04-19](../../roadmap.html#s04-19) | Captures et résultats #79, chapitres minutés conformément à la [table S04-19](https://github.com/nine11-tech/CIRRUS/blob/9ed83c1d2d5b992ac54c2e6c1f5c80ebd0523543/tests/e2e/S04-19-recording-recovery.md#timed-sequence-from-s04-13), lien vers l’enregistrement, preuve de restauration du snapshot et répétition. |
+
+### Mise à jour du 25 décembre 2026
+
+Vérification sur [dev à e20d3ae](https://github.com/nine11-tech/CIRRUS/tree/e20d3ae1aa2fe035910151428191eff43b64d723). Pour les lignes ci-dessous et celles des [réponses au jury](../../apps/web/s04-12/jury.md), lire `git show e20d3ae:chemin | cat -n`. Fusionné, testé en local et prouvé sur l’hôte sont trois états différents.
+
+| Sujet | Fusionné | Testé en local | Prouvé sur l’hôte |
+| --- | --- | --- | --- |
+| API Recognition, diapos 3 et 10 | Trois lectures HTTP, #175 (`services/recognition/HTTP.md:4-5`) | Lectures réussies avec des détections simulées (`docs/evidence/sprint-3/S03-24-evidence-index.md:75-79,184`) | A CONFIRMER #61 |
+| Route de passerelle, diapo 10 | Lectures GET seulement, #180 (`infrastructure/kubernetes/gateway/ingressroutes.yaml:25`) | Route présente sur un k3s jetable, réponse 503 car l’API n’était pas prête (`docs/evidence/sprint-3/S03-21.md:82`) | A CONFIRMER #61 |
+| Droits enseignant, diapo 9 | Par module, du dépôt à l’export, #191 (`services/auth/keystone.py:24-36`) | Keystone simulé (`tests/keystone_fixtures.py:1`) | A CONFIRMER #61 (`docs/decisions/0008-access-rights.md:70-71`) |
+| Dépôt sur DevStack, diapo 12 | Lanceur S02-19 (`tests/integration/checkpoint1_devstack.py`) | Keystone et Swift simulés (`docs/operations/checkpoint1.md:220`) | Un dépôt réussi le 21 décembre à `7e39fbf`, avec les vrais Keystone et Swift |
+
+Le dépôt du 21 décembre a utilisé Kafka et PostgreSQL temporaires et une image sans visage. Sa seule trace est le [commentaire de #37](https://github.com/nine11-tech/CIRRUS/issues/37#issuecomment-7916655218). Sur dev, `docs/operations/checkpoint1.md:220` indique encore « run open ». Ce dépôt ne prouve ni le parcours complet, ni l’identification, ni une installation propre.
+
+Cette mise à jour remplace trois points du 21 décembre : l’API de reconnaissance non livrée, le droit limité au dépôt et l’exécution DevStack A CONFIRMER #37. L’appariement aux références n’existe toujours pas. L’état des critères de #73, #74 et #80 ne change pas.
 
 ### Correspondance du schéma de présentation
 
@@ -53,6 +68,8 @@ Les quatre routes v1 restent `photo.stored` (attendance → recognition), `recog
 - [ ] Relire chaque affirmation contre sa preuve exacte. Limiter les nouvelles captures aux données autorisées, expurger identifiants et secrets, puis contrôler le PPTX, le PDF et les aperçus après remplacement. Le rapport conserve les prompts réellement utilisés pour le déploiement et les conteneurs Swift Terraform. [Brief](../../docs/source/requirements.txt) · [S04-14](../../roadmap.html#s04-14)
 
 ## Audit des critères et des écarts
+
+Relevé du 21 décembre 2026, conservé tel quel. Voir la [mise à jour du 25 décembre](#mise-à-jour-du-25-décembre-2026) pour les points dépassés.
 
 | Critère | État | Justificatif et action restante |
 | --- | --- | --- |
