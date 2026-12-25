@@ -111,27 +111,13 @@ REQUIRED_KEYS = ('host', 'dbname', 'user', 'password')
 FORBIDDEN_KEYS = ('service', 'passfile')
 
 
-# The variables libpq reads: every name in the PostgreSQL 18 docs (libpq-envars.html, 32.15),
-# plus PGOAUTHCAFILE, which libpq 19's PQconndefaults() reports. Other PG* names (PGDATA,
-# PG_MAJOR, PG_VERSION in the postgres image) mean nothing to libpq and are allowed.
-# tests/test_notifications_main.py fails if the installed libpq reports a variable not listed.
-LIBPQ_VARIABLES = frozenset({
-    # Connection parameters.
-    'PGHOST', 'PGSSLNEGOTIATION', 'PGHOSTADDR', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGPASSWORD',
-    'PGPASSFILE', 'PGREQUIREAUTH', 'PGCHANNELBINDING', 'PGSERVICE', 'PGSERVICEFILE', 'PGOPTIONS',
-    'PGAPPNAME', 'PGSSLMODE', 'PGREQUIRESSL', 'PGSSLCOMPRESSION', 'PGSSLCERT', 'PGSSLKEY',
-    'PGSSLCERTMODE', 'PGSSLROOTCERT', 'PGSSLCRL', 'PGSSLCRLDIR', 'PGSSLSNI', 'PGREQUIREPEER',
-    'PGSSLMINPROTOCOLVERSION', 'PGSSLMAXPROTOCOLVERSION', 'PGGSSENCMODE', 'PGKRBSRVNAME', 'PGGSSLIB',
-    'PGGSSDELEGATION', 'PGCONNECT_TIMEOUT', 'PGCLIENTENCODING', 'PGTARGETSESSIONATTRS',
-    'PGLOADBALANCEHOSTS', 'PGMINPROTOCOLVERSION', 'PGMAXPROTOCOLVERSION', 'PGOAUTHCAFILE',
-    # Session defaults, and libpq's own files.
-    'PGDATESTYLE', 'PGTZ', 'PGGEQO', 'PGSYSCONFDIR', 'PGLOCALEDIR',
-})
-
-
 def libpq_variables(environ):
-    """The libpq variables set, by name: libpq reads them for whatever the DSN leaves out."""
-    return sorted(name for name in environ if name in LIBPQ_VARIABLES)
+    """The libpq variables set, by name, never a value: libpq reads them for whatever the DSN
+    leaves out. The list is the shared one in services/libpq_env.py (#199)."""
+    # Imported here, not at the top: the documented CLI directory (services/notifications) has
+    # the repo root on sys.path only once handlers.py has run, and this module loads first.
+    from services import libpq_env
+    return libpq_env.set_variables(environ)
 
 
 def require_whole_dsn(params, environ):

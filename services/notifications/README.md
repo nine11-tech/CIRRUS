@@ -219,11 +219,13 @@ error can quote part of the DSN, a password included.
 
 The DSN file must hold the whole connection: libpq fills any field a DSN leaves out from its
 environment variables, `~/.pgpass` and the service file. The start refuses every variable libpq
-reads (`postgres.LIBPQ_VARIABLES`: the PostgreSQL 18 list, plus `PGOAUTHCAFILE` from libpq 19),
-naming it and never its value. Other `PG*` names, such as the postgres image's `PGDATA`,
-`PG_MAJOR` and `PG_VERSION`, mean nothing to libpq and are allowed. It also refuses a DSN that does not name `host`, `dbname`, `user` and
-`password` itself, and a DSN with a `service` or `passfile` key. With the password given, libpq
-never opens a password file, and with no service named it never reads a service file
+reads, naming it and never its value. The list is the one Students uses,
+[services/libpq_env.py](../libpq_env.py), so a Notifications image must ship `services/` with
+it (the entry point already imports `services/kafka_tls.py`). Other `PG*` names, such as the
+postgres image's `PGDATA`, `PG_MAJOR` and `PG_VERSION`, mean nothing to libpq and are allowed.
+It also refuses a DSN that does not name `host`, `dbname`, `user` and `password` itself, and a
+DSN with a `service` or `passfile` key. With the password given, libpq never opens a password
+file, and with no service named it never reads a service file
 (`tests/test_notifications_main.py` shows both).
 
 After it connects, and before it consumes anything, it refuses:

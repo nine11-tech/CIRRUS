@@ -19,6 +19,7 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'services/notifications'))
 from notifications import __main__ as entry, postgres, runner  # noqa: E402
+from services import libpq_env  # noqa: E402
 
 PEM = '-----BEGIN CERTIFICATE-----\nc3ludGhldGlj\n-----END CERTIFICATE-----\n'
 DSN = 'host=cirrus-postgres dbname=cirrus user=notifications_worker'  # no password: offline only
@@ -203,16 +204,8 @@ class WholeDsnTests(FromEnvironmentTests):
     PG_MAJOR and PG_VERSION) are allowed."""
     MARKER = 'synthetic-marker-ZQX8'
     WHOLE = 'host=/nonexistent-cirrus dbname=cirrus user=notifications_worker password=synthetic-login-key'
-    # Copied from the PostgreSQL 18 docs, libpq-envars.html (32.15), all 42 names.
-    DOCUMENTED = frozenset({
-        'PGHOST', 'PGSSLNEGOTIATION', 'PGHOSTADDR', 'PGPORT', 'PGDATABASE', 'PGUSER', 'PGPASSWORD',
-        'PGPASSFILE', 'PGREQUIREAUTH', 'PGCHANNELBINDING', 'PGSERVICE', 'PGSERVICEFILE', 'PGOPTIONS',
-        'PGAPPNAME', 'PGSSLMODE', 'PGREQUIRESSL', 'PGSSLCOMPRESSION', 'PGSSLCERT', 'PGSSLKEY',
-        'PGSSLCERTMODE', 'PGSSLROOTCERT', 'PGSSLCRL', 'PGSSLCRLDIR', 'PGSSLSNI', 'PGREQUIREPEER',
-        'PGSSLMINPROTOCOLVERSION', 'PGSSLMAXPROTOCOLVERSION', 'PGGSSENCMODE', 'PGKRBSRVNAME', 'PGGSSLIB',
-        'PGGSSDELEGATION', 'PGCONNECT_TIMEOUT', 'PGCLIENTENCODING', 'PGTARGETSESSIONATTRS',
-        'PGLOADBALANCEHOSTS', 'PGMINPROTOCOLVERSION', 'PGMAXPROTOCOLVERSION',
-        'PGDATESTYLE', 'PGTZ', 'PGGEQO', 'PGSYSCONFDIR', 'PGLOCALEDIR'})
+    # The list itself is services/libpq_env.py, tested by tests/test_libpq_env.py (#199).
+    VARIABLES = sorted(libpq_env.LIBPQ_VARIABLES)
     # What the official postgres image sets (the hosted CI job runs in it), and a made-up name.
     IGNORED = {'PGDATA': '/var/lib/postgresql/data', 'PG_MAJOR': '18', 'PG_VERSION': '18.1',
                'PGSYNTHETIC': 'synthetic'}
@@ -235,17 +228,8 @@ class WholeDsnTests(FromEnvironmentTests):
             self.assertIn(name, str(error))
         self.assertNotIn(self.MARKER, shown)
 
-    def test_the_list_is_the_documented_one_and_covers_this_libpq(self):
-        from psycopg import pq
-        self.assertEqual(len(self.DOCUMENTED), 42)
-        self.assertEqual(postgres.LIBPQ_VARIABLES - self.DOCUMENTED, {'PGOAUTHCAFILE'})
-        self.assertLessEqual(self.DOCUMENTED, postgres.LIBPQ_VARIABLES)
-        # A newer libpq that reads another variable for a connection option fails here.
-        reported = {option.envvar.decode() for option in pq.Conninfo.get_defaults() if option.envvar}
-        self.assertLessEqual(reported, postgres.LIBPQ_VARIABLES, f'libpq {pq.version()}')
-
     def test_each_libpq_variable_stops_the_start_before_kafka(self):
-        for name in sorted(postgres.LIBPQ_VARIABLES):
+        for name in self.VARIABLES:
             with self.subTest(variable=name):
                 fake = Fake()
                 with self.assertRaises(SystemExit) as caught:
@@ -257,11 +241,25 @@ class WholeDsnTests(FromEnvironmentTests):
                 self.assertEqual(fake.calls, [])
 
     def test_each_libpq_variable_is_refused_by_the_adapter(self):
-        for name in sorted(postgres.LIBPQ_VARIABLES):
+        for name in self.VARIABLES:
             with self.subTest(variable=name), mock.patch.dict(os.environ, {name: self.MARKER}):
                 with self.assertRaises(postgres.IncompleteDsn) as caught:
                     postgres.connect(self.WHOLE, lock_timeout_seconds=1)
                 self.assertRefused(caught.exception, name)
+
+    def test_the_shared_list_is_the_one_used(self):
+        # PGOAUTHDEBUG came with #199's list; Notifications refuses it like any other.
+        self.assertIn('PGOAUTHDEBUG', self.VARIABLES)
+        fake = Fake()
+        with self.assertRaises(SystemExit) as caught:
+            entry.main(['--from-environment'], self.environ(PGOAUTHDEBUG=self.MARKER), kafka=object(),
+                       connect_postgres=fake.connect, run=fake.run)
+        self.assertRefused(caught.exception, 'are set (PGOAUTHDEBUG):')
+        self.assertEqual(fake.calls, [])
+        with mock.patch.dict(os.environ, {'PGOAUTHDEBUG': ''}):  # Set but empty is still set.
+            with self.assertRaises(postgres.IncompleteDsn) as caught:
+                postgres.connect(self.WHOLE, lock_timeout_seconds=1)
+        self.assertRefused(caught.exception, 'PGOAUTHDEBUG')
 
     def test_variables_libpq_never_reads_do_not_block_the_start(self):
         # The hosted CI failure at fd95b1e: the postgres image's PGDATA, PG_MAJOR and PG_VERSION.
@@ -332,7 +330,7 @@ class WholeDsnTests(FromEnvironmentTests):
                   '**({"lock_timeout_seconds": 1} if sys.argv[2] == "adapter" else {}))\n'
                   'except psycopg.OperationalError:\n    pass\n')
         env = {k: v for k, v in os.environ.items() if not k.startswith('PG')}
-        env.update(HOME=str(home), PYTHONPATH=str(ROOT / 'services/notifications'))
+        env.update(HOME=str(home), PYTHONPATH=os.pathsep.join([str(ROOT / 'services/notifications'), str(ROOT)]))
 
         def stderr(dsn, how):
             return subprocess.run([sys.executable, '-B', '-c', script, dsn, how], env=env, text=True,
