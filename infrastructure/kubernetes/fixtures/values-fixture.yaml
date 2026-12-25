@@ -22,6 +22,7 @@ services:
       CIRRUS_SWIFT_CONTAINER: cirrus-photos
       CIRRUS_SWIFT_RETENTION_SECONDS: "3600"
       CIRRUS_ATTENDANCE_AUTH_FACTORY: fixture.not_deployable:build
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "22222222222222222222222222222222"
   notifications:
     image: ghcr.io/nine11-tech/cirrus-notifications:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
   recognition:
@@ -38,6 +39,7 @@ services:
       CIRRUS_RECOGNITION_PROJECT_ID: "11111111111111111111111111111111"
       CIRRUS_ATTENDANCE_BASE_URL: https://gateway.fixture.invalid/api/v1/attendance
       CIRRUS_RECOGNITION_AUTH_FACTORY: fixture.not_deployable:build
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "22222222222222222222222222222222"
   teacher-web:
     image: ghcr.io/nine11-tech/cirrus-teacher-web:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
 migrations:
