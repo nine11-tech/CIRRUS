@@ -86,7 +86,10 @@ python3 -m pip install --require-hashes \
 The pure Python driver uses system `libpq`. Use the migration runner and its
 ordered, checksum-tracked migrations, including Students audit migrations and
 `004_mutation_receipts.sql`. The runtime role must be explicitly granted execute
-on `students.bind_verified_actor` after trusted identity validation. Audit rollback
+on `students.bind_verified_actor` after trusted identity validation. The deployed
+login is `students_api` (`database/roles/students_api.sql`): its `UPDATE (created_at)` on
+`students.modules` exists only for the module lock, and migration 006 rejects any change to
+`created_at`. Audit rollback
 is refused after migration 004; no receipts rollback is supplied. Published
 Students migrations 001/002/003 are byte-for-byte unchanged from dev.
 A legacy local schema created by this feature's former standalone

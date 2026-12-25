@@ -1,0 +1,5 @@
+# Hash-pinned PostgreSQL driver for the deployed Notifications service (--from-environment).
+# The same pin as services/attendance/requirements.lock. Install it with tests/kafka/requirements.lock
+# and tests/contracts/requirements.lock.
+psycopg==3.2.13 \
+    --hash=sha256:a481374514f2da627157f767a9336705ebefe93ea7a0522a6cbacba165da179a

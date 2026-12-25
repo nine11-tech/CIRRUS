@@ -1,4 +1,4 @@
-"""S02-13 notifications storage: one SQLite database owned by the notifications service.
+"""S02-13 notifications storage: one database owned by the notifications service.
 
 Every handler runs in ONE write transaction that records the receipt and the effect
 together, so a crash leaves either both or neither. Three unique keys make duplicates
@@ -13,8 +13,10 @@ One more table, dead_letters (S03-05), keys every record sent to a DLQ for being
 (malformed, invalid or conflicting) by its source coordinates. Kafka never changes the
 record at a coordinate, so replaying it finds the row and does not send it again.
 
-SQLite is the MVP's local adapter. The service's PostgreSQL schema and role (S01-09
-pattern) replace it when the service is deployed; the constraints stay the same.
+SQLite is the local adapter (tests, `make notifications-check`). The deployed service uses its
+PostgreSQL schema (database/migrations/notifications/001_inbox.sql, the same tables and keys)
+through postgres.py, as the notifications_worker role (database/roles/notifications_worker.sql).
+The SQL below and in handlers.py runs unchanged on both.
 """
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -173,8 +175,18 @@ def _rebuild_quarantine(conn):
     conn.execute('ALTER TABLE quarantine_rebuilt RENAME TO quarantine')
 
 
+def connect_postgres(dsn):
+    """The deployed adapter (postgres.py): the notifications schema, as the service's own role."""
+    from . import postgres
+    return postgres.connect(dsn, lock_timeout_seconds=BUSY_TIMEOUT_SECONDS)
+
+
 @contextmanager
 def transaction(conn):
+    if not isinstance(conn, sqlite3.Connection):  # postgres.Connection: same serialization, see there.
+        with conn.transaction():
+            yield conn
+        return
     # IMMEDIATE takes the write lock up front, so two consumers handling the same event
     # at once are serialized and the second sees the first one's receipt.
     conn.execute('BEGIN IMMEDIATE')
@@ -240,8 +252,9 @@ class DeadLetter:
 def dead_letter(conn, consumer, letter, now):
     """Record a poison record's DLQ event once per source coordinate, inside the caller's
     transaction. Returns the stored letter: a replay gets the first one back, `sent` included."""
-    conn.execute('INSERT OR IGNORE INTO dead_letters (source_topic, source_partition, source_offset, consumer, '
-                 'failure_code, dlq_topic, value, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    conn.execute('INSERT INTO dead_letters (source_topic, source_partition, source_offset, consumer, '
+                 'failure_code, dlq_topic, value, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) '
+                 'ON CONFLICT DO NOTHING',
                  (letter.source_topic, letter.source_partition, letter.source_offset, consumer,
                   letter.failure_code, letter.dlq_topic, letter.value, now))
     row = conn.execute('SELECT * FROM dead_letters WHERE source_topic = ? AND source_partition = ? '
