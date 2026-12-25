@@ -261,6 +261,16 @@ log, bad inputs); it runs with the other PostgreSQL tests.
 Secret names its role as the user (`attendance_api`, `recognition_worker`,
 `recognition_api`) with a 16-128 character URL-safe password; the roles Job creates the roles
 from them. Then `helm install`; the hooks run after the Deployments are created.
+Do not pass `--wait` or `--atomic` (which implies `--wait`): Helm would then wait for the
+Deployments to become ready before it runs the post-install hooks, but the services stay
+unready until the hook Jobs have created the topics, the schema and the roles, so the install
+times out (and `--atomic` rolls it back). Give a longer `--timeout` instead, since Helm waits
+for each hook Job in turn and each may retry for up to 15 minutes while PostgreSQL or Kafka
+start, for example `helm install cirrus <chart> --namespace cirrus -f <values> --timeout 20m`;
+the same applies to `helm upgrade`.
+The Recognition read API's `CIRRUS_ATTENDANCE_BASE_URL` must end in `/api/v1/attendance`
+(for example `https://<gateway host>/api/v1/attendance`): the API refuses to start otherwise,
+and the render check rejects any other value.
 `helm uninstall` removes the workloads but keeps the hook Jobs' last run and the PostgreSQL
 and Kafka volumes; delete the Jobs, then the PVCs, only when the data is to go.
 
@@ -285,7 +295,7 @@ same helm container and turns each manifest into JSON. The check covers:
 - no Secret is rendered and credentials come from `secretKeyRef` or the copied credential files;
 - a Secret volume is mounted only by an init container;
 - attendance, recognition and the read API get every setting their entry points read, and
-  the worker persists results;
+  the worker persists results; the read API's Attendance URL ends in `/api/v1/attendance`;
 - teacher-web is static files only: one container, no env, no init container, no Secret or
   ConfigMap volume, the image's user (10001:10001) and port (8080), a readiness probe on
   `/healthz` and a Service with a port named `http` for the gateway
@@ -311,12 +321,13 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 53 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 54 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
 VM budget, recognition sized apart from S03-13, a short Kafka name KEDA cannot resolve,
-persistence off or without its DSN, the read API without its CA or on the recognition guest,
+persistence off or without its DSN, the read API without its CA, with an Attendance URL
+missing its path or on the recognition guest,
 a topic left out or resized, changed retention, no migration image, a role left out, unknown
 or read from another Secret, a service DSN moved without its role, the roles Job off, a
 reservation over budget, Kafka without its TLS settings or keystore key, a Kafka client

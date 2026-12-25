@@ -106,6 +106,7 @@ def migrations_job():
 
 
 KAFKA_FQDN = 'cirrus-kafka.cirrus.svc.cluster.local:9092'
+ATTENDANCE_URL = 'https://gateway.fixture.invalid/api/v1/attendance'
 
 
 def recognition():
@@ -208,7 +209,8 @@ def release():
             'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-attendance-swift'})),
         service_with_settings('cirrus-recognition-api',
                               dict((('CIRRUS_RECOGNITION_DSN_FILE', 'cirrus-recognition-reader-db'),
-                                    ('CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE', 'cirrus-recognition-attendance-token')))),
+                                    ('CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE', 'cirrus-recognition-attendance-token'))),
+                              CIRRUS_ATTENDANCE_BASE_URL=ATTENDANCE_URL),
         *topics(),
         migrations_job(),
         roles_job(),
@@ -405,7 +407,10 @@ class RenderCheckTests(unittest.TestCase):
         # Every CIRRUS_* or KAFKA_* name in the entry points, except the optional ones, must be
         # in SERVICE_SETTINGS, so a new required setting cannot slip past the chart.
         import re
-        optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY'}
+        # CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE replaces CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE:
+        # the process takes exactly one. When the chart moves to it, require it here instead.
+        optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY',
+                    'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE'}
         # With persistence on, the consumer opens the store through __main__.results_store(),
         # which reads CIRRUS_RECOGNITION_DSN_FILE; that is the only name it takes from there.
         via_results_store = {'CIRRUS_RECOGNITION_DSN_FILE'}
@@ -558,6 +563,45 @@ class RenderCheckTests(unittest.TestCase):
         env = find(docs, 'cirrus-recognition')['spec']['template']['spec']['containers'][0]['env']
         next(e for e in env if e['name'] == 'CIRRUS_RECOGNITION_PERSIST_RESULTS')['value'] = '0'
         self.assertTrue(any('CIRRUS_RECOGNITION_PERSIST_RESULTS' in p for p in k8s.check_service_settings(docs)))
+
+    def test_attendance_url_must_be_what_the_read_api_accepts(self):
+        def with_url(url):
+            def change(docs):
+                env = container(docs, 'cirrus-recognition-api')['env']
+                next(e for e in env if e['name'] == 'CIRRUS_ATTENDANCE_BASE_URL')['value'] = url
+            return k8s.check_service_settings(self.mutate(change))
+        self.assertEqual(k8s.check_service_settings(release()), [])
+        self.assertEqual(with_url(ATTENDANCE_URL + '/'), [])
+        for url, why in (('https://gateway.fixture.invalid', 'must end in /api/v1/attendance'),
+                         ('https://gateway.fixture.invalid/api/v1', 'must end in /api/v1/attendance'),
+                         ('https://gateway.fixture.invalid/api/v1/attendance/sessions', 'must end in'),
+                         ('http://gateway.fixture.invalid/api/v1/attendance', 'https:// URL with a host'),
+                         ('https:///api/v1/attendance', 'https:// URL with a host'),
+                         ('https://user@gateway.fixture.invalid/api/v1/attendance', 'no credentials'),
+                         ('https://gateway.fixture.invalid/api/v1/attendance?x=1', 'no credentials, query'),
+                         ('https://[gateway/api/v1/attendance', 'is not a URL'),
+                         ('', 'https:// URL with a host')):
+            with self.subTest(url=url):
+                found = with_url(url)
+                self.assertTrue(any('CIRRUS_ATTENDANCE_BASE_URL=' in p and why in p for p in found), found)
+
+    def test_attendance_url_rule_agrees_with_the_read_api(self):
+        # The rule copies the check in AttendanceBindings; both must accept and refuse the same URLs.
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from services.recognition.bindings import AttendanceBindings
+        for url in (ATTENDANCE_URL, ATTENDANCE_URL + '/', 'https://gateway.fixture.invalid:8443/api/v1/attendance',
+                    'https://gateway.fixture.invalid', 'https://gateway.fixture.invalid/api/v1',
+                    'https://gateway.fixture.invalid/attendance', 'http://gateway.fixture.invalid/api/v1/attendance',
+                    'https://user@gateway.fixture.invalid/api/v1/attendance',
+                    'https://gateway.fixture.invalid/api/v1/attendance#f', 'https:///api/v1/attendance'):
+            with self.subTest(url=url):
+                try:
+                    AttendanceBindings(url, cafile=None, bearer_source=lambda: 'synthetic')
+                    accepted = True
+                except ValueError:
+                    accepted = False
+                self.assertEqual(k8s.attendance_base_url_problem(url) is None, accepted)
 
     def test_roles_follow_the_catalogue_and_the_services(self):
         self.assertEqual(k8s.check_roles(ROOT, release()), [])

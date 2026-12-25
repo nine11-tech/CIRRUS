@@ -1,13 +1,16 @@
 """Protected read-only Recognition V1 endpoints; IDs select, never authorize."""
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import logging
 from urllib.parse import parse_qs, urlsplit
 from uuid import uuid4
 
 from scripts.checks import contracts
 from services.auth.http import RequestError, valid_id, verified_identity
+from services.auth.keystone import log_identity_failure
 from services.auth.policy import Scope, allows, authenticate
 
+LOGGER = logging.getLogger(__name__)
 SPEC = contracts.http_spec('recognition')
 SCHEMAS = {path: spec['get']['responses']['200']['content']['application/json']['schema']
            for path, spec in SPEC['paths'].items()}
@@ -114,8 +117,9 @@ def recognition_server(address, *, token_validator, repository, bindings, projec
             except (APIError, RequestError) as error:
                 self.respond(error.status, {'code': CODES.get(error.status, 'dependency_unavailable'),
                                            'correlation_id': correlation}, correlation)
-            except Exception:
+            except Exception as error:
                 # Never log credentials, exception messages, identity proposals or dependencies.
+                log_identity_failure(LOGGER, error)
                 self.respond(503, {'code': 'dependency_unavailable', 'correlation_id': correlation}, correlation)
 
     return ThreadingHTTPServer(address, Handler)

@@ -49,6 +49,11 @@ def session(db, sid, *, lock=True):
     return row
 
 
+def owns(identity, s):
+    """A teacher acts only on sessions they created. Services are limited by their own rights."""
+    return 'teacher' not in identity.roles or identity.subject_id == s['created_by']
+
+
 def public_session(s):
     return {k: s[k] for k in ('session_id', 'module_id', 'snapshot_id', 'roster_version', 'state', 'revision')}
 
@@ -353,7 +358,7 @@ def execute(db, operation, params, body, identity, project, key, trace, dependen
     sid = params.get('session_id')
     s = session(db, sid, lock=not read_only and op != 'reconcileAttendance') if sid is not None else None
     module = s['module_id'] if s else body['module_id']
-    if not allows(identity, operation['x-authorization'], Scope(project, module)):
+    if not allows(identity, operation['x-authorization'], Scope(project, module)) or (s and not owns(identity, s)):
         raise ServiceError(403)
     if read_only:
         response = read(db, op, s)
@@ -373,7 +378,7 @@ def execute(db, operation, params, body, identity, project, key, trace, dependen
             except Exception as exc:
                 upstream_error = exc
         s = session(db, sid)
-        if not allows(identity, operation['x-authorization'], Scope(project, s['module_id'])):
+        if not allows(identity, operation['x-authorization'], Scope(project, s['module_id'])) or not owns(identity, s):
             raise ServiceError(403)
     db.execute('SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))', (str(scope),))
     receipt = db.execute('SELECT * FROM attendance.mutation_receipts WHERE '

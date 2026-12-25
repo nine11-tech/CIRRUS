@@ -77,7 +77,7 @@ class FakeDB:
                 return {
                     "session_id": "synthetic-session", "snapshot_id": "synthetic-roster",
                     "revision": 1, "module_id": "synthetic-module", "roster_version": 3,
-                    "finalized": False,
+                    "created_by": IDENTITY.subject_id, "finalized": False,
                 }
         return Result()
 
