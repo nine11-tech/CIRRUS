@@ -134,7 +134,10 @@ export function ModuleStep({ screen, busy, onSelectModule, onModule, onCurrentRo
             <h3>Attendance sessions</h3>
             <span className="icon-tile"><Icon name="calendar" /></span>
           </div>
-          {sessions === undefined ? (
+          {onCreateSession ? (
+            // Attendance v1 has no session listing, so a count here would look like a total.
+            <p>Start a session here, or open one by its ID.</p>
+          ) : sessions === undefined ? (
             <p>Select a module to load its sessions.</p>
           ) : (
             <div className="dashboard-card-value"><strong>{sessions.length}</strong><span>in selected module</span></div>

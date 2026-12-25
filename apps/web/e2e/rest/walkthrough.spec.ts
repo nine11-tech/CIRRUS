@@ -2,7 +2,7 @@
 // R1 REST walkthrough (VITE_API_MODE=rest build) against tests/integration/r1_rest/r1_stack.py.
 // Repeats the README teacher walkthrough with a real photo upload instead of a stored sample
 // and records each stage as pass / fail / blocked in R1_REPORT (JSON).
-import { writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { crc32, deflateSync } from "node:zlib";
 import { expect, test } from "@playwright/test";
 import type { Page } from "@playwright/test";
@@ -61,6 +61,13 @@ async function createSession(page: Page) {
   return sessionId as string;
 }
 
+/** Attendance v1 has no session listing: the card must never look like a total. */
+async function expectNoSessionCount(page: Page) {
+  const card = page.locator(".dashboard-card", { has: page.getByRole("heading", { name: "Attendance sessions" }) });
+  await expect(card).toContainText("Start a session here, or open one by its ID.");
+  await expect(card).not.toContainText(/\d|in selected module/);
+}
+
 async function upload(page: Page) {
   await page.getByRole("button", { name: "Choose a classroom photo" }).click();
   await page.getByLabel("Classroom photo", { exact: true }).setInputFiles({
@@ -96,6 +103,7 @@ test("R1 REST walkthrough", async ({ page }) => {
 
   let sessionId = "";
   let reason = "";
+  let firstExport: Buffer | undefined;
   async function reopen() {
     await page.reload();
     await signIn(page);
@@ -115,6 +123,10 @@ test("R1 REST walkthrough", async ({ page }) => {
     await expect(page.getByRole("table", { name: "Official roster in snapshot order" }).getByRole("rowheader"))
       .toHaveText(["SYN-003", "SYN-001", "SYN-006", "SYN-002", "SYN-005", "SYN-004"]);
     await page.getByRole("button", { name: "Back to modules" }).click();
+    await expectNoSessionCount(page);
+    await page.getByRole("button", { name: "Load sessions" }).click();
+    await expect(page.getByText("No attendance sessions are available for this module.")).toBeVisible();
+    await expectNoSessionCount(page);
   });
 
   await stage("3 session create and bound snapshot (Attendance + Students)", async () => {
@@ -185,13 +197,33 @@ test("R1 REST walkthrough", async ({ page }) => {
 
   await stage("9 export CSV matches golden (Attendance GET /export)", async () => {
     const exported = page.waitForResponse((r) => r.url().endsWith("/export"));
+    const downloaded = page.waitForEvent("download");
     await expectGoldenDownload(page);
+    firstExport = await readFile(await (await downloaded).path());
     const response = await exported;
     expect(new URL(response.url()).origin).toBe(new URL(page.url()).origin);
     expect(await response.headerValue("content-disposition")).toBe('attachment; filename="attendance.csv"');
   });
 
-  await stage("10 sign-out requests revocation (Keystone stand-in)", async () => {
+  await stage("10 reopen finalized session by ID and export the same CSV", async () => {
+    // This tab now knows one session; the dashboard still shows no count.
+    await page.getByRole("button", { name: "Return to modules" }).click();
+    await page.getByLabel("Module", { exact: true }).selectOption("synthetic-module");
+    await page.getByRole("button", { name: "Load sessions" }).click();
+    await expect(page.getByLabel("Attendance session", { exact: true })).toBeVisible();
+    await expectNoSessionCount(page);
+    await reopen();
+    await expect(page.getByRole("heading", { name: "Session and official roster" })).toBeVisible();
+    await expect(page.getByText("Attendance is already finalized for this session.")).toBeVisible();
+    const downloaded = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download finalized attendance CSV" }).click();
+    const download = await downloaded;
+    expect(download.suggestedFilename()).toBe("attendance.csv");
+    if (!firstExport?.length) throw new Error("The first export is missing");
+    expect((await readFile(await download.path())).equals(firstExport), "Reopened export differs from the first").toBe(true);
+  });
+
+  await stage("11 sign-out requests revocation (Keystone stand-in)", async () => {
     const revoked = page.waitForResponse((response) =>
       response.request().method() === "DELETE" && new URL(response.url()).pathname === "/identity/v3/auth/tokens");
     await page.getByRole("button", { name: "Sign out" }).click();
