@@ -3,6 +3,7 @@
 [Issue #80](https://github.com/nine11-tech/CIRRUS/issues/80) is **OPEN**. R1 owns this P0, two-point issue with R2–R5 supporting. Its canonical dependencies are S04-13 and S04-18. Real recording, snapshot preservation and restore acceptance are unverified. The integration freeze applies. Carry out the operational steps below only during a separately authorized session on the designated PC. [Roadmap](../../roadmap.html#s04-19) · [Official brief](../../docs/source/requirements.docx) · [Brief text](../../docs/source/requirements.txt)
 
 - Video ≤10 minutes shows photo → Swift → recognition → Kafka → PostgreSQL → official list comparison → P/A export
+  Each step is shown in the video only if a capture from the same run proves it.
 - Backup snapshot restores a working demo; recording stored with the report
 
 ## Inputs and responsibilities
@@ -32,9 +33,9 @@ Use a single selected clean source run. Carry one correlation chain across the t
 | 00:45–01:45 | R1 signs in with credential entry off capture, opens the assigned module and session, and shows the official roster version. | Keystone authorization, module scope and roster snapshot identity. |
 | 01:45–02:35 | R1 selects and submits the approved photo in the deployed UI. | File selection, upload and receipt bound to the session. |
 | 02:35–03:25 | R1 explains object storage. R2 shows matched private Swift metadata, ACL, expiry and encryption evidence. | Receipt and correlation ID match the object reference, with restricted access and expiry visible in sanitized metadata. |
-| 03:25–04:25 | R4 explains the Hugging Face model and shows actual worker processing and completed result. | Worker read from Swift, approved model IDs/checksums and result ID. |
-| 04:25–05:25 | R5 shows v1 broker observations and explains decoupling and load absorption. R1 names the five service boundaries. | `photo.stored` triggers the job and `recognition.completed` references the result. Cue `attendance.generated` and notification for the finalization step. Envelopes carry metadata and references only. |
-| 05:25–07:05 | R3 shows PostgreSQL enrollment, official snapshot/version, recognized presence proposals, Swift references and audit. R1 opens the matching review and explains duplicate, unknown, ambiguous and missed-detection decisions. | Correlated structured records and comparison against the versioned official list. |
+| 03:25–04:25 | R4 explains the pinned Hugging Face models and shows actual worker processing and completed result. The merged worker marks every detected face `unknown` and has no identity matching, so R4 does not say that it identifies students. | Worker read from Swift, approved model IDs/checksums and result ID. |
+| 04:25–05:25 | R5 shows v1 broker observations captured in the recorded run and explains decoupling and load absorption. R1 names the five service boundaries. | `photo.stored` triggers the job and `recognition.completed` references the result. Cue `attendance.generated` and notification for the finalization step. Envelopes carry metadata and references only. |
+| 05:25–07:05 | R3 shows PostgreSQL enrollment, official snapshot/version, reconciliation result with its flagged detections, Swift references and audit. R1 opens the matching review and explains duplicate, unknown, ambiguous and missed-detection decisions. | Correlated structured records and comparison against the versioned official list. |
 | 07:05–08:10 | R1 resolves flags, verifies missed detections through the authorized alternative, records decisions and reasons, and confirms each absence. | Human review bound to the same result and official snapshot; preview matches expected decisions. |
 | 08:10–09:15 | R1 finalizes with an audit reason and downloads the authorized CSV. R3/R5 show audit, post-finalization event and notification to the approved synthetic sink. | Final export in official order, one P/A per student, exact byte comparison with the candidate golden file. |
 | 09:15–10:00 | R1 shows the comparison and deployed architecture with R2–R5's evidence card. Finish narration by 09:45. | Observed cloud evidence and constraints summarized below; 15 seconds reserved for closing. |
