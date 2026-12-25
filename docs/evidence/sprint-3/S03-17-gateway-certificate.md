@@ -24,7 +24,7 @@ for integration checkpoint 2. Design and deployer steps:
   `infrastructure/kubernetes/gateway/check-tls/`), also in the `gateway` CI job.
 - `scripts/tls/tls_probe.py`: an IP address missing from the certificate (OpenSSL code 64) is
   now `mismatch`, not `rejected`. The first live run found this.
-- `tests/test_gateway_tls.py`: 34 offline tests (the script, the validator, the probe cases
+- `tests/test_gateway_tls.py`: 39 offline tests (the script, the validator, the probe cases
   against local TLS servers, the orchestration).
 
 ## Results
@@ -59,8 +59,18 @@ namespace, without or with another Secret, or with extra certificates; `insecure
 (true or false) in the store or the check config; a committed Secret object or PEM file; a
 `web` entry point or a route without `tls` in check-tls; and a CA without the placeholder
 constraint, which then signs `evil.example`. The script refuses a SAN its CA was not made for,
-bad addresses and names, wildcards, repeats, out-of-range lifetimes, a non-empty directory and
-one inside a git work tree.
+bad addresses and names, wildcards, repeats, out-of-range lifetimes and a non-empty directory.
+It accepts a directory only when git answers "not a git repository": a work tree, a `.git`
+directory, a clone owned by another uid run as root ("dubious ownership", real git), any other
+git error, and git missing (unless `CIRRUS_CERT_NO_GIT=1`) are refused. The old check, where any
+git error meant "outside", fails 5 of those 6 tests (review of #200 by @ChAoUiv04sh).
+
+The subject is read with `-nameopt RFC2253` (`CN=CIRRUS gateway,O=CIRRUS`). The default format
+differs between OpenSSL versions: the hosted `ubuntu-24.04` runner printed `O = CIRRUS, CN =
+CIRRUS gateway`, which OpenSSL 1.1.1f reproduces locally, while 3.5.5 prints `O=CIRRUS, CN=CIRRUS
+gateway`. No local image has the runner's OpenSSL 3.0; the `-ext` and curve lines the tests read
+are identical on 1.1.1f and 3.5.5. The script matches each SAN with `openssl verify -verify_ip` /
+`-verify_hostname` by exit status, not by parsing text.
 
 ## Findings
 

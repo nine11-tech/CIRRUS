@@ -26,7 +26,9 @@
 # it runs out. Leaf: CA:FALSE, keyUsage digitalSignature, extendedKeyUsage serverAuth, the
 # SANs exactly as given, subject CN "CIRRUS gateway" (not a host name; clients match SANs).
 # Before it reports success, `issue` checks the certificate with `openssl verify -x509_strict
-# -purpose sslserver` against the CA and matches every SAN with -checkip / -checkhost.
+# -purpose sslserver` against the CA, once with -verify_ip / -verify_hostname per SAN.
+# Directories inside a git repository are refused; only git's "not a git repository" answer
+# counts as outside (without git, set CIRRUS_CERT_NO_GIT=1 on a machine that has no clone).
 # Needs OpenSSL 3 (the pinned Python image has it).
 set -eu
 umask 077
@@ -48,13 +50,28 @@ days() {  # days VALUE DEFAULT MAX: a whole number of days, 1..MAX
     printf '%s' "$value"
 }
 
+outside_git() {  # outside_git DIR: exit 2 unless git says plainly that DIR is in no repository
+    # The CA key must never be committed. Only git's own "not a git repository" answer counts
+    # as outside; any other result (inside a work tree or a .git directory, "dubious ownership",
+    # another git error) refuses the directory. The C locale keeps the message in English, and
+    # discovery may cross file systems, so a repository above a mount point is still found.
+    if ! command -v git >/dev/null 2>&1; then
+        [ "${CIRRUS_CERT_NO_GIT:-}" = 1 ] && return 0
+        fail "git is not installed, so $1 cannot be shown to be outside a repository; install git, or set CIRRUS_CERT_NO_GIT=1 on a machine with no clone"
+    fi
+    if answer="$(cd "$1" && LC_ALL=C GIT_DISCOVERY_ACROSS_FILESYSTEM=1 git rev-parse --is-inside-work-tree 2>&1)"; then
+        fail "$1 is inside a git repository; keep keys outside the repository"
+    fi
+    case "$answer" in
+        *'not a git repository'*) return 0 ;;
+        *) fail "git could not show that $1 is outside a repository, so it is refused: $answer" ;;
+    esac
+}
+
 empty_dir() {
     [ -d "$1" ] || fail "$1 is not a directory"
     [ -z "$(ls -A "$1")" ] || fail "$1 is not empty"
-    # The CA key must never be committed: refuse a directory inside a git work tree.
-    if command -v git >/dev/null 2>&1 && git -C "$1" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-        fail "$1 is inside a git work tree; keep keys outside the repository"
-    fi
+    outside_git "$1"
 }
 
 ipv4() {  # ipv4 ADDRESS: exit 0 for a dotted quad with octets 0..255
@@ -151,12 +168,14 @@ issue() {  # issue CA_DIR OUT_DIR SAN...
         rm -f "$out/tls.crt" "$out/tls.key"
         fail "the certificate does not verify against $ca/ca.pem (a SAN the CA was not made for?): $detail"
     fi
+    # One verify per SAN, judged by the exit status: no OpenSSL output text is parsed.
     for san in "$@"; do
         case "$san" in
-            IP:*) check="-checkip" ;;
-            DNS:*) check="-checkhost" ;;
+            IP:*) check="-verify_ip" ;;
+            DNS:*) check="-verify_hostname" ;;
         esac
-        if ! openssl x509 -in "$out/tls.crt" -noout "$check" "${san#*:}" | grep -q ' does match '; then
+        if ! openssl verify -x509_strict -purpose sslserver -CAfile "$ca/ca.pem" "$check" "${san#*:}" \
+                "$out/tls.crt" >/dev/null 2>&1; then
             rm -f "$out/tls.crt" "$out/tls.key"
             fail "the certificate does not match $san"
         fi

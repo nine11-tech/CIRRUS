@@ -109,7 +109,9 @@ def certificate_script(ip):
 
 
 def generate_certificates(prefix, ip):
+    # The pinned Python image has no git and no clone, so the script's git check is waived.
     result = docker('run', '--rm', '--name', f'{prefix}-ca', '--network', 'none', '--read-only',
+                    '-e', 'CIRRUS_CERT_NO_GIT=1',
                     '--tmpfs', '/tmp:mode=1777', '--user', f'{NOBODY}:{NOBODY}', *HARDENING,
                     '-v', f'{TLS_SCRIPTS}:/tls:ro', image('python'), 'sh', '-c', certificate_script(ip))
     files = untar(result.stdout)

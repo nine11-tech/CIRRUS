@@ -100,12 +100,14 @@ class GatewayCertScript(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.ca.iterdir()), ['ca.key', 'ca.pem'])
         self.assertEqual(self.ca.stat().st_mode & 0o777, 0o700)
         self.assertEqual((self.ca / 'ca.key').stat().st_mode & 0o777, 0o600)
-        text = x509(self.ca / 'ca.pem', '-text')
-        self.assertIn('CA:TRUE, pathlen:0', text)
-        self.assertIn('Certificate Sign, CRL Sign', text)
-        self.assertIn('NIST CURVE: P-256', text)
-        self.assertRegex(text, r'X509v3 Name Constraints: critical\s+Permitted:\s+IP:127\.0\.0\.1/255\.255\.255\.255\s+DNS:localhost')
-        self.assertIn('TLS Web Server Authentication', text)
+        # -ext prints the same text on OpenSSL 1.1.1 and 3.x; the subject is read in RFC 2253 form.
+        ext = x509(self.ca / 'ca.pem', '-ext', 'basicConstraints,keyUsage,extendedKeyUsage,nameConstraints')
+        self.assertRegex(ext, r'Basic Constraints: critical\n\s+CA:TRUE, pathlen:0\n')
+        self.assertRegex(ext, r'Key Usage: critical\n\s+Certificate Sign, CRL Sign\n')
+        self.assertRegex(ext, r'Extended Key Usage: ?\n\s+TLS Web Server Authentication\n')
+        self.assertRegex(ext, r'Name Constraints: critical\n\s+Permitted:\n\s+IP:127\.0\.0\.1/255\.255\.255\.255\n'
+                              r'\s+DNS:localhost\n')
+        self.assertIn('NIST CURVE: P-256', x509(self.ca / 'ca.pem', '-text'))
 
     def test_issues_ip_dns_and_both(self):
         for sans in ([f'IP:{IP}'], [f'DNS:{DNS}'], [f'IP:{IP}', f'DNS:{DNS}']):
@@ -114,16 +116,20 @@ class GatewayCertScript(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertEqual(sorted(p.name for p in out.iterdir()), ['tls.crt', 'tls.key'])
                 self.assertEqual((out / 'tls.key').stat().st_mode & 0o777, 0o600)
-                text = x509(out / 'tls.crt', '-text')
+                ext = x509(out / 'tls.crt', '-ext', 'basicConstraints,keyUsage,extendedKeyUsage')
                 listed = ', '.join({'IP': 'IP Address', 'DNS': 'DNS'}[san.split(':')[0]] + ':' + san.split(':', 1)[1]
                                    for san in sans)
                 self.assertEqual(x509(out / 'tls.crt', '-ext', 'subjectAltName').splitlines()[1].strip(), listed)
-                self.assertIn('CA:FALSE', text)
-                self.assertRegex(text, r'Key Usage: critical\s+Digital Signature\n')
-                self.assertRegex(text, r'Extended Key Usage: \s+TLS Web Server Authentication\n')
+                self.assertRegex(ext, r'Basic Constraints: critical\n\s+CA:FALSE\n')
+                self.assertRegex(ext, r'(?<!Extended )Key Usage: critical\n\s+Digital Signature\n')
+                self.assertRegex(ext, r'Extended Key Usage: ?\n\s+TLS Web Server Authentication\n')
+                text = x509(out / 'tls.crt', '-text')
                 self.assertIn('NIST CURVE: P-256', text)
                 self.assertIn('ecdsa-with-SHA256', text)
-                self.assertIn('CN=CIRRUS gateway', x509(out / 'tls.crt', '-subject'))
+                # The default subject format depends on the OpenSSL version ("O=CIRRUS, CN=..." on
+                # 3.5, "O = CIRRUS, CN = ..." on 1.1.1 and the hosted runner); RFC 2253 does not.
+                self.assertEqual(x509(out / 'tls.crt', '-subject', '-nameopt', 'RFC2253').strip(),
+                                 'subject=CN=CIRRUS gateway,O=CIRRUS')
                 verify = subprocess.run(['openssl', 'verify', '-x509_strict', '-purpose', 'sslserver', '-CAfile',
                                          str(self.ca / 'ca.pem'), str(out / 'tls.crt')], capture_output=True, text=True)
                 self.assertEqual(verify.returncode, 0, verify.stdout + verify.stderr)
@@ -151,7 +157,7 @@ class GatewayCertScript(unittest.TestCase):
             with self.subTest(sans=sans):
                 result, out = self.issue(*sans)
                 self.assertEqual(result.returncode, 2)
-                self.assertIn('permitted subtree violation', result.stderr)
+                self.assertRegex(result.stderr, r'(?i)permitted subtree violation')
                 self.assertEqual(list(out.iterdir()), [], 'a refused certificate must not be left behind')
 
     def test_ip_only_ca_cannot_sign_any_dns_name(self):
@@ -160,7 +166,7 @@ class GatewayCertScript(unittest.TestCase):
         self.assertIn('DNS:invalid', x509(ca / 'ca.pem', '-ext', 'nameConstraints'))
         result, out = self.issue('DNS:evil.example', ca=ca)
         self.assertEqual(result.returncode, 2)
-        self.assertIn('permitted subtree violation', result.stderr)
+        self.assertRegex(result.stderr, r'(?i)permitted subtree violation')
         dns_only = self.dirs.new()
         self.assertEqual(run_script('ca', dns_only, f'DNS:{DNS}').returncode, 0)
         self.assertIn('IP:0.0.0.0/255.255.255.255', x509(dns_only / 'ca.pem', '-ext', 'nameConstraints'))
@@ -201,15 +207,93 @@ class GatewayCertScript(unittest.TestCase):
         self.assertEqual(run_script('issue', self.dirs.new(), self.dirs.new(), f'IP:{IP}').returncode, 2)  # no CA
         self.assertEqual(run_script('sign', self.ca).returncode, 2)
 
+
+
+ISOLATED_GIT = {'GIT_CONFIG_GLOBAL': os.devnull, 'GIT_CONFIG_NOSYSTEM': '1'}  # no safe.directory = "*"
+
+
+@needs_openssl
+class GitGuard(unittest.TestCase):
+    """The CA key must never land in a clone: only git's "not a git repository" counts as outside."""
+
+    def setUp(self):
+        self.dirs = Dirs()
+        self.addCleanup(self.dirs.close)
+
+    def make_ca(self, directory, env=None):
+        result = run_script('ca', directory, f'IP:{IP}', env={**ISOLATED_GIT, **(env or {})})
+        return result
+
+    def stub_bin(self, git_script=None):
+        """A PATH with the tools the script needs and, optionally, a fake git."""
+        bin_dir = self.dirs.new()
+        for tool in ('openssl', 'ls', 'chmod', 'rm', 'tr', 'grep', 'cat'):
+            if shutil.which(tool):
+                os.symlink(shutil.which(tool), bin_dir / tool)
+        if git_script is not None:
+            (bin_dir / 'git').write_text('#!/bin/sh\n' + git_script)
+            (bin_dir / 'git').chmod(0o755)
+        return str(bin_dir)
+
+    def run_with_path(self, directory, path, env=None):
+        return subprocess.run([shutil.which('sh'), str(SCRIPT), 'ca', str(directory), f'IP:{IP}'],
+                              capture_output=True, text=True, env={**os.environ, 'PATH': path, **(env or {})})
+
     @unittest.skipUnless(shutil.which('git'), 'needs git')
-    def test_refuses_a_directory_inside_a_git_work_tree(self):
+    def test_plain_directory_is_accepted(self):
+        result = self.make_ca(self.dirs.new())
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    @unittest.skipUnless(shutil.which('git'), 'needs git')
+    def test_inside_a_work_tree_or_git_directory_is_refused(self):
         repo = self.dirs.new()
-        subprocess.run(['git', 'init', '-q', str(repo)], check=True)
-        (repo / 'ca').mkdir()
-        result = run_script('ca', repo / 'ca', f'IP:{IP}')
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, env={**os.environ, **ISOLATED_GIT})
+        for target in (repo / 'ca', repo / 'deep/er/ca', repo / '.git/ca'):
+            with self.subTest(target=target):
+                target.mkdir(parents=True)
+                result = self.make_ca(target)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertIn('inside a git repository', result.stderr)
+                self.assertEqual(list(target.iterdir()), [])
+
+    def test_dubious_ownership_is_refused(self):
+        """What git prints for a clone owned by another user (see the root test below)."""
+        path = self.stub_bin('echo "fatal: detected dubious ownership in repository at \'/srv/x\'" >&2; exit 128')
+        target = self.dirs.new()
+        result = self.run_with_path(target, path)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('dubious ownership', result.stderr)
+        self.assertEqual(list(target.iterdir()), [])
+
+    def test_only_not_a_git_repository_counts_as_outside(self):
+        outside = 'echo "fatal: not a git repository (or any of the parent directories): .git" >&2; exit 128'
+        self.assertEqual(self.run_with_path(self.dirs.new(), self.stub_bin(outside)).returncode, 0)
+        for answer in ('exit 1', 'echo "fatal: unsafe repository" >&2; exit 128', 'echo false; exit 0'):
+            with self.subTest(answer=answer):
+                self.assertEqual(self.run_with_path(self.dirs.new(), self.stub_bin(answer)).returncode, 2)
+
+    def test_git_missing_is_refused_unless_waived(self):
+        path = self.stub_bin()
+        result = self.run_with_path(self.dirs.new(), path)
         self.assertEqual(result.returncode, 2)
-        self.assertIn('git work tree', result.stderr)
-        self.assertEqual(list((repo / 'ca').iterdir()), [])
+        self.assertIn('git is not installed', result.stderr)
+        waived = self.run_with_path(self.dirs.new(), path, env={'CIRRUS_CERT_NO_GIT': '1'})
+        self.assertEqual(waived.returncode, 0, waived.stderr)
+
+    @unittest.skipUnless(shutil.which('git') and hasattr(os, 'geteuid') and os.geteuid() == 0,
+                         'needs git and root (a clone owned by another uid)')
+    def test_root_in_a_clone_owned_by_another_user_is_refused(self):
+        repo = self.dirs.new()
+        subprocess.run(['git', 'init', '-q', str(repo)], check=True, env={**os.environ, **ISOLATED_GIT})
+        target = repo / 'ca'
+        target.mkdir()
+        for path in (repo, *repo.rglob('*')):
+            os.lchown(path, 4242, 4242)
+        os.chown(target, 0, 0)  # the CA directory itself is root's, the clone is not
+        result = self.make_ca(target, env={'HOME': str(self.dirs.new())})
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertIn('dubious ownership', result.stderr)
+        self.assertEqual(list(target.iterdir()), [])
 
 
 def store_problems(docs):

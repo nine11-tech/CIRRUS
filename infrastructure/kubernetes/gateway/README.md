@@ -165,8 +165,10 @@ floating IP is on a classroom network with no public name) and not cert-manager 
 controller on the cluster for one certificate). The CA is name-constrained to the gateway's
 SANs and limited to `serverAuth`, so a browser that imports it does not trust it for anything
 else (as far as that browser enforces name constraints; OpenSSL does, browsers were not tested
-here). The CA key stays on that host, outside the repository; the script refuses a directory
-inside a git work tree. The address is not in git: the SANs are given at issue time, `IP:` for
+here). The CA key stays on that host, outside the repository. The script refuses a directory
+unless git answers "not a git repository" for it: inside a clone, a `.git` directory, a clone
+owned by another user ("dubious ownership", for example as root) or any other git error are all
+refused. Without git, the host must set `CIRRUS_CERT_NO_GIT=1`. The address is not in git: the SANs are given at issue time, `IP:` for
 the floating IP, `DNS:` for a host name, or both.
 
 ### Deployer steps, on the integration host
