@@ -89,6 +89,11 @@ READ_CHUNK = 4096
 MAX_RESPONSE = 65536
 # No request starts with less than this left before --deadline: it could not finish anyway.
 MIN_REQUEST = 0.25
+# Response framing (RFC 9112), strict: an unsigned hex chunk-size of at most 8 digits, a decimal
+# Content-Length of at most 10 digits, and at most MAX_INTERIM 1xx responses before the final one.
+CHUNK_SIZE = re.compile(rb'[0-9A-Fa-f]{1,8}')
+CONTENT_LENGTH = re.compile(r'[0-9]{1,10}')
+MAX_INTERIM = 4
 
 
 class InputError(ValueError):
@@ -256,54 +261,96 @@ def resolve(host, port, left):
     return result['addresses']
 
 
+def framing_error(message):
+    """Malformed framing is a protocol error: http.client.HTTPException, so it is handled like
+    any other network error (reported, nothing recorded, retried with the same key)."""
+    return http.client.HTTPException(f'malformed response: {message}')
+
+
 def dechunk(data):
-    """The body of a complete chunked message, or None while more is needed."""
+    """The body of a complete chunked message (RFC 9112 7.1), or None while more is needed.
+    chunk = chunk-size [ BWS ";" chunk-ext ] CRLF chunk-data CRLF; last-chunk = 1*"0" ...; then
+    trailer field lines and an empty line. Anything else is refused. Every pass of each loop moves
+    `pos` forward, so the parse ends whatever the bytes are."""
     out, pos = bytearray(), 0
     while True:
         eol = data.find(b'\r\n', pos)
         if eol < 0:
             return None
-        try:
-            size = int(bytes(data[pos:eol]).split(b';')[0].strip(), 16)
-        except ValueError:
-            raise http.client.HTTPException('bad chunk size in the response') from None
-        pos = eol + 2
-        if size == 0:  # then optional trailer fields, ended by an empty line
-            return bytes(out) if data.startswith(b'\r\n', pos) or data.find(b'\r\n\r\n', pos) >= 0 else None
-        if len(data) < pos + size + 2:
+        line = bytes(data[pos:eol])
+        size_text, semicolon, _ext = line.partition(b';')
+        if semicolon:
+            size_text = size_text.rstrip(b' \t')
+        if not CHUNK_SIZE.fullmatch(size_text):
+            raise framing_error('bad chunk size')
+        size = int(size_text, 16)
+        if size > MAX_RESPONSE:
+            raise framing_error('chunk larger than the response limit')
+        start = eol + 2
+        if size == 0:  # the trailer section: field lines, then an empty line
+            while True:
+                eol = data.find(b'\r\n', start)
+                if eol < 0:
+                    return None
+                if eol == start:
+                    return bytes(out)
+                if b':' not in data[start:eol]:
+                    raise framing_error('bad trailer field')
+                start = eol + 2
+        if len(data) < start + size + 2:
             return None
-        out += data[pos:pos + size]
-        pos += size + 2
+        if data[start + size:start + size + 2] != b'\r\n':
+            raise framing_error('chunk data not ended by CRLF')
+        out += data[start:start + size]
+        if start + size + 2 <= pos:
+            raise framing_error('chunk parse did not advance')
+        pos = start + size + 2
 
 
 def parse_response(raw, eof):
     """(status, body) once `raw` holds a whole HTTP/1.x response, None while more is needed.
-    The body is framed by Transfer-Encoding: chunked, Content-Length, or the connection close."""
-    end = raw.find(b'\r\n\r\n')
-    if end < 0:
-        if eof:
-            raise http.client.HTTPException('connection closed before the response headers')
-        return None
-    lines = bytes(raw[:end]).decode('iso-8859-1').split('\r\n')
-    match = re.fullmatch(r'HTTP/1\.[01] (\d{3})(?: .*)?', lines[0])
-    if not match:
-        raise http.client.HTTPException('not an HTTP/1.x response')
-    status, fields = int(match[1]), {}
-    for line in lines[1:]:
-        name, colon, value = line.partition(':')
-        if not colon:
-            raise http.client.HTTPException('bad response header')
-        fields.setdefault(name.strip().lower(), []).append(value.strip())
-    rest = raw[end + 4:]
-    if 100 <= status < 200:  # an interim response; the real one follows
-        return parse_response(rest, eof)
-    if any('chunked' in v.lower() for v in fields.get('transfer-encoding', ())):
+    At most MAX_INTERIM 1xx responses may come first. The body is framed by Transfer-Encoding:
+    chunked, a Content-Length, or the connection close; malformed framing is refused."""
+    for _interim in range(MAX_INTERIM + 1):
+        end = raw.find(b'\r\n\r\n')
+        if end < 0:
+            if eof:
+                raise http.client.HTTPException('connection closed before the response headers')
+            return None
+        lines = bytes(raw[:end]).decode('iso-8859-1').split('\r\n')
+        match = re.fullmatch(r'HTTP/1\.[01] (\d{3})(?: .*)?', lines[0])
+        if not match:
+            raise http.client.HTTPException('not an HTTP/1.x response')
+        status, fields = int(match[1]), {}
+        for line in lines[1:]:
+            name, colon, value = line.partition(':')
+            if not colon:
+                raise http.client.HTTPException('bad response header')
+            fields.setdefault(name.strip().lower(), []).append(value.strip())
+        raw = raw[end + 4:]
+        if status == 101:
+            raise framing_error('unexpected 101 Switching Protocols')
+        if not 100 <= status < 200:  # not an interim response: this is the final one
+            break
+    else:
+        raise framing_error(f'more than {MAX_INTERIM} interim (1xx) responses')
+    rest = raw
+    codings = [c.strip().lower() for v in fields.get('transfer-encoding', ()) for c in v.split(',')]
+    lengths = [n.strip() for v in fields.get('content-length', ()) for n in v.split(',')]
+    if codings and lengths:
+        raise framing_error('both Transfer-Encoding and Content-Length')
+    if codings:
+        if codings != ['chunked']:
+            raise framing_error('unsupported Transfer-Encoding')
         body = dechunk(rest)
-    elif 'content-length' in fields:
-        try:
-            (length,) = {int(v) for v in fields['content-length']}
-        except ValueError:
-            raise http.client.HTTPException('bad Content-Length in the response') from None
+    elif lengths:
+        if not all(CONTENT_LENGTH.fullmatch(n) for n in lengths):
+            raise framing_error('bad Content-Length')
+        if len(set(int(n) for n in lengths)) != 1:
+            raise framing_error('conflicting Content-Length values')
+        length = int(lengths[0])
+        if length > MAX_RESPONSE:
+            raise framing_error('Content-Length over the response limit')
         body = bytes(rest[:length]) if len(rest) >= length else None
     else:
         body = bytes(rest) if eof else None

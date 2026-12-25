@@ -5,6 +5,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import io
 import json
 import os
+import re
 from pathlib import Path
 import select
 import shutil
@@ -637,6 +638,99 @@ class TransportLimitTest(unittest.TestCase):
             time.sleep(0.1)
         self.assertEqual(peer.connections, 0)
 
+
+
+OK = b'HTTP/1.1 201 Created\r\n'
+CHUNKED = OK + b'Transfer-Encoding: chunked\r\n\r\n'
+CONTINUE = b'HTTP/1.1 100 Continue\r\n\r\n'
+# name: (a complete malformed response, the error it must give at once, before any EOF)
+MALFORMED = {
+    'negative chunk size': (CHUNKED + b'-6\r\n', 'bad chunk size'),
+    'signed chunk size': (CHUNKED + b'+6\r\n{"a":1}\r\n0\r\n\r\n', 'bad chunk size'),
+    '0x chunk size': (CHUNKED + b'0x6\r\n{"a":1}\r\n0\r\n\r\n', 'bad chunk size'),
+    'space-padded chunk size': (CHUNKED + b' 6\r\n{"a":1}\r\n0\r\n\r\n', 'bad chunk size'),
+    'space after chunk size': (CHUNKED + b'6 \r\n{"a":1}\r\n0\r\n\r\n', 'bad chunk size'),
+    'empty chunk size': (CHUNKED + b'\r\n', 'bad chunk size'),
+    'chunk size too long': (CHUNKED + b'000000001\r\n', 'bad chunk size'),
+    'huge chunk size': (CHUNKED + b'7fffffff\r\n', 'chunk larger than the response limit'),
+    'missing CRLF after chunk': (CHUNKED + b'2\r\n{}0\r\n\r\n', 'chunk data not ended by CRLF'),
+    'bare LF after chunk': (CHUNKED + b'2\r\n{}\n\r0\r\n\r\n', 'chunk data not ended by CRLF'),
+    'bad trailer': (CHUNKED + b'2\r\n{}\r\n0\r\nno colon\r\n\r\n', 'bad trailer field'),
+    'negative Content-Length': (OK + b'Content-Length: -1\r\n\r\n{}', 'bad Content-Length'),
+    'signed Content-Length': (OK + b'Content-Length: +2\r\n\r\n{}', 'bad Content-Length'),
+    'non-numeric Content-Length': (OK + b'Content-Length: 2a\r\n\r\n{}', 'bad Content-Length'),
+    'Content-Length too long': (OK + b'Content-Length: 00000000002\r\n\r\n{}', 'bad Content-Length'),
+    'conflicting Content-Length headers': (OK + b'Content-Length: 2\r\nContent-Length: 3\r\n\r\n{}x',
+                                           'conflicting Content-Length values'),
+    'conflicting Content-Length list': (OK + b'Content-Length: 2, 3\r\n\r\n{}x', 'conflicting Content-Length values'),
+    'Content-Length over the limit': (OK + b'Content-Length: 65537\r\n\r\n{}', 'Content-Length over the response limit'),
+    'Transfer-Encoding with Content-Length': (OK + b'Transfer-Encoding: chunked\r\nContent-Length: 2\r\n\r\n2\r\n{}\r\n0\r\n\r\n',
+                                              'both Transfer-Encoding and Content-Length'),
+    'unsupported Transfer-Encoding': (OK + b'Transfer-Encoding: gzip, chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n',
+                                      'unsupported Transfer-Encoding'),
+    'endless 100 Continue': (CONTINUE * 3000, 'more than 4 interim (1xx) responses'),
+    '101 Switching Protocols': (b'HTTP/1.1 101 Switching Protocols\r\n\r\n', 'unexpected 101'),
+}
+
+
+class MalformedFramingTest(unittest.TestCase):
+    """Malformed response framing fails at once: a protocol error, nothing recorded."""
+    setUp, tearDown, run_upload, body = (BurstUploadTest.setUp, BurstUploadTest.tearDown,
+                                         BurstUploadTest.run_upload, BurstUploadTest.body)
+
+    def test_the_parser_refuses_malformed_framing_without_waiting_for_more(self):
+        # Each parse runs in a thread joined for 2 s, so a parser that loops fails the test
+        # instead of hanging the suite.
+        for name, (raw, message) in MALFORMED.items():
+            for eof in (False, True):
+                with self.subTest(name, eof=eof):
+                    result = {}
+
+                    def parse():
+                        try:
+                            result['value'] = uploader.parse_response(bytearray(raw), eof)
+                        except Exception as error:  # noqa: BLE001 - checked below
+                            result['error'] = error
+                    worker = threading.Thread(target=parse, daemon=True)
+                    worker.start()
+                    worker.join(2)
+                    self.assertFalse(worker.is_alive(), 'the parser did not end')
+                    self.assertIsInstance(result.get('error'), uploader.http.client.HTTPException, result)
+                    self.assertRegex(str(result['error']),
+                                     '^' + re.escape(f'malformed response: {message}'))
+
+    def test_valid_chunked_framings_still_parse(self):
+        for raw, body in ((CHUNKED + b'2\r\n{}\r\n0\r\n\r\n', b'{}'),
+                          (CHUNKED + b'1 ;a=b\r\n{\r\n1\r\n}\r\n000\r\nX-T: 1\r\n\r\n', b'{}'),
+                          (CHUNKED.replace(b'chunked', b'Chunked') + b'0\r\n\r\n', b''),
+                          (CONTINUE * 4 + OK + b'Content-Length: 2, 2\r\n\r\n{}', b'{}')):
+            with self.subTest(raw=raw):
+                self.assertEqual(uploader.parse_response(bytearray(raw), False), (201, body))
+
+    def test_each_malformed_response_fails_the_upload_promptly_and_records_nothing(self):
+        for name, (raw, message) in MALFORMED.items():
+            self.tearDown()
+            self.setUp()
+            with self.subTest(name), Peer(raw) as peer:
+                outcome = {}
+                deadline = datetime.now(timezone.utc).replace(microsecond=0) + timedelta(seconds=10)
+
+                def upload():
+                    outcome['code'], outcome['output'] = self.run_upload(
+                        f'http://127.0.0.1:{peer.port}', photos=1, rate=60, extra=('--retries', '0'),
+                        deadline=f'{deadline:%Y-%m-%dT%H:%M:%SZ}', clock=uploader.Clock)
+                worker = threading.Thread(target=upload, daemon=True)
+                started = time.monotonic()
+                worker.start()
+                worker.join(5)
+                self.assertFalse(worker.is_alive(), 'the upload did not end')
+                self.assertLess(time.monotonic() - started, 2.0)
+                self.assertEqual(outcome['code'], 1, outcome['output'])
+                self.assertIn('upload 1/1 session burst-session-1: network error on attempt 1 '
+                              f'(HTTPException: malformed response: {message}', outcome['output'])
+                self.assertEqual(self.body()['uploads'], [])
+                self.assertIs(self.body()['complete'], False)
+                self.assertIsNone(burst_collect.upload_completion(self.out))
 
 
 class ResponseParsingTest(unittest.TestCase):
