@@ -143,8 +143,9 @@ Open items for the pieces S03-21 brings together (as of PR #120's review):
   certificate. Without the ConfigMap, Traefik cannot verify Keystone and the route fails closed.
 - **S03-17 (TLS):** the certificate is the default `TLSStore` ([tlsstore.yaml](tlsstore.yaml))
   with the deployer's Secret `cirrus-gateway-tls`; see "Gateway certificate (S03-17)" below.
-  Plain HTTP on :80 is refused at the security group (the R2 item below) and still has to
-  be checked on the k3s rehearsal, because the k3s chart publishes Traefik's `web` entry point.
+  Plain HTTP on :80: [traefik-config.yaml](traefik-config.yaml) sets `ports.web.expose`
+  to `{"default": false}`, so the k3s Traefik Service publishes only 443. The security group's
+  single TCP/443 rule (the R2 item below, @khalidfaqir) stays as defence in depth.
 - **R2, Terraform:** S02-16 deliberately creates no router, external network attachment or
   floating IP, and opens only SSH. Exposure needs a router to the external network, a
   floating IP on `cirrus-general`'s port, and one TCP/443 ingress rule from the classroom
@@ -201,13 +202,23 @@ curl -m 5 http://<floating IP>/                 # must fail to connect, never pr
 kubectl auth can-i get secrets -n cirrus --as=system:serviceaccount:kube-system:traefik   # yes
 ```
 
-Not proven yet, to settle on the k3s rehearsal: that the k3s Traefik accepts the `TLSStore` in
-`cirrus` and reloads a replaced Secret without a restart (the check uses the file provider),
-and what answers on :80. The k3s chart publishes the `web` entry point on :80, and on it
-Traefik has no router, so it answers plain HTTP with its own 404. Only the security group
-(one TCP/443 rule, the R2 item above) turns that into a refused connection from the
-classroom. Removing the port from the chart (`ports.web.expose`) is not done here: its value
-schema for the bundled chart was not checked offline.
+**Port 80.** Without a change, the chart k3s v1.35.10+k3s1 embeds (traefik
+`40.1.7+up40.1.0`) publishes the `web` entry point on :80, where Traefik has no router and
+answers plain HTTP with its own 404. [traefik-config.yaml](traefik-config.yaml) therefore sets
+`ports.web.expose: {"default": false}`. That is the map form this chart reads
+(`templates/service.yaml`: `index $config.expose "default"`). The chart has no values schema,
+so a misspelt key would be ignored silently; `make gateway-config` pins this one exactly and
+fails if it is missing or exposes `web`. Rendered offline with the pinned helm v3.22.1, the
+chart and k3s's own `HelmChart` values (both read from the pinned `rancher/k3s` image), the
+Traefik Service has ports 80 and 443 without the change and only 443 with it. Traefik still
+listens on 8000 inside its pod, reachable only from the cluster network, which no route uses.
+The security group's one TCP/443 rule (R2) stays as defence in depth.
+
+Not proven yet, to settle on the k3s rehearsal: that k3s applies the values (ServiceLB then
+binds no :80 on `cirrus-general`; `kubectl -n kube-system get svc traefik` lists 443 only, and
+`curl -m 5 http://<floating IP>/` cannot connect), that the k3s Traefik accepts the `TLSStore`
+in `cirrus`, and that it reloads a replaced Secret without a restart (the check uses the file
+provider). Running k3s needs a privileged container, so `make gateway-tls-check` does not.
 
 ### Clients trust only this CA
 

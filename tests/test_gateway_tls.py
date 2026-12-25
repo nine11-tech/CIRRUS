@@ -9,6 +9,7 @@ import contextlib
 from copy import deepcopy
 import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import shutil
@@ -292,6 +293,28 @@ class TLSStoreValidation(unittest.TestCase):
         # The live check's listen-80 mutant appends exactly this and must differ from the pinned file.
         mutant = tomllib.loads((GATEWAY / 'check-tls/traefik.toml').read_text() + orchestrator.LISTEN_80)
         self.assertRejected(manifests.check_tls_problems(mutant, routes, store), 'entryPoints.web')
+
+    def test_k3s_traefik_does_not_publish_port_80(self):
+        helm = manifests.load('traefik-config.yaml')
+        values = json.loads(helm[0]['spec']['valuesContent'])
+        self.assertEqual(values['ports'], {'web': {'expose': {'default': False}}})
+        self.assertEqual(manifests.helm_problems(helm), [])
+
+        def with_ports(ports):
+            changed = deepcopy(helm)
+            mutated = dict(values)
+            if ports is None:
+                mutated.pop('ports')
+            else:
+                mutated['ports'] = ports
+            changed[0]['spec']['valuesContent'] = json.dumps(mutated)
+            return manifests.helm_problems(changed)
+        for ports in (None, {}, {'web': {'expose': {'default': True}}}, {'web': {'expose': False}},
+                      {'web': {'exposed': {'default': False}}}, {'web': {'expose': {}}},
+                      {'web': {'expose': {'default': False}}, 'websecure': {'expose': {'default': False}}}):
+            with self.subTest(ports=ports):
+                self.assertRejected(with_ports(ports), 'ports')
+        self.assertRejected(manifests.helm_problems([]), 'HelmChartConfig')
 
     def test_routes_use_websecure_with_tls_and_name_no_certificate(self):
         for doc in manifests.load('ingress.yaml'):

@@ -81,6 +81,9 @@ HELM_ARGUMENTS = ['--providers.kubernetesingress.strictprefixmatching=true',
                   '--providers.kubernetescrd.allowExternalNameServices=true'] + [
     f'--entryPoints.{entry}.transport.respondingTimeouts.{key}={value}'
     for entry in ('websecure', 'web') for key, value in CLIENT_TIMEOUTS.items()]
+# S03-17: the web entry point is not published by the Service (no :80 on the node). The map form
+# is the one the chart k3s v1.35.10+k3s1 embeds (traefik 40.1.7+up40.1.0) reads.
+HELM_VALUES = {'additionalArguments': HELM_ARGUMENTS, 'ports': {'web': {'expose': {'default': False}}}}
 INGRESSES = {'cirrus-api': ('auth', 'students', 'notifications'), 'cirrus-api-attendance': ('attendance',)}
 # Keystone stays outside Kubernetes (DevStack). The browser reaches only its token API, through
 # the gateway, so sign-in and revocation are same-origin. Traefik forwards X-Auth-Token and
@@ -370,7 +373,11 @@ def helm_problems(helm):
         values = json.loads(spec.get('valuesContent', ''))
     except ValueError as error:
         return problems + [f'traefik-config.yaml: valuesContent is not JSON: {error}']
-    return problems + diff('traefik-config.yaml valuesContent', values, {'additionalArguments': HELM_ARGUMENTS})
+    web = (values.get('ports') or {}).get('web') if isinstance(values, dict) else None
+    if not (isinstance(web, dict) and web.get('expose') == {'default': False}):
+        problems.append('traefik-config.yaml: valuesContent must set ports.web.expose to {"default": false}; '
+                        'otherwise the k3s Service publishes plain HTTP on :80 (S03-17)')
+    return problems + diff('traefik-config.yaml valuesContent', values, HELM_VALUES)
 
 
 def check_config_problems(dynamic, static, prefixes):

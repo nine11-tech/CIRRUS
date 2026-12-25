@@ -13,7 +13,10 @@ for integration checkpoint 2. Design and deployer steps:
   `IP:`/`DNS:` SANs given) and checks it against the CA and each SAN.
 - `infrastructure/kubernetes/gateway/tlsstore.yaml`: the default `TLSStore`, naming the
   deployer's `kubernetes.io/tls` Secret `cirrus-gateway-tls`.
-- `make gateway-config` (`scripts/gateway/manifests.py`) now rejects a missing or renamed
+- `traefik-config.yaml`: `ports.web.expose: {"default": false}`, so the k3s Traefik Service
+  no longer publishes plain HTTP on :80.
+- `make gateway-config` (`scripts/gateway/manifests.py`) now rejects a `HelmChartConfig` that
+  does not hide the `web` port, a missing or renamed
   store, a store without that Secret, `insecureSkipVerify` in any gateway object or check
   config, a committed Secret or PEM data in the gateway directory, and a check config with a
   plain-HTTP entry point.
@@ -21,7 +24,7 @@ for integration checkpoint 2. Design and deployer steps:
   `infrastructure/kubernetes/gateway/check-tls/`), also in the `gateway` CI job.
 - `scripts/tls/tls_probe.py`: an IP address missing from the certificate (OpenSSL code 64) is
   now `mismatch`, not `rejected`. The first live run found this.
-- `tests/test_gateway_tls.py`: 33 offline tests (the script, the validator, the probe cases
+- `tests/test_gateway_tls.py`: 34 offline tests (the script, the validator, the probe cases
   against local TLS servers, the orchestration).
 
 ## Results
@@ -65,13 +68,24 @@ one inside a git work tree.
   its TLS entry point with its own `404 page not found`. No route matches, so no backend sees
   it, but the connection is not refused. The check pins this as `gateway-404`, so a change in
   either direction shows.
-- **:80 on the real cluster.** The k3s chart publishes Traefik's `web` entry point on :80,
-  where Traefik answers the same 404. In the check nothing listens on :80, as in the planned
-  exposure. On the cluster only the security group (one TCP/443 rule, R2) refuses it. Check
-  this on the k3s rehearsal with `curl -m 5 http://<floating IP>/`.
+- **:80 on the real cluster, now closed in the chart values.** The chart k3s v1.35.10+k3s1
+  embeds (traefik `40.1.7+up40.1.0`, read from the pinned `rancher/k3s` image's binary; nothing
+  downloaded) publishes Traefik's `web` entry point on :80, where Traefik answers the same 404.
+  `traefik-config.yaml` now sets `ports.web.expose: {"default": false}`, the map form this
+  chart's `templates/service.yaml` reads. The chart has no values schema, so a wrong key would
+  be ignored silently. Rendered with the pinned helm v3.22.1, this chart and k3s's own
+  `HelmChart` values, the Traefik Service has ports `80 (web), 443 (websecure)` without the
+  change and `443 (websecure)` only with it. `make gateway-config` fails when `ports` is removed
+  or `web` is exposed (both mutants run on a copy of the real file, both rejected), and
+  `tests/test_gateway_tls.py` rejects 7 more variants (bool form, misspelt key, empty map...).
+  The security group's single TCP/443 rule (R2) stays as defence in depth.
 
 ## Not proven here
 
+- That k3s applies the values on the real host: ServiceLB then binds no :80 on
+  `cirrus-general`. Only the chart rendering is proven; k3s needs a privileged container,
+  so `make gateway-tls-check` does not run it. Rehearsal: `kubectl -n kube-system get svc
+  traefik` lists 443 only, and `curl -m 5 http://<floating IP>/` cannot connect.
 - That the k3s Traefik accepts `tlsstore.yaml` and the Secret in `cirrus`, and reloads a
   replaced Secret without a restart. The check uses the file provider with the same
   certificate files. Rehearsal commands are in the gateway README.
