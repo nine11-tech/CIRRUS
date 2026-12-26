@@ -69,6 +69,15 @@ class Recipes(unittest.TestCase):
             self.assertTrue((ROOT / self.dockerfile(service)).is_file(), service)
             self.assertIn(f'[images.cirrus-{service}]', manifest)
 
+    def test_stop_signal_rule(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('recognition'), 'STOPSIGNAL SIGINT\n', '')
+        self.rejected(root, 'recognition', 'STOPSIGNAL must be SIGINT')
+        self.edit(root, self.dockerfile('notifications'), 'STOPSIGNAL SIGINT', 'STOPSIGNAL SIGTERM')
+        self.rejected(root, 'notifications', 'STOPSIGNAL must be SIGINT')
+        self.edit(root, self.dockerfile('auth'), 'USER 10001:10001\n', 'USER 10001:10001\nSTOPSIGNAL SIGINT\n')
+        self.rejected(root, 'auth', 'STOPSIGNAL must be absent')
+
     def test_a_base_not_pinned_in_the_manifest_fails(self):
         root = self.copy()
         self.edit(root, self.dockerfile('auth'), 'python:3.12.16-slim-trixie@sha256:', 'python:3.12-slim@sha256:', 2)
@@ -291,8 +300,42 @@ class ImageChecks(unittest.TestCase):
         spec_ = images.SERVICES[service]
         base = {'User': '10001:10001', 'Cmd': spec_['cmd'], 'Entrypoint': None, 'WorkingDir': '/opt/cirrus',
                 'Env': ['PATH=/usr/local/bin:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE=1', 'PYTHONUNBUFFERED=1'],
-                'ExposedPorts': {f'{spec_["port"]}/tcp': {}} if spec_['port'] else None}
+                'ExposedPorts': {f'{spec_["port"]}/tcp': {}} if spec_['port'] else None,
+                'StopSignal': spec_['stopsignal']}
         return {'Config': {**base, **config}}
+
+    def test_stop_signal(self):
+        # Attendance, Notifications and Recognition stop on SIGINT as PID 1 (#208); Auth and Students on SIGTERM.
+        self.assertEqual({s for s, spec_ in images.SERVICES.items() if spec_['stopsignal']},
+                         {'attendance', 'notifications', 'recognition'})
+        for service in ('attendance', 'notifications', 'recognition'):
+            for signal in (None, 'SIGTERM', 'SIGQUIT'):
+                problems = images.image_config_problems(self.info(service, StopSignal=signal), service)
+                self.assertTrue(any('stop signal' in p for p in problems), (service, signal))
+        for signal in (None, '', 'SIGTERM'):
+            self.assertEqual(images.image_config_problems(self.info('auth', StopSignal=signal), 'auth'), [])
+        self.assertTrue(images.image_config_problems(self.info('students', StopSignal='SIGINT'), 'students'))
+
+    def test_stop_result(self):
+        self.assertEqual(images.stop_problems('x', 0.4, 0, True), [])
+        self.assertEqual(images.stop_problems('x', 1.2, 130, True), [])
+        for seconds, code, running, needle in ((10.3, 137, True, 'killed'), (2.0, 137, True, 'killed'),
+                                               (10.0, 0, True, 'killed'), (0.5, 1, True, 'expected 0 or 130'),
+                                               (0.5, 0, False, 'not running')):
+            problems = images.stop_problems('x', seconds, code, running)
+            self.assertTrue(any(needle in p for p in problems), (seconds, code, running, problems))
+
+    def test_stop_cases_use_the_fakes_and_real_commands(self):
+        fakes = (ROOT / 'scripts/checks/service_stop_fakes.py').read_text(encoding='utf-8')
+        for service, spec_ in images.SERVICES.items():
+            for label, case in spec_['stops'].items():
+                command = ' '.join(case.get('command') or spec_['cmd'])
+                self.assertRegex(command, r'python3 -B -m services\.' + service, (service, label))
+                for value in list(case.get('env', {}).values()) + (case.get('command') or []):
+                    if 'service_stop_fakes:' in value:
+                        self.assertIn(f'def {value.split(":")[1]}(', fakes, (service, label))
+        self.assertEqual(set(images.SERVICES['recognition']['stops']), {'worker', 'read-api'})
+        self.assertEqual(set(images.SERVICES['attendance']['stops']), {'http', 'finalizer'})
 
     def test_image_configuration(self):
         for service in images.SERVICES:

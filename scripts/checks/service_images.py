@@ -25,7 +25,16 @@ the service image), that /opt/cirrus holds exactly the expected files and none i
 that the installed distributions are exactly the locks' pins, that every module of the image
 imports, and that libpq, OpenCV and the Kafka client load where the service uses them. Then it
 runs the default command (and the read API's chart command on the recognition image) with no
-settings: it must refuse with the service's own message, never with a missing module.
+settings: it must refuse with the service's own message, never with a missing module. Last, it
+starts each of the image's long-running processes with synthetic settings and the fakes of
+scripts/checks/service_stop_fakes.py (no peer, no model weights) and stops it with a plain
+`docker stop -t 10`, which sends the image's stop signal: it must exit within the 10 s with 0 or
+130, never be killed (137). As PID 1, a process ignores SIGTERM unless it installs a handler.
+Auth and Students (services/startup.py) handle SIGTERM. Notifications, the Recognition worker
+and its read API stop only on SIGINT, and so does Attendance's bare default command (its factory
+commands, #202, handle both), so those three images declare STOPSIGNAL SIGINT. containerd's CRI (v2.2.10-k3s1, the one k3s v1.35.10+k3s1 bundles)
+takes the stop signal from the image config too. Auth and Students need Keystone (and Students
+PostgreSQL) to reach their loop, so their stop is not part of this check.
 
 --build runs the BuildKit pinned in infrastructure/versions.toml in a throwaway container and
 calls its buildctl directly, as scripts/checks/web_image.py does. It builds each image for the
@@ -86,12 +95,14 @@ SERVICES = {
         'locks': (CONTRACTS,),
         'cmd': ['python3', '-B', '-m', 'services.auth'], 'port': 8080,
         'refusals': {(): 'Auth cannot start: CIRRUS_AUTH_BIND_HOST must be set'},
+        'stopsignal': None, 'stops': {},
     },
     'students': {
         'packages': ('services/students',), 'roots': (), 'libpq': True,
         'locks': (CONTRACTS, 'services/students/requirements.lock'),
         'cmd': ['python3', '-B', '-m', 'services.students'], 'port': 8080,
         'refusals': {(): 'Students cannot start: CIRRUS_STUDENTS_BIND_HOST must be set'},
+        'stopsignal': None, 'stops': {},
     },
     'attendance': {
         'packages': ('services/attendance',),
@@ -103,12 +114,29 @@ SERVICES = {
         'cmd': ['python3', '-B', '-m', 'services.attendance'], 'port': 8080,
         # dev's main() raises ValueError for a missing setting (a traceback, no import error).
         'refusals': {(): 'ValueError: CIRRUS_MAX_PHOTO_BYTES must be configured'},
+        # The chart's two commands (#205): `--factory` makes __main__ run runtime_main (#202), which
+        # handles SIGTERM and SIGINT. The bare default command (main()) stops only on SIGINT, so the
+        # image's stop signal is SIGINT, which ends both.
+        'stopsignal': 'SIGINT',
+        'stops': {
+            'http': {'command': ['python3', '-B', '-m', 'services.attendance', '--factory', 'service_stop_fakes:attendance',
+                                 '--mode', 'http', '--bind', '127.0.0.1', '--port', '8080'], 'port': 8080},
+            'finalizer': {'command': ['python3', '-B', '-m', 'services.attendance', '--factory',
+                                      'service_stop_fakes:attendance_outbox', '--mode', 'outbox']},
+        },
     },
     'notifications': {
         'packages': ('services/notifications/notifications',), 'roots': (), 'libpq': True,
         'locks': (CONTRACTS, KAFKA, 'services/notifications/requirements.lock'),
         'cmd': ['python3', '-B', '-m', 'services.notifications.notifications', '--from-environment'], 'port': None,
         'refusals': {(): 'FAIL: KAFKA_BOOTSTRAP_SERVERS must be set'},
+        'stopsignal': 'SIGINT',
+        # The local mode (SQLite) runs the same consume loop (runner.run) as --from-environment,
+        # which needs PostgreSQL; the broker address answers nothing.
+        'stops': {
+            'consumer': {'command': ['python3', '-B', '-m', 'services.notifications.notifications',
+                                     '--bootstrap', '127.0.0.1:9', '--db', '/tmp/notifications-stop.sqlite3']},
+        },
     },
     'recognition': {
         'packages': ('services/recognition',),
@@ -119,6 +147,21 @@ SERVICES = {
         # The worker (default command) and the read API (the chart's command), both from dev.
         'refusals': {(): 'ValueError: Kafka bootstrap servers are required',
                      ('python3', '-B', '-m', 'services.recognition'): "KeyError: 'CIRRUS_RECOGNITION_PROJECT_ID'"},
+        'stopsignal': 'SIGINT',
+        'stops': {
+            'worker': {'command': None, 'env': {
+                'KAFKA_BOOTSTRAP_SERVERS': '127.0.0.1:9', 'CIRRUS_MAX_PHOTO_BYTES': '10485760',
+                'CIRRUS_RECOGNITION_FACTORY': 'service_stop_fakes:recognition'}},
+            'read-api': {'command': ['sh', '-c', 'umask 077; printf "host=127.0.0.1 dbname=synthetic\\n" > /tmp/dsn; '
+                                     'printf synthetic > /tmp/bearer; exec python3 -B -m services.recognition'],
+                         'port': 8003, 'env': {
+                'CIRRUS_RECOGNITION_PROJECT_ID': '1' * 32,
+                'CIRRUS_ATTENDANCE_BASE_URL': 'https://attendance.invalid/api/v1/attendance',
+                'CIRRUS_ATTENDANCE_CA_FILE': '/etc/ssl/certs/ca-certificates.crt',
+                'CIRRUS_RECOGNITION_AUTH_FACTORY': 'service_stop_fakes:validator',
+                'CIRRUS_RECOGNITION_DSN_FILE': '/tmp/dsn', 'CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE': '/tmp/bearer',
+                'CIRRUS_RECOGNITION_BIND_HOST': '127.0.0.1', 'CIRRUS_RECOGNITION_PORT': '8003'}},
+        },
     },
 }
 # Directories the code puts on sys.path before importing by a bare name
@@ -385,6 +428,10 @@ def config_problems(root=ROOT, service=None):
         problems.append(f'{dockerfile}: WORKDIR {APP} (the code runs from the repository layout)')
     if final[-1:] != [f'CMD {json.dumps(spec["cmd"])}']:
         problems.append(f'{dockerfile}: must end with CMD {json.dumps(spec["cmd"])} (the service\'s start command)')
+    signals = [line for line in final if line.upper().startswith('STOPSIGNAL')]
+    if signals != ([f'STOPSIGNAL {spec["stopsignal"]}'] if spec['stopsignal'] else []):
+        problems.append(f'{dockerfile}: STOPSIGNAL must be {spec["stopsignal"] or "absent (SIGTERM)"} '
+                        '(the signal its processes stop on as PID 1)')
     if any(line.upper().startswith('ENTRYPOINT') for line in final):
         problems.append(f'{dockerfile}: no ENTRYPOINT; the chart sets command for a second entry point')
     exposed = [line for line in final if line.upper().startswith('EXPOSE')]
@@ -529,6 +576,72 @@ def image_config_problems(info, service):
     ports = sorted(config.get('ExposedPorts') or {})
     if ports != ([f'{spec["port"]}/tcp'] if spec['port'] else []):
         problems.append(f'image exposes {ports}, expected {spec["port"] or "nothing"}')
+    signal = config.get('StopSignal')
+    if (signal != spec['stopsignal']) if spec['stopsignal'] else (signal not in (None, '', 'SIGTERM')):
+        problems.append(f'image stop signal {signal!r}, expected {spec["stopsignal"] or "SIGTERM (unset)"}')
+    return problems
+
+
+STOP_TIMEOUT = 10
+
+
+def stop_problems(label, seconds, exit_code, running_before):
+    """A plain `docker stop -t 10` must end the process itself: within the timeout, exit 0 or 130."""
+    problems = []
+    if not running_before:
+        problems.append(f'{label}: was not running before the stop')
+    if exit_code == 137 or seconds >= STOP_TIMEOUT:
+        problems.append(f'{label}: ignored the stop signal and was killed after {seconds:.1f} s (exit {exit_code})')
+    elif exit_code not in (0, 130):
+        problems.append(f'{label}: stopped with exit {exit_code} after {seconds:.1f} s, expected 0 or 130')
+    return problems
+
+
+def stop_check(ref, service, platform, root):
+    """Start each long-running process with synthetic settings, then `docker stop -t 10` it."""
+    import time
+    problems = []
+    for label, case in SERVICES[service]['stops'].items():
+        name = f'cirrus-svc-stop-{uuid.uuid4().hex[:10]}'
+        env = {'PYTHONPATH': '/cirrus-check/scripts/checks', **case.get('env', {})}
+        args = ['run', '-d', '--name', name, '--platform', platform, *HARDENED,
+                '-v', f'{root / "scripts/checks"}:/cirrus-check/scripts/checks:ro']
+        for key, value in env.items():
+            args += ['-e', f'{key}={value}']
+        docker(*args, ref, *(case.get('command') or []), text=True, timeout=60)
+        try:
+            ready = False
+            for _ in range(60):
+                state = json.loads(docker('inspect', name, text=True).stdout)[0]['State']
+                if not state['Running']:
+                    break
+                if case.get('port'):
+                    probe = docker('exec', name, 'python3', '-I', '-c',
+                                   'import socket; socket.create_connection(("127.0.0.1", %d), 1).close()' % case['port'],
+                                   check=False, text=True, timeout=30)
+                    ready = probe.returncode == 0
+                else:
+                    ready = state['Running'] and _ >= 5
+                if ready:
+                    break
+                time.sleep(0.5)
+            if not ready:
+                logs = docker('logs', name, check=False, text=True)
+                problems.append(f'{ref} {label}: did not reach its loop: {(logs.stdout + logs.stderr).strip()[-600:]}')
+                continue
+            started = time.monotonic()
+            docker('stop', '-t', str(STOP_TIMEOUT), name, text=True, timeout=STOP_TIMEOUT + 60)
+            seconds = time.monotonic() - started
+            state = json.loads(docker('inspect', name, text=True).stdout)[0]['State']
+            found = stop_problems(f'{ref} {label}', seconds, state['ExitCode'], ready)
+            if found:
+                logs = docker('logs', name, check=False, text=True)
+                found[-1] += f': {(logs.stdout + logs.stderr).strip()[-400:]}'
+            problems += found
+            signal = json.loads(docker('image', 'inspect', ref, text=True).stdout)[0]['Config'].get('StopSignal') or 'SIGTERM'
+            print(f'{ref}: {label} stopped by {signal} in {seconds:.1f} s, exit {state["ExitCode"]}')
+        finally:
+            docker('rm', '-f', '-v', name, check=False, text=True)
     return problems
 
 
@@ -580,6 +693,7 @@ def check_image(ref, service, platform=PLATFORMS[0], root=ROOT):
         problems += [f'{ref}: {p}' for p in refusal_problems(list(command), result.returncode, output, expected)]
         print(f'{ref}: {" ".join(command) or "default command"} -> exit {result.returncode}: '
               f'{(output.strip().splitlines() or [""])[-1][:160]}')
+    problems += stop_check(ref, service, platform, root)
     return problems
 
 

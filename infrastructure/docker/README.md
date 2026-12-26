@@ -59,14 +59,27 @@ What every recipe does, and `scripts/checks/service_images.py --config` enforces
 - **The chart's runtime.** `USER 10001:10001`, `PYTHONDONTWRITEBYTECODE=1`, `PYTHONUNBUFFERED=1`,
   no ENTRYPOINT (the chart sets `command` for a second entry point), and `sh`, `rm` and `cat`
   for the chart's credential-file init container.
+- **The stop signal its processes honour.** As PID 1, a process ignores SIGTERM unless it installs
+  a handler. Auth and Students (`services/startup.py`) handle SIGTERM. Notifications, the
+  Recognition worker and its read API stop only on SIGINT (KeyboardInterrupt), and so does
+  Attendance's bare default command (`main()`); its chart commands (`--factory`, #202) handle both.
+  So the Attendance, Notifications and Recognition images declare `STOPSIGNAL SIGINT`. `docker stop` sends it, and
+  so does containerd's CRI on the cluster: containerd v2.2.10-k3s1 (bundled with k3s
+  v1.35.10+k3s1) records the image's `StopSignal` when it creates a container and sends it on
+  `StopContainer`, the kubelet's stop, before the grace-period kill.
 
 `--image` (and so `make service-images`) then runs each image with no network, a read-only root,
 no capabilities and uid 10001: the init container's copy command, a probe that checks the user,
 the files under `/opt/cirrus`, the installed distributions against the locks, every module's
 import, libpq through psycopg, OpenCV decoding a synthetic frame and the Kafka client, and finally
 the default command (and the read API's) with no settings, which must refuse with the service's
-own message and never with a missing module. `make service-images` also rebuilds each image
-without cache and compares the digests.
+own message and never with a missing module. Then it starts each long-running process (the
+Attendance HTTP server and finalizer, Notifications' consumer, the Recognition worker and read API)
+with synthetic settings and the fakes in `scripts/checks/service_stop_fakes.py` (no peer, no model
+weights), and stops it with a plain `docker stop -t 10`: it must exit by itself within the 10 s
+with 0 or 130, never be killed (137). Auth and Students need Keystone (and Students PostgreSQL) to
+reach their loop, so their stop is not part of this check. `make service-images` also rebuilds
+each image without cache and compares the digests.
 
 A passing `make service-images` (all five services, both platforms, with the rebuild) writes
 `.local/service-images/build.json`: the commit, whether the tree was clean before and after, and

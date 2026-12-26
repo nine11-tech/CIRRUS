@@ -54,5 +54,8 @@ COPY --chmod=u=rwX,go=rX services/notifications/notifications/ services/notifica
 
 # The chart's service user (serviceSecurity in charts/cirrus/values.yaml).
 USER 10001:10001
+# As PID 1 the service ignores SIGTERM (it installs no handler); it stops cleanly on SIGINT
+# (KeyboardInterrupt). docker stop and containerd's CRI send the image's stop signal (#208).
+STOPSIGNAL SIGINT
 # The chart's command (services.notifications in charts/cirrus/values.yaml), as the default.
 CMD ["python3", "-B", "-m", "services.notifications.notifications", "--from-environment"]

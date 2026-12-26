@@ -57,5 +57,8 @@ COPY --chmod=u=rwX,go=rX services/attendance/ services/attendance/
 
 # The chart's service user (serviceSecurity in charts/cirrus/values.yaml).
 USER 10001:10001
+# The chart's commands (--factory, #202) handle SIGTERM and SIGINT alike; the bare default command
+# (main()) stops only on SIGINT as PID 1. SIGINT stops both cleanly (#208).
+STOPSIGNAL SIGINT
 EXPOSE 8080
 CMD ["python3", "-B", "-m", "services.attendance"]
