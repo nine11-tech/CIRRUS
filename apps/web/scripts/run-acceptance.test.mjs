@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { existsSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { chmod, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { chromium } from "@playwright/test";
 import { summarizeDeployment, summarizeFixture, validateProvenance, validateReviewPlan } from "./run-acceptance.mjs";
 import { preflight, redact, runBrowser, runDeployment } from "./deployment-acceptance.mjs";
 
@@ -592,6 +593,83 @@ test("deployment: a server certificate from another CA fails TLS verification", 
   });
 });
 
+// The gateway CA's shape (S03-17): it may sign one address and no DNS name. The leaf is always for 127.0.0.1.
+function makeIpOnlyCa(directory, name, address) {
+  openssl(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1",
+    "-subj", `/CN=${name}`, "-addext", "basicConstraints=critical,CA:TRUE,pathlen:0",
+    "-addext", "extendedKeyUsage=serverAuth", "-addext", `nameConstraints=critical,permitted;IP:${address}/255.255.255.255,`
+      + "permitted;DNS:invalid,excluded;DNS:invalid", "-keyout", `${name}.key`, "-out", `${name}.pem`], directory);
+  openssl(["req", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-subj", "/CN=gateway",
+    "-keyout", `${name}-leaf.key`, "-out", `${name}-leaf.csr`], directory);
+  writeFileSync(join(directory, `${name}-ext.cnf`), `extendedKeyUsage=serverAuth\nsubjectAltName=IP:${address}\n`);
+  openssl(["x509", "-req", "-in", `${name}-leaf.csr`, "-CA", `${name}.pem`, "-CAkey", `${name}.key`, "-CAcreateserial",
+    "-days", "1", "-extfile", `${name}-ext.cnf`, "-out", `${name}-leaf.pem`], directory);
+  return { ca: join(directory, `${name}.pem`), cert: join(directory, `${name}-leaf.pem`), key: join(directory, `${name}-leaf.key`) };
+}
+
+const certutilMissing = spawnSync(process.env.CIRRUS_CERTUTIL_PATH || "certutil", ["-H"]).error !== undefined;
+const chromiumMissing = !existsSync(process.env.CIRRUS_CHROMIUM_PATH || chromium.executablePath());
+
+test("TLS: Node and Chromium each verify an IP-only CA, and refuse a wrong CA and a wrong address", {
+  skip: (certutilMissing && "certutil is not installed") || (chromiumMissing && "Chromium is not installed"),
+}, async () => {
+  await withDirectory(async (directory) => {
+    const gateway = makeIpOnlyCa(directory, "gateway-ca", "127.0.0.1");
+    const otherCa = makeIpOnlyCa(directory, "other-ca", "127.0.0.1");
+    const otherAddress = makeIpOnlyCa(directory, "other-address", "127.0.0.2");
+    for (const { name, served, trusted, accepted } of [
+      { name: "right CA", served: gateway, trusted: gateway, accepted: true },
+      { name: "wrong CA", served: gateway, trusted: otherCa, accepted: false },
+      { name: "wrong address", served: otherAddress, trusted: otherAddress, accepted: false },
+    ]) {
+      // The demo sign-in form ends the browser run early, but only once the page was really loaded.
+      let requests = 0;
+      const server = createHttpsServer({ cert: await readFile(served.cert), key: await readFile(served.key) },
+        (_request, response) => {
+          requests += 1;
+          response.writeHead(200, { "content-type": "text/html" })
+            .end("<!doctype html><h1>Teacher sign-in</h1><label>Teacher identity <input></label>");
+        });
+      await new Promise((done) => server.listen(0, "127.0.0.1", done));
+      try {
+        const url = new URL(`https://127.0.0.1:${server.address().port}`);
+        const ca = await readFile(trusted.ca, "utf8");
+        const node = await preflight(url, ca);
+        assert.deepEqual(node, accepted ? { address: "127.0.0.1" } : { reason: "tls_verification_failed" }, name);
+        requests = 0;
+        // Straight to the browser: Chromium must refuse on its own, without the preflight before it.
+        const credentialsPath = join(directory, "credentials.json");
+        await writeFile(credentialsPath, "{}");
+        const browser = await runBrowser({ web: join(dirname(cli), ".."), artifacts: directory, address: "127.0.0.1",
+          inputs: { url, ca, credentialsPath, plan: reviewPlan(), photo: { path: cli, type: "image/png" }, secrets: [],
+            expected: Buffer.alloc(0) } });
+        assert.deepEqual(browser.checks[0], { stage: "sign_in", status: "fail",
+          ...(accepted ? { reason: "demo_build_detected" } : {}) }, name);
+        assert.equal(requests > 0, accepted, `${name}: ${requests} requests reached the server`);
+      } finally {
+        server.close();
+      }
+    }
+    assert.deepEqual((await readdir(directory, { recursive: true })).filter((path) => path.includes("nssdb")), []);
+  });
+});
+
+test("TLS: on a fresh checkout without certutil, the message says what to install", async () => {
+  await withDirectory(async (directory) => {
+    const certutilPath = process.env.CIRRUS_CERTUTIL_PATH;
+    process.env.CIRRUS_CERTUTIL_PATH = join(directory, "missing-certutil");
+    try {
+      await assert.rejects(runBrowser({ web: dirname(cli), artifacts: join(directory, "not-created-yet"),
+        address: "127.0.0.1", cli: join(directory, "never-started.mjs"), inputs: { url: new URL("https://127.0.0.1"),
+          ca: "", secrets: [], credentialsPath: "", plan: {}, photo: { path: "", type: "" }, expected: Buffer.alloc(0) } }),
+      /libnss3-tools/);
+    } finally {
+      if (certutilPath === undefined) delete process.env.CIRRUS_CERTUTIL_PATH;
+      else process.env.CIRRUS_CERTUTIL_PATH = certutilPath;
+    }
+  });
+});
+
 // runDeployment with injected preflight and browser steps. No test below opens a browser or a non-loopback socket.
 function deploymentReport(workingTree = "clean") {
   return {
@@ -628,7 +706,7 @@ async function drive({ workingTree = "clean", address, hostname = "cirrus.exampl
       report, root: repository, web: dirname(cli), artifacts: directory, goldenSha256: "0".repeat(64),
       probe: async () => {
         calls.push("probe");
-        return { spki: "c3ludGhldGlj", address };
+        return { address };
       },
       browser: passedBrowser(calls) });
     return { report, calls };
@@ -669,7 +747,6 @@ test("stand-in: preflight reports the address it actually connected to", async (
         await readFile(certificate.ca, "utf8"), { lookup });
       assert.equal(outcome.reason, undefined, JSON.stringify(outcome));
       assert.equal(outcome.address, "127.0.0.1");
-      assert.match(outcome.spki, /^[A-Za-z0-9+/]+=*$/);
     } finally {
       server.close();
     }
@@ -714,16 +791,21 @@ test("redaction: an error after Playwright leaves no unredacted report and no se
     await (await import("node:fs/promises")).mkdir(artifacts);
     const printed = [];
     const write = process.stderr.write;
+    // This test needs no CA store: "true" stands in for certutil.
+    const certutilPath = process.env.CIRRUS_CERTUTIL_PATH;
+    process.env.CIRRUS_CERTUTIL_PATH = "true";
     process.stderr.write = (chunk, ...rest) => {
       printed.push(String(chunk));
       return true;
     };
     try {
-      await assert.rejects(runBrowser({ web: dirname(cli), artifacts, spki: "c3ludGhldGlj", address: "127.0.0.1",
-        cli: cliStub, inputs: { url: new URL("https://127.0.0.1"), credentialsPath: join(directory, "c.json"),
+      await assert.rejects(runBrowser({ web: dirname(cli), artifacts, address: "127.0.0.1", cli: cliStub,
+        inputs: { url: new URL("https://127.0.0.1"), credentialsPath: join(directory, "c.json"),
           plan: {}, photo: { path: cliStub, type: "image/png" }, secrets: [awkwardSecret], expected: Buffer.alloc(0) } }));
     } finally {
       process.stderr.write = write;
+      if (certutilPath === undefined) delete process.env.CIRRUS_CERTUTIL_PATH;
+      else process.env.CIRRUS_CERTUTIL_PATH = certutilPath;
     }
     for (const form of secretForms) assert.ok(!printed.join("").includes(form), `stderr: ${form}`);
     const files = await readdir(artifacts, { recursive: true, withFileTypes: true });

@@ -2,10 +2,11 @@ import { readFileSync } from "node:fs";
 import { defineConfig } from "@playwright/test";
 
 // S04-07 deployment mode. Started only by scripts/run-acceptance.mjs --mode deployment, which first
-// verifies the server's TLS chain and host name with the supplied CA and passes the verified key here.
+// verifies the server's TLS chain and address with the supplied CA. Chromium then verifies them again itself:
+// CIRRUS_DEPLOY_HOME holds an NSS store with that CA. No certificate error is ignored.
 const baseURL = process.env.CIRRUS_DEPLOY_BASE_URL;
-const spki = process.env.CIRRUS_DEPLOY_SPKI;
-if (!baseURL?.startsWith("https://") || !spki || !process.env.CIRRUS_DEPLOY_PLAN) {
+const home = process.env.CIRRUS_DEPLOY_HOME;
+if (!baseURL?.startsWith("https://") || !home || !process.env.CIRRUS_DEPLOY_PLAN) {
   throw new Error("Start deployment acceptance with npm run test:acceptance -- --mode deployment");
 }
 const chromiumPath = process.env.CIRRUS_CHROMIUM_PATH;
@@ -31,8 +32,8 @@ export default defineConfig({
     ignoreHTTPSErrors: false,
     launchOptions: {
       chromiumSandbox: true,
-      // Accept only the key the runner verified against the CA, and connect directly.
-      args: [`--ignore-certificate-errors-spki-list=${spki}`, "--no-proxy-server",
+      env: { ...process.env, HOME: home } as Record<string, string>,
+      args: ["--no-proxy-server",
         ...(resolved ? [`--host-resolver-rules=MAP ${host} ${resolved.includes(":") ? `[${resolved}]` : resolved}`] : [])],
       ...(chromiumPath ? { executablePath: chromiumPath } : {}),
     },

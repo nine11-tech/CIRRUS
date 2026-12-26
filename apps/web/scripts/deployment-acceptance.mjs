@@ -2,7 +2,7 @@
 // No mock, fixture or stand-in is substituted here. Missing inputs or observations block the run.
 import { execFileSync, spawn } from "node:child_process";
 import { X509Certificate, createHash } from "node:crypto";
-import { chmod, lstat, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { request } from "node:https";
 import { isIP } from "node:net";
 import { createRequire } from "node:module";
@@ -252,7 +252,7 @@ function connectError(error) {
 }
 
 /** Verify the TLS chain and host name with the supplied CA, then fetch the UI entry page from the same address.
- * Returns the verified key and the address actually connected to. `lookup` is for tests only. */
+ * Returns the address actually connected to. `lookup` is for tests only. */
 export async function preflight(url, ca, { lookup } = {}) {
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const port = Number(url.port || 443);
@@ -262,10 +262,9 @@ export async function preflight(url, ca, { lookup } = {}) {
       ...(lookup ? { lookup } : {}) });
     socket.setTimeout(15_000, () => socket.destroy(Object.assign(new Error("timeout"), { code: "ETIMEDOUT" })));
     socket.once("secureConnect", () => {
-      const key = socket.getPeerX509Certificate().publicKey.export({ type: "spki", format: "der" });
       const address = socket.remoteAddress;
       socket.end();
-      done({ spki: createHash("sha256").update(key).digest("base64"), address });
+      done({ address });
     });
     socket.once("error", (error) => done({ reason: connectError(error) }));
   });
@@ -298,8 +297,23 @@ export function redact(text, secrets) {
     .reduce((current, value) => current.split(value).join("[redacted]"), text);
 }
 
-/** Run the deployment spec with only the verified server key accepted. Keeps download and outcome. */
-export async function runBrowser({ web, artifacts, inputs, spki, address, cli }) {
+/** A private home whose NSS store holds only the supplied CA, so Chromium verifies the chain and address itself. */
+async function browserHome(home, ca) {
+  const store = join(home, ".pki", "nssdb");
+  await mkdir(store, { recursive: true, mode: 0o700 });
+  const certutil = process.env.CIRRUS_CERTUTIL_PATH || "certutil";
+  try {
+    execFileSync(certutil, ["-N", "-d", `sql:${store}`, "--empty-password"], { stdio: "pipe" });
+    execFileSync(certutil, ["-A", "-d", `sql:${store}`, "-n", "CIRRUS CA", "-t", "C,,"], { input: ca, stdio: "pipe" });
+  } catch {
+    throw new Error("Chromium's CA store could not be created. Install certutil (libnss3-tools) or set CIRRUS_CERTUTIL_PATH.");
+  }
+  return home;
+}
+
+/** Run the deployment spec in a browser that trusts the supplied CA. Keeps download and outcome. */
+export async function runBrowser({ web, artifacts, inputs, address, cli }) {
+  await mkdir(artifacts, { recursive: true });
   const scratch = await mkdtemp(join(artifacts, "deployment-"));
   await chmod(scratch, 0o700);
   const planPath = join(scratch, "plan.json");
@@ -307,7 +321,8 @@ export async function runBrowser({ web, artifacts, inputs, spki, address, cli })
     photo: inputs.photo.path, photoType: inputs.photo.type, output: scratch }), { mode: 0o600, flag: "wx" });
   // Playwright writes its raw report here; it can quote typed values, so it never outlives this function.
   const rawReport = join(scratch, "playwright.raw.json");
-  const env = { ...process.env, CIRRUS_DEPLOY_BASE_URL: inputs.url.origin, CIRRUS_DEPLOY_SPKI: spki,
+  const home = join(scratch, "home");
+  const env = { ...process.env, CIRRUS_DEPLOY_BASE_URL: inputs.url.origin, CIRRUS_DEPLOY_HOME: home,
     CIRRUS_DEPLOY_PLAN: planPath, PLAYWRIGHT_JSON_OUTPUT_FILE: rawReport,
     // Chromium connects to the address preflight verified, so the stand-in label describes its target too.
     ...(isIP(inputs.url.hostname.replace(/^\[|\]$/g, "")) ? {} : { CIRRUS_DEPLOY_RESOLVE: address }) };
@@ -319,6 +334,7 @@ export async function runBrowser({ web, artifacts, inputs, spki, address, cli })
   let exitCode;
   let report = null;
   try {
+    await browserHome(home, inputs.ca);
     const cliPath = cli ?? createRequire(join(web, "package.json")).resolve("@playwright/test/cli");
     const child = spawn(process.execPath, [cliPath, "test", "-c", "playwright.deployment.config.ts",
       "--reporter=line,json", "--output", join(scratch, "results")], { cwd: web, env, stdio: ["ignore", "pipe", "pipe"] });
@@ -340,6 +356,7 @@ export async function runBrowser({ web, artifacts, inputs, spki, address, cli })
     // Keep only the outcome, the downloaded bytes and the redacted Playwright summary, also after an error.
     await rm(rawReport, { force: true });
     await rm(join(scratch, "results"), { recursive: true, force: true });
+    await rm(home, { recursive: true, force: true });
     await rm(planPath, { force: true });
   }
   const outcome = await optional(join(scratch, "outcome.json"));
@@ -419,7 +436,7 @@ export async function runDeployment({ values, report, root, web, artifacts, gold
     report.result = { status: "blocked", reason: "working_tree_dirty" };
     return;
   }
-  const outcome = await browser({ web, artifacts, inputs, spki: reachable.spki, address: reachable.address });
+  const outcome = await browser({ web, artifacts, inputs, address: reachable.address });
   report.csv.downloadedSha256 = outcome.downloadedSha256;
   report.csv.exactMatch = outcome.exactMatch;
   report.checks = outcome.checks;

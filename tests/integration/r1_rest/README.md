@@ -65,7 +65,8 @@ cannot establish production credential isolation or live role grants.
 ## S04-07 deployment runner against this stack
 
 `acceptance_standin.mjs` runs `npm run test:acceptance -- --mode deployment`
-through a loopback TLS front with a throwaway CA. It checks six cases: pass,
+through a loopback TLS front with a throwaway CA. It needs `certutil`
+(`libnss3-tools`), or `CIRRUS_CERTUTIL_PATH` set to it. It checks six cases: pass,
 CSV mismatch, missing provenance, unreachable service, refused login, and a
 roster failure after sign-in that must still sign out.
 Its provenance file is synthetic. The model checksums repeat the lock and the
