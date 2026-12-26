@@ -1,0 +1,364 @@
+"""S03 release images of the five services: the recipe rules and the image checks, offline.
+
+`make service-images` builds the images and runs the image checks against them. These tests use
+copies of the recipes and of the code they ship, and synthetic image reports; no Docker.
+"""
+import importlib.util
+import json
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+import unittest
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('service_images', ROOT / 'scripts/checks/service_images.py')
+images = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(images)
+
+COPIED = ('infrastructure/versions.toml', 'infrastructure/docker', 'infrastructure/swift', 'infrastructure/kafka',
+          'services', 'scripts/checks', 'scripts/kafka', 'contracts', 'tests/contracts/requirements.lock',
+          'tests/kafka/requirements.lock')
+
+
+class Recipes(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.base = Path(tempfile.mkdtemp())
+        for rel in COPIED:
+            source, target = ROOT / rel, cls.base / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if source.is_dir():
+                shutil.copytree(source, target, ignore=shutil.ignore_patterns('__pycache__', '*.pyc', 'node_modules'))
+            else:
+                shutil.copy2(source, target)
+
+    @classmethod
+    def tearDownClass(cls):
+        shutil.rmtree(cls.base)
+
+    def copy(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        shutil.copytree(self.base, root, dirs_exist_ok=True)
+        return root
+
+    def edit(self, root, rel, old, new, count=1):
+        path = root / rel
+        text = path.read_text(encoding='utf-8')
+        self.assertIn(old, text, f'{rel}: test fixture out of date')
+        path.write_text(text.replace(old, new, count), encoding='utf-8')
+
+    def rejected(self, root, service, needle):
+        problems = images.config_problems(root, service)
+        self.assertTrue(any(needle in p for p in problems), problems)
+
+    def dockerfile(self, service):
+        return f'infrastructure/docker/{service}/Dockerfile'
+
+    def ignore(self, service):
+        return f'infrastructure/docker/{service}/Dockerfile.dockerignore'
+
+    def test_the_repository_recipes_pass(self):
+        self.assertEqual(images.config_problems(ROOT), [])
+
+    def test_every_service_has_a_recipe_and_a_manifest_entry(self):
+        manifest = (ROOT / 'infrastructure/versions.toml').read_text(encoding='utf-8')
+        for service in images.SERVICES:
+            self.assertTrue((ROOT / self.dockerfile(service)).is_file(), service)
+            self.assertIn(f'[images.cirrus-{service}]', manifest)
+
+    def test_a_base_not_pinned_in_the_manifest_fails(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('auth'), 'python:3.12.16-slim-trixie@sha256:', 'python:3.12-slim@sha256:', 2)
+        self.rejected(root, 'auth', 'stages must be')
+
+    def test_a_package_manager_or_download_fails(self):
+        for line in ('RUN apt-get update && apt-get install -y libpq5', 'RUN curl -fsSL https://example.invalid/x'):
+            root = self.copy()
+            self.edit(root, self.dockerfile('students'), 'WORKDIR /opt/cirrus', f'{line}\nWORKDIR /opt/cirrus')
+            self.rejected(root, 'students', 'no package manager')
+
+    def test_add_fails(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('auth'), 'WORKDIR /opt/cirrus', 'ADD https://example.invalid/x /x\nWORKDIR /opt/cirrus')
+        self.rejected(root, 'auth', 'no ADD')
+
+    def test_pip_outside_the_deps_stage_fails(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('auth'), 'WORKDIR /opt/cirrus', 'RUN python3 -m pip install x\nWORKDIR /opt/cirrus')
+        self.rejected(root, 'auth', 'pip runs only in the deps stage')
+
+    def test_pip_without_the_lock_flags_fails(self):
+        flags = 'pip install --require-hashes --no-deps --only-binary=:all:'
+        for flag in ('--require-hashes', '--no-deps', '--only-binary=:all:'):
+            root = self.copy()
+            self.edit(root, self.dockerfile('notifications'), flags, flags.replace(f' {flag}', ''))
+            self.rejected(root, 'notifications', f'pip install needs {flag}')
+
+    def test_a_lock_left_out_fails(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('notifications'), ' -r /locks/kafka.lock', '')
+        self.rejected(root, 'notifications', 'pip install must read exactly')
+
+    def test_an_unlisted_requirement_file_fails(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('auth'), 'COPY tests/contracts/requirements.lock /locks/contracts.lock',
+                  'COPY tests/contracts/requirements.lock /locks/contracts.lock\n'
+                  'COPY tests/kafka/requirements.lock /locks/kafka.lock')
+        self.rejected(root, 'auth', 'must COPY exactly the locks')
+
+    def test_no_pip_check_fails(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('auth'), 'python3 -m pip check', 'true')
+        self.rejected(root, 'auth', 'pip check')
+
+    def test_the_libpq_stage_must_copy_every_library(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('students'), ' libsasl2.so.2', '')
+        self.rejected(root, 'students', 'one RUN that copies exactly')
+
+    def test_no_ldconfig_fails(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('recognition'), 'RUN ldconfig && rm -f /var/cache/ldconfig/aux-cache \\\n    && rm',
+                  'RUN rm')
+        self.rejected(root, 'recognition', 'RUN ldconfig')
+
+    def test_python_environment_settings_are_required(self):
+        for setting in ('PYTHONUNBUFFERED=1', 'PYTHONDONTWRITEBYTECODE=1'):
+            root = self.copy()
+            path = root / self.dockerfile('auth')
+            text = path.read_text(encoding='utf-8')
+            final = text.rindex('FROM ')
+            path.write_text(text[:final] + text[final:].replace(setting, 'CIRRUS_UNUSED=1'), encoding='utf-8')
+            self.rejected(root, 'auth', f'set ENV {setting}')
+
+    def test_root_or_another_user_fails(self):
+        for user in ('USER root', 'USER 1000:1000', 'USER 10001'):
+            root = self.copy()
+            self.edit(root, self.dockerfile('attendance'), 'USER 10001:10001', user)
+            self.rejected(root, 'attendance', 'must run as USER 10001:10001')
+
+    def test_another_command_fails(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('recognition'), '"services.recognition.consumer"', '"services.recognition"')
+        self.rejected(root, 'recognition', 'must end with CMD')
+
+    def test_an_entrypoint_fails(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('auth'), 'CMD [', 'ENTRYPOINT ["python3"]\nCMD [')
+        self.rejected(root, 'auth', 'no ENTRYPOINT')
+
+    def test_the_port_must_match_the_chart(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('students'), 'EXPOSE 8080', 'EXPOSE 8000')
+        self.rejected(root, 'students', 'EXPOSE must be 8080')
+        root = self.copy()
+        self.edit(root, self.dockerfile('notifications'), 'CMD [', 'EXPOSE 8080\nCMD [')
+        self.rejected(root, 'notifications', 'EXPOSE must be absent')
+
+    def test_copy_without_read_only_modes_fails(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('auth'), 'COPY --chmod=u=rwX,go=rX services/auth/', 'COPY services/auth/')
+        self.rejected(root, 'auth', 'must be COPY --chmod=u=rwX,go=rX')
+
+    def test_copy_must_keep_the_repository_layout(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('auth'), 'services/auth/ services/auth/', 'services/auth/ auth/')
+        self.rejected(root, 'auth', 'must keep the repository layout')
+
+    def test_a_sent_file_that_is_not_copied_fails(self):
+        root = self.copy()
+        self.edit(root, self.dockerfile('notifications'), 'scripts/kafka/events.py scripts/kafka/retry.py scripts/kafka/',
+                  'scripts/kafka/events.py scripts/kafka/')
+        self.rejected(root, 'notifications', 'scripts/kafka/retry.py is sent but not copied')
+
+    def test_a_needed_module_that_is_not_sent_fails(self):
+        root = self.copy()
+        self.edit(root, self.ignore('auth'), '!services/startup.py\n', '')
+        self.rejected(root, 'auth', 'services/startup.py is imported or read by the image but not sent')
+
+    def test_a_file_the_image_does_not_need_fails(self):
+        root = self.copy()
+        self.edit(root, self.ignore('notifications'), '!services/libpq_env.py',
+                  '!services/libpq_env.py\n!services/notifications/broker_check.py')
+        self.rejected(root, 'notifications', 'broker_check.py is sent but the image does not need it')
+
+    def test_a_new_function_local_import_must_be_sent(self):
+        root = self.copy()
+        self.edit(root, 'services/auth/http.py', '\n\ndef ', '\n\ndef _late():\n    from services import libpq_env\n'
+                  '    return libpq_env\n\n\ndef ')
+        self.rejected(root, 'auth', 'services/libpq_env.py is imported or read by the image but not sent')
+
+    def test_a_context_that_is_not_an_allow_list_fails(self):
+        root = self.copy()
+        self.edit(root, self.ignore('auth'), '\n*\n', '\n.git\n')
+        self.rejected(root, 'auth', 'must start with "*"')
+
+    def test_model_weights_or_secrets_are_never_sent(self):
+        for name in ('services/recognition/experiments/face.onnx', 'services/recognition/.env', 'contracts/kafka/v1/x.pem'):
+            root = self.copy()
+            (root / name).write_bytes(b'synthetic')
+            self.edit(root, self.ignore('recognition'), '**/__pycache__', f'!{name}\n**/__pycache__')
+            self.rejected(root, 'recognition', f'{name} must never be in an image')
+
+
+class Context(unittest.TestCase):
+    def sent(self, text, paths):
+        patterns = images.ignore_patterns(text)
+        return {p for p in paths if images.is_sent(p, patterns)}
+
+    def test_allow_list_semantics(self):
+        paths = ['a/x.py', 'a/b/y.py', 'a/README.md', 'a/__pycache__/x.cpython-312.pyc', 'z.py', 'a/x.pyc']
+        self.assertEqual(self.sent('*\n!a/*.py\n**/__pycache__\n**/*.py[co]\n', paths), {'a/x.py'})
+        self.assertEqual(self.sent('*\n!a/**\n**/__pycache__\n', paths), {'a/x.py', 'a/b/y.py', 'a/README.md', 'a/x.pyc'})
+
+    def test_walking_only_the_allowed_folders_misses_nothing(self):
+        text = (ROOT / 'infrastructure/docker/recognition/Dockerfile.dockerignore').read_text(encoding='utf-8')
+        patterns = images.ignore_patterns(text)
+        everything = {rel for rel in images.tree(ROOT) if images.is_sent(rel, patterns)}
+        self.assertEqual(images.sent_files(ROOT, 'recognition'), everything)
+        self.assertEqual(images.walk_roots(images.ignore_patterns('.git\n!x/y.py\n')), {''})
+
+    def test_the_last_matching_pattern_decides(self):
+        self.assertEqual(self.sent('*\n!a/*.py\na/x.py\n', ['a/x.py', 'a/y.py']), {'a/y.py'})
+        self.assertEqual(self.sent('a\n!a/x.py\n', ['a/x.py', 'a/y.py', 'b']), {'a/x.py', 'b'})
+
+
+class Closure(unittest.TestCase):
+    def files(self, service):
+        return images.closure(ROOT, service)[0]
+
+    def test_bare_imports_from_a_folder_put_on_sys_path(self):
+        # handlers.py puts scripts/kafka on sys.path and imports `events` and `retry`.
+        files = self.files('notifications')
+        for rel in ('scripts/kafka/events.py', 'scripts/kafka/retry.py', 'scripts/checks/contracts.py',
+                    'infrastructure/kafka/topics.json', 'contracts/common/v1.json'):
+            self.assertIn(rel, files)
+        self.assertNotIn('services/notifications/broker_check.py', files)
+
+    def test_the_model_lock_ships_but_no_weights(self):
+        files = self.files('recognition')
+        self.assertIn('services/recognition/experiments/feasibility.py', files)
+        self.assertIn('services/recognition/experiments/models.lock.json', files)
+        self.assertFalse([f for f in files if images.FORBIDDEN.search(f)])
+
+    def test_attendance_decodes_photos_with_the_recognition_policy(self):
+        self.assertIn('services/recognition/image_policy.py', self.files('attendance'))
+        self.assertIn('cv2', images.third_party(ROOT, 'attendance'))
+
+    def test_third_party_packages(self):
+        self.assertEqual(images.third_party(ROOT, 'auth'), ['jsonschema', 'referencing'])
+        self.assertIn('psycopg', images.third_party(ROOT, 'students'))
+        self.assertTrue({'cv2', 'numpy', 'psycopg', 'confluent_kafka'} <= set(images.third_party(ROOT, 'recognition')))
+
+    def test_every_third_party_package_is_in_the_locks(self):
+        names = {'cv2': 'opencv-python-headless', 'confluent_kafka': 'confluent-kafka'}
+        for service in images.SERVICES:
+            pins = {p.split('==')[0] for p in images.lock_pins(ROOT, service)}
+            for module in images.third_party(ROOT, service):
+                self.assertIn(names.get(module, module), pins, f'{service}: {module}')
+
+
+class Commands(unittest.TestCase):
+    """The images' commands are the ones the chart runs."""
+
+    def chart_command(self, service):
+        values = (ROOT / 'infrastructure/kubernetes/charts/cirrus/values.yaml').read_text(encoding='utf-8')
+        block = re.search(rf'^  {re.escape(service)}:\n((?:    .*\n|\s*\n)+)', values, re.M)
+        found = re.search(r'^    command: (\[.*\])$', block[1], re.M) if block else None
+        return json.loads(found[1]) if found else None
+
+    def test_notifications_runs_the_chart_command_by_default(self):
+        self.assertEqual(images.SERVICES['notifications']['cmd'], self.chart_command('notifications'))
+
+    def test_the_read_api_command_is_checked_on_the_recognition_image(self):
+        self.assertIn(tuple(self.chart_command('recognition-api')), images.SERVICES['recognition']['refusals'])
+        self.assertIsNone(self.chart_command('recognition'))
+        self.assertEqual(images.SERVICES['recognition']['cmd'][-1], 'services.recognition.consumer')
+
+    def test_commands_name_real_modules(self):
+        for service, spec_ in images.SERVICES.items():
+            for command in [spec_['cmd'], *[list(c) for c in spec_['refusals'] if c]]:
+                module = command[command.index('-m') + 1]
+                self.assertIsNotNone(images.module_file(ROOT, module + '.__main__') or images.module_file(ROOT, module),
+                                     f'{service}: {module}')
+
+
+class ImageChecks(unittest.TestCase):
+    def info(self, service, **config):
+        spec_ = images.SERVICES[service]
+        base = {'User': '10001:10001', 'Cmd': spec_['cmd'], 'Entrypoint': None, 'WorkingDir': '/opt/cirrus',
+                'Env': ['PATH=/usr/local/bin:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE=1', 'PYTHONUNBUFFERED=1'],
+                'ExposedPorts': {f'{spec_["port"]}/tcp': {}} if spec_['port'] else None}
+        return {'Config': {**base, **config}}
+
+    def test_image_configuration(self):
+        for service in images.SERVICES:
+            self.assertEqual(images.image_config_problems(self.info(service), service), [], service)
+        bad = [({'User': ''}, 'image user'), ({'User': '0:0'}, 'image user'), ({'Cmd': ['sh']}, 'image command'),
+               ({'Entrypoint': ['python3']}, 'image command'), ({'WorkingDir': '/'}, 'working directory'),
+               ({'Env': ['PYTHONUNBUFFERED=1']}, 'lacks PYTHONDONTWRITEBYTECODE=1'), ({'ExposedPorts': None}, 'exposes')]
+        for change, needle in bad:
+            problems = images.image_config_problems(self.info('students', **change), 'students')
+            self.assertTrue(any(needle in p for p in problems), (change, problems))
+
+    def test_refusal(self):
+        expected = images.SERVICES['students']['refusals'][()]
+        good = 'Students cannot start: CIRRUS_STUDENTS_BIND_HOST must be set, without spaces around it\n'
+        self.assertEqual(images.refusal_problems([], 1, good, expected), [])
+        self.assertTrue(images.refusal_problems([], 0, good, expected))
+        missing = 'Traceback ...\nModuleNotFoundError: No module named psycopg\n'
+        self.assertTrue(any('missing module' in p for p in images.refusal_problems([], 1, missing, expected)))
+        library = "ImportError: no pq wrapper available.\n- couldn't import psycopg 'python' implementation: libpq library not found\n"
+        self.assertTrue(images.refusal_problems([], 1, library, expected))
+        self.assertTrue(any('last line' in p for p in images.refusal_problems([], 1, 'Killed\n', expected)))
+
+    def report(self, service, **change):
+        files = sorted(str(f) for f in images.image_files(ROOT, service))
+        loaded = {'libpq': 'python 190000', 'cv2': '4.12.0 decode=ok', 'librdkafka': '2.16.0'}
+        base = {'uid': 10001, 'gid': 10001, 'tools': {'sh': '/usr/bin/sh', 'rm': '/usr/bin/rm', 'cat': '/usr/bin/cat'},
+                'files': files, 'writable': [], 'dists': images.lock_pins(ROOT, service), 'failed': {}, 'loaded': loaded}
+        return {**base, **change}
+
+    def test_inside_report(self):
+        for service in images.SERVICES:
+            self.assertEqual(images.inside_problems(self.report(service), ROOT, service), [], service)
+        report = self.report('recognition')
+        bad = [({'uid': 0}, 'runs as 0'), ({'tools': {'sh': '/usr/bin/sh', 'rm': None, 'cat': '/usr/bin/cat'}}, 'no rm'),
+               ({'files': report['files'] + ['services/recognition/experiments/face.onnx']}, 'differs from the recipe'),
+               ({'files': report['files'][1:]}, 'differs from the recipe'),
+               ({'writable': ['services']}, 'writable'),
+               ({'dists': report['dists'] + ['pip==25.0.1']}, 'installed distributions differ'),
+               ({'failed': {'services.recognition.api': 'ModuleNotFoundError: x'}}, 'import services.recognition.api'),
+               ({'loaded': {'cv2': '4.12.0 decode=ok', 'librdkafka': '2.16.0'}}, 'libpq did not load'),
+               ({'loaded': {'libpq': 'python 190000', 'cv2': '4.12.0 decode=failed', 'librdkafka': '2.16.0'}}, 'OpenCV'),
+               ({'loaded': {'libpq': 'python 190000', 'cv2': '4.12.0 decode=ok'}}, 'Kafka client')]
+        for change, needle in bad:
+            problems = images.inside_problems(self.report('recognition', **change), ROOT, 'recognition')
+            self.assertTrue(any(needle in p for p in problems), (change, problems))
+
+    def test_the_lock_pins_are_the_installed_set(self):
+        pins = images.lock_pins(ROOT, 'recognition')
+        self.assertIn('opencv-python-headless==4.12.0.88', pins)
+        self.assertIn('psycopg==3.2.13', pins)
+        self.assertEqual(len(pins), len({p.split('==')[0] for p in pins}), 'one version per distribution')
+
+
+class Make(unittest.TestCase):
+    def dry(self, target):
+        return subprocess.run(['make', '-n', target], cwd=ROOT, capture_output=True, text=True, check=False)
+
+    def test_validate_runs_the_recipe_check(self):
+        result = self.dry('validate')
+        if result.returncode and 'No rule' in result.stderr:
+            self.fail(result.stderr)
+        self.assertIn('service_images.py --config', result.stdout)
+
+    def test_service_images_builds_and_checks(self):
+        self.assertIn('service_images.py --build', self.dry('service-images').stdout)
+
+
+if __name__ == '__main__':
+    unittest.main()

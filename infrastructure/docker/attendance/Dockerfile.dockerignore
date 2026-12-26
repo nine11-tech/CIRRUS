@@ -1,0 +1,38 @@
+# Build context for infrastructure/docker/attendance/Dockerfile (context: repository root).
+# Everything is excluded, then only what the image needs is sent: its own package, the shared
+# modules its imports reach (scripts/checks/service_images.py --config checks this list against
+# the imports, both ways), the contracts and topic catalogue it reads, and its lock.
+# services/startup.py, libpq_env.py, auth/service_token.py and observability/config.py are for
+# the runtime factory of #202 (chart #205), which imports them.
+*
+!services/attendance/requirements.lock
+!services/attendance/*.py
+!services/startup.py
+!services/libpq_env.py
+!services/kafka_tls.py
+!services/retention.py
+!services/auth/__init__.py
+!services/auth/http.py
+!services/auth/keystone.py
+!services/auth/policy.py
+!services/auth/service_token.py
+!services/observability/__init__.py
+!services/observability/config.py
+!services/observability/context.py
+!services/observability/metrics.py
+!services/observability/signals.py
+!services/observability/telemetry.py
+!services/recognition/image_policy.py
+!infrastructure/swift/__init__.py
+!infrastructure/swift/errors.py
+!infrastructure/swift/http_adapter.py
+!infrastructure/swift/retention.py
+!infrastructure/kafka/topics.json
+!scripts/checks/contracts.py
+!scripts/kafka/events.py
+!contracts/common/*.json
+!contracts/http/v1/*.json
+!contracts/kafka/*.json
+!contracts/kafka/v1/*.json
+**/__pycache__
+**/*.py[co]

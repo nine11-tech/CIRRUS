@@ -3,7 +3,7 @@
 	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-tls-check gateway-config \
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
 	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check burst-check tls-check observability-check \
-	web-image-config web-image web-image-release
+	web-image-config web-image web-image-release service-images-config service-images
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -32,8 +32,10 @@ gateway-config:
 	python3 -B scripts/gateway/manifests.py
 web-image-config:
 	python3 -B scripts/checks/web_image.py --config
+service-images-config:
+	python3 -B scripts/checks/service_images.py --config
 validate: lint pins heat-template architecture-plan swift-contract devstack-config network-image-plan swift-container-plan \
-	gateway-config web-image-config
+	gateway-config web-image-config service-images-config
 	python3 scripts/checks/validate.py
 	python3 scripts/checks/contracts.py
 	python3 scripts/kafka/events.py
@@ -95,6 +97,10 @@ web-image:
 web-image-release:
 	$(if $(VITE_KEYSTONE_PROJECT_ID),,$(error VITE_KEYSTONE_PROJECT_ID=<Keystone project ID> is required for a release build))
 	python3 -B scripts/checks/web_image.py --build --release
+# S03: build the five service images (linux/amd64, linux/arm64) with the pinned BuildKit, rebuild
+# each without cache and compare the digests, then check every image (scripts/checks/service_images.py).
+service-images:
+	python3 -B scripts/checks/service_images.py --build --rebuild
 observability-check:
 	python3 -B -m scripts.observability.rehearsal
 sample-repro:

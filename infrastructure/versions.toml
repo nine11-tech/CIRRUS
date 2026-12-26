@@ -230,41 +230,46 @@ status = "candidate"
 # `make k8s-render --release` rejects it.
 
 [images.cirrus-auth]
-current = "not built"
+current = "built locally from infrastructure/docker/auth, not published"
 target = "TBD"
 placeholder = "ghcr.io/nine11-tech/cirrus-auth:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+note = "Built and checked by make service-images (scripts/checks/service_images.py). The published digest is pinned with the other release images."
 evidence = "S03-11"
 owner = "R5"
 status = "tbd"
 
 [images.cirrus-students]
-current = "not built"
+current = "built locally from infrastructure/docker/students, not published"
 target = "TBD"
 placeholder = "ghcr.io/nine11-tech/cirrus-students:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+note = "Built and checked by make service-images (scripts/checks/service_images.py). The published digest is pinned with the other release images."
 evidence = "S03-11"
 owner = "R5"
 status = "tbd"
 
 [images.cirrus-attendance]
-current = "not built"
+current = "built locally from infrastructure/docker/attendance, not published"
 target = "TBD"
 placeholder = "ghcr.io/nine11-tech/cirrus-attendance:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+note = "Built and checked by make service-images (scripts/checks/service_images.py). The published digest is pinned with the other release images."
 evidence = "S03-11"
 owner = "R5"
 status = "tbd"
 
 [images.cirrus-notifications]
-current = "not built"
+current = "built locally from infrastructure/docker/notifications, not published"
 target = "TBD"
 placeholder = "ghcr.io/nine11-tech/cirrus-notifications:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+note = "Built and checked by make service-images (scripts/checks/service_images.py). The published digest is pinned with the other release images."
 evidence = "S03-11"
 owner = "R5"
 status = "tbd"
 
 [images.cirrus-recognition]
-current = "not built"
+current = "built locally from infrastructure/docker/recognition, not published"
 target = "TBD"
 placeholder = "ghcr.io/nine11-tech/cirrus-recognition:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+note = "One image for the worker and the read API (the chart sets the read API's command). Built and checked by make service-images (scripts/checks/service_images.py). The published digest is pinned with the other release images."
 evidence = "S03-11"
 owner = "R5"
 status = "tbd"
