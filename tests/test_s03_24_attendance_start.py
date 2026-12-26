@@ -3,6 +3,7 @@ import os
 from pathlib import Path
 import ssl
 import sys
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -84,9 +85,45 @@ class FactoryTests(unittest.TestCase):
             parse.return_value = dict(parsed, service='forbidden')
             with self.assertRaises(factory.startup.StartupError):
                 factory._database('DSN_FILE', 'attendance_finalizer')
+            parse.return_value = parsed
             with patch.dict(os.environ, {'PGHOST': 'another-host'}), self.assertRaises(factory.startup.StartupError):
                 factory._database('DSN_FILE', 'attendance_finalizer')
             self.assertEqual(connect.call_count, 1)
+
+    def test_real_private_dsn_and_forbidden_options(self):
+        try:
+            import psycopg  # noqa: F401
+        except ImportError:
+            self.skipTest('psycopg is not installed')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'dsn'
+            base = 'host=localhost dbname=cirrus user=attendance_api password=synthetic'
+            path.write_text(base, encoding='utf-8')
+            path.chmod(0o600)
+            with patch.dict(os.environ, {'DSN_FILE': str(path)}, clear=True), \
+                    patch.object(factory, 'postgres_connector') as connector:
+                factory._database('DSN_FILE', 'attendance_api')
+                connector.assert_called_once_with(base)
+                for option in ('service=bad', 'servicefile=/tmp/bad', 'passfile=/tmp/bad'):
+                    path.write_text(base + ' ' + option, encoding='utf-8')
+                    with self.subTest(option=option), self.assertRaises(factory.startup.StartupError):
+                        factory._database('DSN_FILE', 'attendance_api')
+                self.assertEqual(connector.call_count, 1)
+
+    def test_credentials_are_rejected_before_dependencies_even_when_empty(self):
+        cases = [(factory.attendance_config, 'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE')]
+        cases += [(factory.finalizer_config, name) for name in (
+            'CIRRUS_DATABASE_DSN_FILE', 'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE',
+            'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE', 'CIRRUS_KEYSTONE_OTHER_CREDENTIAL_FILE',
+            'CIRRUS_SWIFT_CREDENTIAL_FILE')]
+        for function, name in cases:
+            for value in ('', 'sensitive-value'):
+                with self.subTest(name=name, value=value), patch.dict(os.environ, {name: value}, clear=True), \
+                        patch.object(factory, '_database') as database:
+                    with self.assertRaises(factory.startup.StartupError) as error:
+                        function()
+                    self.assertNotIn('sensitive-value', str(error.exception))
+                    database.assert_not_called()
 
     def test_missing_kafka_ca_and_wrong_dependency_origin_are_refused(self):
         with patch.dict(os.environ, {'KAFKA_BOOTSTRAP_SERVERS': 'broker:9092'}, clear=True):
@@ -98,7 +135,7 @@ class FactoryTests(unittest.TestCase):
                     factory._origin('CIRRUS_STUDENTS_BASE_URL', 'students')
 
     def test_ca_is_used_with_verified_tls_and_http_cannot_use_it(self):
-        ca = ssl.get_default_verify_paths().cafile
+        ca = ssl.get_default_verify_paths().cafile or '/etc/ssl/certs/ca-certificates.crt'
         if not ca or not Path(ca).is_file():
             self.skipTest('system CA bundle unavailable')
         client = RestClient('https://gateway/api/v1/students', lambda: 'synthetic', cafile=ca)
@@ -111,6 +148,7 @@ class FactoryTests(unittest.TestCase):
             response.read.return_value = b'{}'
             self.assertEqual(client.get('/test', 'synthetic-trace'), {})
             self.assertIs(connection.call_args.kwargs['context'], client.context)
+            self.assertEqual(connection.call_args.kwargs['timeout'], 5)
         with self.assertRaises(ValueError):
             RestClient('http://localhost', lambda: 'synthetic', cafile=ca, synthetic_http=True)
         with self.assertRaises(OSError):
@@ -152,6 +190,36 @@ class FrozenRosterTests(unittest.TestCase):
             roster.prepare(read, admin, self.frozen)
         self.assertEqual(admin.request.call_count, 1)
 
+    def test_conflict_stops_without_further_writes(self):
+        read, admin = Mock(), Mock()
+        read.request.return_value = (404, None)
+        admin.request.return_value = (409, None)
+        with self.assertRaisesRegex(roster.ImportRefused, '409'):
+            roster.prepare(read, admin, self.frozen)
+        admin.request.assert_called_once()
+
+    def test_fixture_checksum_refuses_modified_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'roster.json'
+            path.write_bytes(roster.FIXTURE.read_bytes() + b' ')
+            with patch.object(roster, 'FIXTURE', path), self.assertRaises(roster.ImportRefused):
+                roster.fixture()
+
+    def test_roster_client_requires_verified_https_and_timeout(self):
+        ca = ssl.get_default_verify_paths().cafile or '/etc/ssl/certs/ca-certificates.crt'
+        if not ca or not Path(ca).is_file():
+            self.skipTest('system CA bundle unavailable')
+        with self.assertRaises(roster.ImportRefused):
+            roster.StudentsClient('http://gateway/api/v1/students', ca, 'synthetic')
+        client = roster.StudentsClient('https://gateway/api/v1/students', ca, 'synthetic')
+        self.assertTrue(client.context.check_hostname)
+        self.assertEqual(client.context.verify_mode, ssl.CERT_REQUIRED)
+        with patch.object(roster, 'HTTPSConnection') as connection:
+            connection.return_value.getresponse.return_value.status = 404
+            self.assertEqual(client.request('GET', '/test'), (404, None))
+            self.assertEqual(connection.call_args.kwargs['timeout'], 10)
+            self.assertIs(connection.call_args.kwargs['context'], client.context)
+
     def test_fresh_import_preserves_exact_order_and_verifies_read_back(self):
         read, admin = Mock(), Mock()
         read.request.side_effect = [(404, None), (200, self.current)]
@@ -164,3 +232,7 @@ class FrozenRosterTests(unittest.TestCase):
         self.assertEqual(calls[-1].args[2]['students'], self.frozen['students'])
         self.assertEqual(calls[-1].args[2]['expected_roster_version'], 0)
         self.assertEqual(len({call.args[3] for call in calls}), 14)
+        read.request.side_effect = [(404, None), (200, self.current)]
+        admin.request.reset_mock()
+        roster.prepare(read, admin, self.frozen)
+        self.assertEqual([call.args[3] for call in calls], [call.args[3] for call in admin.request.call_args_list])

@@ -59,6 +59,8 @@ def _origin(setting, service):
 
 def attendance_config():
     """HTTP factory: real Keystone, private Swift, REST dependencies and photo dispatcher."""
+    if 'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE' in os.environ:
+        raise startup.StartupError('finalizer credential setting is forbidden in Attendance HTTP')
     from confluent_kafka import Producer
 
     project = startup.required('CIRRUS_ATTENDANCE_PROJECT_ID')
@@ -106,5 +108,8 @@ def attendance_config():
 
 def finalizer_config():
     """Separate finalizer: no HTTP, Keystone, Swift or attendance_api credential."""
+    if any(name in os.environ for name in ('CIRRUS_DATABASE_DSN_FILE', 'CIRRUS_SWIFT_CREDENTIAL_FILE')) or any(
+            name.startswith('CIRRUS_KEYSTONE_') and name.endswith('_CREDENTIAL_FILE') for name in os.environ):
+        raise startup.StartupError('HTTP credential settings are forbidden in the Attendance finalizer')
     connect = _database('CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE', 'attendance_finalizer')
     return {'connect': connect, 'publisher': KafkaPublisher(_broker())}
