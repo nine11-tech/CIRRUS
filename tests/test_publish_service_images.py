@@ -37,6 +37,31 @@ MANIFEST = 'application/vnd.oci.image.manifest.v1+json'
 USER, KEY = 'synthetic-user', 'synthetic-registry-key-0123456789'
 
 
+def placeholder(service):
+    return f'ghcr.io/nine11-tech/cirrus-{service}:0.0.0-placeholder@sha256:' + '0' * 64
+
+
+def unpublished_manifest(text):
+    """versions.toml text with the five service images back at "tbd" with their placeholders, so
+    these tests do not change when the images are published and pinned."""
+    for service in publish.SERVICES:
+        start, end = publish.table_span(text, f'cirrus-{service}')
+        body = text[start:end]
+        body = re.sub(r'^placeholder = .*\n', '', body, flags=re.M)
+        body = re.sub(r'^current = .*$', f'current = "built locally from infrastructure/docker/{service}, not published"',
+                      body, count=1, flags=re.M)
+        body = re.sub(r'^target = .*$', f'target = "TBD"\nplaceholder = "{placeholder(service)}"', body, count=1, flags=re.M)
+        body = re.sub(r'^status = .*$', 'status = "tbd"', body, count=1, flags=re.M)
+        text = text[:start] + body + text[end:]
+    return text
+
+
+def unpublished_fixture(text):
+    for service in publish.SERVICES:
+        text = re.sub(rf'image: \S*/cirrus-{service}:\S+@sha256:[0-9a-f]{{64}}', f'image: {placeholder(service)}', text)
+    return text
+
+
 def sha(data):
     return 'sha256:' + hashlib.sha256(data).hexdigest()
 
@@ -165,9 +190,9 @@ class PublishTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
-        for rel in (publish.MANIFEST, publish.FIXTURE):
+        for rel, unpublished in ((publish.MANIFEST, unpublished_manifest), (publish.FIXTURE, unpublished_fixture)):
             (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / rel, self.root / rel)
+            (self.root / rel).write_text(unpublished((ROOT / rel).read_text(encoding='utf-8')), encoding='utf-8')
         (self.root / '.gitignore').write_text('.local/\n')
         git(self.root, 'init', '-q')
         git(self.root, 'add', '-A')
@@ -378,8 +403,16 @@ class PublishTests(unittest.TestCase):
                                    '--check-source', '--verify', '--root'})
 
 
+class UnpublishedTests(unittest.TestCase):
+    def test_unpublished_manifest_passes_the_pin_rules(self):
+        text = unpublished_manifest((ROOT / publish.MANIFEST).read_text(encoding='utf-8'))
+        self.assertEqual(pins.check_manifest(tomllib.loads(text)), [])
+        for service in publish.SERVICES:
+            self.assertEqual(tomllib.loads(text)['images'][f'cirrus-{service}']['placeholder'], placeholder(service))
+
+
 class PinTests(unittest.TestCase):
-    TEXT = (ROOT / publish.MANIFEST).read_text(encoding='utf-8')
+    TEXT = unpublished_manifest((ROOT / publish.MANIFEST).read_text(encoding='utf-8'))
     PINNED = {s: f'ghcr.io/nine11-tech/cirrus-{s}:git-0123456789ab@sha256:{str(i) * 64}'
               for i, s in enumerate(publish.SERVICES, 1)}
 
