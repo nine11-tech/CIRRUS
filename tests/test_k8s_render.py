@@ -407,6 +407,33 @@ class RenderCheckTests(unittest.TestCase):
                                                'stringData': {'password': 'x'}}))
         self.assertRejects(docs, 'must not render a Secret with data')
 
+    # imagePullSecret (#61): every pod or none
+    def with_pull_secret(self, docs, name='cirrus-ghcr'):
+        for _, _, spec in k8s.workloads(docs):
+            spec['imagePullSecrets'] = [{'name': name}]
+
+    def test_pull_secret_on_every_pod_passes(self):
+        docs = self.mutate(self.with_pull_secret)
+        self.assertEqual(self.problems(docs), [])
+
+    def test_pull_secret_on_some_pods_only_fails(self):
+        def change(docs):
+            self.with_pull_secret(docs)
+            del pod(docs, 'cirrus-kafka')['imagePullSecrets']
+        self.assertRejects(self.mutate(change), 'imagePullSecrets differ between pods')
+
+    def test_pull_secret_names_differ_fails(self):
+        def change(docs):
+            self.with_pull_secret(docs)
+            pod(docs, 'cirrus-auth')['imagePullSecrets'] = [{'name': 'other'}]
+        self.assertRejects(self.mutate(change), 'imagePullSecrets differ between pods')
+
+    def test_two_pull_secrets_fail(self):
+        def change(docs):
+            for _, _, spec in k8s.workloads(docs):
+                spec['imagePullSecrets'] = [{'name': 'a'}, {'name': 'b'}]
+        self.assertRejects(self.mutate(change), 'must be one {name} entry')
+
     def test_plain_credential_env_fails(self):
         docs = self.mutate(lambda d: container(d, 'cirrus-students')['env'].append(
             {'name': 'OS_APPLICATION_CREDENTIAL_SECRET', 'value': 'x'}))

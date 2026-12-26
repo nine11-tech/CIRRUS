@@ -22,7 +22,8 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 {{- $ref -}}
 {{- end -}}
 
-{{/* nodeSelector and tolerations of a pool from .Values.pools. */}}
+{{/* nodeSelector and tolerations of a pool from .Values.pools. Every pod includes this once, so it also
+   carries the optional imagePullSecret (#61): none unless that value is set. */}}
 {{- define "cirrus.placement" -}}
 {{- $pool := required (printf "%s: pool %q is not defined in .Values.pools" .component .pool) (get .root.Values.pools .pool) -}}
 nodeSelector:
@@ -30,6 +31,10 @@ nodeSelector:
 {{- with $pool.tolerations }}
 tolerations:
   {{- toYaml . | nindent 2 }}
+{{- end }}
+{{- with .root.Values.imagePullSecret }}
+imagePullSecrets:
+  - name: {{ . }}
 {{- end }}
 {{- end -}}
 

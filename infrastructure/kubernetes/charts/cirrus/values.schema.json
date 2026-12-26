@@ -71,7 +71,7 @@
         }
       }
     },
-    "imagePullPolicy": {"type": "string", "enum": ["IfNotPresent", "Always"]},
+    "imagePullPolicy": {"type": "string", "enum": ["IfNotPresent", "Always"]}, "imagePullSecret": {"type": "string", "pattern": "^([a-z0-9]([-a-z0-9]{0,251}[a-z0-9])?)?$"},
     "serviceSecurity": {
       "type": "object",
       "required": ["runAsUser", "runAsGroup", "fsGroup"],

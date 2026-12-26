@@ -119,6 +119,8 @@ Secrets are created out of band in the `cirrus` namespace, from files that never
 | `cirrus-attendance-db` | `dsn` | attendance's PostgreSQL DSN file (`CIRRUS_DATABASE_DSN_FILE`) |
 | `cirrus-attendance-swift` | `credential.json` | Keystone application credential, uploader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
 | `cirrus-recognition-swift` | `credential.json` | Keystone application credential, reader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
+| `cirrus-recognition-writer-db` | `dsn` | the worker's PostgreSQL DSN file, role `recognition_worker` (`CIRRUS_RECOGNITION_DSN_FILE`) |
+| `cirrus-recognition-reader-db` | `dsn` | the read API's PostgreSQL DSN file, role `recognition_api` (`CIRRUS_RECOGNITION_DSN_FILE`) |
 | `cirrus-keystone-validation` | `credential.json` | auth, students, attendance and read API: the validation user's application credential, role `service` (`CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE`) |
 | `cirrus-module-scopes` | `module-scopes.json` | auth, students, attendance and read API: module to project and role (`CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE`) |
 | `cirrus-service-identities` | `service-identities.json` | students, attendance and read API (not auth): the calling services' Keystone user IDs and rights (`CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE`) |
@@ -151,14 +153,21 @@ Every client verifies the broker against the same ConfigMap and checks its host 
 
 The broker certificate must name `cirrus-kafka`, `cirrus-kafka.cirrus.svc.cluster.local` and
 `cirrus-kafka-0.cirrus-kafka.cirrus.svc.cluster.local`, and be valid for `serverAuth`. The CA
-private key never enters the cluster. With a key and certificate made outside the repo:
+private key never enters the cluster. [kafka-cert.sh](../../scripts/tls/kafka-cert.sh) (S03-22)
+makes that CA and keystore outside the repo, and `make kafka-cert-check` runs the keystore on
+the pinned broker with this chart's settings ([scripts/tls/README.md](../../scripts/tls/README.md#the-kafka-broker-certificate-kafka-certsh)):
 
 ```bash
-cat broker.key broker.pem > keystore.pem   # broker.key: PKCS#8, unencrypted
-kubectl -n cirrus create secret generic cirrus-kafka-tls --from-file=keystore.pem=keystore.pem
-kubectl -n cirrus create configmap cirrus-kafka-ca --from-file=ca.pem=ca.pem
+sh scripts/tls/kafka-cert.sh ca "$CA_DIR"                # CA_DIR/ca.key stays with the operator
+sh scripts/tls/kafka-cert.sh issue "$CA_DIR" "$OUT_DIR"  # OUT_DIR/keystore.pem, OUT_DIR/ca.pem
+kubectl -n cirrus create secret generic cirrus-kafka-tls --from-file=keystore.pem="$OUT_DIR/keystore.pem"
+kubectl -n cirrus create configmap cirrus-kafka-ca --from-file=ca.pem="$OUT_DIR/ca.pem"
 kubectl apply -n cirrus -f infrastructure/kubernetes/autoscaling/recognition-kafka-triggerauthentication.yaml
 ```
+
+For the release, [deploy_objects.py](../../scripts/kubernetes/deploy_objects.py) creates these
+two objects with every other Secret and ConfigMap
+([checkpoint 2 runbook](../../docs/operations/checkpoint2-deploy.md)).
 
 The chart does not issue or rotate the certificate. A new keystore takes effect when the broker
 restarts.
@@ -435,6 +444,21 @@ over TCP with SCRAM, and `recognition_api` was refused a `DELETE`.
 against an isolated cluster (exact grants, rotation, revocation, no password in the server
 log, bad inputs); it runs with the other PostgreSQL tests.
 
+**Image pull access (#61).** `imagePullSecret` is empty by default, and then no pod has
+`imagePullSecrets`. Set it to the name of an existing `kubernetes.io/dockerconfigjson` Secret
+in the namespace, and every pod (services, PostgreSQL, Kafka and the hook Jobs) uses it. The chart
+never creates that Secret. Whether the GHCR packages need one is still open on #61. The render
+check requires every pod to name the same one Secret or none (`check_image_pull_secrets`).
+
+**Release inputs (#61).** [deploy_objects.py](../../scripts/kubernetes/deploy_objects.py) checks
+a private folder holding one file per key and creates every Secret and ConfigMap below. It takes
+the list from this chart's `values.yaml` and the gateway manifests (`--list`), and
+`make deploy-objects-check` compares it with what the rendered chart mounts.
+[values-release.example.yaml](values-release.example.yaml) lists every release value still to
+fill in, and who gives it. `make release-values-check VALUES=<copy>` refuses a copy with any left
+over. The order for January 3 is in the
+[checkpoint 2 runbook](../../docs/operations/checkpoint2-deploy.md).
+
 **Install and removal order.** Create the Secrets and ConfigMaps the values reference first
 (the chart creates none): `cirrus-postgres`, the per-service credential Secrets including
 `cirrus-recognition-writer-db` and `cirrus-recognition-reader-db`, the four Keystone Secrets
@@ -517,7 +541,7 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 105 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 107 bad copies of the fixture and two good ones (a pull secret on every pod, and none by default), then runs the release values self-test (`release_values.py`). Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
@@ -588,8 +612,9 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`, a plainte
   the TriggerAuthentication and the CA ConfigMap, but it needs the KEDA release download.
   The TriggerAuthentication is not validated against a schema, because only KEDA's ScaledObject
   schema is vendored.
-- Issuing and rotating the Kafka certificate (cert-manager, as `scripts/tls/README.md`
-  describes). With more than one broker, the controller listener must also move to TLS.
+- Rotating the Kafka certificate. `kafka-cert.sh` issues it by hand (S03-22); cert-manager, as
+  `scripts/tls/README.md` describes, is not set up. With more than one broker, the controller
+  listener must also move to TLS.
 - Validation of the chart against the Kubernetes API schemas. kubeconform is pinned in
   `versions.toml` (S03-13 uses it for the ScaledObject), but the chart check needs a pinned
   Kubernetes schema bundle, because it runs without network access.

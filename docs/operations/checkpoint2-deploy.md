@@ -1,0 +1,137 @@
+# Integration checkpoint 2: release objects and values (January 3, 2027)
+
+This is the order for the release inputs of [#61](https://github.com/nine11-tech/CIRRUS/issues/61):
+the Kafka certificate, the Keystone service map, every Secret and ConfigMap in namespace `cirrus`,
+and the release values. It stops at `helm install`. The acceptance run after it is in the
+[S04-18 runbook (#158)](https://github.com/nine11-tech/CIRRUS/pull/158), not repeated here.
+
+Every step runs on the designated integration PC, from a clean clone of the deployed commit.
+Keep every input in one private folder outside the clone, for example `$PRIVATE`
+(`mkdir -m 700`). Nothing in it is ever committed or copied to a client. The tools are tested
+offline with synthetic inputs only (see "What is proved"). None of them has run against the real
+cluster or real values yet.
+
+## Inputs and who gives them
+
+| Input | From | Used in |
+| --- | --- | --- |
+| Keystone project IDs (CIRRUS project, validation credential's project) | @khalidfaqir, privately | step 2 (`ids.json`), step 4 (values) |
+| Keystone user IDs of the Attendance and Recognition service users | @khalidfaqir, privately | step 2 |
+| Application credentials (validation, Swift uploader and reader, Recognition service user) | @khalidfaqir, privately | step 3 |
+| Swift project, storage URL, container; DevStack CA bundle | @khalidfaqir, privately | steps 3 and 4 |
+| Floating IP (#57), and the gateway certificate from it (#200) | @khalidfaqir; certificate by @oubellaismail | steps 3 and 4 |
+| Image digests (#208 publish, teacher-web, migrations) | @oubellaismail | step 4 |
+| Similarity threshold, photo retention | @nine11-tech | step 4 |
+| Whether the GHCR packages are private | @nine11-tech | step 4 (`imagePullSecret`) |
+
+## 1. Kafka CA and broker keystore
+
+```bash
+mkdir -m 700 "$PRIVATE/kafka-ca" "$PRIVATE/kafka-out"
+sh scripts/tls/kafka-cert.sh ca "$PRIVATE/kafka-ca"
+sh scripts/tls/kafka-cert.sh issue "$PRIVATE/kafka-ca" "$PRIVATE/kafka-out"
+```
+
+`kafka-out/keystore.pem` becomes the Secret `cirrus-kafka-tls` and `kafka-out/ca.pem` the
+ConfigMap `cirrus-kafka-ca`. `kafka-ca/ca.key` stays where it is: it is never copied into the
+input folder. The certificate lasts 7 days by default (`CIRRUS_CERT_DAYS`, at most 30); issue it
+on January 2 or 3. [scripts/tls/README.md](../../scripts/tls/README.md#the-kafka-broker-certificate-kafka-certsh)
+explains the names and the CA's name constraints.
+
+## 2. Module scopes and service map
+
+Write `$PRIVATE/ids.json` from @khalidfaqir's IDs (the format is in
+[service_scopes.py](../../scripts/kubernetes/service_scopes.py)), then:
+
+```bash
+mkdir -m 700 "$PRIVATE/scopes"
+python3 -B scripts/kubernetes/service_scopes.py "$PRIVATE/ids.json" "$PRIVATE/scopes" \
+    --students-project <CIRRUS project ID>
+```
+
+It writes `module-scopes.json` and `service-identities.json`, with Attendance holding
+`students.roster.read` and `recognition.read` and Recognition holding `attendance.read`, and
+reads both back with the services' own parsers.
+
+## 3. Every Secret and ConfigMap
+
+List what the release needs. The list comes from the chart's `values.yaml` and the gateway
+manifests, not from a list kept by hand:
+
+```bash
+python3 -B scripts/kubernetes/deploy_objects.py --list
+```
+
+Fill `$PRIVATE/input/secret/<name>/<key>` and `$PRIVATE/input/configmap/<name>/<key>` with one
+file per key, mode 0600, folders mode 0700. The DSNs (`dsn`) are one line each for the login
+`databaseRoles.logins` gives that Secret, on `cirrus-postgres`, database `cirrus`, with a
+16–128 character password of letters, digits, `_` and `-` (for example `openssl rand -hex 24`).
+Write the PostgreSQL superuser `password` with `printf '%s'` (no newline). Copy in the step 1
+and 2 files and the gateway pair (`tls.crt`, `tls.key`) from `gateway-cert.sh`. Then check
+it, which creates nothing and prints no value:
+
+```bash
+python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --gateway-ip <floating IP>
+```
+
+When it passes, create the namespace if needed and apply:
+
+```bash
+kubectl --context <context> create namespace cirrus
+python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --apply --context <context>
+kubectl --context <context> apply -n cirrus \
+    -f infrastructure/kubernetes/autoscaling/recognition-kafka-triggerauthentication.yaml
+```
+
+If the GHCR packages are private, the operator also creates a `docker-registry` Secret by hand
+with a read-only registry token. This kit does not handle registry tokens. Then set
+`imagePullSecret` to its name in step 4. The recognition model claim is filled as the chart
+README describes ("The recognition model").
+
+## 4. Release values
+
+```bash
+cp infrastructure/kubernetes/values-release.example.yaml "$PRIVATE/values-release.yaml"
+# replace every PENDING(...) and placeholder image
+make release-values-check VALUES="$PRIVATE/values-release.yaml"
+```
+
+The check names every input that is still pending and fails. With nothing pending, it renders
+the chart with the file and applies `k8s_render.py --release`, so each image must be a
+published digest pinned in `infrastructure/versions.toml`. `gateway.floatingIp` comes with #205.
+Until #205 is merged it is not a chart value.
+
+## 5. Install
+
+As the chart README says: no `--wait`, no `--atomic`, a long timeout.
+
+```bash
+helm --kube-context <context> install cirrus infrastructure/kubernetes/charts/cirrus \
+    --namespace cirrus -f "$PRIVATE/values-release.yaml" --timeout 20m
+```
+
+Then follow [#158](https://github.com/nine11-tech/CIRRUS/pull/158) for the acceptance run. If
+the deployed commit, the pod-to-floating-IP path, the gateway certificate, the teacher login or
+the roster is not ready at 19:30, the run does not start (the checklist on #61).
+
+## What is proved
+
+Offline, with synthetic inputs and the pinned images:
+
+- `make kafka-cert-check`: the pinned Kafka broker starts with the chart's own rendered settings
+  and the `kafka-cert.sh` keystore. A librdkafka client trusting `ca.pem` connects by each of the
+  three names. A client trusting a rogue CA is rejected, a name outside the certificate is
+  rejected and plaintext is refused. An impostor that serves a rogue CA's certificate for the
+  same names is rejected. The names equal the rendered chart's client addresses.
+- `make deploy-objects-check`: the objects equal what the rendered chart mounts. The dry run is
+  valid for kubeconform against the core schemas of the pinned k3s and holds no value. With
+  `K3S=1`, `--apply` creates and then updates every object on a local, empty, pinned k3s, the
+  stored values equal the inputs, and no kubectl argv holds a value.
+- `make release-values-check`: the template refuses every pending input. Filled with
+  synthetic values, it passes the release render.
+- `make test`: every validation rule of `deploy_objects.py` and `service_scopes.py` has a
+  failing case (tests/test_deploy_objects.py). The service map is read by the Students,
+  Attendance and Recognition validators themselves.
+
+Not proved: the real cluster, the real IDs and credentials, the published digests, the floating
+IP and its certificate, the threshold and retention, and the GHCR pull access.
