@@ -193,7 +193,7 @@ compatibility; this code does not provision them or close that checkpoint.
   -r tests/contracts/requirements.lock -r services/attendance/requirements.lock \
   -r tests/kafka/requirements.lock
 python3 -B database/migrate.py apply --database YOUR_EXPLICIT_ATTENDANCE_DATABASE
-python3 -m services.attendance --factory your_integrations:attendance_config --port 8083
+python3 -m services.attendance --factory your_integrations:attendance_config --port 8080
 python3 -m services.attendance --factory your_integrations:attendance_config --mode outbox
 ```
 
@@ -397,7 +397,7 @@ The release HTTP process must use the combined factory, not the legacy
 argument-free photo-only mode. The finalization dispatcher is a distinct process:
 
 ```sh
-python3 -B -m services.attendance --factory services.attendance.runtime_factory:attendance_config --mode http --bind 0.0.0.0 --port 8083
+python3 -B -m services.attendance --factory services.attendance.runtime_factory:attendance_config --mode http --bind 0.0.0.0 --port 8080
 python3 -B -m services.attendance --factory services.attendance.runtime_factory:finalizer_config --mode outbox
 ```
 
@@ -431,6 +431,13 @@ bundles as ConfigMaps, not private signing keys. No synthetic HTTP, fixed
 bearer, plaintext Kafka or Swift TempAuth fallback is enabled by these factories.
 The chart workload wiring and live-start/role/TLS checks remain follow-up
 acceptance work with R5; this is not evidence of a deployed cluster.
+Option A uses the gateway floating IP over HTTPS with CA and IP certificate
+verification; pod-to-floating-IP reachability remains unverified.
+
+Follow-up: compare Notifications' connect-time session and role-privilege checks
+with Attendance's DSN role check before adding equivalent checks to both
+Attendance database connections. The current check validates the DSN login, not
+the live session's privileges.
 
 ### Frozen synthetic roster (#61)
 
@@ -447,7 +454,9 @@ CIRRUS_DATA_MODE=synthetic python3 -B -m scripts.kubernetes.import_demo_roster \
 For a clean synthetic deployment, add
 `--apply --admin-token-file "$ROSTER_ADMIN_TOKEN_FILE"` to the same command
 **only after** the Students owner has approved a real Keystone administrator
-grant path. The current Students validator on dev does not grant
+grant path. The restricted `cirrus-admin` authorization proposed in
+[PR #204](https://github.com/nine11-tech/CIRRUS/pull/204) requires approval and
+deployment. The current Students validator on dev does not grant
 project/module `students.manage` rights to an admin: the exact
 required permissions are in the Students OpenAPI contract. The import therefore
 must not be claimed operational until that policy is resolved and tested.

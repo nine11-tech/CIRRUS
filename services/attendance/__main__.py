@@ -5,10 +5,10 @@ import argparse
 import logging
 import os
 import re
+import signal
 import stat
-from threading import Event, Thread
+from threading import Event, Thread, current_thread, main_thread
 import sys
-import time
 
 from infrastructure.swift.http_adapter import SwiftObjectAdapter
 from services.attendance.http import attendance_server
@@ -16,11 +16,20 @@ from services.attendance.outbox import run as run_outbox
 from services.attendance.photos import PhotoUploadService
 from services.attendance.store import postgres_connector
 from services.attendance.finalization_outbox import dispatch_one as dispatch_finalization
-from services import kafka_tls
+from services import kafka_tls, startup
 
 
 LOGGER = logging.getLogger(__name__)
 _FACTORY = re.compile(r"^[A-Za-z_][A-Za-z0-9_.]*:[A-Za-z_][A-Za-z0-9_]*$")
+_SAFE_CONFIG_ERRORS = frozenset({
+    'Configured fixed service origin required', 'Custom CA requires HTTPS',
+    'invalid Keystone project', 'Swift and Keystone endpoints must be verified HTTPS URLs',
+    'Swift credential file is invalid', 'Swift credential file must be owner-only, single-link and mode 0400 or 0600',
+    'invalid Keystone application-credential fields', 'invalid Swift project scope',
+    'Swift URL does not match the Keystone project', 'invalid Keystone application credential',
+    'unsupported Swift credential type', 'no Keystone Swift role is assigned to this actor',
+    'TempAuth requires explicit SAIO rehearsal mode', 'invalid Swift container', 'invalid Swift actor',
+})
 
 
 def _required(name):
@@ -142,21 +151,31 @@ def runtime_main():
     parser.add_argument('--factory', required=True)
     parser.add_argument('--mode', choices=('http', 'outbox'), default='http')
     parser.add_argument('--bind', default='127.0.0.1')
-    parser.add_argument('--port', type=int, default=8083)
+    parser.add_argument('--port', type=int, default=8080)
     args = parser.parse_args()
     try:
         module, function = args.factory.split(':', 1)
         config = getattr(import_module(module), function)()
         if args.mode == 'outbox':
-            while True:
-                if not dispatch_finalization(config['connect'], config['publisher']):
-                    time.sleep(1)
+            stop = Event()
+            previous = ({number: signal.signal(number, lambda *_: stop.set())
+                         for number in (signal.SIGTERM, signal.SIGINT)} if current_thread() is main_thread() else {})
+            try:
+                while not stop.is_set():
+                    if not dispatch_finalization(config['connect'], config['publisher']):
+                        stop.wait(1)
+            finally:
+                for number, handler in previous.items():
+                    signal.signal(number, handler)
+                producer = getattr(config['publisher'], 'producer', None)
+                if producer is not None:
+                    producer.flush(10)
         else:
             upload = config.get('upload_service')
             producer = config.get('photo_producer') if upload is not None else None
             if upload is not None and (producer is None or not callable(getattr(producer, 'produce', None))
                                        or not callable(getattr(producer, 'flush', None))):
-                raise ValueError('photo producer is required when uploads are enabled')
+                raise startup.StartupError('photo producer is required when uploads are enabled')
             stop, dispatcher = Event(), None
             try:
                 with attendance_server((args.bind, args.port), config['connect'], config['validator'],
@@ -164,10 +183,21 @@ def runtime_main():
                                        upload_service=upload,
                                        max_photo_bytes=config.get('max_photo_bytes', 10485760),
                                        max_concurrent_uploads=config.get('max_concurrent_uploads', 4)) as server:
+                    server.daemon_threads = False
                     if producer is not None:
                         dispatcher = Thread(target=run_outbox, args=(producer, config['connect'], stop), daemon=True)
                         dispatcher.start()
-                    server.serve_forever()
+                    def shutdown(*_signal):
+                        if not stop.is_set():
+                            stop.set()
+                            Thread(target=server.shutdown, daemon=True).start()
+                    previous = ({number: signal.signal(number, shutdown) for number in (signal.SIGTERM, signal.SIGINT)}
+                                if current_thread() is main_thread() else {})
+                    try:
+                        server.serve_forever(poll_interval=0.25)
+                    finally:
+                        for number, handler in previous.items():
+                            signal.signal(number, handler)
             finally:
                 stop.set()
                 if dispatcher is not None:
@@ -176,6 +206,12 @@ def runtime_main():
                     producer.flush(10)
     except KeyboardInterrupt:
         return
+    except startup.StartupError as error:
+        parser.exit(1, f'Attendance cannot start: {error}\n')
+    except ValueError as error:
+        if str(error) in _SAFE_CONFIG_ERRORS:
+            parser.exit(1, f'Attendance cannot start: {error}\n')
+        parser.exit(1, 'Attendance dependency unavailable; inspect protected service health.\n')
     except Exception:
         parser.exit(1, 'Attendance dependency unavailable; inspect protected service health.\n')
 
