@@ -108,7 +108,7 @@ def migrations_job():
 
 
 KAFKA_FQDN = 'cirrus-kafka.cirrus.svc.cluster.local:9092'
-ATTENDANCE_URL = 'https://gateway.fixture.invalid/api/v1/attendance'
+ATTENDANCE_URL = 'https://192.0.2.10/api/v1/attendance'  # the gateway, as GATEWAY_IP below
 MODEL_CACHE = '/var/cache/cirrus-models'
 # The Keystone validator's private files, as values.yaml names their Secrets.
 KEYSTONE_FILES = {'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE': 'cirrus-keystone-validation',
@@ -871,8 +871,9 @@ class RenderCheckTests(unittest.TestCase):
                 next(e for e in env if e['name'] == 'CIRRUS_ATTENDANCE_BASE_URL')['value'] = url
             return k8s.check_service_settings(self.mutate(change))
         self.assertEqual(k8s.check_service_settings(release()), [])
-        self.assertEqual(with_url(ATTENDANCE_URL + '/'), [])
-        for url, why in (('https://gateway.fixture.invalid', 'must end in /api/v1/attendance'),
+        for url, why in ((ATTENDANCE_URL + '/', 'must be the gateway path /api/v1/attendance'),
+                         ('https://gateway.fixture.invalid/api/v1/attendance', 'literal floating IP'),
+                         ('https://192.0.2.10:8443/api/v1/attendance', "gateway's port 443"),('https://gateway.fixture.invalid', 'must end in /api/v1/attendance'),
                          ('https://gateway.fixture.invalid/api/v1', 'must end in /api/v1/attendance'),
                          ('https://gateway.fixture.invalid/api/v1/attendance/sessions', 'must end in'),
                          ('http://gateway.fixture.invalid/api/v1/attendance', 'https:// URL with a host'),
@@ -902,6 +903,10 @@ class RenderCheckTests(unittest.TestCase):
                 except ValueError:
                     accepted = False
                 self.assertEqual(k8s.attendance_base_url_problem(url) is None, accepted)
+                # The chart's rule is stricter still (the gateway by its IP), never looser.
+                rule = k8s.SETTING_RULES[('cirrus-recognition-api', 'CIRRUS_ATTENDANCE_BASE_URL')]
+                if rule(url) is None:
+                    self.assertTrue(accepted, url)
 
     def test_roles_follow_the_catalogue_and_the_services(self):
         self.assertEqual(k8s.check_roles(ROOT, release()), [])
@@ -1101,6 +1106,35 @@ class RenderCheckTests(unittest.TestCase):
             next(e for e in env if e['name'] == 'CIRRUS_RECOGNITION_BASE_URL')['value'] = \
                 'https://192.0.2.11/api/v1/recognition'
         self.assertRejects(self.mutate(two_hosts), 'cirrus-attendance/app: the gateway URLs name 2 hosts')
+
+    def test_read_api_reaches_attendance_by_the_same_floating_ip(self):
+        # #205 review: the read API's Attendance URL is a gateway URL too, on the same IP.
+        self.assertEqual(k8s.GATEWAY_URLS[('cirrus-recognition-api', 'CIRRUS_ATTENDANCE_BASE_URL')],
+                         '/api/v1/attendance')
+        self.assertIn("parts.path.rstrip('/') != '/api/v1/attendance'",
+                      (ROOT / 'services/recognition/bindings.py').read_text())
+        self.assertEqual(k8s.check_gateway(release()), [])
+
+        def set_url(url):
+            def change(docs):
+                env = container(docs, 'cirrus-recognition-api')['env']
+                next(e for e in env if e['name'] == 'CIRRUS_ATTENDANCE_BASE_URL')['value'] = url
+            return change
+        self.assertRejects(self.mutate(set_url('https://192.0.2.11/api/v1/attendance')),
+                           'release: the gateway URLs name 2 hosts (192.0.2.10: cirrus-attendance; '
+                           '192.0.2.11: cirrus-recognition-api)')
+        self.assertRejects(self.mutate(set_url('https://[2001:db8::10]/api/v1/attendance')),
+                           'release: the gateway URLs name 2 hosts')
+        self.assertRejects(self.mutate(set_url('https://gateway.example/api/v1/attendance')),
+                           "CIRRUS_ATTENDANCE_BASE_URL='https://gateway.example/api/v1/attendance' "
+                           'must name the gateway by its literal floating IP')
+
+        def attendance_moved(docs):
+            env = container(docs, 'cirrus-attendance')['env']
+            for item in env:
+                if item['name'] in ('CIRRUS_STUDENTS_BASE_URL', 'CIRRUS_RECOGNITION_BASE_URL'):
+                    item['value'] = item['value'].replace(GATEWAY_IP, '192.0.2.12')
+        self.assertRejects(self.mutate(attendance_moved), 'release: the gateway URLs name 2 hosts')
 
     def test_attendance_dependency_ca_is_the_gateway_ca(self):
         self.assertEqual(k8s.check_gateway(release()), [])

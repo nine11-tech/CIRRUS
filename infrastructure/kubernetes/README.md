@@ -209,8 +209,8 @@ result is stored before it is announced and the read API can serve it (the
 [read-model decision](../../docs/decisions/0007-recognition-read-model.md)). That mode also
 reads `CIRRUS_RECOGNITION_DSN_FILE`, a recognition-writer DSN.
 Values with no safe default (project IDs, the Swift endpoint and container, retention,
-the read API's identity factory, the Keystone service project, the similarity threshold, the Attendance URL the read API calls,
-and `gateway.floatingIp`) are empty in `values.yaml`, and an empty value stops the render, so each environment must set
+the read API's identity factory, the Keystone service project, the similarity threshold,
+and `gateway.floatingIp`, from which the chart builds every gateway URL) are empty in `values.yaml`, and an empty value stops the render, so each environment must set
 them. The worker does not listen on a port, so it has no `port` and no Service. The auth
 and students settings (`CIRRUS_LISTEN_PORT`, `CIRRUS_DB_*`) remain this chart's proposal:
 their entry points on dev read no settings yet. Each service owner confirms them when they
@@ -264,10 +264,11 @@ python3 -B -m services.attendance --factory services.attendance.runtime_factory:
   @khalidfaqir and @ChAoUiv04sh). `gateway.floatingIp` is the one deployment input, with no
   default; the chart builds `CIRRUS_STUDENTS_BASE_URL=https://<floating IP>/api/v1/students`
   and `CIRRUS_RECOGNITION_BASE_URL=https://<floating IP>/api/v1/recognition` from it
-  (`gatewayEnv`; an IPv6 address goes in brackets). The render fails if the address is
+  (`gatewayEnv`; an IPv6 address goes in brackets), and the read API's
+  `CIRRUS_ATTENDANCE_BASE_URL=https://<floating IP>/api/v1/attendance` the same way. The render fails if the address is
   missing or is not a literal IPv4 or IPv6 address (the template matches the form, the check
   parses it), if a URL is not HTTPS, carries a port, credentials, query or fragment, or has
-  another path, or if the two URLs name different hosts. The gateway CA is IP-only (S03-17,
+  another path, or if any two gateway URLs in the release name different hosts. The gateway CA is IP-only (S03-17,
   #200), so a host name could not verify anyway. `CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE` comes
   from the ConfigMap `cirrus-gateway-ca`, key `ca.pem` (the file `scripts/tls/gateway-cert.sh`
   writes), the same ConfigMap the read API already uses; the check refuses any other ConfigMap
@@ -282,8 +283,10 @@ point (`command: python3 -B -m services.recognition`), listening on 8080 as
 `cirrus-recognition-api`, the Service the S03-18 gateway routes `GET /api/v1/recognition/...`
 to. Its readiness probe is `/healthz`, which checks the database. It reads session and photo
 bindings from Attendance over verified HTTPS only, and Attendance serves plain HTTP inside the
-cluster, so `CIRRUS_ATTENDANCE_BASE_URL` is the gateway's HTTPS address and the gateway CA
-comes from the `cirrus-gateway-ca` ConfigMap. It runs on cirrus-general, not on the
+cluster, so `CIRRUS_ATTENDANCE_BASE_URL` is the gateway's HTTPS address, built from
+`gateway.floatingIp` like Attendance's own gateway URLs (it is no longer a separate input, so
+the two cannot name different addresses), and the gateway CA comes from the `cirrus-gateway-ca`
+ConfigMap. It runs on cirrus-general, not on the
 recognition guest: S03-13's replica cap assumes that guest holds only worker pods
 (`CHART_PLACEMENT` in the render check records this, because the plan names components, not
 the read API). Its 96–256 MiB is a proposal, not a measurement.
@@ -475,9 +478,10 @@ times out (and `--atomic` rolls it back). Give a longer `--timeout` instead, sin
 for each hook Job in turn and each may retry for up to 15 minutes while PostgreSQL or Kafka
 start, for example `helm install cirrus <chart> --namespace cirrus -f <values> --timeout 20m`;
 the same applies to `helm upgrade`.
-The Recognition read API's `CIRRUS_ATTENDANCE_BASE_URL` must end in `/api/v1/attendance`
-(for example `https://<gateway host>/api/v1/attendance`): the API refuses to start otherwise,
-and the render check rejects any other value.
+The Recognition read API's `CIRRUS_ATTENDANCE_BASE_URL` is `https://<gateway.floatingIp>/api/v1/attendance`,
+built by the chart: the API refuses to start without that path, the gateway certificate is
+IP-only, and the render check rejects a host name, another path, port or scheme, or a second
+address.
 `helm uninstall` removes the workloads but keeps the hook Jobs' last run and the PostgreSQL
 and Kafka volumes; delete the Jobs, then the PVCs, only when the data is to go.
 
@@ -545,13 +549,14 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 124 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 131 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
 VM budget, recognition sized apart from S03-13, a short Kafka name KEDA cannot resolve,
 persistence off or without its DSN, the read API without its CA, with an Attendance URL
-missing its path or on the recognition guest,
+missing its path, by host name, on another address, path or port, over `http`, set twice or
+left out, or on the recognition guest,
 a topic left out or resized, changed retention, no migration image, a role left out, unknown
 or read from another Secret, a service DSN moved without its role, the roles Job off, a
 reservation over budget, Kafka without its TLS settings or keystore key, a Kafka client

@@ -26,8 +26,9 @@ The manifests are then checked:
              ConfigMap or a plain path (PRIVATE_FILES)
   probes     attendance is ready on GET /healthz with a timeout above its 5 s database
              timeout, and has no liveness probe (HEALTH_PROBES)
-  gateway    attendance reaches Students and Recognition at https://<one literal IP>/api/v1/...
-             (gateway.floatingIp), verified against the gateway CA ConfigMap (GATEWAY_CA)
+  gateway    attendance reaches Students and Recognition, and the Recognition read API reaches
+             Attendance, at https://<one literal IP>/api/v1/... (gateway.floatingIp, the same
+             IP across the release), verified against the gateway CA ConfigMap (GATEWAY_CA)
   split      attendance-finalizer (S03-24) gets exactly its own settings and mounts and nothing
              else (EXACT_SETTINGS), one replica, no port; a role's DSN Secret is mounted only by
              its own workload, so the HTTP API never holds the finalizer login
@@ -269,7 +270,8 @@ def gateway_url_problem(path):
 
 
 GATEWAY_URLS = {('cirrus-attendance', 'CIRRUS_STUDENTS_BASE_URL'): '/api/v1/students',
-                ('cirrus-attendance', 'CIRRUS_RECOGNITION_BASE_URL'): '/api/v1/recognition'}
+                ('cirrus-attendance', 'CIRRUS_RECOGNITION_BASE_URL'): '/api/v1/recognition',
+                ('cirrus-recognition-api', 'CIRRUS_ATTENDANCE_BASE_URL'): ATTENDANCE_PATH}
 # The gateway CA (S03-17): scripts/tls/gateway-cert.sh writes it as ca.pem; the deployer puts it
 # in this ConfigMap. Each setting that verifies the gateway reads that key and nothing else.
 GATEWAY_CA = ('ConfigMap', 'cirrus-gateway-ca', 'ca.pem')
@@ -277,8 +279,15 @@ GATEWAY_CA_SETTINGS = {'cirrus-attendance': 'CIRRUS_ATTENDANCE_DEPENDENCY_CA_FIL
                        'cirrus-recognition-api': 'CIRRUS_ATTENDANCE_CA_FILE'}
 
 # Settings whose shape the entry point checks at startup: (workload, setting) -> problem or None.
-SETTING_RULES = {('cirrus-recognition-api', 'CIRRUS_ATTENDANCE_BASE_URL'): attendance_base_url_problem,
-                 **{key: gateway_url_problem(path) for key, path in GATEWAY_URLS.items()}}
+def both(*rules):
+    """A rule: the first problem any of these rules finds, or None."""
+    return lambda value: next((p for p in (rule(value) for rule in rules) if p), None)
+
+
+# The read API's Attendance URL meets both what AttendanceBindings accepts and the gateway rule.
+SETTING_RULES = {**{key: gateway_url_problem(path) for key, path in GATEWAY_URLS.items()},
+                 ('cirrus-recognition-api', 'CIRRUS_ATTENDANCE_BASE_URL'):
+                     both(attendance_base_url_problem, gateway_url_problem(ATTENDANCE_PATH))}
 # Readiness on GET /healthz, with a timeout above this many seconds: Attendance's probe runs
 # SELECT 1 with connect_timeout=5 (services/attendance/runtime_store.py). Readiness only: a
 # database outage must not restart the process.
@@ -600,9 +609,10 @@ def check_health_probes(docs):
 
 
 def check_gateway(docs):
-    """#61 option A: one floating IP for every gateway URL of a workload, and each setting that
-    verifies the gateway reads the gateway CA (GATEWAY_CA), not the Keystone or another CA."""
-    problems = []
+    """#61 option A: one floating IP for every gateway URL, within a workload and across the
+    release, and each setting that verifies the gateway reads the gateway CA (GATEWAY_CA), not
+    the Keystone or another CA."""
+    problems, release_hosts = [], {}
     for _, name, spec in workloads(docs):
         for container in spec.get('containers') or []:
             where = f'{name}/{container.get("name")}'
@@ -617,10 +627,17 @@ def check_gateway(docs):
             if len(hosts) > 1:
                 problems.append(f'{where}: the gateway URLs name {len(hosts)} hosts; all must be the one '
                                 'gateway.floatingIp')
+            for host in hosts:
+                release_hosts.setdefault(host, set()).add(name)
             setting = GATEWAY_CA_SETTINGS.get(name)
             if setting in values and mounted_from(spec, container, values[setting] or '') != GATEWAY_CA:
                 problems.append(f'{where}: {setting} must be key {GATEWAY_CA[2]} of ConfigMap {GATEWAY_CA[1]}, '
                                 'the gateway CA (configFiles)')
+    if len(release_hosts) > 1:
+        named = '; '.join(f'{host}: {", ".join(sorted(names))}' for host, names in
+                          sorted(release_hosts.items(), key=lambda item: str(item[0])))
+        problems.append(f'release: the gateway URLs name {len(release_hosts)} hosts ({named}); all must be '
+                        'the one gateway.floatingIp')
     return problems
 
 
@@ -1186,8 +1203,31 @@ MUTATIONS = (
      {'services': {'recognition': {'credentialFiles': {'CIRRUS_RECOGNITION_DSN_FILE': None}}}}),
     ('read API without its Attendance CA', 'check', 'cirrus-recognition-api: missing settings',
      {'services': {'recognition-api': {'configFiles': None}}}),
-    ('Attendance URL without its path', 'check', 'CIRRUS_ATTENDANCE_BASE_URL=\'https://gateway.fixture.invalid\' must end in',
-     {'services': {'recognition-api': {'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://gateway.fixture.invalid'}}}}),
+    ('Attendance URL without its path', 'check', 'CIRRUS_ATTENDANCE_BASE_URL=\'https://192.0.2.10\' must end in',
+     {'services': {'recognition-api': {'gatewayEnv': {'CIRRUS_ATTENDANCE_BASE_URL': None},
+                                       'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://192.0.2.10'}}}}),
+    # The read API's Attendance URL (#61 option A, #205 review): built from gateway.floatingIp too.
+    ('Attendance URL by host name', 'check',
+     "CIRRUS_ATTENDANCE_BASE_URL='https://gateway.example/api/v1/attendance' must name the gateway by its literal",
+     {'services': {'recognition-api': {'gatewayEnv': {'CIRRUS_ATTENDANCE_BASE_URL': None},
+                                       'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://gateway.example/api/v1/attendance'}}}}),
+    ('Attendance URL on another address', 'check', 'release: the gateway URLs name 2 hosts',
+     {'services': {'recognition-api': {'gatewayEnv': {'CIRRUS_ATTENDANCE_BASE_URL': None},
+                                       'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://192.0.2.11/api/v1/attendance'}}}}),
+    ('Attendance URL with a trailing slash', 'check', 'must be the gateway path /api/v1/attendance',
+     {'services': {'recognition-api': {'gatewayEnv': {'CIRRUS_ATTENDANCE_BASE_URL': None},
+                                       'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://192.0.2.10/api/v1/attendance/'}}}}),
+    ('Attendance URL over http', 'check', "CIRRUS_ATTENDANCE_BASE_URL='http://192.0.2.10/api/v1/attendance' must be an https",
+     {'services': {'recognition-api': {'gatewayEnv': {'CIRRUS_ATTENDANCE_BASE_URL': None},
+                                       'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'http://192.0.2.10/api/v1/attendance'}}}}),
+    ('Attendance URL on another port', 'check', "must use the gateway's port 443",
+     {'services': {'recognition-api': {'gatewayEnv': {'CIRRUS_ATTENDANCE_BASE_URL': None},
+                                       'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://192.0.2.10:8443/api/v1/attendance'}}}}),
+    ('Attendance URL also set as env', 'helm', 'CIRRUS_ATTENDANCE_BASE_URL is set twice',
+     {'services': {'recognition-api': {'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://192.0.2.10/api/v1/attendance'}}}}),
+    ('read API without the Attendance URL', 'check',
+     'cirrus-recognition-api: missing settings its entry point reads: CIRRUS_ATTENDANCE_BASE_URL',
+     {'services': {'recognition-api': {'gatewayEnv': None}}}),
     ('read API on the recognition guest', 'check', 'cirrus-recognition-api: nodeSelector',
      {'services': {'recognition-api': {'pool': 'recognition'}}}),
     ('a topic left out', 'check', 'differ from infrastructure/kafka/topics.json',
