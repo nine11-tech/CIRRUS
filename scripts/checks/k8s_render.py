@@ -17,12 +17,15 @@ The manifests are then checked:
              file: a Secret volume is mounted only in an init container, which copies it into
              a read-only, in-memory /run/cirrus/secrets for the service; no other plain env
              value has a credential-like name; tracked fixtures hold no Secret
-  settings   the attendance, notifications, recognition and recognition-api containers get
-             every setting their entry points and Keystone factories read at startup
+  settings   the auth, students, attendance, notifications, recognition and recognition-api
+             containers run their entry point (SERVICE_COMMANDS) and get every setting it and
+             its Keystone factory read at startup
              (SERVICE_SETTINGS), with the values or shape they require (SETTING_VALUES,
              SETTING_RULES), and none they refuse (FORBIDDEN_SETTINGS); each file the code
              reads as private (owner-only, no symlink) is a credentialFiles copy, never a
              ConfigMap or a plain path (PRIVATE_FILES)
+  probes     auth and students are ready on GET /healthz with a timeout above the services'
+             5 s database and socket timeouts, and have no liveness probe (HEALTH_PROBES)
   model      the recognition worker's CIRRUS_RECOGNITION_MODEL_CACHE is a read-only mount of a
              read-only PersistentVolumeClaim, not an empty or writable volume
   web        teacher-web (S03-24) is static files only: one container, no setting, no
@@ -87,12 +90,12 @@ ROLE_LOGINS = {
     'notifications_worker': ('cirrus-notifications', 'CIRRUS_NOTIFICATIONS_DSN_FILE'),
     'recognition_worker': ('cirrus-recognition', 'CIRRUS_RECOGNITION_DSN_FILE'),
     'recognition_api': ('cirrus-recognition-api', 'CIRRUS_RECOGNITION_DSN_FILE'),
+    'students_api': ('cirrus-students', 'CIRRUS_STUDENTS_DSN_FILE'),
 }
 # Roles whose workload the chart does not run yet: the Job still sets them, from this Secret,
 # so the DSN Secret exists when the workload lands (infrastructure/kubernetes/README.md, Not yet).
 JOB_ONLY_LOGINS = {
     'attendance_finalizer': 'cirrus-attendance-finalizer-db',  # runtime_main --mode outbox
-    'students_api': 'cirrus-students-db',  # services/students has no entry point yet
 }
 RESERVATIONS = 'cirrus-capacity-reservations'
 TEACHER_WEB = 'cirrus-teacher-web'
@@ -111,12 +114,15 @@ CREDENTIAL_FILE_DIR = '/run/cirrus/secrets'
 SCALED_OBJECT = 'infrastructure/kubernetes/autoscaling/recognition-scaledobject.yaml'
 # The Keystone validator's settings (services/auth/keystone.py _configured_validator), read
 # by the identity factory each service loads: live_attendance_validator for attendance,
-# recognition_validator for the read API (services/auth/README.md#keystone-integration).
-KEYSTONE_SETTINGS = {
+# recognition_validator for the read API, students_validator for students
+# (services/auth/README.md#keystone-integration). auth_validator gives services no rights and
+# reads no service map, and services/startup.py requires the other four (KEYSTONE_SETTINGS there).
+SERVICE_MAP_SETTING = 'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE'
+STARTUP_KEYSTONE_SETTINGS = {
     'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE', 'CIRRUS_KEYSTONE_CA_FILE',
     'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID', 'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE',
-    'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE',
 }
+KEYSTONE_SETTINGS = STARTUP_KEYSTONE_SETTINGS | {SERVICE_MAP_SETTING}
 TRIGGER_AUTH = 'infrastructure/kubernetes/autoscaling/recognition-kafka-triggerauthentication.yaml'
 KAFKA = 'cirrus-kafka'
 # Settings that make a workload a Kafka client; each such client must verify the broker (S03-17).
@@ -125,6 +131,13 @@ KAFKA_CA_SETTING = 'CIRRUS_KAFKA_CA_FILE'
 LOOPBACK = ('localhost', '127.0.0.1', '[::1]')
 TLS_VERSIONS = {'TLSv1.2', 'TLSv1.3'}
 SERVICE_SETTINGS = {
+    'cirrus-auth': STARTUP_KEYSTONE_SETTINGS | {  # services/auth/__main__.py prepare
+        'CIRRUS_AUTH_BIND_HOST', 'CIRRUS_AUTH_PORT',
+    },
+    'cirrus-students': KEYSTONE_SETTINGS | {  # services/students/__main__.py prepare
+        'CIRRUS_STUDENTS_BIND_HOST', 'CIRRUS_STUDENTS_PORT', 'CIRRUS_STUDENTS_PROJECT_ID',
+        'CIRRUS_STUDENTS_DSN_FILE',
+    },
     'cirrus-attendance': KEYSTONE_SETTINGS | {  # services/attendance/__main__.py
         'CIRRUS_ATTENDANCE_AUTH_FACTORY', 'CIRRUS_ATTENDANCE_BIND_HOST', 'CIRRUS_ATTENDANCE_PORT',
         'CIRRUS_ATTENDANCE_PROJECT_ID', 'CIRRUS_DATABASE_DSN_FILE', 'CIRRUS_MAX_PHOTO_BYTES',
@@ -156,6 +169,8 @@ SERVICE_SETTINGS = {
 }
 # The entry point a workload must run, where the image's default would not start the service.
 SERVICE_COMMANDS = {
+    'cirrus-auth': ['python3', '-B', '-m', 'services.auth'],  # never --synthetic
+    'cirrus-students': ['python3', '-B', '-m', 'services.students'],
     'cirrus-notifications': ['python3', '-B', '-m', 'services.notifications.notifications', '--from-environment'],
 }
 # Values a setting must have where the chart sets it.
@@ -166,6 +181,10 @@ FORBIDDEN_SETTINGS = {
     # start (services/recognition/__main__.py attendance_bearer).
     ('cirrus-recognition-api', 'CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE'):
         'test-only; the API takes exactly one of it and CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE',
+    # CIRRUS_AUTH_MODE=fake selects the synthetic demo; without --synthetic, Auth refuses it.
+    ('cirrus-auth', 'CIRRUS_AUTH_MODE'): 'it selects the synthetic demo, which the real Auth refuses',
+    # auth_validator gives services no rights and never reads the map: do not hand it over.
+    ('cirrus-auth', SERVICE_MAP_SETTING): 'Auth gives services no rights and does not read the service map',
 }
 # Files the code opens as private: regular, owned by the service user, mode 0400/0600, one
 # link, no symlink (services/auth/keystone.py _credential and _private_object,
@@ -178,6 +197,7 @@ PRIVATE_FILES = {
     'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE', 'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE',
     'CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE', 'CIRRUS_DATABASE_DSN_FILE',
     'CIRRUS_RECOGNITION_DSN_FILE', 'CIRRUS_SWIFT_CREDENTIAL_FILE', 'CIRRUS_NOTIFICATIONS_DSN_FILE',
+    'CIRRUS_STUDENTS_DSN_FILE',  # services/startup.py private_line
 }
 # The worker loads the pinned models from this folder (services/recognition/runtime.py).
 MODEL_WORKLOAD = 'cirrus-recognition'
@@ -205,8 +225,33 @@ def attendance_base_url_problem(value):
     return None
 
 
+def bind_host_problem(value):
+    """Why services/startup.py bind_address would refuse this host, or None."""
+    if not re.fullmatch(r'[A-Za-z0-9.-]+', value or ''):
+        return 'must be a host name or an IPv4 address, never IPv6'
+    return None
+
+
+def bind_port_problem(value):
+    """Why services/startup.py bind_address would refuse this port, or None."""
+    if not re.fullmatch(r'[1-9][0-9]{0,4}', value or '') or int(value) > 65535:
+        return 'must be a port from 1 to 65535'
+    return None
+
+
 # Settings whose shape the entry point checks at startup: (workload, setting) -> problem or None.
-SETTING_RULES = {('cirrus-recognition-api', 'CIRRUS_ATTENDANCE_BASE_URL'): attendance_base_url_problem}
+SETTING_RULES = {
+    ('cirrus-recognition-api', 'CIRRUS_ATTENDANCE_BASE_URL'): attendance_base_url_problem,
+    ('cirrus-auth', 'CIRRUS_AUTH_BIND_HOST'): bind_host_problem,
+    ('cirrus-auth', 'CIRRUS_AUTH_PORT'): bind_port_problem,
+    ('cirrus-students', 'CIRRUS_STUDENTS_BIND_HOST'): bind_host_problem,
+    ('cirrus-students', 'CIRRUS_STUDENTS_PORT'): bind_port_problem,
+}
+# Readiness on GET /healthz, with a timeout above this many seconds: the Students probe runs
+# SELECT 1 with connect_timeout=5 (services/students/store.py), and both servers give a slow
+# client 5 s or more (services/auth/http.py, services/students/http.py). Readiness only: a
+# Keystone or database outage must not restart the process (the services' READMEs).
+HEALTH_PROBES = {'cirrus-auth': 5, 'cirrus-students': 5}
 
 HELM_SCRIPT = r'''set -eu
 export HELM_CACHE_HOME=/tmp/helm/cache HELM_CONFIG_HOME=/tmp/helm/config HELM_DATA_HOME=/tmp/helm/data
@@ -221,6 +266,19 @@ helm template convert /tmp/convert
 
 
 # --- inputs -------------------------------------------------------------------------------
+
+def libpq_variables():
+    """The libpq variables Students refuses, from the module the service itself uses."""
+    text = (ROOT / 'services/libpq_env.py').read_text(encoding='utf-8')
+    block = re.search(r'LIBPQ_VARIABLES = frozenset\(\{(.*?)\}\)', text, re.S).group(1)
+    return sorted(re.findall(r"'(PG[A-Z_]+)'", block))
+
+
+# Students takes its DSN from its file only and refuses every libpq variable, even empty
+# (services/students/__main__.py refuse_pg_environment, services/libpq_env.py).
+FORBIDDEN_SETTINGS.update({('cirrus-students', name): 'Students refuses libpq variables; the DSN comes only '
+                           'from CIRRUS_STUDENTS_DSN_FILE' for name in libpq_variables()})
+
 
 def load_manifest(root):
     return tomllib.loads((Path(root) / MANIFEST).read_text(encoding='utf-8'))
@@ -482,6 +540,30 @@ def check_private_files(docs):
                     problems.append(f'{name}/{container.get("name")}: {env["name"]} must be a '
                                     f'credentialFiles copy in {CREDENTIAL_FILE_DIR}; the service refuses '
                                     'a ConfigMap, a Secret volume or any symlink')
+    return problems
+
+
+def check_health_probes(docs):
+    """auth and students: readiness on GET /healthz (port http) with a long enough timeout,
+    and no liveness probe."""
+    problems = []
+    for _, name, spec in workloads(docs):
+        floor = HEALTH_PROBES.get(name)
+        if floor is None:
+            continue
+        for container in spec.get('containers') or []:
+            where = f'{name}/{container.get("name")}'
+            probe = container.get('readinessProbe') or {}
+            get = probe.get('httpGet') or {}
+            if get.get('path') != '/healthz' or get.get('port') != 'http':
+                problems.append(f'{where}: needs a readinessProbe on GET /healthz, port http')
+            elif int(probe.get('timeoutSeconds') or 1) <= floor:
+                problems.append(f'{where}: readinessProbe timeoutSeconds must exceed {floor} s, the '
+                                'service\'s own database and socket timeout')
+            for kind in ('livenessProbe', 'startupProbe'):
+                if kind in container:
+                    problems.append(f'{where}: no {kind}; /healthz is for readiness only, and a Keystone '
+                                    'or database outage must not restart the process')
     return problems
 
 
@@ -904,7 +986,7 @@ def check_manifests(root, docs, release=False):
         return ['render produced no workload']
     return (check_images(docs, pinned, placeholders, release) + check_resources(docs)
             + check_credential_files(docs) + check_private_files(docs) + check_service_settings(docs)
-            + check_model_cache(docs) + check_keystone_ca(docs) + check_teacher_web(docs)
+            + check_health_probes(docs) + check_model_cache(docs) + check_keystone_ca(docs) + check_teacher_web(docs)
             + check_topics(root, docs) + check_roles(root, docs) + check_kafka_tls(root, docs)
             + check_autoscaling_handoff(docs, scaled)
             + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools, scaled))
@@ -959,7 +1041,7 @@ MUTATIONS = (
     ('credential in plain env', 'helm', 'env CIRRUS_DB_PASSWORD looks like a credential',
      {'services': {'attendance': {'env': {'CIRRUS_DB_PASSWORD': 'x'}}}}),
     ('secret reference without key', 'helm', 'secretEnv/CIRRUS_DB_PASSWORD',
-     {'services': {'students': {'secretEnv': {'CIRRUS_DB_PASSWORD': {'key': None}}}}}),
+     {'services': {'students': {'secretEnv': {'CIRRUS_DB_PASSWORD': {'name': 'cirrus-students-db', 'key': None}}}}}),
     ('service on the wrong VM', 'check', 'cirrus-recognition: nodeSelector',
      {'services': {'recognition': {'pool': 'general'}}}),
     ('general pool over budget', 'check', 'pool general: memory limits',
@@ -1043,9 +1125,83 @@ MUTATIONS = (
     ('notifications DSN moved, not its role', 'check', 'notifications_worker reads Secret',
      {'services': {'notifications': {'credentialFiles': {'CIRRUS_NOTIFICATIONS_DSN_FILE': {
          'name': 'cirrus-notifications-db-v2', 'key': 'dsn'}}}}}),
-    # Roles the Job sets before their workload exists (#61): each from its agreed Secret.
+    # Auth (S03-24, #61): its real entry point, its Keystone settings, never the demo.
+    ('auth without its start command', 'check', 'cirrus-auth: must run python3 -B -m services.auth',
+     {'services': {'auth': {'command': None}}}),
+    ('auth in its synthetic demo', 'check', 'cirrus-auth: must run python3 -B -m services.auth',
+     {'services': {'auth': {'args': ['--synthetic']}}}),
+    ('auth with the fake identity mode', 'check', 'cirrus-auth: CIRRUS_AUTH_MODE must not be set',
+     {'services': {'auth': {'env': {'CIRRUS_AUTH_MODE': 'fake'}}}}),
+    ('auth without its bind host', 'check',
+     'cirrus-auth: missing settings its entry point reads: CIRRUS_AUTH_BIND_HOST',
+     {'services': {'auth': {'env': {'CIRRUS_AUTH_BIND_HOST': None}}}}),
+    ('auth without the module scopes', 'check',
+     'cirrus-auth: missing settings its entry point reads: CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE',
+     {'services': {'auth': {'credentialFiles': {'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE': None}}}}),
+    ('auth given the service map', 'check', 'cirrus-auth: CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE must not be set',
+     {'services': {'auth': {'credentialFiles': {'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE': {
+         'name': 'cirrus-service-identities', 'key': 'service-identities.json'}}}}}),
+    ('auth validation credential from a ConfigMap', 'check',
+     'cirrus-auth/auth: CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE must be a credentialFiles copy',
+     {'services': {'auth': {
+         'credentialFiles': {'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE': None},
+         'configFiles': {'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE': {'configMap': 'cirrus-keystone-validation',
+                                                                        'key': 'credential.json'}}}}}),
+    ('auth Keystone CA from key ca.pem', 'check',
+     'cirrus-auth: volume "cfg-cirrus-keystone-ca-file" reads ConfigMap cirrus-keystone-ca with keys',
+     {'services': {'auth': {'configFiles': {'CIRRUS_KEYSTONE_CA_FILE': {'key': 'ca.pem'}}}}}),
+    ('auth bound to IPv6', 'check', "cirrus-auth: CIRRUS_AUTH_BIND_HOST='::' must be a host name or an IPv4 address",
+     {'services': {'auth': {'env': {'CIRRUS_AUTH_BIND_HOST': '::'}}}}),
+    ('auth probe timeout within 5 s', 'check', 'cirrus-auth/auth: readinessProbe timeoutSeconds must exceed 5 s',
+     {'services': {'auth': {'probes': {'readinessProbe': {'timeoutSeconds': 5}}}}}),
+    # Students (S03-24, #61): its entry point, the students_api DSN copy and the service map.
+    ('students without its start command', 'check', 'cirrus-students: must run python3 -B -m services.students',
+     {'services': {'students': {'command': None}}}),
+    ('students without its project', 'helm', 'env CIRRUS_STUDENTS_PROJECT_ID is a deployment input',
+     {'services': {'students': {'env': {'CIRRUS_STUDENTS_PROJECT_ID': ''}}}}),
+    ('students without the service map', 'check',
+     'cirrus-students: missing settings its entry point reads: CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE',
+     {'services': {'students': {'credentialFiles': {'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE': None}}}}),
+    ('students service map from a ConfigMap', 'check',
+     'cirrus-students/students: CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE must be a credentialFiles copy',
+     {'services': {'students': {
+         'credentialFiles': {'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE': None},
+         'configFiles': {'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE': {'configMap': 'cirrus-service-identities',
+                                                                     'key': 'service-identities.json'}}}}}),
+    ('students without the Keystone CA', 'check',
+     'cirrus-students: missing settings its entry point reads: CIRRUS_KEYSTONE_CA_FILE',
+     {'services': {'students': {'configFiles': None}}}),
+    ('students Keystone CA from another ConfigMap', 'check',
+     'cirrus-students/students: CIRRUS_KEYSTONE_CA_FILE must be key ca.crt of ConfigMap cirrus-keystone-ca',
+     {'services': {'students': {'configFiles': {'CIRRUS_KEYSTONE_CA_FILE': {'configMap': 'cirrus-other-ca'}}}}}),
+    ('students DSN from a ConfigMap', 'check', 'CIRRUS_STUDENTS_DSN_FILE must be the credential-file copy',
+     {'services': {'students': {'credentialFiles': {'CIRRUS_STUDENTS_DSN_FILE': None}, 'configFiles': {
+         'CIRRUS_STUDENTS_DSN_FILE': {'configMap': 'cirrus-students-db', 'key': 'dsn'}}}}}),
+    ('students DSN as a secretEnv value', 'check', 'CIRRUS_STUDENTS_DSN_FILE must be the credential-file copy',
+     {'services': {'students': {'credentialFiles': {'CIRRUS_STUDENTS_DSN_FILE': None}, 'secretEnv': {
+         'CIRRUS_STUDENTS_DSN_FILE': {'name': 'cirrus-students-db', 'key': 'dsn'}}}}}),
+    ('students DSN as a plain path', 'check', 'CIRRUS_STUDENTS_DSN_FILE must be the credential-file copy',
+     {'services': {'students': {'credentialFiles': {'CIRRUS_STUDENTS_DSN_FILE': None},
+                                'env': {'CIRRUS_STUDENTS_DSN_FILE': '/etc/cirrus/students.dsn'}}}}),
+    ('students DSN moved, not its role', 'check', 'students_api reads Secret',
+     {'services': {'students': {'credentialFiles': {'CIRRUS_STUDENTS_DSN_FILE': {
+         'name': 'cirrus-students-db-v2', 'key': 'dsn'}}}}}),
     ('students_api role left out', 'check', 'differ from database/roles',
      {'databaseRoles': {'logins': {'students_api': None}}}),
+    ('students with a libpq variable', 'check', 'cirrus-students: PGHOST must not be set',
+     {'services': {'students': {'env': {'PGHOST': 'cirrus-postgres'}}}}),
+    ('students bound to IPv6', 'check',
+     "cirrus-students: CIRRUS_STUDENTS_BIND_HOST='::' must be a host name or an IPv4 address",
+     {'services': {'students': {'env': {'CIRRUS_STUDENTS_BIND_HOST': '::'}}}}),
+    ('students probe at the default 1 s timeout', 'check',
+     'cirrus-students/students: readinessProbe timeoutSeconds must exceed 5 s',
+     {'services': {'students': {'probes': {'readinessProbe': {'timeoutSeconds': None}}}}}),
+    ('students without a readiness probe', 'check',
+     'cirrus-students/students: needs a readinessProbe on GET /healthz',
+     {'services': {'students': {'probes': None}}}),
+    ('students restarted by a liveness probe', 'check', 'cirrus-students/students: no livenessProbe',
+     {'services': {'students': {'probes': {'livenessProbe': {'httpGet': {'path': '/healthz', 'port': 'http'}}}}}}),
+    # Roles the Job sets before their workload exists (#61): each from its agreed Secret.
     ('attendance_finalizer from another Secret', 'check', 'attendance_finalizer reads Secret',
      {'databaseRoles': {'logins': {'attendance_finalizer': {'name': 'cirrus-attendance-db', 'key': 'dsn'}}}}),
     ('Kafka without TLS settings', 'helm', 'tls',
