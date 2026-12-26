@@ -268,8 +268,8 @@ python3 -B -m services.attendance --factory services.attendance.runtime_factory:
 - `attendance` is the HTTP API with its photo.stored dispatcher, as `cirrus-attendance` on
   port 8080, the Service the gateway routes `/api/v1/attendance` to by its port name `http`.
   The [Attendance README](../../services/attendance/README.md#s03-24-release-factory-r3r5-handoff)
-  shows `--port 8083`; the chart keeps the port it already had, and the render check requires
-  `--port` to equal the container's `http` port. Readiness is GET `/healthz` (SELECT 1, with
+  shows the same `--port 8080`, now also the default; the render check requires `--port` to
+  equal the container's `http` port. Readiness is GET `/healthz` (SELECT 1, with
   the DSN's 5 s connect timeout), timeout 7 s, and there is no liveness probe: a database
   outage must not restart the process (`HEALTH_PROBES`). It reads `CIRRUS_DATABASE_DSN_FILE`
   (`attendance_api`), the Swift settings, the live Keystone validator's files, its own
@@ -286,7 +286,12 @@ python3 -B -m services.attendance --factory services.attendance.runtime_factory:
   on the HTTP workload, and a role's DSN Secret mounted by any workload but that role's, under
   any setting name. Both workloads refuse every libpq variable (`PGHOST`, `PGPASSFILE`, …):
   the factories do too (`services/libpq_env.py`). The DSN files are whole DSNs naming host,
-  dbname, user and password; the factories refuse any other login.
+  dbname, user and password; the factories refuse any other login. The factories also refuse
+  each other's credentials at start (#202): the HTTP one `CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE`,
+  the finalizer `CIRRUS_DATABASE_DSN_FILE`, `CIRRUS_SWIFT_CREDENTIAL_FILE` and any
+  `CIRRUS_KEYSTONE_*_CREDENTIAL_FILE`, so the render check catches before install what the
+  pods would refuse. Both stop on SIGTERM and flush Kafka for up to 10 s, inside the default
+  30 s grace period (the chart sets no `terminationGracePeriodSeconds`).
 - **Students and Recognition through the gateway** (#61, option A, agreed by @mizolah123,
   @khalidfaqir and @ChAoUiv04sh). `gateway.floatingIp` is the one deployment input, with no
   default; the chart builds `CIRRUS_STUDENTS_BASE_URL=https://<floating IP>/api/v1/students`
