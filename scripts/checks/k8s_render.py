@@ -213,6 +213,13 @@ FORBIDDEN_SETTINGS = {
     ('cirrus-attendance', 'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE'):
         'the finalizer login belongs to cirrus-attendance-finalizer only',
 }
+# The finalizer refuses the HTTP process's credential settings itself (#202 P2-3,
+# runtime_factory.py finalizer_config): the attendance_api DSN, the Swift credential and every
+# CIRRUS_KEYSTONE_*_CREDENTIAL_FILE. EXACT_SETTINGS already keeps them out; this names why.
+FORBIDDEN_SETTINGS.update({
+    ('cirrus-attendance-finalizer', name): 'the Attendance finalizer refuses the HTTP credential settings'
+    for name in ('CIRRUS_DATABASE_DSN_FILE', 'CIRRUS_SWIFT_CREDENTIAL_FILE',
+                 'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE', 'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE')})
 # Workloads that get their SERVICE_SETTINGS and nothing else: no other setting, no envFrom and
 # no volume beyond /tmp and the copies and ConfigMaps of those settings (least privilege, #202).
 EXACT_SETTINGS = {'cirrus-attendance-finalizer'}
@@ -1494,6 +1501,14 @@ MUTATIONS = (
      'cirrus-attendance-finalizer/attendance-finalizer: takes only CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE',
      {'services': {'attendance-finalizer': {'credentialFiles': {'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE': {
          'name': 'cirrus-keystone-validation', 'key': 'credential.json'}}}}}),
+    ('finalizer with the Swift credential', 'check',
+     'cirrus-attendance-finalizer: CIRRUS_SWIFT_CREDENTIAL_FILE must not be set: the Attendance finalizer refuses',
+     {'services': {'attendance-finalizer': {'credentialFiles': {'CIRRUS_SWIFT_CREDENTIAL_FILE': {
+         'name': 'cirrus-attendance-swift', 'key': 'credential.json'}}}}}),
+    ('finalizer with the Attendance service credential', 'check',
+     'cirrus-attendance-finalizer: CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE must not be set: the Attendance finalizer',
+     {'services': {'attendance-finalizer': {'credentialFiles': {'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE': {
+         'name': 'cirrus-attendance-keystone', 'key': 'credential.json'}}}}}),
     ('finalizer with the Keystone CA', 'check',
      'cirrus-attendance-finalizer/attendance-finalizer: takes only CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE',
      {'services': {'attendance-finalizer': {'configFiles': {'CIRRUS_KEYSTONE_CA_FILE': {

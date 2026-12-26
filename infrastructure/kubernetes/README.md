@@ -587,7 +587,7 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 156 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 158 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
@@ -617,7 +617,8 @@ dependency URL over `http`, by host name, on a second address, on another path o
 the dependency CA from the Keystone CA or another key or left out, its service credential left
 out or from a ConfigMap, the finalizer DSN or its Secret under another name, a libpq variable,
 and its probe too short, missing or a liveness probe; the finalizer left out, without or with
-another command, with the HTTP DSN, a Keystone credential or CA, a Swift setting, a Secret
+another command, with the HTTP DSN, a Keystone credential or CA, the Swift or its own Keystone
+credential (each also refused by name, as `finalizer_config` refuses them), a Swift setting, a Secret
 value, a libpq variable or a model volume, two replicas, a port and Service, without the
 Kafka CA, its DSN from a ConfigMap or moved without its role, holding the HTTP login, or on
 the recognition guest;

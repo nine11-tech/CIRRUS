@@ -570,6 +570,19 @@ class RenderCheckTests(unittest.TestCase):
                 read |= via_factory  # live_attendance_validator, through startup.keystone_validator
                 read |= set(re.findall(names, (ROOT / 'services/auth/service_token.py').read_text()))
             refused_here = {s for w, s in k8s.FORBIDDEN_SETTINGS if w == name}
+            # A name ending in _ is a prefix the factory refuses as a family (finalizer_config:
+            # name.startswith('CIRRUS_KEYSTONE_') and name.endswith('_CREDENTIAL_FILE')). Every
+            # setting of that family the chart knows must be refused here too.
+            for prefix in {n for n in read if n.endswith('_')}:
+                with self.subTest(service=name, prefix=prefix):
+                    body = ''.join(function(f) for f in functions)
+                    suffix = re.search(r"startswith\('" + prefix + r"'\) and name\.endswith\('(\w+)'\)", body)
+                    self.assertIsNotNone(suffix, f'{prefix} is read, not refused as a family')
+                    family = {s for settings in k8s.SERVICE_SETTINGS.values() for s in settings
+                              if s.startswith(prefix) and s.endswith(suffix.group(1))}
+                    self.assertTrue(family)
+                    self.assertLessEqual(family, refused_here)
+                read.discard(prefix)
             with self.subTest(service=name):
                 self.assertEqual(read - optional - refused_here, k8s.SERVICE_SETTINGS[name])
                 self.assertFalse(refused_here & k8s.SERVICE_SETTINGS[name])
