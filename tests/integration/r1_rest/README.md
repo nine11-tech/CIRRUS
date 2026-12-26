@@ -66,11 +66,13 @@ cannot establish production credential isolation or live role grants.
 
 `acceptance_standin.mjs` runs `npm run test:acceptance -- --mode deployment`
 through a loopback TLS front with a throwaway CA. It needs `certutil`
-(`libnss3-tools`), or `CIRRUS_CERTUTIL_PATH` set to it. It checks six cases: pass,
-CSV mismatch, missing provenance, unreachable service, refused login, and a
+(`libnss3-tools`), or `CIRRUS_CERTUTIL_PATH` set to it. It checks eight cases: pass,
+the #61 checkpoint plan with two unknown faces, CSV mismatch, image digest mismatch,
+missing provenance, unreachable service, refused login, and a
 roster failure after sign-in that must still sign out.
-Its provenance file is synthetic. The model checksums repeat the lock and the
-image digests describe no image. Every report is labelled `stand_in` with
+Its provenance file is synthetic. The model checksums and image digests repeat the
+configured pins. An image that is not built yet gets a made-up digest, which only
+a stand-in accepts. Every report is labelled `stand_in` with
 `deploymentEvidence: false`. Reports go to `.local/acceptance/standin/`.
 
 ```bash

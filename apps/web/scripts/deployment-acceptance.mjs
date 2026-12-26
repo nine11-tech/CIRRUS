@@ -14,8 +14,16 @@ export const STAGES = ["sign_in", "roster", "session", "upload", "recognition", 
 export const INPUTS = ["base-url", "ca", "credentials", "roster", "photo", "expected-csv", "provenance"];
 // S04-10 must observe a running image for each workload the release checklist requires. Extra workloads are allowed.
 export const RELEASE_CHECKLIST = "config/release-checklist.json";
+// The runner also drives or depends on these. The S04-15 checklist does not list them.
+export const RUNNER_WORKLOADS = ["teacher-web", "recognition-api", "attendance-finalizer"];
+// Each workload's pin in infrastructure/versions.toml ([images.<key>]). Some workloads share an image.
+export const IMAGE_PINS = { auth: "cirrus-auth", students: "cirrus-students", recognition: "cirrus-recognition",
+  "recognition-api": "cirrus-recognition", attendance: "cirrus-attendance", "attendance-finalizer": "cirrus-attendance",
+  notifications: "cirrus-notifications", "teacher-web": "cirrus-teacher-web", migrations: "cirrus-migrations",
+  postgresql: "postgres", kafka: "kafka", gateway: "traefik" };
 const SPEC_REASONS = new Set(["demo_build_detected", "service_worker_active", "login_refused", "review_plan_incomplete"]);
 const MAX_PHOTO_BYTES = 10 * 1024 * 1024;
+const TOOL_TIMEOUT_MS = 30_000;
 const MAX_PROVENANCE_AGE_MS = 24 * 60 * 60 * 1000;
 const UNREACHABLE = new Set(["ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "ETIMEDOUT", "EHOSTUNREACH", "ENETUNREACH",
   "EHOSTDOWN", "ENETDOWN", "ECONNABORTED"]);
@@ -24,6 +32,13 @@ const hex = (length) => ({ test: (value) => typeof value === "string" && new Reg
 const identifierPattern = /^[A-Za-z0-9._:-]{1,128}$/;
 const identifier = { test: (value) => typeof value === "string" && identifierPattern.test(value) };
 const nonEmpty = (value) => typeof value === "string" && value.trim().length > 0;
+
+/** The digest pinned for a workload, or null for a missing pin, "not built" or the all-zero placeholder. */
+function pinnedDigest(workload, entries = []) {
+  const current = entries.find(({ id }) => id === IMAGE_PINS[workload])?.current;
+  const digest = /^[^\s@]+@(sha256:[a-f0-9]{64})$/.exec(current ?? "")?.[1] ?? null;
+  return digest === `sha256:${"0".repeat(64)}` ? null : digest;
+}
 
 /** Validate an S04-10 runtime provenance document. Never fills a gap from configured pins. */
 export function validateProvenance(document, configured, commitSha, { requiredWorkloads, now = Date.now() }) {
@@ -65,13 +80,24 @@ export function validateProvenance(document, configured, commitSha, { requiredWo
     installationId: document.installationId,
     collectedAt: document.collectedAt,
     models: models.map(({ id, sha256: digest }) => ({ id, sha256: digest, matchesConfigured: digest === selected.get(id) })),
-    images: images.map(({ workload, image, digest, platform }) => ({ workload, image, digest, platform,
-      required: requiredWorkloads.includes(workload) })),
+    images: images.map(({ workload, image, digest, platform }) => {
+      const pinned = pinnedDigest(workload, configured.images?.entries);
+      return { workload, image, digest, platform, required: requiredWorkloads.includes(workload),
+        matchesConfigured: pinned === null ? null : digest === pinned };
+    }),
   };
   if (document.commitSha !== commitSha) return { status: "failed", reason: "provenance_commit_mismatch", observed };
   if (!observed.models.every(({ matchesConfigured }) => matchesConfigured)) {
     return { status: "failed", reason: "model_checksum_mismatch", observed };
   }
+  const named = (test) => observed.images.filter(test).map(({ workload }) => workload);
+  const different = named(({ matchesConfigured }) => matchesConfigured === false);
+  if (different.length > 0) {
+    return { status: "failed", reason: "image_digest_mismatch", workloads: different, observed };
+  }
+  const unpinned = named(({ workload, required, matchesConfigured }) => matchesConfigured === null
+    && (required || Object.hasOwn(IMAGE_PINS, workload)));
+  if (unpinned.length > 0) return { status: "blocked", reason: "image_pin_missing", workloads: unpinned, observed };
   return { status: "ok", observed };
 }
 
@@ -189,9 +215,10 @@ async function privateFile(path, root) {
 /** Read and check every input before any network use. Values never enter the report. */
 export async function loadInputs(values, root, configured, commitSha) {
   const checklist = JSON.parse(await readFile(join(root, RELEASE_CHECKLIST), "utf8"));
-  const requiredWorkloads = checklist.required_image_workloads;
-  if (!Array.isArray(requiredWorkloads) || requiredWorkloads.length === 0
-    || !requiredWorkloads.every((name) => identifier.test(name))) throw new Error(`${RELEASE_CHECKLIST}: required_image_workloads`);
+  const listed = checklist.required_image_workloads;
+  if (!Array.isArray(listed) || listed.length === 0
+    || !listed.every((name) => identifier.test(name))) throw new Error(`${RELEASE_CHECKLIST}: required_image_workloads`);
+  const requiredWorkloads = [...new Set([...listed, ...RUNNER_WORKLOADS])];
   const missing = INPUTS.filter((name) => !values[name]);
   if (missing.length > 0) return { status: "missing", missing };
   const problems = [];
@@ -212,7 +239,9 @@ export async function loadInputs(values, root, configured, commitSha) {
     inputs.url = url;
   });
   await check("ca", async () => {
-    inputs.ca = await readFile(resolve(values.ca), "utf8");
+    const bytes = await readFile(resolve(values.ca));
+    inputs.ca = bytes.toString("utf8");
+    inputs.caSha256 = sha256(bytes);
     new X509Certificate(inputs.ca);
   });
   await check("credentials", async () => {
@@ -222,9 +251,11 @@ export async function loadInputs(values, root, configured, commitSha) {
     inputs.secrets = [credentials.username, credentials.password, credentials.project_id];
   });
   await check("roster", async () => {
-    const outcome = validateReviewPlan(JSON.parse(await readFile(resolve(values.roster), "utf8")));
+    const bytes = await readFile(resolve(values.roster));
+    const outcome = validateReviewPlan(JSON.parse(bytes));
     if (outcome.status !== "ok") throw Object.assign(new Error("roster"), { problems: outcome.problems });
     inputs.plan = outcome.plan;
+    inputs.planSha256 = sha256(bytes);
   });
   await check("photo", async () => {
     const bytes = await readFile(resolve(values.photo));
@@ -271,8 +302,9 @@ export async function preflight(url, ca, { lookup } = {}) {
   if (handshake.reason) return handshake;
   if (!handshake.address) return { reason: "service_unreachable" };
   const entry = await new Promise((done) => {
-    // Connect to the verified address; the certificate is still checked against the host name.
-    const call = request({ host: handshake.address, port, servername: servername ?? host, ca, path: "/", method: "GET", agent: false, timeout: 15_000,
+    // Connect to the verified address; the certificate is still checked against the host name, or against the
+    // address when the URL has an IP: the empty servername only means that no SNI is sent (RFC 6066).
+    const call = request({ host: handshake.address, port, servername: servername ?? "", ca, path: "/", method: "GET", agent: false, timeout: 15_000,
       headers: { accept: "text/html", host: url.host } }, (response) => {
       response.resume();
       done(response.statusCode === 200 && /^text\/html\b/.test(response.headers["content-type"] ?? "")
@@ -293,7 +325,7 @@ function secretForms(value) {
 }
 
 export function redact(text, secrets) {
-  return secrets.filter((value) => value.length >= 4).flatMap(secretForms).sort((a, b) => b.length - a.length)
+  return secrets.filter((value) => value.length > 0).flatMap(secretForms).sort((a, b) => b.length - a.length)
     .reduce((current, value) => current.split(value).join("[redacted]"), text);
 }
 
@@ -302,11 +334,16 @@ async function browserHome(home, ca) {
   const store = join(home, ".pki", "nssdb");
   await mkdir(store, { recursive: true, mode: 0o700 });
   const certutil = process.env.CIRRUS_CERTUTIL_PATH || "certutil";
+  const options = { stdio: "pipe", timeout: TOOL_TIMEOUT_MS };
   try {
-    execFileSync(certutil, ["-N", "-d", `sql:${store}`, "--empty-password"], { stdio: "pipe" });
-    execFileSync(certutil, ["-A", "-d", `sql:${store}`, "-n", "CIRRUS CA", "-t", "C,,"], { input: ca, stdio: "pipe" });
-  } catch {
-    throw new Error("Chromium's CA store could not be created. Install certutil (libnss3-tools) or set CIRRUS_CERTUTIL_PATH.");
+    execFileSync(certutil, ["-N", "-d", `sql:${store}`, "--empty-password"], options);
+    execFileSync(certutil, ["-A", "-d", `sql:${store}`, "-n", "CIRRUS CA", "-t", "C,,"], { ...options, input: ca });
+  } catch (error) {
+    if (["ENOENT", "EACCES"].includes(error.code)) {
+      throw Object.assign(new Error("certutil is missing. Install libnss3-tools or set CIRRUS_CERTUTIL_PATH."),
+        { blocked: "certutil_missing" });
+    }
+    throw new Error("certutil could not create Chromium's CA store.");
   }
   return home;
 }
@@ -348,9 +385,14 @@ export async function runBrowser({ web, artifacts, inputs, address, cli }) {
     process.stderr.write(redact(output, inputs.secrets));
     const raw = await optional(rawReport);
     if (raw !== null) {
-      const text = redact(raw.toString("utf8"), inputs.secrets);
-      await writeFile(join(scratch, "playwright.json"), text, { mode: 0o600 });
-      report = JSON.parse(text);
+      const text = raw.toString("utf8");
+      await writeFile(join(scratch, "playwright.json"), redact(text, inputs.secrets), { mode: 0o600 });
+      // Redacting a short value can break the JSON, so parse the original. A parse error would quote it.
+      try {
+        report = JSON.parse(text);
+      } catch {
+        throw new Error("Playwright's report is not valid JSON.");
+      }
     }
   } finally {
     // Keep only the outcome, the downloaded bytes and the redacted Playwright summary, also after an error.
@@ -375,7 +417,7 @@ export async function runDeployment({ values, report, root, web, artifacts, gold
   observed.model.files = [];
   report.target = { kind: standInFlag ? "stand_in" : "deployment", deploymentEvidence: false, origin: null,
     address: null };
-  report.inputs = { photo: null, expectedCsv: null, provenance: null };
+  report.inputs = { ca: null, roster: null, photo: null, expectedCsv: null, provenance: null };
   report.csv.expectedSha256 = null;
   report.csv.expectedSource = "input";
   report.csv.expectedMatchesFixture = null;
@@ -396,6 +438,8 @@ export async function runDeployment({ values, report, root, web, artifacts, gold
   report.target = { kind: standIn ? "stand_in" : "deployment", deploymentEvidence: false, origin: inputs.url.origin,
     address: null };
   report.inputs = {
+    ca: { sha256: inputs.caSha256 },
+    roster: { sha256: inputs.planSha256 },
     photo: { sha256: inputs.photo.sha256, bytes: inputs.photo.bytes, type: inputs.photo.type },
     expectedCsv: { sha256: sha256(inputs.expected) },
     provenance: { sha256: inputs.provenance.sha256 },
@@ -414,8 +458,10 @@ export async function runDeployment({ values, report, root, web, artifacts, gold
   observed.model = { status: null, sha256: null, files: provenance.models };
   observed.images = { status: null, digests: provenance.images };
   label();
-  if (inputs.provenance.status === "failed") {
-    report.result = { status: "failed", reason: inputs.provenance.reason };
+  // A missing pin blocks every target but a stand-in, whose images are not built. A different digest always fails.
+  const { status, reason, workloads } = inputs.provenance;
+  if (status === "failed" || (status === "blocked" && !standIn)) {
+    report.result = { status, reason, ...(workloads ? { workloads } : {}) };
     return;
   }
 
@@ -436,11 +482,20 @@ export async function runDeployment({ values, report, root, web, artifacts, gold
     report.result = { status: "blocked", reason: "working_tree_dirty" };
     return;
   }
-  const outcome = await browser({ web, artifacts, inputs, address: reachable.address });
+  let outcome;
+  try {
+    outcome = await browser({ web, artifacts, inputs, address: reachable.address });
+  } catch (error) {
+    if (!error.blocked) throw error;
+    console.error(error.message);
+    report.result = { status: "blocked", reason: error.blocked };
+    return;
+  }
   report.csv.downloadedSha256 = outcome.downloadedSha256;
   report.csv.exactMatch = outcome.exactMatch;
   report.checks = outcome.checks;
   report.recognition = outcome.recognition;
   report.result = outcome.result;
-  report.target.deploymentEvidence = !standIn && clean && outcome.result.status === "passed";
+  report.target.deploymentEvidence = !standIn && clean && report.csv.expectedMatchesFixture
+    && outcome.result.status === "passed";
 }

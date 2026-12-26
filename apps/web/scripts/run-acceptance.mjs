@@ -20,12 +20,12 @@ function git(...args) {
   return execFileSync("git", ["--no-optional-locks", "--literal-pathspecs", ...args], { cwd: root, encoding: "utf8" }).trimEnd();
 }
 
-async function configuredPins() {
+export async function configuredPins() {
   const lock = JSON.parse(await readFile(join(root, modelManifest), "utf8"));
   // The version manifest is TOML. Use the same standard library parser as make pins.
   const images = JSON.parse(execFileSync("python3", ["-c",
     "import json, sys, tomllib; print(json.dumps(tomllib.load(sys.stdin.buffer)['images']))"],
-  { input: await readFile(join(root, imageManifest)), encoding: "utf8" }));
+  { input: await readFile(join(root, imageManifest)), encoding: "utf8", timeout: 30_000 }));
   return {
     models: {
       source: modelManifest,
@@ -248,7 +248,7 @@ async function main() {
   await writeReport(path, report);
   const label = report.target?.kind === "stand_in" ? " (STAND-IN, not deployment evidence)" : "";
   console.log(`Acceptance ${report.result.status}${label}: ${path}`);
-  if (report.result.reason) console.error(report.result.reason);
+  if (report.result.reason) console.error([report.result.reason, ...(report.result.workloads ?? [])].join(" "));
   if (report.recognition && report.recognition.status !== "proven" && report.result.status !== "blocked") {
     console.error(`Recognition not proven: ${report.recognition.reason}`);
   }

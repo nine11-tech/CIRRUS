@@ -4,14 +4,14 @@ import { existsSync, writeFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { chmod, mkdtemp, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer as createHttpsServer } from "node:https";
-import { createServer as createTcpServer } from "node:net";
+import { connect as connectTcp, createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
 import { chromium } from "@playwright/test";
-import { summarizeDeployment, summarizeFixture, validateProvenance, validateReviewPlan } from "./run-acceptance.mjs";
-import { preflight, redact, runBrowser, runDeployment } from "./deployment-acceptance.mjs";
+import { configuredPins, summarizeDeployment, summarizeFixture, validateProvenance, validateReviewPlan } from "./run-acceptance.mjs";
+import { IMAGE_PINS, RUNNER_WORKLOADS, preflight, redact, runBrowser, runDeployment } from "./deployment-acceptance.mjs";
 
 const cli = fileURLToPath(new URL("./run-acceptance.mjs", import.meta.url));
 const golden = fileURLToPath(new URL("../../../tests/fixtures/attendance/expected-reviewed.csv", import.meta.url));
@@ -163,7 +163,8 @@ test("a manifest preflight failure invalidates an earlier successful report", as
       csv: { fixture: "tests/fixtures/attendance/expected-reviewed.csv" },
       result: { status: "passed" },
     }));
-    await writeFile(join(directory, "python3"), "#!/bin/sh\nexit 31\n", { mode: 0o700 });
+    // The stub reads its input first: otherwise the runner can get EPIPE before it sees the exit code.
+    await writeFile(join(directory, "python3"), "#!/bin/sh\ncat >/dev/null\nexit 31\n", { mode: 0o700 });
 
     const run = runAcceptance(["--report", path], { PATH: directory + delimiter + process.env.PATH });
     assert.equal(run.status, 2, run.stderr);
@@ -213,7 +214,13 @@ const lock = JSON.parse(await readFile(new URL("../../../services/recognition/ex
 const lockModels = lock.models.filter(({ id }) => lock.selected.includes(id)).map(({ id, sha256 }) => ({ id, sha256 }));
 const headSha = spawnSync("git", ["rev-parse", "HEAD"], { cwd: repository, encoding: "utf8" }).stdout.trim();
 const checklist = JSON.parse(await readFile(new URL("../../../config/release-checklist.json", import.meta.url), "utf8"));
-const workloads = checklist.required_image_workloads;
+const workloads = [...checklist.required_image_workloads, ...RUNNER_WORKLOADS];
+// The checkout's real pins, with a made-up digest for each image that is not built yet.
+const digestOf = (text) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
+const pins = (await configuredPins()).images.entries;
+const syntheticPins = pins.map((entry) => entry.id.startsWith("cirrus-")
+  ? { ...entry, current: `registry.invalid/${entry.id}:synthetic@${digestOf(entry.id)}` } : entry);
+const pinOf = (workload) => syntheticPins.find(({ id }) => id === IMAGE_PINS[workload]).current;
 // Synthetic test-only provenance. Its digests are made up and never describe a running image.
 function provenanceDocument(overrides = {}) {
   return {
@@ -225,13 +232,13 @@ function provenanceDocument(overrides = {}) {
     commitSha: headSha,
     models: lockModels.map(({ id, sha256 }) => ({ id, sha256 })),
     images: workloads.map((workload) => {
-      const digest = `sha256:${createHash("sha256").update(`synthetic-${workload}`).digest("hex")}`;
-      return { workload, image: `registry.invalid/cirrus/${workload}@${digest}`, digest, platform: "linux/amd64" };
+      const [name, digest] = pinOf(workload).split("@");
+      return { workload, image: `${name}@${digest}`, digest, platform: "linux/amd64" };
     }),
     ...overrides,
   };
 }
-const configured = { models: { selected: lockModels } };
+const configured = { models: { selected: lockModels }, images: { entries: syntheticPins } };
 const context = { requiredWorkloads: workloads };
 
 test("provenance: a complete observed document is accepted and keeps observed values", () => {
@@ -241,23 +248,23 @@ test("provenance: a complete observed document is accepted and keeps observed va
   assert.equal(outcome.observed.images.length, workloads.length);
 });
 
-test("provenance: every workload of the release checklist is required and extra workloads are recorded", () => {
+test("provenance: the eleven workloads are required and extra workloads are recorded", () => {
   assert.deepEqual(workloads, ["auth", "students", "recognition", "attendance", "notifications", "postgresql", "kafka",
-    "gateway"]);
-  for (const missing of ["postgresql", "kafka", "gateway"]) {
+    "gateway", "teacher-web", "recognition-api", "attendance-finalizer"]);
+  for (const missing of workloads) {
     const images = provenanceDocument().images.filter(({ workload }) => workload !== missing);
     const outcome = validateProvenance(provenanceDocument({ images }), configured, headSha, context);
     assert.equal(outcome.status, "invalid", missing);
     assert.ok(outcome.problems.includes("provenance.images"));
   }
   const digest = `sha256:${"9".repeat(64)}`;
-  const extra = { workload: "teacher-web", image: `registry.invalid/cirrus/teacher-web@${digest}`, digest,
+  const extra = { workload: "other", image: `registry.invalid/cirrus/other@${digest}`, digest,
     platform: "linux/arm64" };
   const outcome = validateProvenance(provenanceDocument({ images: [...provenanceDocument().images, extra] }), configured,
     headSha, context);
   assert.equal(outcome.status, "ok", JSON.stringify(outcome));
-  assert.deepEqual(outcome.observed.images.find(({ workload }) => workload === "teacher-web"),
-    { ...extra, required: false });
+  assert.deepEqual(outcome.observed.images.find(({ workload }) => workload === "other"),
+    { ...extra, required: false, matchesConfigured: null });
   assert.ok(outcome.observed.images.filter(({ required }) => required).length === workloads.length);
 });
 
@@ -305,9 +312,51 @@ test("provenance: an image reference must carry its own digest when it names one
     "invalid");
 });
 
+const withImage = (workload, change) => provenanceDocument({ images: provenanceDocument().images.map((entry) =>
+  entry.workload === workload ? { ...entry, ...change } : entry) });
+
+test("provenance: a malformed digest alone blocks", () => {
+  const digest = pinOf("auth").split("@")[1];
+  for (const bad of [digest.toUpperCase().replace("SHA256", "sha256"), digest.slice(0, -1), `${digest}0`, digest.slice(7)]) {
+    const outcome = validateProvenance(withImage("auth", { image: "registry.invalid/auth:1", digest: bad }), configured,
+      headSha, context);
+    assert.deepEqual([outcome.status, outcome.problems], ["invalid", ["provenance.images"]], bad);
+  }
+});
+
+test("provenance: each observed image digest must equal its pin, also for workloads that share an image", () => {
+  const digest = digestOf("another image");
+  for (const workload of workloads) {
+    const outcome = validateProvenance(withImage(workload, { image: `registry.invalid/other@${digest}`, digest }),
+      configured, headSha, context);
+    assert.deepEqual([outcome.status, outcome.reason, outcome.workloads], ["failed", "image_digest_mismatch", [workload]]);
+    assert.equal(outcome.observed.images.find((entry) => entry.workload === workload).matchesConfigured, false);
+  }
+  const migrations = { workload: "migrations", image: `registry.invalid/other@${digest}`, digest, platform: "linux/amd64" };
+  assert.equal(validateProvenance(provenanceDocument({ images: [...provenanceDocument().images, migrations] }), configured,
+    headSha, context).reason, "image_digest_mismatch");
+});
+
+test("provenance: a pin that is missing, not built or a placeholder blocks", () => {
+  const zero = `registry.invalid/cirrus-auth:0.0.0-placeholder@sha256:${"0".repeat(64)}`;
+  const withPin = (current) => ({ ...configured, images: { entries: syntheticPins.map((entry) =>
+    entry.id === "cirrus-auth" ? { ...entry, current } : entry) } });
+  const absent = { ...configured, images: { entries: syntheticPins.filter(({ id }) => id !== "cirrus-auth") } };
+  for (const pinned of [absent, ...["not built", "TBD", undefined, "registry.invalid/cirrus-auth:1", zero].map(withPin)]) {
+    const outcome = validateProvenance(provenanceDocument(), pinned, headSha, context);
+    assert.deepEqual([outcome.status, outcome.reason, outcome.workloads], ["blocked", "image_pin_missing", ["auth"]]);
+  }
+  // An observed all-zero digest does not make the placeholder a pin.
+  assert.equal(validateProvenance(withImage("auth", { image: zero, digest: zero.split("@")[1] }), withPin(zero), headSha,
+    context).status, "blocked");
+});
+
 test("provenance: a commit or model checksum that differs from the candidate fails the run", () => {
-  const commit = validateProvenance(provenanceDocument({ commitSha: "e".repeat(40) }), configured, headSha, context);
-  assert.deepEqual([commit.status, commit.reason], ["failed", "provenance_commit_mismatch"]);
+  const lastDigit = headSha.slice(0, -1) + (headSha.endsWith("0") ? "1" : "0");
+  for (const commitSha of ["e".repeat(40), lastDigit]) {
+    const commit = validateProvenance(provenanceDocument({ commitSha }), configured, headSha, context);
+    assert.deepEqual([commit.status, commit.reason], ["failed", "provenance_commit_mismatch"], commitSha);
+  }
   const models = lockModels.map((model, index) => index === 0 ? { ...model, sha256: "f".repeat(64) } : model);
   const model = validateProvenance(provenanceDocument({ models }), configured, headSha, context);
   assert.deepEqual([model.status, model.reason], ["failed", "model_checksum_mismatch"]);
@@ -519,6 +568,16 @@ test("deployment: invalid inputs block (HTTP URL, URL credentials, credentials i
     assert.equal(run.status, 2, run.stderr);
     assert.deepEqual((await readReport(path)).result.problems, ["credentials"]);
   });
+  await withDirectory(async (directory) => {
+    const path = join(directory, "symlink.json");
+    const inputs = await deploymentInputs(directory);
+    const link = join(directory, "credentials-link.json");
+    await symlink(inputs[inputs.indexOf("--credentials") + 1], link);
+    inputs[inputs.indexOf("--credentials") + 1] = link;
+    const run = runAcceptance(["--mode", "deployment", "--base-url", "https://127.0.0.1:1", ...inputs, "--report", path]);
+    assert.equal(run.status, 2, run.stderr);
+    assert.deepEqual((await readReport(path)).result.problems, ["credentials"]);
+  });
   const inside = join(repository, ".local", "acceptance", `credentials-test-${process.pid}.json`);
   await withDirectory(async (directory) => {
     const inputs = await deploymentInputs(directory);
@@ -593,6 +652,48 @@ test("deployment: a server certificate from another CA fails TLS verification", 
   });
 });
 
+test("TLS: the handshake and the page request each verify the certificate on their own", async () => {
+  await withDirectory(async (directory) => {
+    const good = makeCa(directory, "good-ca");
+    const bad = makeCa(directory, "bad-ca");
+    const requests = [];
+    const servers = [];
+    const listen = async (server) => {
+      await new Promise((done) => server.listen(0, "127.0.0.1", done));
+      servers.push(server);
+      return server.address().port;
+    };
+    const https = async (name, { cert, key }) => listen(createHttpsServer({ cert: await readFile(cert),
+      key: await readFile(key) }, (request, response) => {
+      requests.push([name, request.socket.servername]);
+      response.writeHead(200, { "content-type": "text/html" }).end("<!doctype html>");
+    }));
+    const ports = { good: await https("good", good), bad: await https("bad", bad) };
+    // Sends the first connection to the first server and the second one to the second server.
+    const visit = async (...order) => {
+      let connections = 0;
+      requests.length = 0;
+      const port = await listen(createTcpServer((socket) => {
+        const target = connectTcp(ports[order[Math.min(connections, order.length - 1)]], "127.0.0.1");
+        connections += 1;
+        for (const [from, to] of [[socket, target], [target, socket]]) from.on("error", () => to.destroy()).pipe(to);
+      }));
+      const outcome = await preflight(new URL(`https://127.0.0.1:${port}`), await readFile(good.ca, "utf8"));
+      return { outcome, connections, requests: [...requests] };
+    };
+    try {
+      // No server name is sent for an IP address.
+      assert.deepEqual(await visit("good", "good"),
+        { outcome: { address: "127.0.0.1" }, connections: 2, requests: [["good", false]] });
+      const refused = { reason: "tls_verification_failed" };
+      assert.deepEqual(await visit("bad", "good"), { outcome: refused, connections: 1, requests: [] });
+      assert.deepEqual(await visit("good", "bad"), { outcome: refused, connections: 2, requests: [] });
+    } finally {
+      for (const server of servers) server.close();
+    }
+  });
+});
+
 // The gateway CA's shape (S03-17): it may sign one address and no DNS name. The leaf is always for 127.0.0.1.
 function makeIpOnlyCa(directory, name, address) {
   openssl(["req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256", "-nodes", "-days", "1",
@@ -654,7 +755,7 @@ test("TLS: Node and Chromium each verify an IP-only CA, and refuse a wrong CA an
   });
 });
 
-test("TLS: on a fresh checkout without certutil, the message says what to install", async () => {
+test("TLS: without certutil the run is blocked and the message says what to install", async () => {
   await withDirectory(async (directory) => {
     const certutilPath = process.env.CIRRUS_CERTUTIL_PATH;
     process.env.CIRRUS_CERTUTIL_PATH = join(directory, "missing-certutil");
@@ -662,13 +763,20 @@ test("TLS: on a fresh checkout without certutil, the message says what to instal
       await assert.rejects(runBrowser({ web: dirname(cli), artifacts: join(directory, "not-created-yet"),
         address: "127.0.0.1", cli: join(directory, "never-started.mjs"), inputs: { url: new URL("https://127.0.0.1"),
           ca: "", secrets: [], credentialsPath: "", plan: {}, photo: { path: "", type: "" }, expected: Buffer.alloc(0) } }),
-      /libnss3-tools/);
+      { message: /libnss3-tools/, blocked: "certutil_missing" });
+      const report = deploymentReport();
+      await runDeployment({ values: await deploymentValues(directory, "https://cirrus.example.invalid"), report,
+        root: repository, web: dirname(cli), artifacts: directory, goldenSha256, probe: async () => ({ address: "192.0.2.10" }) });
+      assert.deepEqual(report.result, { status: "blocked", reason: "certutil_missing" });
+      assert.equal(report.target.deploymentEvidence, false);
     } finally {
       if (certutilPath === undefined) delete process.env.CIRRUS_CERTUTIL_PATH;
       else process.env.CIRRUS_CERTUTIL_PATH = certutilPath;
     }
   });
 });
+
+const goldenSha256 = createHash("sha256").update(await readFile(golden)).digest("hex");
 
 // runDeployment with injected preflight and browser steps. No test below opens a browser or a non-loopback socket.
 function deploymentReport(workingTree = "clean") {
@@ -691,19 +799,22 @@ function passedBrowser(calls) {
   };
 }
 
-async function deploymentValues(directory, baseUrl, extra = {}) {
-  const args = await deploymentInputs(directory);
+async function deploymentValues(directory, baseUrl, extra = {}, options = {}) {
+  const args = await deploymentInputs(directory, options);
   const values = { "base-url": baseUrl, "stand-in": false, ...extra };
   for (let index = 0; index < args.length; index += 2) values[args[index].slice(2)] = args[index + 1];
   return values;
 }
 
-async function drive({ workingTree = "clean", address, hostname = "cirrus.example.invalid", standIn = false }) {
+async function drive({ workingTree = "clean", address, hostname = "cirrus.example.invalid", standIn = false,
+  expectedCsv, provenance, entries }) {
   return withDirectoryResult(async (directory) => {
     const report = deploymentReport(workingTree);
+    if (entries) report.provenance.configured = { ...configured, images: { entries } };
     const calls = [];
-    await runDeployment({ values: await deploymentValues(directory, `https://${hostname}`, { "stand-in": standIn }),
-      report, root: repository, web: dirname(cli), artifacts: directory, goldenSha256: "0".repeat(64),
+    const values = await deploymentValues(directory, `https://${hostname}`, { "stand-in": standIn }, { provenance });
+    if (expectedCsv) await writeFile(values["expected-csv"], expectedCsv);
+    await runDeployment({ values, report, root: repository, web: dirname(cli), artifacts: directory, goldenSha256,
       probe: async () => {
         calls.push("probe");
         return { address };
@@ -730,6 +841,41 @@ test("stand-in: a host name whose connected address is loopback is labelled stan
   assert.deepEqual([report.target.kind, report.target.deploymentEvidence, report.result.status],
     ["deployment", true, "passed"]);
   assert.equal(report.provenance.observed.model.status, "observed");
+});
+
+test("evidence: only the golden CSV gives deployment evidence", async () => {
+  const { report } = await drive({ address: "192.0.2.10", expectedCsv: "student_id,status\nSYN-X,P\n" });
+  assert.deepEqual([report.result.status, report.csv.expectedMatchesFixture, report.target.deploymentEvidence],
+    ["passed", false, false]);
+});
+
+test("image pins: a missing pin blocks a deployment but not a stand-in, a different digest fails both", async () => {
+  const unbuilt = await drive({ address: "192.0.2.10", entries: pins.map((entry) =>
+    entry.id === "cirrus-auth" ? { ...entry, current: "not built" } : syntheticPins.find(({ id }) => id === entry.id)) });
+  assert.deepEqual(unbuilt.report.result, { status: "blocked", reason: "image_pin_missing", workloads: ["auth"] });
+  assert.deepEqual(unbuilt.calls, []);
+  const standIn = await drive({ address: "127.0.0.1", standIn: true, entries: [] });
+  assert.deepEqual([standIn.report.result.status, standIn.report.target.deploymentEvidence], ["passed", false]);
+  assert.ok(standIn.report.provenance.observed.images.digests.every(({ matchesConfigured }) => matchesConfigured === null));
+  const digest = digestOf("another image");
+  for (const target of [{ address: "192.0.2.10" }, { address: "127.0.0.1", standIn: true }]) {
+    const { report, calls } = await drive({ ...target, provenance: withImage("kafka", { image: `other@${digest}`, digest }) });
+    assert.deepEqual(report.result, { status: "failed", reason: "image_digest_mismatch", workloads: ["kafka"] });
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("report: the CA and review plan checksums are recorded", async () => {
+  await withDirectory(async (directory) => {
+    const values = await deploymentValues(directory, "https://cirrus.example.invalid");
+    const report = deploymentReport();
+    await runDeployment({ values, report, root: repository, web: dirname(cli), artifacts: directory, goldenSha256,
+      probe: async () => ({ reason: "service_unreachable" }) });
+    for (const name of ["ca", "roster"]) {
+      const sha256 = createHash("sha256").update(await readFile(values[name])).digest("hex");
+      assert.deepEqual(report.inputs[name], { sha256 });
+    }
+  });
 });
 
 test("stand-in: preflight reports the address it actually connected to", async () => {
@@ -778,6 +924,11 @@ test("redaction: covers the raw and JSON-escaped forms of each secret", () => {
   assert.equal(redacted.split("[redacted]").length - 1, secretForms.length);
 });
 
+test("redaction: covers short values", () => {
+  assert.equal(redact("pw=abc", ["abc"]), "pw=[redacted]");
+  assert.equal(redact("unchanged", [""]), "unchanged");
+});
+
 test("redaction: an error after Playwright leaves no unredacted report and no secret on disk", async () => {
   await withDirectory(async (directory) => {
     const cliStub = join(directory, "playwright-stub.mjs");
@@ -791,9 +942,10 @@ test("redaction: an error after Playwright leaves no unredacted report and no se
     await (await import("node:fs/promises")).mkdir(artifacts);
     const printed = [];
     const write = process.stderr.write;
-    // This test needs no CA store: "true" stands in for certutil.
+    // This test needs no CA store: a stub that reads its input stands in for certutil.
     const certutilPath = process.env.CIRRUS_CERTUTIL_PATH;
-    process.env.CIRRUS_CERTUTIL_PATH = "true";
+    process.env.CIRRUS_CERTUTIL_PATH = join(directory, "certutil-stub");
+    await writeFile(process.env.CIRRUS_CERTUTIL_PATH, "#!/bin/sh\ncat >/dev/null\n", { mode: 0o700 });
     process.stderr.write = (chunk, ...rest) => {
       printed.push(String(chunk));
       return true;
@@ -801,7 +953,8 @@ test("redaction: an error after Playwright leaves no unredacted report and no se
     try {
       await assert.rejects(runBrowser({ web: dirname(cli), artifacts, address: "127.0.0.1", cli: cliStub,
         inputs: { url: new URL("https://127.0.0.1"), credentialsPath: join(directory, "c.json"),
-          plan: {}, photo: { path: cliStub, type: "image/png" }, secrets: [awkwardSecret], expected: Buffer.alloc(0) } }));
+          plan: {}, photo: { path: cliStub, type: "image/png" }, secrets: [awkwardSecret], expected: Buffer.alloc(0) } }),
+      { message: "Playwright's report is not valid JSON." });
     } finally {
       process.stderr.write = write;
       if (certutilPath === undefined) delete process.env.CIRRUS_CERTUTIL_PATH;
@@ -873,6 +1026,21 @@ test("recognition: the report states what recognition returned and whether it is
     assert.deepEqual([summary.recognition.status, summary.recognition.reason, summary.recognition.detections],
       ["not_observed", "recognition_not_observed", null], JSON.stringify(recognition));
   }
+});
+
+test("review plan: the #61 checkpoint plan excludes two unknown faces and proves no recognition", async () => {
+  const bytes = await readFile(new URL("../../../tests/fixtures/attendance/checkpoint-review-plan.json", import.meta.url));
+  assert.equal(createHash("sha256").update(bytes).digest("hex"),
+    "1fe6f4ce84bf541ba5c95501935182f16c9b48350a7227bede04e1a033080214");
+  const plan = JSON.parse(bytes);
+  assert.equal(validateReviewPlan(plan).status, "ok");
+  // No planned resolution, so both faces take the default one. The stand-in stack runs this path in the browser.
+  assert.deepEqual([plan.resolutions, plan.default_resolution.student_id], [undefined, null]);
+  const summary = summarizeDeployment(deploymentRun({ recognition: observedRecognition({ detections: 2, matched: 0,
+    unknown: 2, uncertain: 0, flagged: 2, resolvedByPlan: 0, resolvedByDefault: 2 }) }));
+  assert.equal(summary.result.status, "passed");
+  assert.deepEqual([summary.recognition.status, summary.recognition.reason, summary.recognition.resolvedByDefault],
+    ["not_proven", "no_matches", 2]);
 });
 
 test("review plan: default_resolution may only exclude a detection, never assign a student", () => {
