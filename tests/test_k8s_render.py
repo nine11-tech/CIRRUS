@@ -75,7 +75,8 @@ def service_with_settings(name, files, **settings):
     """A service with every SERVICE_SETTINGS entry: plain values, and `files` as credential files."""
     env = [{'name': n, 'value': settings.get(n, 'synthetic')}
            for n in sorted(k8s.SERVICE_SETTINGS[name] - set(files))]
-    image = PLACEHOLDER.replace('auth', name.removeprefix('cirrus-').removesuffix('-api'))  # the read API is the worker's image
+    # The read API is the worker's image, the finalizer Attendance's.
+    image = PLACEHOLDER.replace('auth', name.removeprefix('cirrus-').removesuffix('-api').removesuffix('-finalizer'))
     doc = workload(name, image, 'general', env=env)
     return with_secret_files(doc, files)
 
@@ -230,6 +231,55 @@ def topics():
                   'data': {'topics.txt': '\n'.join(lines) + '\n'}}]
 
 
+GATEWAY_IP = '192.0.2.10'
+
+
+def with_gateway_ca(doc, setting='CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE', key='ca.pem', config_map='cirrus-gateway-ca'):
+    """A setting that verifies the gateway, as the chart's configFiles render it."""
+    spec = doc['spec']['template']['spec']
+    main = spec['containers'][0]
+    path, volume = f'/etc/cirrus/config/{setting.lower()}/value', f'cfg-{setting.lower().replace("_", "-")}'
+    main['env'] = [e for e in main['env'] if e['name'] != setting] + [{'name': setting, 'value': path}]
+    main['volumeMounts'] = main.get('volumeMounts', []) + [
+        {'name': volume, 'mountPath': path.rsplit('/', 1)[0], 'readOnly': True}]
+    spec['volumes'].append({'name': volume, 'configMap': {'name': config_map, 'items': [{'key': key, 'path': 'value'}]}})
+    return doc
+
+
+def attendance():
+    """The Attendance HTTP API as the chart renders it (S03-24): the factory command on port
+    8080, both gateway URLs from one floating IP, the gateway CA and the readiness probe."""
+    doc = with_gateway_ca(with_keystone_ca(with_kafka_ca(service_with_settings('cirrus-attendance', {
+        'CIRRUS_DATABASE_DSN_FILE': 'cirrus-attendance-db',
+        'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-attendance-swift',
+        'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE': 'cirrus-attendance-keystone', **KEYSTONE_FILES},
+        CIRRUS_STUDENTS_BASE_URL=f'https://{GATEWAY_IP}/api/v1/students',
+        CIRRUS_RECOGNITION_BASE_URL=f'https://{GATEWAY_IP}/api/v1/recognition'))))
+    main = doc['spec']['template']['spec']['containers'][0]
+    command = k8s.SERVICE_COMMANDS['cirrus-attendance']
+    main['command'], main['args'] = command[:4], command[4:]
+    main['ports'] = [{'name': 'http', 'containerPort': 8080}]
+    main['readinessProbe'] = {'httpGet': {'path': '/healthz', 'port': 'http'}, 'periodSeconds': 10,
+                              'timeoutSeconds': 7, 'failureThreshold': 3}
+    return doc
+
+
+def attendance_finalizer():
+    """The finalization dispatcher as the chart renders it: its own login and the broker only."""
+    doc = with_kafka_ca(service_with_settings('cirrus-attendance-finalizer', {
+        'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE': 'cirrus-attendance-finalizer-db'},
+        KAFKA_BOOTSTRAP_SERVERS='cirrus-kafka:9092'))
+    spec = doc['spec']['template']['spec']
+    # The chart's volume names, which check_split derives from the settings.
+    renames = {'src-0': 'src-cirrus-attendance-finalizer-dsn-file'}
+    for volume in spec['volumes']:
+        volume['name'] = renames.get(volume['name'], volume['name'])
+    for mount in spec['initContainers'][0]['volumeMounts']:
+        mount['name'] = renames.get(mount['name'], mount['name'])
+    spec['containers'][0]['command'] = list(k8s.SERVICE_COMMANDS['cirrus-attendance-finalizer'])
+    return doc
+
+
 def reserved(**entries):
     """The capacity ConfigMap. Plan components this synthetic release leaves out are reserved."""
     data = {'teacher-web': 'pool=general cpu=50m memory=128Mi',
@@ -251,15 +301,14 @@ def release():
         workload('cirrus-postgres', POSTGRES, 'general', kind='StatefulSet', memory='512Mi',
                  container='postgres'),
         kafka_broker(),
-        with_keystone_ca(with_kafka_ca(service_with_settings('cirrus-attendance', {
-            'CIRRUS_DATABASE_DSN_FILE': 'cirrus-attendance-db',
-            'CIRRUS_SWIFT_CREDENTIAL_FILE': 'cirrus-attendance-swift', **KEYSTONE_FILES}))),
+        attendance(),
+        attendance_finalizer(),
         notifications(),
-        with_keystone_ca(service_with_settings('cirrus-recognition-api',
+        with_gateway_ca(with_keystone_ca(service_with_settings('cirrus-recognition-api',
                               dict((('CIRRUS_RECOGNITION_DSN_FILE', 'cirrus-recognition-reader-db'),
                                     ('CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE', 'cirrus-recognition-keystone')),
                                    **KEYSTONE_FILES),
-                              CIRRUS_ATTENDANCE_BASE_URL=ATTENDANCE_URL)),
+                              CIRRUS_ATTENDANCE_BASE_URL=ATTENDANCE_URL)), 'CIRRUS_ATTENDANCE_CA_FILE'),
         *topics(),
         migrations_job(),
         roles_job(),
@@ -460,7 +509,6 @@ class RenderCheckTests(unittest.TestCase):
         optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY'}
         # Read by the read API but refused by the chart: the test-only fixed bearer, which the
         # API takes instead of CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE, never with it.
-        refused = {name for _, name in k8s.FORBIDDEN_SETTINGS}
         # With persistence on, the consumer opens the store through __main__.results_store(),
         # which reads CIRRUS_RECOGNITION_DSN_FILE; that is the only name it takes from there.
         via_results_store = {'CIRRUS_RECOGNITION_DSN_FILE'}
@@ -471,10 +519,32 @@ class RenderCheckTests(unittest.TestCase):
         self.assertIn('return _configured_validator(', keystone)
         via_factory = set(re.findall(names, body))
         self.assertEqual(via_factory, k8s.KEYSTONE_SETTINGS)
-        # Both Kafka clients read CIRRUS_KAFKA_CA_FILE through the shared services/kafka_tls.py;
+        # The two Attendance processes share one module; each reads its own factory's names and
+        # those of the broker helper (runtime_factory.py attendance_config/finalizer_config, _broker).
+        # The end marker lets the last function match too.
+        factory = (ROOT / 'services/attendance/runtime_factory.py').read_text() + '\n#'
+
+        def function(name):
+            return re.search(r'\ndef ' + name + r'\(.*?\n(?=\S)', factory, re.S).group(0)
+        startup = (ROOT / 'services/startup.py').read_text()
+        self.assertIn('startup.keystone_validator(live_attendance_validator', factory)
+        startup_keystone = set(re.findall(names, re.search(r'\nKEYSTONE_SETTINGS = \((.*?)\)', startup, re.S).group(1)))
+        self.assertLessEqual(startup_keystone, k8s.KEYSTONE_SETTINGS)
+        by_function = {'cirrus-attendance': ('attendance_config', '_broker'),
+                       'cirrus-attendance-finalizer': ('finalizer_config', '_broker')}
+        for name, functions in by_function.items():
+            read = set().union(*(set(re.findall(names, function(f))) for f in functions))
+            read |= set(re.findall(names, (ROOT / 'services/kafka_tls.py').read_text()))
+            if name == 'cirrus-attendance':
+                read |= via_factory  # live_attendance_validator, through startup.keystone_validator
+                read |= set(re.findall(names, (ROOT / 'services/auth/service_token.py').read_text()))
+            refused_here = {s for w, s in k8s.FORBIDDEN_SETTINGS if w == name}
+            with self.subTest(service=name):
+                self.assertEqual(read - optional - refused_here, k8s.SERVICE_SETTINGS[name])
+                self.assertFalse(refused_here & k8s.SERVICE_SETTINGS[name])
+        # The Kafka clients read CIRRUS_KAFKA_CA_FILE through the shared services/kafka_tls.py;
         # the read API's bearer for Attendance comes from service_token_provider.
-        sources = {'cirrus-attendance': ['services/attendance/__main__.py', 'services/kafka_tls.py'],
-                   'cirrus-recognition': ['services/recognition/consumer.py', 'services/recognition/runtime.py',
+        sources = {'cirrus-recognition': ['services/recognition/consumer.py', 'services/recognition/runtime.py',
                                           'services/kafka_tls.py'],
                    'cirrus-recognition-api': ['services/recognition/__main__.py',
                                               'services/auth/service_token.py'],
@@ -487,22 +557,31 @@ class RenderCheckTests(unittest.TestCase):
                 self.assertIn('results_store', (ROOT / 'services/recognition/consumer.py').read_text())
                 read |= via_results_store
             elif any(setting.endswith('_AUTH_FACTORY') for setting in read):
-                read |= via_factory  # the service loads a Keystone factory (attendance, read API)
+                read |= via_factory  # the service loads a Keystone factory (the read API)
+            refused_here = {s for w, s in k8s.FORBIDDEN_SETTINGS if w == name}
             with self.subTest(service=name):
-                self.assertEqual(read - optional - refused, k8s.SERVICE_SETTINGS[name])
-                self.assertFalse(refused & k8s.SERVICE_SETTINGS[name])
+                self.assertEqual(read - optional - refused_here, k8s.SERVICE_SETTINGS[name])
+                self.assertFalse(refused_here & k8s.SERVICE_SETTINGS[name])
 
     def test_every_private_file_setting_is_one_the_code_reads(self):
         import re
         read = set()
         for file in ('services/auth/keystone.py', 'services/auth/service_token.py',
                      'services/recognition/__main__.py', 'services/recognition/runtime.py',
-                     'services/attendance/__main__.py', 'services/notifications/notifications/__main__.py'):
+                     'services/attendance/__main__.py', 'services/attendance/runtime_factory.py',
+                     'services/notifications/notifications/__main__.py'):
             read |= set(re.findall(r'["\'](CIRRUS_[A-Z0-9_]+_FILE)["\']', (ROOT / file).read_text()))
         self.assertLessEqual(k8s.PRIVATE_FILES, read)
+        # Each DSN the Attendance factories open goes through startup.private_line (owner-only,
+        # no symlink), so the chart must give it as a copy.
+        factory = (ROOT / 'services/attendance/runtime_factory.py').read_text()
+        self.assertIn('dsn = startup.private_line(setting)', factory)
+        opened = set(re.findall(r"_database\('(CIRRUS_[A-Z0-9_]+_FILE)'", factory))
+        self.assertEqual(opened, {'CIRRUS_DATABASE_DSN_FILE', 'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE'})
+        self.assertLessEqual(opened, k8s.PRIVATE_FILES)
         # The CA bundles are read by ssl, which follows symlinks: a ConfigMap is fine there.
-        self.assertFalse({'CIRRUS_KEYSTONE_CA_FILE', 'CIRRUS_SWIFT_CA_FILE', 'CIRRUS_ATTENDANCE_CA_FILE'}
-                         & k8s.PRIVATE_FILES)
+        self.assertFalse({'CIRRUS_KEYSTONE_CA_FILE', 'CIRRUS_SWIFT_CA_FILE', 'CIRRUS_ATTENDANCE_CA_FILE',
+                          'CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE'} & k8s.PRIVATE_FILES)
 
     def keystone_api(self, **files):
         """A read API with the Keystone settings; files maps a private setting to its env value."""
@@ -839,8 +918,10 @@ class RenderCheckTests(unittest.TestCase):
                 "students_api reads Secret 'cirrus-students-password', expected 'cirrus-students-db'"),
             'job-only login left out': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
                                         + [roles_job({k: v for k, v in ROLE_DSN_SOURCES.items()
-                                                      if k != 'attendance_finalizer'})],
+                                                      if k != 'students_api'})],
                                         'differ from database/roles'),
+            'finalizer gone': ([d for d in release() if d['metadata']['name'] != 'cirrus-attendance-finalizer'],
+                               'cirrus-attendance-finalizer, which is not rendered'),
             'before the migrations': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
                                       + [roles_job(weight='0')], 'must run after cirrus-migrations'),
             'service gone': ([d for d in release() if d['metadata']['name'] != 'cirrus-recognition-api'],
@@ -971,6 +1052,160 @@ class RenderCheckTests(unittest.TestCase):
         for name in ('auth', 'students', 'attendance', 'notifications', 'postgres', 'kafka'):
             self.assertEqual(placement[f'cirrus-{name}'], 'general', name)
         self.assertEqual(placement['cirrus-recognition'], 'recognition')
+
+    # --- Attendance HTTP and finalizer (S03-24, #61, #202) ----------------------------------
+
+    def test_gateway_urls_must_be_https_to_one_literal_ip(self):
+        rule = k8s.gateway_url_problem('/api/v1/students')
+        for url in ('https://192.0.2.10/api/v1/students', 'https://[2001:db8::10]/api/v1/students'):
+            with self.subTest(url):
+                self.assertIsNone(rule(url))
+        bad = {'http://192.0.2.10/api/v1/students': 'https://',
+               'https://gateway.example/api/v1/students': 'literal floating IP',
+               'https://192.0.2/api/v1/students': 'literal floating IP',
+               'https://[fe80::1%25eth0]/api/v1/students': 'literal floating IP',
+               'https://192.0.2.10:8443/api/v1/students': 'port 443',
+               'https://192.0.2.10/api/v1/students/': 'gateway path',
+               'https://192.0.2.10/api/v1/recognition': 'gateway path',
+               'https://u@192.0.2.10/api/v1/students': 'no credentials',
+               'https://192.0.2.10/api/v1/students?x=1': 'no credentials',
+               'https://[::1/api/v1/students': 'not a URL', 'https://[192.0.2.10:443]/api/v1/students': 'not a URL',
+               '': 'https://'}
+        for url, reason in bad.items():
+            with self.subTest(url):
+                self.assertIn(reason, rule(url) or '')
+
+    def test_gateway_url_rule_agrees_with_the_factory(self):
+        # Each URL the chart accepts is one services/attendance/runtime_factory.py _origin accepts.
+        import os
+        from unittest import mock
+        try:
+            from services.attendance import runtime_factory
+        except ImportError as error:  # the factory imports psycopg-free modules only at call time
+            self.skipTest(f'runtime factory not importable here: {error}')
+        for url in ('https://192.0.2.10/api/v1/students', 'https://[2001:db8::10]/api/v1/students'):
+            with self.subTest(url), mock.patch.dict(os.environ, {'X_URL': url}):
+                self.assertIsNone(k8s.gateway_url_problem('/api/v1/students')(url))
+                self.assertEqual(runtime_factory._origin('X_URL', 'students'), url)
+
+    def test_attendance_gateway_urls_are_checked(self):
+        def host(docs):
+            env = container(docs, 'cirrus-attendance')['env']
+            next(e for e in env if e['name'] == 'CIRRUS_STUDENTS_BASE_URL')['value'] = \
+                'https://gateway.example/api/v1/students'
+        self.assertRejects(self.mutate(host), "CIRRUS_STUDENTS_BASE_URL='https://gateway.example/api/v1/students' "
+                                              'must name the gateway by its literal floating IP')
+
+        def two_hosts(docs):
+            env = container(docs, 'cirrus-attendance')['env']
+            next(e for e in env if e['name'] == 'CIRRUS_RECOGNITION_BASE_URL')['value'] = \
+                'https://192.0.2.11/api/v1/recognition'
+        self.assertRejects(self.mutate(two_hosts), 'cirrus-attendance/app: the gateway URLs name 2 hosts')
+
+    def test_attendance_dependency_ca_is_the_gateway_ca(self):
+        self.assertEqual(k8s.check_gateway(release()), [])
+        for key, config_map in (('ca.crt', 'cirrus-gateway-ca'), ('ca.crt', 'cirrus-keystone-ca'),
+                                ('ca.pem', 'cirrus-kafka-ca')):
+            with self.subTest(config_map=config_map, key=key):
+                docs = [d for d in release() if d['metadata']['name'] != 'cirrus-attendance']
+                bad = attendance()
+                spec = bad['spec']['template']['spec']
+                volume = next(v for v in spec['volumes'] if v['name'] == 'cfg-cirrus-attendance-dependency-ca-file')
+                volume['configMap'] = {'name': config_map, 'items': [{'key': key, 'path': 'value'}]}
+                self.assertTrue(any('CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE must be key ca.pem of ConfigMap '
+                                    'cirrus-gateway-ca' in p for p in k8s.check_gateway(docs + [bad])))
+
+    def test_attendance_runs_the_http_factory_on_its_port(self):
+        def legacy(docs):
+            main = container(docs, 'cirrus-attendance')
+            main.pop('command'), main.pop('args')
+        self.assertRejects(self.mutate(legacy), 'cirrus-attendance: must run python3 -B -m services.attendance')
+
+        def outbox(docs):
+            container(docs, 'cirrus-attendance')['args'][3] = 'outbox'
+        self.assertRejects(self.mutate(outbox), 'cirrus-attendance: must run python3 -B -m services.attendance')
+
+        def port(docs):
+            container(docs, 'cirrus-attendance')['ports'] = [{'name': 'http', 'containerPort': 8083}]
+        self.assertRejects(self.mutate(port), 'cirrus-attendance/app: --port 8080 must be its http containerPort 8083')
+
+    def test_attendance_probe_is_readiness_on_healthz(self):
+        self.assertEqual(k8s.check_health_probes(release()), [])
+        cases = {
+            'no probe': (lambda c: c.pop('readinessProbe'), 'needs a readinessProbe on GET /healthz'),
+            'default timeout': (lambda c: c['readinessProbe'].pop('timeoutSeconds'), 'timeoutSeconds must exceed 5 s'),
+            'liveness': (lambda c: c.update(livenessProbe={'httpGet': {'path': '/healthz', 'port': 'http'}}),
+                         'no livenessProbe'),
+        }
+        for name, (change, reason) in cases.items():
+            with self.subTest(name):
+                self.assertRejects(self.mutate(lambda d: change(container(d, 'cirrus-attendance'))), reason)
+
+    def test_attendance_refuses_libpq_variables_and_the_finalizer_login(self):
+        for workload in ('cirrus-attendance', 'cirrus-attendance-finalizer'):
+            with self.subTest(workload):
+                self.assertRejects(self.mutate(lambda d: container(d, workload)['env'].append(
+                    {'name': 'PGPASSFILE', 'value': '/tmp/x'})), f'{workload}: PGPASSFILE must not be set')
+        self.assertIn('PGHOST', k8s.libpq_variables())
+        self.assertRejects(self.mutate(lambda d: container(d, 'cirrus-attendance')['env'].append(
+            {'name': 'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE', 'value': f'{k8s.CREDENTIAL_FILE_DIR}/x'})),
+            'cirrus-attendance: CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE must not be set')
+
+    def test_finalizer_gets_exactly_its_settings_and_mounts(self):
+        self.assertEqual(k8s.check_split(release()), [])
+        extra = {
+            'HTTP DSN': {'name': 'CIRRUS_DATABASE_DSN_FILE', 'value': f'{k8s.CREDENTIAL_FILE_DIR}/x'},
+            'Keystone': {'name': 'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE', 'value': f'{k8s.CREDENTIAL_FILE_DIR}/x'},
+            'Swift': {'name': 'CIRRUS_SWIFT_STORAGE_URL', 'value': 'https://swift.invalid/v1'},
+            'harmless-looking': {'name': 'CIRRUS_LOG_LEVEL', 'value': 'debug'},
+        }
+        for label, env in extra.items():
+            with self.subTest(label):
+                self.assertRejects(self.mutate(lambda d: container(d, 'cirrus-attendance-finalizer')['env'].append(env)),
+                                   'cirrus-attendance-finalizer/app: takes only CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE')
+
+        def init_env(docs):
+            pod(docs, 'cirrus-attendance-finalizer')['initContainers'][0]['env'] = [{'name': 'CIRRUS_X', 'value': 'y'}]
+        self.assertRejects(self.mutate(init_env), 'cirrus-attendance-finalizer/install-secret-files: takes only')
+
+        def env_from(docs):
+            container(docs, 'cirrus-attendance-finalizer')['envFrom'] = [{'configMapRef': {'name': 'cirrus-x'}}]
+        self.assertRejects(self.mutate(env_from), 'cirrus-attendance-finalizer/app: takes only its own settings, no envFrom')
+
+        def keystone_ca(docs):
+            pod(docs, 'cirrus-attendance-finalizer')['volumes'].append(
+                {'name': 'cfg-cirrus-keystone-ca-file', 'configMap': {'name': 'cirrus-keystone-ca'}})
+        self.assertRejects(self.mutate(keystone_ca), 'cirrus-attendance-finalizer: volume "cfg-cirrus-keystone-ca-file" '
+                                                     'is not one of its own settings')
+
+    def test_finalizer_is_one_replica_without_port_or_service(self):
+        def replicas(docs):
+            find(docs, 'cirrus-attendance-finalizer')['spec']['replicas'] = 2
+        self.assertRejects(self.mutate(replicas), 'cirrus-attendance-finalizer: runs exactly one replica')
+
+        def port(docs):
+            container(docs, 'cirrus-attendance-finalizer')['ports'] = [{'name': 'http', 'containerPort': 8080}]
+        self.assertRejects(self.mutate(port), 'cirrus-attendance-finalizer: serves nothing')
+
+        def service(docs):
+            docs.append({'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'cirrus-attendance-finalizer'},
+                         'spec': {'ports': [{'name': 'http', 'port': 8080}]}})
+        self.assertRejects(self.mutate(service), 'cirrus-attendance-finalizer: serves nothing')
+
+    def test_a_login_secret_reaches_only_its_own_workload(self):
+        def http_holds_finalizer_login(docs):
+            pod(docs, 'cirrus-attendance')['volumes'].append(
+                {'name': 'src-extra', 'secret': {'secretName': 'cirrus-attendance-finalizer-db'}})
+        self.assertRejects(self.mutate(http_holds_finalizer_login),
+                           'cirrus-attendance: mounts Secret cirrus-attendance-finalizer-db, the database login of '
+                           'cirrus-attendance-finalizer')
+
+        def finalizer_holds_http_login(docs):
+            pod(docs, 'cirrus-attendance-finalizer')['volumes'].append(
+                {'name': 'src-extra', 'secret': {'secretName': 'cirrus-attendance-db'}})
+        self.assertRejects(self.mutate(finalizer_holds_http_login),
+                           'cirrus-attendance-finalizer: mounts Secret cirrus-attendance-db, the database login of '
+                           'cirrus-attendance')
 
 
 class HelpersTests(unittest.TestCase):

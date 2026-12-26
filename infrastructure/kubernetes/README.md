@@ -61,11 +61,11 @@ if they ran with everything else, although they exit after install), plus `reser
 512 MiB for an observability backend. It is in the plan but has no workload yet; a reservation
 keeps its share out of the services' reach, and the check fails if a plan component on a
 worker is neither rendered nor reserved. The reservation figure is a planning number, not a
-measurement. With the defaults the general pool's memory limits come to 4,160 MiB of its
-5,120 MiB (6 GiB minus the 1 GiB reserve) and its CPU requests to 975m of 2,000m. That
+measurement. With the defaults the general pool's memory limits come to 4,288 MiB of its
+5,120 MiB (6 GiB minus the 1 GiB reserve) and its CPU requests to 1,000m of 2,000m. That
 includes the migrations and database roles Jobs (128 MiB each), each pod sized with its
-credential-file init container, and teacher-web's 64 MiB limit, which replaced its 128 MiB
-reservation.
+credential-file init container, teacher-web's 64 MiB limit, which replaced its 128 MiB
+reservation, and the Attendance finalizer (S03-24: 25m / 64Mi requested, 128Mi limit).
 Recognition is sized to the S03-13 ScaledObject's per-pod budget (requests equal limits,
 1000m and 1536Mi), and the check counts it at the ScaledObject's `maxReplicaCount` (3), so
 4.5 GiB of 8 GiB.
@@ -75,6 +75,7 @@ Recognition is sized to the S03-13 ScaledObject's per-pod budget (requests equal
 | auth | general | 50m / 96Mi | 500m / 256Mi |
 | students | general | 50m / 128Mi | 500m / 256Mi |
 | attendance | general | 100m / 128Mi | 500m / 384Mi |
+| attendance-finalizer | general | 25m / 64Mi | 250m / 128Mi (one loop, one transaction per event) |
 | notifications | general | 50m / 96Mi | 500m / 256Mi |
 | teacher-web | general | 25m / 32Mi | 250m / 64Mi (nginx, one worker, static files) |
 | postgres | general | 100m / 256Mi | 1 / 512Mi (as in Compose) |
@@ -114,9 +115,10 @@ Secrets are created out of band in the `cirrus` namespace, from files that never
 | --- | --- | --- |
 | `cirrus-postgres` | `password` | PostgreSQL bootstrap superuser |
 | `cirrus-students-db` | `password`, `dsn` | `password`: the students proposal setting (`secretEnv`). `dsn`: the `students_api` login the roles Job sets (`databaseRoles.logins`); no workload reads it yet |
-| `cirrus-attendance-finalizer-db` | `dsn` | the `attendance_finalizer` login the roles Job sets; the finalization dispatcher is not deployed yet |
+| `cirrus-attendance-finalizer-db` | `dsn` | attendance-finalizer's PostgreSQL DSN file, role `attendance_finalizer` (`CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE`); only that workload may mount it |
 | `cirrus-notifications-db` | `dsn` | notifications' PostgreSQL DSN file, role `notifications_worker` (`CIRRUS_NOTIFICATIONS_DSN_FILE`) |
-| `cirrus-attendance-db` | `dsn` | attendance's PostgreSQL DSN file (`CIRRUS_DATABASE_DSN_FILE`) |
+| `cirrus-attendance-db` | `dsn` | attendance's PostgreSQL DSN file, role `attendance_api` (`CIRRUS_DATABASE_DSN_FILE`); only that workload may mount it |
+| `cirrus-attendance-keystone` | `credential.json` | attendance: the attendance-service user's application credential, for its Students roster and Recognition result bearers (`CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE`) |
 | `cirrus-attendance-swift` | `credential.json` | Keystone application credential, uploader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
 | `cirrus-recognition-swift` | `credential.json` | Keystone application credential, reader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
 | `cirrus-keystone-validation` | `credential.json` | attendance and read API: the validation user's application credential, role `service` (`CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE`) |
@@ -166,7 +168,8 @@ restarts.
 **Credential files are copied, not mounted.** The attendance, notifications and recognition
 services read their DSN and Swift credential from files, and refuse a file that is a symlink,
 has more than one link, is not owned by the service user or is not mode 0400/0600
-(`services/attendance/__main__.py`, `services/notifications/notifications/__main__.py`,
+(`services/attendance/runtime_factory.py` through `services/startup.py` `private_line`,
+`services/notifications/notifications/__main__.py`,
 `infrastructure/swift/http_adapter.py`). A Secret volume
 fails all of these: the kubelet serves each key as a root-owned symlink into `..data`. So the
 Secret volume is mounted only in an init container, `install-secret-files`, which runs as the
@@ -193,12 +196,12 @@ newline, while the hook Jobs send `PGPASSWORD` with it. In the
 these commands do: the recognition worker's `KAFKA_BOOTSTRAP_SERVERS` is the full name
 `cirrus-kafka.cirrus.svc.cluster.local`, which KEDA needs.
 
-**Settings follow the code.** The attendance, notifications, recognition and read API settings
-are the names their entry points read (`services/attendance/__main__.py`,
-`services/notifications/notifications/__main__.py`, `services/recognition/consumer.py` and
-`runtime.py`, `services/recognition/__main__.py`), plus, for attendance and the read API, the
-Keystone factory settings (`services/auth/keystone.py`, `services/auth/service_token.py`; see
-"Keystone settings" below).
+**Settings follow the code.** The attendance, attendance-finalizer, notifications, recognition
+and read API settings are the names their entry points read (`services/attendance/runtime_factory.py`
+`attendance_config` and `finalizer_config`, `services/notifications/notifications/__main__.py`,
+`services/recognition/consumer.py` and `runtime.py`, `services/recognition/__main__.py`), plus,
+for attendance and the read API, the Keystone factory settings (`services/auth/keystone.py`,
+`services/auth/service_token.py`; see "Keystone settings" below).
 The render check requires each of them (`SERVICE_SETTINGS`), and `tests/test_k8s_render.py`
 fails if an entry point starts reading a name the chart does not set. The worker runs with
 `CIRRUS_RECOGNITION_PERSIST_RESULTS=1` (the check fails on any other value), so each terminal
@@ -206,8 +209,8 @@ result is stored before it is announced and the read API can serve it (the
 [read-model decision](../../docs/decisions/0007-recognition-read-model.md)). That mode also
 reads `CIRRUS_RECOGNITION_DSN_FILE`, a recognition-writer DSN.
 Values with no safe default (project IDs, the Swift endpoint and container, retention,
-the identity factories, the Keystone service project, the similarity threshold, the Attendance URL the read API calls) are
-empty in `values.yaml`, and an empty value stops the render, so each environment must set
+the read API's identity factory, the Keystone service project, the similarity threshold, the Attendance URL the read API calls,
+and `gateway.floatingIp`) are empty in `values.yaml`, and an empty value stops the render, so each environment must set
 them. The worker does not listen on a port, so it has no `port` and no Service. The auth
 and students settings (`CIRRUS_LISTEN_PORT`, `CIRRUS_DB_*`) remain this chart's proposal:
 their entry points on dev read no settings yet. Each service owner confirms them when they
@@ -225,6 +228,55 @@ exactly its rights, and a superuser or schema-owning database role
 HTTP API yet (S02-04), so it has no `port` and no Service; the gateway's
 `/api/v1/notifications` route has no backend until that API lands.
 
+**Attendance (`attendance` and `attendance-finalizer`, S03-24).** Two workloads of the one
+Attendance image, each running a trusted factory of
+[services/attendance/runtime_factory.py](../../services/attendance/runtime_factory.py) through
+`runtime_main` (the render check requires both commands, `SERVICE_COMMANDS`):
+
+```sh
+python3 -B -m services.attendance --factory services.attendance.runtime_factory:attendance_config --mode http --bind 0.0.0.0 --port 8080
+python3 -B -m services.attendance --factory services.attendance.runtime_factory:finalizer_config --mode outbox
+```
+
+- `attendance` is the HTTP API with its photo.stored dispatcher, as `cirrus-attendance` on
+  port 8080, the Service the gateway routes `/api/v1/attendance` to by its port name `http`.
+  The [Attendance README](../../services/attendance/README.md#s03-24-release-factory-r3r5-handoff)
+  shows `--port 8083`; the chart keeps the port it already had, and the render check requires
+  `--port` to equal the container's `http` port. Readiness is GET `/healthz` (SELECT 1, with
+  the DSN's 5 s connect timeout), timeout 7 s, and there is no liveness probe: a database
+  outage must not restart the process (`HEALTH_PROBES`). It reads `CIRRUS_DATABASE_DSN_FILE`
+  (`attendance_api`), the Swift settings, the live Keystone validator's files, its own
+  service credential `cirrus-attendance-keystone`, Kafka over TLS, and the two dependency URLs
+  below. The factory selects `live_attendance_validator` itself, so the chart sets no
+  `CIRRUS_ATTENDANCE_AUTH_FACTORY`, bind or port variable any more.
+- `attendance-finalizer` publishes `attendance.generated` from the finalization outbox. One
+  replica, no port, no Service. It gets exactly `CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE`
+  (`attendance_finalizer`, Secret `cirrus-attendance-finalizer-db`), `KAFKA_BOOTSTRAP_SERVERS`
+  and `CIRRUS_KAFKA_CA_FILE`.
+- **Least privilege between them** (the #202 review): the render check refuses any other
+  setting, `envFrom` or volume on the finalizer (`EXACT_SETTINGS`), so no Keystone file, Swift
+  setting, HTTP DSN or libpq variable can reach it. It refuses `CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE`
+  on the HTTP workload, and a role's DSN Secret mounted by any workload but that role's, under
+  any setting name. Both workloads refuse every libpq variable (`PGHOST`, `PGPASSFILE`, …):
+  the factories do too (`services/libpq_env.py`). The DSN files are whole DSNs naming host,
+  dbname, user and password; the factories refuse any other login.
+- **Students and Recognition through the gateway** (#61, option A, agreed by @mizolah123,
+  @khalidfaqir and @ChAoUiv04sh). `gateway.floatingIp` is the one deployment input, with no
+  default; the chart builds `CIRRUS_STUDENTS_BASE_URL=https://<floating IP>/api/v1/students`
+  and `CIRRUS_RECOGNITION_BASE_URL=https://<floating IP>/api/v1/recognition` from it
+  (`gatewayEnv`; an IPv6 address goes in brackets). The render fails if the address is
+  missing or is not a literal IPv4 or IPv6 address (the template matches the form, the check
+  parses it), if a URL is not HTTPS, carries a port, credentials, query or fragment, or has
+  another path, or if the two URLs name different hosts. The gateway CA is IP-only (S03-17,
+  #200), so a host name could not verify anyway. `CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE` comes
+  from the ConfigMap `cirrus-gateway-ca`, key `ca.pem` (the file `scripts/tls/gateway-cert.sh`
+  writes), the same ConfigMap the read API already uses; the check refuses any other ConfigMap
+  or key (`GATEWAY_CA`). #200 creates no ConfigMap and names none: the deployer creates it
+  from the gateway CA, `kubectl -n cirrus create configmap cirrus-gateway-ca --from-file=ca.pem=<gateway CA>`.
+  **Option A still depends on @khalidfaqir's test that a pod can reach the floating IP** (k3s
+  ServiceLB on `cirrus-general`, hairpin to its own address). Until that passes, these URLs
+  are rendered and checked, not proven to connect.
+
 **The Recognition read API (`recognition-api`)** is the worker's image with another entry
 point (`command: python3 -B -m services.recognition`), listening on 8080 as
 `cirrus-recognition-api`, the Service the S03-18 gateway routes `GET /api/v1/recognition/...`
@@ -237,8 +289,9 @@ recognition guest: S03-13's replica cap assumes that guest holds only worker pod
 the read API). Its 96–256 MiB is a proposal, not a measurement.
 
 **Keystone settings.** Attendance and the read API load a Keystone identity factory
-(`CIRRUS_ATTENDANCE_AUTH_FACTORY`, `CIRRUS_RECOGNITION_AUTH_FACTORY`; for a real deployment
-`services.auth.keystone:live_attendance_validator` and `services.auth.keystone:recognition_validator`).
+(Attendance's factory calls `services.auth.keystone:live_attendance_validator` itself; the read
+API takes `CIRRUS_RECOGNITION_AUTH_FACTORY`, for a real deployment
+`services.auth.keystone:recognition_validator`).
 Every factory reads the same settings, so both workloads get all of them
 ([Auth README](../../services/auth/README.md#keystone-integration) has the file formats):
 
@@ -249,7 +302,7 @@ Every factory reads the same settings, so both workloads get all of them
 | `CIRRUS_KEYSTONE_SERVICE_PROJECT_ID` | `env`, deployment input | project of the validation credential |
 | `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE` | `credentialFiles`, `cirrus-module-scopes` | required: the live factories stop without module scopes |
 | `CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE` | `credentialFiles`, `cirrus-service-identities` | without it no service identity has rights: Attendance would refuse the read API's calls |
-| `CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE` | `credentialFiles`, `cirrus-recognition-keystone` | read API only: the recognition-service user, role `worker` |
+| `CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE` | `credentialFiles`, `cirrus-recognition-keystone` (read API), `cirrus-attendance-keystone` (attendance) | each service's own user: the read API's role `worker`; Attendance's for its roster and result reads |
 
 The deployer creates the Keystone CA once per environment, as the
 [gateway README](gateway/README.md) also says; the services and the gateway share it:
@@ -262,8 +315,8 @@ The read API gets its Attendance bearer from `CIRRUS_KEYSTONE_SERVICE_CREDENTIAL
 renews it before expiry (`services/auth/service_token.py`). It refuses to start with that and
 the test-only `CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE` together, so the chart no longer sets
 the token file and the render check refuses it on the read API (`FORBIDDEN_SETTINGS`).
-Attendance reads no service credential yet: it makes no call to another service with one, so
-the chart gives it none until its code does. The one service map file serves both workloads,
+Attendance gets its Students and Recognition bearers the same way, from its own credential
+(`cirrus-attendance-keystone`), never from the validation or Swift credential. The one service map file serves both workloads,
 because each validator keeps only its own permissions from an entry (`_service_identity`). The worker (`recognition`) loads
 no Keystone factory and gets none of these. Since #199, the Students and Auth entry points
 load `students_validator` and `auth_validator` and refuse to start without the Keystone
@@ -381,11 +434,11 @@ resources exist, in hook-weight order, and wait for each:
   Notifications consumers: [tests/test_postgresql_notifications.py](../../tests/test_postgresql_notifications.py)
   reruns their dispatch, delivery and runner tests as that role), `recognition_worker`,
   `recognition_api`, `students_api` (the Students HTTP service) and `attendance_finalizer` (the
-  finalization dispatcher, `runtime_main --mode outbox`).
+  finalization dispatcher, `runtime_main --mode outbox`, the `attendance-finalizer` workload).
   [tests/test_postgresql_service_roles.py](../../tests/test_postgresql_service_roles.py) reruns
-  the Students HTTP tests and the finalization outbox tests as those two. Their workloads are
-  not in the chart yet, so the render check requires only that the Job sets them from their
-  agreed Secrets (`JOB_ONLY_LOGINS`).
+  the Students HTTP tests and the finalization outbox tests as those two. The Students workload
+  is not on its role in the chart yet, so the render check requires only that the Job sets
+  `students_api` from its agreed Secret (`JOB_ONLY_LOGINS`).
   [tests/test_postgresql_attendance_role.py](../../tests/test_postgresql_attendance_role.py)
   reruns Attendance's own PostgreSQL tests with the service connected as `attendance_api`;
   removing any one of its privileges makes them fail.
@@ -412,7 +465,7 @@ log, bad inputs); it runs with the other PostgreSQL tests.
 above, the `cirrus-gateway-ca`, `cirrus-swift-ca` and `cirrus-keystone-ca` (key `ca.crt`)
 ConfigMaps, and the filled `cirrus-recognition-models` claim. The read API no longer reads a
 `cirrus-recognition-attendance-token` Secret; delete it once the new release runs. Each DSN
-Secret names its role as the user (`attendance_api`, `recognition_worker`,
+Secret names its role as the user (`attendance_api`, `attendance_finalizer`, `recognition_worker`,
 `recognition_api`) with a 16-128 character URL-safe password; the roles Job creates the roles
 from them. Then `helm install`; the hooks run after the Deployments are created.
 Do not pass `--wait` or `--atomic` (which implies `--wait`): Helm would then wait for the
@@ -448,10 +501,18 @@ same helm container and turns each manifest into JSON. The check covers:
 - the hardening listed above holds;
 - no Secret is rendered and credentials come from `secretKeyRef` or the copied credential files;
 - a Secret volume is mounted only by an init container;
-- attendance, notifications, recognition and the read API get every setting their entry points
-  and Keystone factories read, notifications runs its `--from-environment` command, the worker
-  persists results, the read API's Attendance URL ends in `/api/v1/attendance`, and the read
-  API has no test-only Attendance token file;
+- attendance, attendance-finalizer, notifications, recognition and the read API get every
+  setting their entry points and Keystone factories read, attendance and the finalizer run their
+  factory commands and notifications its `--from-environment` command, the worker persists
+  results, the read API's Attendance URL ends in `/api/v1/attendance`, and the read API has no
+  test-only Attendance token file;
+- attendance listens on the port its Service targets, is ready on `/healthz` with a timeout
+  above its 5 s database timeout and has no liveness probe; it reaches Students and
+  Recognition at `https://<one literal IP>/api/v1/...` and verifies them against
+  `cirrus-gateway-ca` key `ca.pem`;
+- attendance-finalizer has exactly its three settings and their mounts, one replica and no
+  port or Service; neither Attendance workload has a libpq variable, and no workload mounts
+  another role's DSN Secret;
 - every file the code reads as private (`PRIVATE_FILES`: the Keystone credentials, module
   scopes and service map, the DSNs and the Swift credentials) is a `credentialFiles` copy,
   never a ConfigMap;
@@ -484,7 +545,7 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 80 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 124 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
@@ -499,8 +560,18 @@ left out, also reserved, without an image or limits, over budget, on the recogni
 with a setting, a Secret, a credential file or a ConfigMap, on another port, without a
 readiness probe, or as another user; notifications without its `--from-environment` command,
 its Kafka address or its DSN, with its DSN from a ConfigMap, a `secretEnv` value or a plain
-path, without its role, or with its DSN moved but not its role; a Job-only role
-(`students_api`, `attendance_finalizer`) left out or read from another Secret; a Keystone
+path, without its role, or with its DSN moved but not its role; attendance in its legacy
+mode, the outbox mode or with the finalizer factory, its `--port` apart from its Service
+port, the floating IP left out, a host name, out of range, with a port or a malformed IPv6, a
+dependency URL over `http`, by host name, on a second address, on another path or set twice,
+the dependency CA from the Keystone CA or another key or left out, its service credential left
+out or from a ConfigMap, the finalizer DSN or its Secret under another name, a libpq variable,
+and its probe too short, missing or a liveness probe; the finalizer left out, without or with
+another command, with the HTTP DSN, a Keystone credential or CA, a Swift setting, a Secret
+value, a libpq variable or a model volume, two replicas, a port and Service, without the
+Kafka CA, its DSN from a ConfigMap or moved without its role, holding the HTTP login, or on
+the recognition guest; the Job-only role
+(`students_api`) left out, and `attendance_finalizer` read from another Secret; a Keystone
 credential, module scopes or service map from a ConfigMap, a Keystone setting left out, the
 Keystone CA from key `ca.pem` or from another ConfigMap, the test-only token file next to the
 service credential, and a model cache that is missing or not a claim.
@@ -524,22 +595,19 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`, a plainte
   proposal settings and `password` key go.
 - The Notifications HTTP API (S02-04) and a health probe: the consumers have no endpoint, so
   the pod has no readiness probe and the gateway route has no Service behind it.
-- Attendance's full runtime in the chart. `python -m services.attendance` (what the chart
-  runs) starts the HTTP server without the roster and result clients, so creating a session
-  or binding a recognition result answers 503; only the trusted-factory entry point
-  (`runtime_main`) wires them. The finalization dispatcher (`--mode outbox`, which publishes
-  `attendance.generated`) is not deployed either. Its role, `attendance_finalizer`, exists, and
-  the Job sets it from `cirrus-attendance-finalizer-db`, ready for that workload.
-- Probes for the other services: only the read API and teacher-web have a health endpoint
-  (`probes` takes them).
+- Attendance on a cluster. Both workloads render and pass the check, and both commands were
+  started with the rendered environment against local fakes only (the S03-24 PR has the
+  evidence). Not verified: a real Keystone, Students and Recognition behind the real gateway,
+  the floating IP, a pod reaching it (@khalidfaqir's test on #61), and the built image.
+  `make k8s-render` cannot prove a TLS connection; the factory and its tests do.
+- Probes for the other services: only attendance, the read API and teacher-web have a
+  health endpoint in the chart (`probes` takes them).
 - The recognition model claim on k3s: the fill Job is rehearsed in local containers with
   synthetic files only, not run on a cluster or against Hugging Face. The worker's startup
   check against `models.lock.json` is the verification.
 - Keystone for Students and Auth: since #199 their entry points load `students_validator` and
   `auth_validator` and need the Keystone settings (Students also the service map and its
-  DSN file), but this chart sets none of them yet. Attendance's own service credential
-  (`CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE`) waits until Attendance calls another service
-  with it.
+  DSN file), but this chart sets none of them yet.
 - A real Keystone: the settings are rendered and checked, not used against Keystone yet;
   the validation user's policy change is in the Auth README and is not verified.
 - The observability workload: the chart holds its reservation only.
