@@ -1,0 +1,21 @@
+# S03-17: the certificate Traefik serves on websecure, for every route.
+# Traefik uses only the TLSStore named "default"; its defaultCertificate is served to every
+# client whose SNI matches no other certificate, which here is every client: no Ingress or
+# IngressRoute names a secretName, and a client that connects by IP address sends no SNI at
+# all. So no route falls back to Traefik's self-signed "TRAEFIK DEFAULT CERT".
+#
+# The Secret is referenced by name only. It is a kubernetes.io/tls Secret in this namespace,
+# created by the deployer on the integration host from scripts/tls/gateway-cert.sh (see the
+# README, "Gateway certificate"). It is never in git, and neither is the CA key.
+# JSON-flow YAML, validated exactly by scripts/gateway/manifests.py (make gateway-config).
+{
+  "apiVersion": "traefik.io/v1alpha1",
+  "kind": "TLSStore",
+  "metadata": {
+    "name": "default",
+    "namespace": "cirrus"
+  },
+  "spec": {
+    "defaultCertificate": {"secretName": "cirrus-gateway-tls"}
+  }
+}

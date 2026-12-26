@@ -152,8 +152,9 @@ def exhausted(consumer, key, value, *, partition, offset, attempts, failure_code
 
 def quarantine(conn, consumer, event, digest, topic, partition, offset, reason, now):
     # Coordinates and content hash only, never the body.
-    conn.execute('INSERT OR IGNORE INTO quarantine (consumer, event_id, content_hash, source_topic, '
-                 'source_partition, source_offset, reason, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)',
+    conn.execute('INSERT INTO quarantine (consumer, event_id, content_hash, source_topic, '
+                 'source_partition, source_offset, reason, received_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) '
+                 'ON CONFLICT DO NOTHING',
                  (consumer, event['event_id'], digest, topic, partition, offset, reason, now))
 
 
@@ -243,8 +244,8 @@ def deliver(conn, event, now):
     if not matches(bound_requests(conn, payload['finalization_id'], payload['channel']),
                    payload['recipient_id'], payload):
         return 'conflict', notification_id
-    inserted = conn.execute('INSERT OR IGNORE INTO inbox (notification_id, recipient_id, session_id, module_id, '
-                            'finalization_id, created_at) VALUES (?, ?, ?, ?, ?, ?)',
+    inserted = conn.execute('INSERT INTO inbox (notification_id, recipient_id, session_id, module_id, '
+                            'finalization_id, created_at) VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING',
                             (notification_id, payload['recipient_id'], payload['session_id'],
                              payload['module_id'], payload['finalization_id'], now)).rowcount
     conn.execute("UPDATE requests SET status = 'sent' WHERE notification_id = ? AND status = 'queued'",

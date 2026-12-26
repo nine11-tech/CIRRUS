@@ -148,7 +148,8 @@ Students are academic records, not identity accounts. `student_id` and Keystone
 `subject_id` are different identifiers; this contract creates no login mapping.
 Teachers access only assigned modules; admins use scoped administrative rights;
 workers use action-specific service credentials. `x-authorization` documents
-proposed roles, never implements permission enforcement. The service must derive
+proposed roles, never implements permission enforcement. The rights a verified teacher,
+roster administrator or service receives are in [ADR 0008](../docs/decisions/0008-access-rights.md). The service must derive
 module ownership from the resource, not trust a supplied module ID. Students are
 visible only through authorized enrollment. For notification status, teachers
 must also be the recipient or have explicitly delegated scope. Worker access
@@ -284,7 +285,8 @@ a new immutable complete `review_id` and advances the session revision. Both
 review writes require a verified human teacher or admin with `attendance.review`
 on the session module. Finalization requires the same human and module checks
 with `attendance.finalize`. Worker-role callers and service identities cannot
-perform these writes. A failed
+perform these writes. On an existing session, a teacher must also be the one who
+created it; another teacher of the same module gets 403 on every operation. A failed
 submission must preserve the previously saved work. A stale draft is returned
 with its original result/revision for inspection; it must not be silently rebound
 to a newer result. Reconcile the current evidence and explicitly resubmit.

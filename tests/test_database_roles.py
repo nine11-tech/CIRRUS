@@ -34,8 +34,9 @@ class CatalogueTests(unittest.TestCase):
 
     def test_repository_catalogue(self):
         found = roles.catalogue()
-        self.assertEqual(sorted(found), ['attendance_api', 'recognition_api', 'recognition_worker'])
-        self.assertEqual(roles.SCHEMAS, ('attendance', 'recognition', 'students'))
+        self.assertEqual(sorted(found), ['attendance_api', 'attendance_finalizer', 'notifications_worker', 'recognition_api',
+                                        'recognition_worker', 'students_api'])
+        self.assertEqual(roles.SCHEMAS, ('attendance', 'notifications', 'recognition', 'students'))
 
     def test_rules(self):
         bad = {
@@ -194,7 +195,9 @@ class CodeMatchesGrantsTests(unittest.TestCase):
         attendance = sorted(str(p.relative_to(ROOT)) for p in (ROOT / 'services/attendance').glob('*.py'))
         sources = {'attendance_api': attendance,
                    'recognition_worker': ['services/recognition/read_store.py'],
-                   'recognition_api': ['services/recognition/read_store.py']}
+                   'recognition_api': ['services/recognition/read_store.py'],
+                   'students_api': ['services/students/store.py', 'services/students/http.py'],
+                   'attendance_finalizer': ['services/attendance/finalization_outbox.py']}
         catalogue = roles.catalogue()
         pattern = r'(?:FROM|INTO|UPDATE|JOIN)\s+((?:attendance|recognition|students)\.[a-z_]+)'
         for role, files in sources.items():
@@ -204,6 +207,31 @@ class CodeMatchesGrantsTests(unittest.TestCase):
             with self.subTest(role=role):
                 self.assertTrue(named)
                 self.assertEqual({t for t in named if t not in catalogue[role]}, set())
+
+    def test_notifications_tables_and_columns(self):
+        # Notifications' SQL names its tables unqualified (search_path is its schema only).
+        import re
+        folder = ROOT / 'services/notifications/notifications'
+        # Everything the service runs: the handlers, and the store from transaction() on. The SQLite
+        # schema and its migration helpers above that never run on PostgreSQL.
+        text = ((folder / 'handlers.py').read_text(encoding='utf-8').split('def handle(', 1)[1]
+                + (folder / 'store.py').read_text(encoding='utf-8').split('def transaction(conn)', 1)[1])
+        text = text.split('def counts(conn)', 1)[0]  # tests and the broker check only, not granted
+        grants = roles.catalogue()['notifications_worker']
+        for verb, privilege in (('FROM|JOIN', 'SELECT'), ('INTO', 'INSERT')):
+            named = set(re.findall(rf'\b(?:{verb})\s+([a-z_]+)\b', text))
+            with self.subTest(privilege=privilege):
+                self.assertTrue(named)
+                for table in named:
+                    granted = re.search(rf'GRANT [^;]*\b{privilege}\b[^;]*\bnotifications\.{table}\b', grants)
+                    self.assertTrue(granted, f'{privilege} on notifications.{table} is used but not granted')
+        updated = set(re.findall(r'UPDATE\s+([a-z_]+)\s+SET\s+([a-z_]+)\s*=', text))
+        self.assertEqual(updated, {('requests', 'status'), ('outbox', 'published_at'), ('dead_letters', 'sent_at')})
+        for table, column in updated:
+            self.assertIn(f'GRANT UPDATE ({column}) ON notifications.{table}', grants)
+        # Nothing the service runs deletes, and no table is granted DELETE or a whole-table UPDATE.
+        self.assertNotRegex(text, r'\bDELETE\s+FROM\b')
+        self.assertNotRegex(grants, r'\b(DELETE|TRUNCATE)\b|UPDATE ON')
 
 
 if __name__ == '__main__':

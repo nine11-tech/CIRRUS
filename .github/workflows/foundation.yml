@@ -153,6 +153,9 @@ jobs:
         with:
           persist-credentials: false
       - run: make gateway-check
+      # S03-17: the gateway certificate: the default TLSStore on the pinned Traefik, IP and DNS
+      # SANs, a client trusting only the CIRRUS gateway CA, and nothing listening on :80.
+      - run: make gateway-tls-check
   compose-smoke:
     # S01-14: start each Compose profile from the pinned images and compare the smoke
     # output with tests/fixtures/compose; then check Kafka's host listener.

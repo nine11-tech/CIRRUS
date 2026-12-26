@@ -2364,7 +2364,7 @@
         }
       },
       "Error403": {
-        "description": "Role or module scope denied",
+        "description": "Role or module scope denied. On an existing session, also returned to a teacher who did not create it.",
         "headers": {
           "X-Correlation-ID": {
             "required": true,
