@@ -12,8 +12,8 @@ speak just enough of each protocol to prove who answered:
   postgres  SSLRequest before the handshake (PostgreSQL's STARTTLS), then a StartupMessage
             that must be answered with an authentication request
 
-Outcomes: ok, untrusted (chain does not lead to the CA), mismatch (hostname not in the
-certificate), rejected (another verification error), refused (connected, but no TLS or no
+Outcomes: ok, untrusted (chain does not lead to the CA), mismatch (hostname or IP address not in
+the certificate), rejected (another verification error), refused (connected, but no TLS or no
 plaintext service), served (a plaintext request got a protocol answer: any HTTP status line,
 whatever the code and however TCP splits it, or a response that starts with HTTP/; a Kafka response; a PostgreSQL authentication request), unreachable (no TCP
 connection: closed port or unknown name), protocol-error. An unreachable endpoint never
@@ -32,6 +32,7 @@ import time
 MINIMUM_VERSION = ssl.TLSVersion.TLSv1_2
 ACCEPTED_VERSIONS = ('TLSv1.3', 'TLSv1.2')
 HOSTNAME_MISMATCH = 62  # X509_V_ERR_HOSTNAME_MISMATCH
+IP_ADDRESS_MISMATCH = 64  # X509_V_ERR_IP_ADDRESS_MISMATCH: an IP address not in the certificate
 UNTRUSTED_CODES = {2, 18, 19, 20, 21}  # no issuer / self-signed / unable to verify the leaf
 PG_SSL_REQUEST = 80877103
 PG_GSSENC_REQUEST = 80877104
@@ -192,7 +193,7 @@ def talk(protocol, sock, host):
 
 def classify(error):
     if isinstance(error, ssl.SSLCertVerificationError):
-        if error.verify_code == HOSTNAME_MISMATCH:
+        if error.verify_code in (HOSTNAME_MISMATCH, IP_ADDRESS_MISMATCH):
             return 'mismatch'
         return 'untrusted' if error.verify_code in UNTRUSTED_CODES else 'rejected'
     if isinstance(error, (ssl.SSLError, EOFError, ConnectionError, TimeoutError)):

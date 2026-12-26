@@ -5,7 +5,7 @@
 # images with status "tbd" and lists the placeholder; `make pins` accepts a placeholder only
 # in this folder, and `make k8s-render --release` rejects it. Never deploy these values.
 #
-# Secrets are referenced by the chart defaults (secretEnv, superuserPasswordRef). Nothing
+# Secrets are referenced by the chart defaults (credentialFiles, superuserPasswordRef). Nothing
 # here, or anywhere in the chart, creates a Secret or holds a credential value.
 # A documentation address (RFC 5737 TEST-NET-1), never a real floating IP: render only.
 gateway:
@@ -13,8 +13,15 @@ gateway:
 services:
   auth:
     image: ghcr.io/nine11-tech/cirrus-auth:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    # Synthetic deployment input: render only.
+    env:
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "22222222222222222222222222222222"
   students:
     image: ghcr.io/nine11-tech/cirrus-students:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    # Synthetic deployment inputs: render only.
+    env:
+      CIRRUS_STUDENTS_PROJECT_ID: "11111111111111111111111111111111"
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "22222222222222222222222222222222"
   attendance:
     image: ghcr.io/nine11-tech/cirrus-attendance:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
     # Synthetic deployment inputs (.invalid host, fixture-only factory): render only.

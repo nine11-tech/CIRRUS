@@ -192,6 +192,31 @@ def with_keystone_ca(doc, key='ca.crt', config_map='cirrus-keystone-ca'):
     return doc
 
 
+def with_health_probe(doc, timeout=7):
+    """The readiness probe values.yaml gives auth and students: GET /healthz, above 5 s."""
+    doc['spec']['template']['spec']['containers'][0]['readinessProbe'] = {
+        'httpGet': {'path': '/healthz', 'port': 'http'}, 'periodSeconds': 10, 'timeoutSeconds': timeout,
+        'failureThreshold': 3}
+    return doc
+
+
+def http_service(name, files, **settings):
+    """auth or students as the chart renders them: entry point, settings, Keystone CA, probe."""
+    doc = with_health_probe(with_keystone_ca(service_with_settings(name, files, **settings)))
+    doc['spec']['template']['spec']['containers'][0]['command'] = list(k8s.SERVICE_COMMANDS[name])
+    return doc
+
+
+def auth():
+    return http_service('cirrus-auth', {n: KEYSTONE_FILES[n] for n in KEYSTONE_FILES if n != k8s.SERVICE_MAP_SETTING},
+                        CIRRUS_AUTH_BIND_HOST='0.0.0.0', CIRRUS_AUTH_PORT='8080')
+
+
+def students():
+    return http_service('cirrus-students', {'CIRRUS_STUDENTS_DSN_FILE': 'cirrus-students-db', **KEYSTONE_FILES},
+                        CIRRUS_STUDENTS_BIND_HOST='0.0.0.0', CIRRUS_STUDENTS_PORT='8080')
+
+
 def kafka_broker():
     """The broker as kafka.yaml renders it (S03-17): TLS only on the network."""
     env = {'KAFKA_LISTENERS': 'TLS://:9092,CONTROLLER://localhost:9093',
@@ -289,17 +314,17 @@ def reserved(**entries):
 
 
 def release():
-    db_ref = {'name': 'CIRRUS_DB_PASSWORD',
-              'valueFrom': {'secretKeyRef': {'name': 'cirrus-students-db', 'key': 'password'}}}
+    # The one secretKeyRef the chart renders: the PostgreSQL bootstrap superuser (postgres.yaml).
+    superuser = {'name': 'POSTGRES_PASSWORD',
+                 'valueFrom': {'secretKeyRef': {'name': 'cirrus-postgres', 'key': 'password'}}}
     return [
         service_account('cirrus-auth'),
-        workload('cirrus-auth', PLACEHOLDER, 'general'),
-        workload('cirrus-students', PLACEHOLDER.replace('auth', 'students'), 'general',
-                 env=[{'name': 'CIRRUS_DB_HOST', 'value': 'cirrus-postgres'}, db_ref]),
+        auth(),
+        students(),
         recognition(),
         kafka_service(),
         workload('cirrus-postgres', POSTGRES, 'general', kind='StatefulSet', memory='512Mi',
-                 container='postgres'),
+                 container='postgres', env=[superuser]),
         kafka_broker(),
         attendance(),
         attendance_finalizer(),
@@ -427,7 +452,7 @@ class RenderCheckTests(unittest.TestCase):
     # secrets
     def test_rendered_secret_fails(self):
         docs = self.mutate(lambda d: d.append({'apiVersion': 'v1', 'kind': 'Secret',
-                                               'metadata': {'name': 'cirrus-students-db'},
+                                               'metadata': {'name': 'cirrus-postgres'},
                                                'stringData': {'password': 'x'}}))
         self.assertRejects(docs, 'must not render a Secret with data')
 
@@ -442,11 +467,11 @@ class RenderCheckTests(unittest.TestCase):
         self.assertRejects(docs, 'API_TOKEN must come from a secretKeyRef')
 
     def test_secret_ref_without_key_fails(self):
-        docs = self.mutate(lambda d: container(d, 'cirrus-students')['env'][1]['valueFrom']['secretKeyRef'].pop('key'))
+        docs = self.mutate(lambda d: container(d, 'cirrus-postgres')['env'][0]['valueFrom']['secretKeyRef'].pop('key'))
         self.assertRejects(docs, 'secretKeyRef needs name and key')
 
     def test_optional_secret_ref_fails(self):
-        docs = self.mutate(lambda d: container(d, 'cirrus-students')['env'][1]['valueFrom']['secretKeyRef'].update(
+        docs = self.mutate(lambda d: container(d, 'cirrus-postgres')['env'][0]['valueFrom']['secretKeyRef'].update(
             optional=True))
         self.assertRejects(docs, 'must not be optional')
 
@@ -507,8 +532,14 @@ class RenderCheckTests(unittest.TestCase):
         import re
         names = r'["\']((?:CIRRUS|KAFKA)_[A-Z0-9_]+)["\']'
         optional = {'CIRRUS_SAIO_REHEARSAL', 'CIRRUS_RECOGNITION_FACTORY'}
-        # Read by the read API but refused by the chart: the test-only fixed bearer, which the
-        # API takes instead of CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE, never with it.
+        # Read by Auth for its synthetic demo only (with --synthetic, which SERVICE_COMMANDS
+        # refuses) and by its optional telemetry.
+        demo = {'CIRRUS_ENV', 'CIRRUS_DATA_MODE'}
+        # Read by a service but refused by the chart there: the read API's test-only fixed
+        # bearer, which it takes instead of CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE, never
+        # with it, and Auth's CIRRUS_AUTH_MODE=fake.
+        def refused(service):
+            return {name for workload, name in k8s.FORBIDDEN_SETTINGS if workload == service}
         # With persistence on, the consumer opens the store through __main__.results_store(),
         # which reads CIRRUS_RECOGNITION_DSN_FILE; that is the only name it takes from there.
         via_results_store = {'CIRRUS_RECOGNITION_DSN_FILE'}
@@ -548,7 +579,15 @@ class RenderCheckTests(unittest.TestCase):
                                           'services/kafka_tls.py'],
                    'cirrus-recognition-api': ['services/recognition/__main__.py',
                                               'services/auth/service_token.py'],
-                   'cirrus-notifications': ['services/notifications/notifications/__main__.py', 'services/kafka_tls.py']}
+                   'cirrus-notifications': ['services/notifications/notifications/__main__.py', 'services/kafka_tls.py'],
+                   # Both require the four startup Keystone settings in services/startup.py
+                   # (keystone_validator); Students also names the service map itself.
+                   'cirrus-auth': ['services/auth/__main__.py', 'services/startup.py'],
+                   'cirrus-students': ['services/students/__main__.py', 'services/startup.py']}
+        startup = (ROOT / 'services/startup.py').read_text()
+        self.assertEqual(set(re.findall(names, re.search(r'\nKEYSTONE_SETTINGS = \(.*?\)', startup, re.S).group(0))),
+                         k8s.STARTUP_KEYSTONE_SETTINGS)
+        self.assertEqual(k8s.KEYSTONE_SETTINGS - k8s.STARTUP_KEYSTONE_SETTINGS, {k8s.SERVICE_MAP_SETTING})
         for name, files in sources.items():
             read = set()
             for file in files:
@@ -558,10 +597,11 @@ class RenderCheckTests(unittest.TestCase):
                 read |= via_results_store
             elif any(setting.endswith('_AUTH_FACTORY') for setting in read):
                 read |= via_factory  # the service loads a Keystone factory (the read API)
-            refused_here = {s for w, s in k8s.FORBIDDEN_SETTINGS if w == name}
+            if name == 'cirrus-auth':
+                read -= demo
             with self.subTest(service=name):
-                self.assertEqual(read - optional - refused_here, k8s.SERVICE_SETTINGS[name])
-                self.assertFalse(refused_here & k8s.SERVICE_SETTINGS[name])
+                self.assertEqual(read - optional - refused(name), k8s.SERVICE_SETTINGS[name])
+                self.assertFalse(refused(name) & k8s.SERVICE_SETTINGS[name])
 
     def test_every_private_file_setting_is_one_the_code_reads(self):
         import re
@@ -569,7 +609,7 @@ class RenderCheckTests(unittest.TestCase):
         for file in ('services/auth/keystone.py', 'services/auth/service_token.py',
                      'services/recognition/__main__.py', 'services/recognition/runtime.py',
                      'services/attendance/__main__.py', 'services/attendance/runtime_factory.py',
-                     'services/notifications/notifications/__main__.py'):
+                     'services/notifications/notifications/__main__.py', 'services/students/__main__.py'):
             read |= set(re.findall(r'["\'](CIRRUS_[A-Z0-9_]+_FILE)["\']', (ROOT / file).read_text()))
         self.assertLessEqual(k8s.PRIVATE_FILES, read)
         # Each DSN the Attendance factories open goes through startup.private_line (owner-only,
@@ -638,7 +678,7 @@ class RenderCheckTests(unittest.TestCase):
         self.assertIn('--from-file=ca.crt=', (ROOT / 'infrastructure/kubernetes/gateway/README.md').read_text())
         values = (ROOT / 'infrastructure/kubernetes/charts/cirrus/values.yaml').read_text()
         keys = re.findall(r'configMap: cirrus-keystone-ca\n\s+key: (\S+)', values)
-        self.assertEqual(keys, ['ca.crt', 'ca.crt'])  # attendance and the read API
+        self.assertEqual(keys, ['ca.crt'] * 4)  # auth, students, attendance and the read API
         readme = (ROOT / 'infrastructure/kubernetes/README.md').read_text()
         self.assertIn('create configmap cirrus-keystone-ca --from-file=ca.crt=<DevStack CA bundle>', readme)
 
@@ -681,6 +721,132 @@ class RenderCheckTests(unittest.TestCase):
         problems = k8s.check_service_settings([doc])
         self.assertTrue(any('CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE must not be set' in p for p in problems),
                         problems)
+
+    def test_auth_and_students_run_their_real_entry_points(self):
+        self.assertEqual(k8s.check_service_settings(release()), [])
+        cases = {'cirrus-auth': (['python3', '-B', '-m', 'services.auth', '--synthetic'],
+                                 ['python3', '-B', '-m', 'services.auth.fake'], None),
+                 'cirrus-students': (['python3', '-B', '-m', 'services.students', '--x'], None)}
+        for name, commands in cases.items():
+            for command in commands:
+                with self.subTest(service=name, command=command):
+                    def change(docs):
+                        main = container(docs, name)
+                        main.pop('command')
+                        if command:
+                            main['command'] = command
+                    self.assertTrue(any(f'{name}: must run' in p
+                                        for p in k8s.check_service_settings(self.mutate(change))))
+
+    def test_auth_refuses_the_demo_mode_and_the_service_map(self):
+        for setting, value in (('CIRRUS_AUTH_MODE', 'fake'), ('CIRRUS_AUTH_MODE', 'keystone'),
+                               (k8s.SERVICE_MAP_SETTING, k8s.CREDENTIAL_FILE_DIR + '/map')):
+            with self.subTest(setting=setting, value=value):
+                docs = self.mutate(lambda d: container(d, 'cirrus-auth')['env'].append({'name': setting, 'value': value}))
+                self.assertTrue(any(f'cirrus-auth: {setting} must not be set' in p
+                                    for p in k8s.check_service_settings(docs)))
+
+    def test_students_refuses_every_libpq_variable(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from services.libpq_env import LIBPQ_VARIABLES
+        self.assertEqual(set(k8s.libpq_variables()), LIBPQ_VARIABLES)
+        for name in ('PGHOST', 'PGPASSWORD', 'PGSERVICEFILE', 'PGSSLMODE'):
+            with self.subTest(name=name):
+                docs = self.mutate(lambda d: container(d, 'cirrus-students')['env'].append({'name': name, 'value': ''}))
+                self.assertTrue(any(f'cirrus-students: {name} must not be set' in p
+                                    for p in k8s.check_service_settings(docs)))
+        # Only Students reads its DSN this way; the rule is not applied elsewhere.
+        docs = self.mutate(lambda d: container(d, 'cirrus-auth')['env'].append({'name': 'PGHOST', 'value': 'x'}))
+        self.assertEqual(k8s.check_service_settings(docs), [])
+
+    def test_bind_rules_agree_with_the_services(self):
+        import sys
+        sys.path.insert(0, str(ROOT))
+        from services import startup
+        cases = [('0.0.0.0', '8080'), ('cirrus-students', '1'), ('127.0.0.1', '65535'), ('::', '8080'),
+                 ('[::]', '8080'), ('0.0.0.0 ', '8080'), ('', '8080'), ('0.0.0.0', '0'), ('0.0.0.0', '65536'),
+                 ('0.0.0.0', '08080'), ('0.0.0.0', '+80'), ('0.0.0.0', '')]
+        for host, port in cases:
+            with self.subTest(host=host, port=port):
+                import os
+                from unittest import mock
+                with mock.patch.dict(os.environ, {'X_HOST': host, 'X_PORT': port}):
+                    try:
+                        startup.bind_address('X_HOST', 'X_PORT')
+                        accepted = True
+                    except startup.StartupError:
+                        accepted = False
+                rules = k8s.bind_host_problem(host) is None and k8s.bind_port_problem(port) is None
+                self.assertEqual(rules, accepted)
+        for name, setting in (('cirrus-auth', 'CIRRUS_AUTH_BIND_HOST'), ('cirrus-students', 'CIRRUS_STUDENTS_BIND_HOST')):
+            with self.subTest(service=name):
+                def change(docs):
+                    next(e for e in container(docs, name)['env'] if e['name'] == setting)['value'] = '::'
+                self.assertTrue(any(f"{name}: {setting}='::' must be a host name or an IPv4 address" in p
+                                    for p in k8s.check_service_settings(self.mutate(change))))
+
+    def test_auth_and_students_probe_rules(self):
+        self.assertEqual(k8s.check_health_probes(release()), [])
+        for name in ('cirrus-auth', 'cirrus-students'):
+            where = f'{name}/app'
+            cases = {
+                'default 1 s timeout': (lambda d: container(d, name)['readinessProbe'].pop('timeoutSeconds'),
+                                        'timeoutSeconds must exceed 5 s'),
+                'exactly 5 s': (lambda d: container(d, name)['readinessProbe'].update(timeoutSeconds=5),
+                                'timeoutSeconds must exceed 5 s'),
+                'no probe': (lambda d: container(d, name).pop('readinessProbe'), 'needs a readinessProbe'),
+                'another path': (lambda d: container(d, name)['readinessProbe']['httpGet'].update(path='/'),
+                                 'needs a readinessProbe on GET /healthz'),
+                'a TCP probe': (lambda d: container(d, name).update(readinessProbe={'tcpSocket': {'port': 'http'}}),
+                                'needs a readinessProbe on GET /healthz'),
+                'a liveness probe': (lambda d: container(d, name).update(
+                    livenessProbe={'httpGet': {'path': '/healthz', 'port': 'http'}}), 'no livenessProbe'),
+                'a startup probe': (lambda d: container(d, name).update(
+                    startupProbe={'httpGet': {'path': '/healthz', 'port': 'http'}}), 'no startupProbe'),
+            }
+            for label, (change, message) in cases.items():
+                with self.subTest(service=name, case=label):
+                    problems = k8s.check_health_probes(self.mutate(change))
+                    self.assertTrue(any(p.startswith(where) and message in p for p in problems), problems)
+
+    def test_students_dsn_is_its_credential_file_copy(self):
+        dsn = 'CIRRUS_STUDENTS_DSN_FILE'
+        copy_path = f'{k8s.CREDENTIAL_FILE_DIR}/{dsn.lower()}'
+
+        def env(docs):
+            return container(docs, 'cirrus-students')['env']
+        self.assertIn({'name': dsn, 'value': copy_path}, env(release()))
+        cases = {
+            'a ConfigMap file': lambda d: next(e for e in env(d) if e['name'] == dsn).update(
+                value='/etc/cirrus/config/cirrus_students_dsn_file/value'),
+            'a secretKeyRef value': lambda d: next(e for e in env(d) if e['name'] == dsn).update(
+                value=None, valueFrom={'secretKeyRef': {'name': 'cirrus-students-db', 'key': 'dsn'}}),
+            'left out': lambda d: env(d).remove({'name': dsn, 'value': copy_path}),
+        }
+        for label, change in cases.items():
+            with self.subTest(label):
+                self.assertRejects(self.mutate(change), f'cirrus-students: {dsn} must be the credential-file copy')
+
+    def test_auth_and_students_keystone_files_are_private_copies(self):
+        for name, setting in (('cirrus-auth', 'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE'),
+                              ('cirrus-auth', 'CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE'),
+                              ('cirrus-students', 'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE'),
+                              ('cirrus-students', 'CIRRUS_STUDENTS_DSN_FILE')):
+            with self.subTest(service=name, setting=setting):
+                def change(docs):
+                    next(e for e in container(docs, name)['env'] if e['name'] == setting)['value'] = \
+                        f'/etc/cirrus/config/{setting.lower()}/value'
+                self.assertRejects(self.mutate(change), f'{name}/app: {setting} must be a credentialFiles copy')
+
+    def test_auth_and_students_keystone_ca_from_key_ca_crt(self):
+        self.assertEqual(k8s.check_keystone_ca(release()), [])
+        for name in ('cirrus-auth', 'cirrus-students'):
+            with self.subTest(service=name):
+                def change(docs):
+                    volume = next(v for v in pod(docs, name)['volumes'] if v['name'] == 'cfg-cirrus-keystone-ca-file')
+                    volume['configMap']['items'][0]['key'] = 'ca.pem'
+                self.assertRejects(self.mutate(change), f'{name}: volume "cfg-cirrus-keystone-ca-file" reads ConfigMap')
 
     def test_model_cache_as_a_read_only_claim_passes(self):
         self.assertEqual(k8s.check_model_cache(release()), [])
@@ -917,11 +1083,19 @@ class RenderCheckTests(unittest.TestCase):
             'other Secret': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
                              + [roles_job(dict(ROLE_DSN_SOURCES, recognition_api='cirrus-recognition-writer-db'))],
                              'recognition_api reads Secret'),
-            'job-only login from another Secret': (
+            'finalizer login from another Secret': (
+                [d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
+                + [roles_job(dict(ROLE_DSN_SOURCES, attendance_finalizer='cirrus-attendance-db'))],
+                "attendance_finalizer reads Secret 'cirrus-attendance-db', but cirrus-attendance-finalizer reads "
+                "its CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE from 'cirrus-attendance-finalizer-db'"),
+            'students login from another Secret': (
                 [d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
                 + [roles_job(dict(ROLE_DSN_SOURCES, students_api='cirrus-students-password'))],
-                "students_api reads Secret 'cirrus-students-password', expected 'cirrus-students-db'"),
-            'job-only login left out': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
+                "students_api reads Secret 'cirrus-students-password', but cirrus-students reads its "
+                "CIRRUS_STUDENTS_DSN_FILE from 'cirrus-students-db'"),
+            'students gone': ([d for d in release() if d['metadata']['name'] != 'cirrus-students'],
+                              'students_api is the login of cirrus-students, which is not rendered'),
+            'students login left out': ([d for d in release() if d['metadata']['name'] != k8s.ROLES_JOB]
                                         + [roles_job({k: v for k, v in ROLE_DSN_SOURCES.items()
                                                       if k != 'students_api'})],
                                         'differ from database/roles'),

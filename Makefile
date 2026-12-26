@@ -1,6 +1,6 @@
 .PHONY: ha-postgresql ha-kafka setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
-	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-config \
+	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-tls-check gateway-config \
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
 	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check burst-check tls-check observability-check \
 	web-image-config web-image web-image-release
@@ -59,6 +59,9 @@ kafka-reliability-check:
 	python3 tests/integration/kafka_reliability.py
 gateway-check:
 	python3 scripts/gateway/gateway_check.py
+# S03-17: the gateway certificate on the pinned Traefik (default TLSStore, IP-only CA, :80 closed).
+gateway-tls-check:
+	python3 -B scripts/gateway/gateway_tls_check.py
 autoscaling-check:
 	python3 -B scripts/checks/recognition_autoscaling.py --schema
 keda-live-check:
