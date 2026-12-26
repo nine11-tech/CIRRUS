@@ -61,3 +61,20 @@ The worker has no Attendance database login. The administrator performs setup
 and final checks only. Browser reports keep route templates with IDs replaced by {id}.
 Processes still share a private run directory and OS user. This rehearsal
 cannot establish production credential isolation or live role grants.
+
+## S04-07 deployment runner against this stack
+
+`acceptance_standin.mjs` runs `npm run test:acceptance -- --mode deployment`
+through a loopback TLS front with a throwaway CA. It needs `certutil`
+(`libnss3-tools`), or `CIRRUS_CERTUTIL_PATH` set to it. It checks six cases: pass,
+CSV mismatch, missing provenance, unreachable service, refused login, and a
+roster failure after sign-in that must still sign out.
+Its provenance file is synthetic. The model checksums repeat the lock and the
+image digests describe no image. Every report is labelled `stand_in` with
+`deploymentEvidence: false`. Reports go to `.local/acceptance/standin/`.
+
+```bash
+python3 -B tests/integration/r1_rest/r1_stack.py \
+  --ui-dist .local/dist-rest --attendance-image cirrus-r1-py312:local -- \
+  node tests/integration/r1_rest/acceptance_standin.mjs
+```

@@ -1,0 +1,15 @@
+{
+  "stages": {
+    "sign_in": 75000,
+    "roster": 30000,
+    "session": 30000,
+    "upload": 90000,
+    "recognition": 150000,
+    "review": 60000,
+    "submit_review": 90000,
+    "finalize": 90000,
+    "download": 45000,
+    "sign_out": 30000
+  },
+  "testTimeoutMs": 750000
+}
