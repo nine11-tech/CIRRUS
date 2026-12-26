@@ -4,20 +4,20 @@
 
 ## Verified inputs and evidence status
 
-Remote `dev` was re-verified on 2026-12-26 at `181e6b31914177ed6a2553f3fc81367d5946fdca`. Since the previous check (`597800a`) dev has merged #189 (Attendance URL path, install notes), #191 (Keystone rights, session owner rule), #194 (burst uploader), #195 (Keystone settings and model volume in the chart), #197 (Notifications start, remaining database roles), #199 (Students and Auth start commands), #200 (gateway certificate), #203 (Auth and Students in the chart) and #204 (`cirrus-admin` for the roster). None of this has been seen working on the real host. Agree on and record the exact integrated release candidate at each go/no-go before run 1 (A) and run 2 (B).
+Remote `dev` was re-verified on 2026-12-26 at `64124b5922afd1c3ea528fd0396f93da87820c0a`. Since `597800a` dev has merged #189 (Attendance URL path, install notes), #191 (Keystone rights, session owner rule), #194 (burst uploader), #195 (Keystone settings and model volume in the chart), #197 (Notifications start, remaining database roles), #199 (Students and Auth start commands), #200 (gateway certificate), #203 (Auth and Students in the chart), #204 (`cirrus-admin` for the roster) and #202 (Attendance HTTP and finalizer factories, roster helper). None of this has been seen working on the real host. Record the exact [candidate commits](#candidate-commits-x-and-y) at each go/no-go before run 1 (A) and run 2 (B).
 
-- **[UNMERGED #N]**: the step depends on that open PR and cannot run from dev alone.
+- **[UNMERGED #N]**: the step depends on that open PR and cannot run from dev alone. The candidate must contain it.
 - **[NO PR]**: the step depends on work that no open PR contains on this date.
 - **[OPEN]**: a decision or an owner is missing. See [open decisions and owners](#open-decisions-and-owners).
 
 | Status | Source | Usable scope |
 | --- | --- | --- |
-| Merged implementation | dev `181e6b3` | S04-15 policy, validator and signed manifest protocol (#145). DevStack/Terraform/Heat definitions, [timed bootstrap procedure](../../docs/operations/openstack-reproduction.md#5-install-and-time-the-clean-run), [k3s bootstrap](../../docs/operations/k3s-bootstrap.md), [release chart](../../infrastructure/kubernetes/README.md) with the topics, migrations and database roles Jobs and TLS-only Kafka, [gateway and its certificate](../../infrastructure/kubernetes/gateway/README.md), [Keystone rights and roster administrator](../../services/auth/README.md#keystone-integration), [autoscaling](../../infrastructure/kubernetes/autoscaling/README.md), [teacher-web image](../../infrastructure/docker/teacher-web/README.md), Attendance session, review, finalization and CSV routes, recognition read API, [encryption-at-rest checks](../../docs/operations/encryption-at-rest.md), Swift transcript evaluator, burst uploader, collector and checker, and local HA rehearsals. All seven `cirrus-*` images are still `tbd` placeholders in `versions.toml`, so `k8s_render.py --release` rejects them. |
-| Open PR implementation | [#202](https://github.com/nine11-tech/CIRRUS/pull/202) `7c03bb226530` | Draft. Attendance HTTP and finalizer factories, and the frozen roster helper. |
-| Open PR implementation | [#205](https://github.com/nine11-tech/CIRRUS/pull/205) `d3913e3d5bd6` | Draft, stacked on #202. Attendance HTTP and the finalizer in the chart, and one `gateway.floatingIp` input for all gateway URLs. |
+| Merged implementation | dev `64124b5` | S04-15 policy, validator and signed manifest protocol (#145). DevStack/Terraform/Heat definitions, [timed bootstrap procedure](../../docs/operations/openstack-reproduction.md#5-install-and-time-the-clean-run), [k3s bootstrap](../../docs/operations/k3s-bootstrap.md), [release chart](../../infrastructure/kubernetes/README.md) with the topics, migrations and database roles Jobs and TLS-only Kafka, [gateway and its certificate](../../infrastructure/kubernetes/gateway/README.md), [Keystone rights and roster administrator](../../services/auth/README.md#keystone-integration), [autoscaling](../../infrastructure/kubernetes/autoscaling/README.md), [teacher-web image](../../infrastructure/docker/teacher-web/README.md), Attendance session, review, finalization and CSV routes with their [start commands](../../services/attendance/README.md) and the frozen roster helper, recognition read API, [encryption-at-rest checks](../../docs/operations/encryption-at-rest.md), Swift transcript evaluator, burst uploader, collector and checker, and local HA rehearsals. All seven `cirrus-*` images are still `tbd` placeholders in `versions.toml`, so `k8s_render.py --release` rejects them. |
+| Open PR implementation | [#205](https://github.com/nine11-tech/CIRRUS/pull/205) `62a69c4f2d2c` | Draft, now with #202 merged in. Attendance HTTP and the finalizer in the chart, and one `gateway.floatingIp` input for all gateway URLs. |
+| Open PR implementation | [#208](https://github.com/nine11-tech/CIRRUS/pull/208) `ec5d242a1d3a` | In review, approved by R1. Dockerfiles for the five service images. Nothing is published yet. |
 | Open PR implementation | [#201](https://github.com/nine11-tech/CIRRUS/pull/201) `128e62e6fcc3` | Approved, not merged. Heat constraint syntax. |
-| Open PR implementation | [#153](https://github.com/nine11-tech/CIRRUS/pull/153) `dd6f6d5ee7b4` | S04-07 runner and S04-08 checks. Deployment mode exits 2 with `live_adapter_and_observed_provenance_unavailable`. |
-| Open PR implementation | [#179](https://github.com/nine11-tech/CIRRUS/pull/179) `90618a4d283d` | Draft. Live deployment mode for the S04-07 runner. It includes #153 and changes `PhotoStep.tsx`, so teacher-web must come from the same commit. |
+| Open PR implementation | [#153](https://github.com/nine11-tech/CIRRUS/pull/153) `dd6f6d5ee7b4` | Approved. Not merged to dev before #61 is accepted. S04-07 runner and S04-08 checks. Deployment mode exits 2 with `live_adapter_and_observed_provenance_unavailable`. |
+| Open PR implementation | [#179](https://github.com/nine11-tech/CIRRUS/pull/179) `90618a4d283d` | Draft, with a [review that asks for changes](https://github.com/nine11-tech/CIRRUS/pull/179). Not merged to dev before #61 is accepted. Live deployment mode for the S04-07 runner. It includes #153 and changes `PhotoStep.tsx`, so teacher-web must be built from a commit that contains it. |
 | Open PR implementation | [#206](https://github.com/nine11-tech/CIRRUS/pull/206) `08f8c6eea89a` | Draft. Preparation for the #60 failover, not a deployable HA profile. |
 | Open PR implementation | [#150](https://github.com/nine11-tech/CIRRUS/pull/150) `6bc4b26e6f41` | Additional S04-15 regression coverage. |
 | Open PR implementation | [#166](https://github.com/nine11-tech/CIRRUS/pull/166) `528495ec67f3` | Tracked S04-13 script and S04-16 teacher guide. |
@@ -83,10 +83,10 @@ The memory limits of the general pool add up to 4,160 of 5,120 MiB on dev, and t
 3. Security groups, default deny (**[NO PR]**): 22/tcp from `<runner IP>/32`; 6443/tcp from the two agents to the server; 10250/tcp and 8472/udp between the three nodes only.
 4. The gateway floating IP is on the port of `cirrus-general`. 443/tcp only from `<demo router external IP>/32`.
 5. The teacher's browser, the acceptance runner and the burst uploader run in the `demo` project, behind its router. No other place can open the gateway.
-6. **[OPEN]** Pods also call the gateway (option A on [#61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8092366136)), probably from another source address. R2 tests a pod request to the floating IP with the CA verified, and posts the source address. If needed, R4 approves [one more 443 rule](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8094133273) for that exact /32. Without a working path, creating a session answers 503.
-7. **[OPEN]** Client VM in `demo` ([proposal](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8097841236)): Ubuntu 24.04, 2 vCPU, 2 GiB, 10 GiB, no floating IP, reached through a small jump host with SSH only from the runner /32. With its own floating IP, its traffic should no longer come from `<demo router external IP>` and the gateway would refuse it (not tested). Its 2 GiB is the whole spare memory of the [host plan](../../infrastructure/architecture/single-host-plan.json).
+6. **Pending test (R2).** Pods also call the gateway (option A on [#61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8092366136)), probably from another source address. R4 [approved one more 443 rule](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8102395334), only for the single /32 that R2 observes as the source of the general-pool pods. R2 records that source and a successful HTTPS request with the CA verified before adding the rule. No subnet rule, no recognition-pool rule, no port 80. Without a working path, creating a session answers 503.
+7. **Pending measurement (R2).** Client VM in `demo` ([proposal](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8097841236)): Ubuntu 24.04, 2 vCPU, 2 GiB, 10 GiB, no floating IP, reached through a small jump host with SSH only from the runner /32. With its own floating IP, its traffic should no longer come from `<demo router external IP>` and the gateway would refuse it (not tested). R4 [accepts it only if](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8102452975) R2 measures that the approved 15% memory reserve remains after the VM is created. If it does not fit, the run is no-go until another allowed client path exists. On paper it does not fit: the [approved budget](../../docs/sprints/S01-18-integration-coordination.md#approved-resource-budget) leaves 18.71% free, and 2 GiB more leaves about 12.7%, before the jump host.
 
-Prepare the client VM before the run (R1). It has no direct Internet access in this plan, so copy an offline bundle with its checksums: the clone at the deployed commit, Node, Chromium, `certutil` and the frozen inputs. Load an AppArmor profile that lets Chromium use its sandbox. Check the clock, because TLS dates and the provenance age depend on it. The runner tests must pass there with zero skipped. Copy the report and the CSV back before the VM is deleted.
+Prepare the client VM before the run (R1). It has no direct Internet access in this plan, so copy an offline bundle with its checksums: the clone at commit Y, Node, Chromium, `certutil` and the frozen inputs. Load an AppArmor profile that lets Chromium use its sandbox. Check the clock, because TLS dates and the provenance age depend on it. The runner tests must pass there with zero skipped. Copy the report and the CSV back before the VM is deleted.
 
 ### Frozen inputs
 
@@ -97,47 +97,75 @@ R1 [froze them on 25 December](https://github.com/nine11-tech/CIRRUS/issues/61#i
 | Photo `generated-two-faces.png`, release `s02-09-fixture-v1` | `f9906307bfa76ba8f8435d9cdbf82881e33585d23e9b6f82c301a8f7e4e49793` |
 | Roster `tests/fixtures/attendance/official-roster.json` | `8b20617ff7e4d58ccb31f291f468c02ae05ee1cf380df0bbdbd44c19e4a30ccb` |
 | Expected CSV `tests/fixtures/attendance/expected-reviewed.csv` | `ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4` |
-| Review plan `review-plan.json` (P/A decisions for the runner). **[OPEN]** Only R1 holds it: not tracked, not reviewed | `1fe6f4ce84bf541ba5c95501935182f16c9b48350a7227bede04e1a033080214` |
+| Review plan `review-plan.json` (P/A decisions for the runner), [posted on #61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098226295). R4 [refers to it](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8102452975) for the run. **[OPEN]** R3 has not answered the check asked by 30 December | `1fe6f4ce84bf541ba5c95501935182f16c9b48350a7227bede04e1a033080214` |
 
 Check them with `sha256sum` on the client VM. Never edit an input to make a run pass. The model files are pinned in [models.lock.json](../../services/recognition/experiments/models.lock.json).
 
+### Candidate commits X and Y
+
+[Decided by R4 on 26 December](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8102452975). Neither commit exists yet.
+
+- **Branch:** `integration/s03-checkpoint-2027-01-03`, temporary. The S04 merge freeze on dev stays, and #153 and #179 are not merged to dev before #61 is accepted.
+- **X** is the commit the images are built from. It contains the current heads of #153 and #179, both reviewed and green. A head that is not reviewed, or that fails, stays out.
+- **Y** pins the published digests and is the commit that is deployed. Between X and Y only `infrastructure/versions.toml` and evidence or docs change.
+- The runner checkout, the chart and `commitSha` in the provenance file all use **Y**.
+
+Check the rule in the checkout of Y. The first two commands must exit 0, the third must print nothing.
+
+```sh
+git merge-base --is-ancestor <X> <Y>
+git merge-base --is-ancestor <head of #179> <X>       # repeat for #153 and every other PR of the candidate
+git diff --name-only <X> <Y> -- . ':(exclude)infrastructure/versions.toml' ':(exclude)docs/'
+```
+
+The runner checks only that its own commit equals `commitSha`. It does not compare the image digests with `versions.toml`, so R5 compares them in step 6. The images do not record their commit. R1 [proposes](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8100649482) to write Y in the Helm release description, where the collector can read it with `helm history`. This is not tested and R2 has not answered.
+
 ### Open decisions and owners
 
-Proposed by R1 on [#61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8097841236) on 26 December, with an answer asked by 28 December. No reply on this date. **A proposed name is not an owner.**
+R1 proposed names on [#61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8097841236) on 26 December. **A proposed name is not an owner.**
 
-| Open item | Proposed |
+| Still open | State |
 | --- | --- |
-| The runner stops if its commit is not the deployed commit, so the candidate must contain #153 and #179. R4 [keeps #153 queued](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-7960387471) until the checkpoint is accepted | R4 decides: merge both before the images are built, or name a candidate commit that contains them |
-| Pod path to the floating IP and the extra 443 rule | R2 tests, R4 approves |
-| Memory, creation and access of the client VM and jump host | R2 |
-| `cirrus-module-scopes` and `cirrus-service-identities` | R5 writes them, R2 gives the IDs |
-| Kafka CA and broker certificate | R5 |
-| The real values file | R5, with the similarity threshold from R4 |
-| Image pull access if the packages are private: the chart has no pull secret | R5 |
-| Who runs the roster import | R3 |
-| Burst operator, teacher token, new sessions, and the copy of files to the collector | R5 |
-| Creation of the Secrets and ConfigMaps of the [install](#install) | R5, with the Keystone and Swift values from R2 |
+| **[OPEN]** Who creates the client VM and the jump host, and gives access | R2 proposed, no answer |
+| **[OPEN]** Who runs the roster import | R3 proposed, no answer |
+| **[OPEN]** Visibility of `cirrus-migrations` and `cirrus-teacher-web` on GHCR | The decision names the five service images only. The release needs these two as well, and the chart has no pull secret |
+
+| Settled on 26 December | Decision or owner | Still to do |
+| --- | --- | --- |
+| Candidate commit | [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8102452975): temporary branch and the [X/Y rule](#candidate-commits-x-and-y) | Create the branch, X, then Y |
+| Five service images | [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8102452975): public GHCR packages, digests recorded in `versions.toml`. No pull secret needed for them | R5 publishes after the review of #208 |
+| Similarity threshold | [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8102452975): `0.5`. It is not calibrated and it never decides attendance: the teacher enters and confirms every P/A | R5 sets `CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD` in the values file |
+| Extra 443 rule for pods | [R4](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8102395334): one /32 | R2 tests first |
+| Client VM memory | [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8102452975): only if the 15% reserve stays | R2 measures |
+| Kafka CA and broker certificate | [R5 accepted](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098936393) | In progress, **[NO PR]** |
+| Secrets and ConfigMaps of the [install](#install) | [R5 accepted](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098936393). R2 gives the Keystone and Swift values privately | In progress, **[NO PR]** |
+| `cirrus-module-scopes` and `cirrus-service-identities` | [R5 accepted](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098936393). R2 gives the IDs | In progress, **[NO PR]** |
+| The real values file | [R5 accepted](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098936393). It stays off GitHub | In progress, **[NO PR]** for its template and check |
+| Burst: operator, teacher token, sessions, copy of `uploads.json` and the CSV to the collector | [R5 accepted](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098936393) for 3 January | Not rehearsed or timed |
+
+R5 announced one PR for these scripts and the template before 30 December.
 
 ### Prerequisites by owner
 
 | Owner | Prerequisite for both runs | Source on 2026-12-26 |
 | --- | --- | --- |
-| R1 | Pinned candidate SHA that contains every item below. Approved script and guide bytes. Named independent tester who is not an operator. Frozen performance plan signed with R4/R5. | Candidate **[OPEN]**. Script and guide in **[UNMERGED #166]**. Plan in S04-09 / #70. |
+| R1 | Pinned [X and Y](#candidate-commits-x-and-y) that contain every item below. Approved script and guide bytes. Named independent tester who is not an operator. Frozen performance plan signed with R4/R5. | X and Y do not exist yet. Script and guide in **[UNMERGED #166]**. Plan in S04-09 / #70. |
 | R1 | S04-07 runner with a live deployment mode. | **[UNMERGED #153]**, **[UNMERGED #179]** |
 | R2 | On the host: teacher group and user, `attendance-service` and `recognition-service` users, validation user, and the [Keystone policy change](../../services/auth/README.md#keystone-policy-for-the-two-group-lookups). Without the policy change every teacher request ends in 503. `cirrus-admin` role, group and user for the [roster](#roster). Project and user IDs sent privately. | Code on dev (#191, #204). Host setup [asked on #61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8097727807), not confirmed. |
 | R2 | [Network](#network-and-client-position) with its security group rules. Heat create/delete and Terraform destroy commands (S03-20 / #57). S04-10 collector (#71): the runner does not start without its provenance file. | **[UNMERGED #201]**, **[NO PR]** for the rest |
-| R3 | Attendance and finalizer factories. Without them `POST /sessions` answers 503. Roster helper, and the confirmation that the frozen roster will be loaded. The runtime and the twelve migrations are on dev. The retention worker accepts only its own synthetic object names. | **[UNMERGED #202]** |
+| R3 | Attendance and finalizer factories, runtime, roster helper and the twelve migrations. Confirmation that the frozen roster will be loaded, asked by 30 December. The retention worker accepts only its own synthetic object names. | Code on dev (#202). Confirmation pending. |
 | R3 | S04-11 command ledger (#72) and the S03-23 failover procedure (#60). | **[NO PR]** for the ledger. **[UNMERGED #206]** prepares the failover. |
 | R4 | Identity matching in the real worker, tested on a labelled synthetic image. A saved result replayed after a crash. For 3 January the team uses [manual P/A decisions](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8073415745) instead of matching. | **[NO PR]** |
-| R5 | Attendance and its finalizer in the chart. | **[UNMERGED #205]**, after #202 |
-| R5 | Published and pinned `cirrus-*` images. Dev has Dockerfiles for migrations and teacher-web only. | **[NO PR]** for the five services, [planned for 30 December](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-7957695438) |
+| R5 | Attendance and its finalizer in the chart. | **[UNMERGED #205]** |
+| R5 | Published and pinned `cirrus-*` images. Dev has Dockerfiles for migrations and teacher-web only. | **[UNMERGED #208]** for the five services. Nothing published. [Planned for 30 December](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-7957695438) |
+| R5 | Kafka certificate, Secrets, identity files, values file and their checks. | **[NO PR]**, [accepted by R5](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098936393) |
 | R5 | Gateway certificate for the exact floating IP. | Script on dev (#200). The floating IP does not exist yet. |
 
 ### Go/no-go before each run
 
 R1 records the following check in `<run_id>/preflight/go-no-go.md` with names and UTC time. The run starts only when every line is yes. Run 2 also requires the sealed run 1 capture and its verified teardown.
 
-1. The candidate SHA is recorded. Every [UNMERGED] and [NO PR] item above is contained in it. `make validate` and `make test` pass on it.
+1. X and Y are recorded and the [X/Y checks](#candidate-commits-x-and-y) pass. Every [UNMERGED] and [NO PR] item above that is code is contained in X. `make validate` and `make test` pass on Y.
 2. `python3 scripts/checks/k8s_render.py --values <approved values> --release` exits 0, so no image placeholder remains.
 3. The S04-11 ledger names an approved command for every phase in the timing table, teardown included.
 4. R2 has attached the VMware crash review and the storage capacity reading. A fresh base is available.
@@ -147,7 +175,7 @@ R1 records the following check in `<run_id>/preflight/go-no-go.md` with names an
 
 Before phase 8, also check: the pod request to the floating IP passed, the gateway certificate verifies from the client VM, the teacher can sign in, the [roster](#roster) is verified, and the provenance file is less than 24 hours old.
 
-For 3 January R1 [proposes](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8097841236) not to start if the deployed commit, the pod path, the certificate, the teacher login or the roster is not ready at 19:30. This is not agreed yet.
+For 3 January R1 [proposes](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8097841236) not to start if the deployed commit, the pod path, the certificate, the teacher login or the roster is not ready at 19:30. R5 [agrees](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098936393), the others have not answered. R4 [keeps the run no-go](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8102452975) until the host path, the Keystone setup, the roster load and the remaining evidence are verified.
 
 Record the decision as GO, rehearsal-only or NO-GO. Never relabel a rehearsal as an acceptance run afterwards.
 
@@ -162,10 +190,10 @@ Before run 1, tear down the previous integration environment. Before run 2, tear
 | 3. Terraform with no-change apply | R2 | Step 2 below | ____ / ____ | ____ / ____ |
 | 4. Heat, Nova guests and [network](#network-and-client-position) | R2/R5 | Step 3 below. **[UNMERGED #201]**. **[NO PR]** for the live stack command and the security group rules. | ____ / ____ | ____ / ____ |
 | 5. k3s nodes Ready | R5/R2 | [k3s bootstrap](../../docs/operations/k3s-bootstrap.md) | ____ / ____ | ____ / ____ |
-| 6. Release images, Helm release, Jobs, gateway and autoscaling | R5/R3 | [Install order](#install) and steps 4–5 below. **[UNMERGED #202]**, **[UNMERGED #205]** | ____ / ____ | ____ / ____ |
-| 7. Security and provenance checks, then the [roster](#roster) | R2–R5 | Step 6 below. **[UNMERGED #202]** for the roster helper. | ____ / ____ | ____ / ____ |
+| 6. Release images, Helm release, Jobs, gateway and autoscaling | R5/R3 | [Install order](#install) and steps 4–5 below. **[UNMERGED #205]**, **[UNMERGED #208]** | ____ / ____ | ____ / ____ |
+| 7. Security and provenance checks, then the [roster](#roster) | R2–R5 | Step 6 below. **[OPEN]** for who runs the roster import. | ____ / ____ | ____ / ____ |
 | 8. Teacher workflow, mandatory tests and negatives | R1 | Step 7 below. **[UNMERGED #153]**, **[UNMERGED #179]** | ____ / ____ | ____ / ____ |
-| 9. Performance and burst | R4/R5 | Step 8 below. **[OPEN]** for the burst operator. | ____ / ____ | ____ / ____ |
+| 9. Performance and burst | R4/R5 | Step 8 below. R5 operates the burst. | ____ / ____ | ____ / ____ |
 | 10. Collector, walkthrough, recording and backup | R1/R2 | Step 9 below. **[NO PR]** for the collector. | ____ / ____ | ____ / ____ |
 | 11. Teardown to verified clean | R5 → R3/R4 → R2 | Step 10 below | ____ / ____ | ____ / ____ |
 
@@ -236,17 +264,17 @@ Execute this sequence twice on the same designated PC. Start B only after A's ev
 | 1. Clean start and DevStack | **R2.** Record clean inventory, host budget, immutable source pins and bootstrap timing. Follow [bootstrap instructions](../../docs/operations/devstack-bootstrap.md) for private inputs, then `make devstack-bootstrap-check` and `time -p make devstack-bootstrap` as in the [timed procedure](../../docs/operations/openstack-reproduction.md#5-install-and-time-the-clean-run) on the approved VM. | Fresh pinned install. Follow the runner transport, HTTPS and scoped catalog checks above in order. Check Nova inventory and tenant boot, Neutron networking, Glance image access, Swift authorized access and Heat health. Keep only redacted output. |
 | 2. Terraform | **R2.** Provision network/image and private Swift containers using separate candidate-documented working directories and fresh state. Follow the documented locked init and validation. Verify the signed dated qcow2 checksum, scope the plans to the new project, review each saved plan before its approved apply and repeat the apply for the no-change check. [Network/image](../../docs/operations/network-image-provisioning.md) · [Swift modules](../../docs/operations/swift-containers.md) · [Historical plan sequence](../../docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md) | Redacted plan/apply and no-change evidence, correct private ACLs, network/subnet/security-group settings and Glance properties. Verify approved guest routing and egress before provisioning workloads. State and raw plans stay protected outside the evidence bundle. |
 | 3. Heat and Nova | **R2 with R5. [UNMERGED #201]**. **[NO PR]** for the live stack create/delete command (S03-20 / #57). Apply the [network plan](#network-and-client-position) and test it from a disposable guest first. Feed the verified Terraform image, network and security group and the reviewed keypair/flavors to the candidate Heat procedure. Compare stack outputs and events to Nova inventory and boot status. [Heat contract](../../docs/operations/heat-guest-lifecycle.md) | Completed stack, three expected guests on the intended network/image, correct placement and actual guest RAM within budget. |
-| 4. Kubernetes and Helm | **R5 with R2/R3. [UNMERGED #202]**, **[UNMERGED #205]**. Bootstrap the approved k3s guest roles and pass the [k3s bootstrap](../../docs/operations/k3s-bootstrap.md) `--health` check. Verify context, Ready nodes, versions and storage. Then follow the [install order](#install). Inspect release status, Jobs, rollout, pods, services, ingress, persistent volumes and runtime image IDs. On dev only Auth, Students, recognition-api and teacher-web have a readiness probe. #205 adds Attendance. For the others Ready means only that the container started, so read their logs. | Five healthy services, PostgreSQL, Kafka, teacher-web and gateway. Match the approved digest map for all required workload IDs and any additional candidate images (migrations, teacher-web), using runtime platform digests rather than tags. Capture candidate CI and tracked-secret check results. |
+| 4. Kubernetes and Helm | **R5 with R2/R3. [UNMERGED #205]**, **[UNMERGED #208]**. Bootstrap the approved k3s guest roles and pass the [k3s bootstrap](../../docs/operations/k3s-bootstrap.md) `--health` check. Verify context, Ready nodes, versions and storage. Then follow the [install order](#install). Inspect release status, Jobs, rollout, pods, services, ingress, persistent volumes and runtime image IDs. On dev only Auth, Students, recognition-api and teacher-web have a readiness probe. #205 adds Attendance. For the others Ready means only that the container started, so read their logs. | Five healthy services, PostgreSQL, Kafka, teacher-web and gateway. Match the approved digest map for all required workload IDs and any additional candidate images (migrations, teacher-web), using runtime platform digests rather than tags. Capture candidate CI and tracked-secret check results. |
 | 5. PostgreSQL and Kafka | **R3 / R5.** The `cirrus-migrations` Job applies the twelve migrations in [migrate.py](../../database/migrate.py) order, then `cirrus-database-roles` sets the six roles described in the [chart README](../../infrastructure/kubernetes/README.md): `students_api`, `attendance_api`, `attendance_finalizer`, `notifications_worker`, `recognition_worker` and `recognition_api`. One PostgreSQL and one Kafka broker. `make ha-postgresql` and `make ha-kafka` are local rehearsals only. R3 verifies TLS connection (**[NO PR]**: the chart has no PostgreSQL TLS), reviewed schema migration history and role-scoped queries, data durability and replication. Use the migration procedure in the [PostgreSQL runbook](../../docs/operations/postgresql.md). R5 verifies TLS broker/API readiness, quorum, versioned topic/group/DLQ inventory, consumption and lag using the candidate's live probes. | Structured records with Swift references only, no direct cross-service writes, working consumer paths, and readiness observations. Local PostgreSQL and Kafka checks cannot certify these endpoints. [Topic catalogue](../../infrastructure/kafka/topics.json) |
-| 6. Security and runtime provenance | **R2/R3/R4/R5.** R2 verifies private Swift, object expiry and expirer, scoped service credentials and anonymous denial for existing objects. R3 checks the teacher grant and validator scope with R2 before testing Keystone module/action authorization. R4 verifies storage encryption with the [encryption-at-rest checks](../../docs/operations/encryption-at-rest.md) and SHA-256 of both loaded model files against the candidate model lock including Hugging Face revisions. R5 checks that gateway, PostgreSQL and Kafka verify peer names (Kafka TLS is in the chart, PostgreSQL TLS is **[NO PR]**) and trust chains and refuse plaintext, and records running digests. R1 confirms source SHA and clean candidate checkout. | Save minimal evidence from the [Swift transcript evaluator](../../docs/operations/swift-security-verification.md), [TLS cases](../../scripts/tls/README.md) and [model lock](../../services/recognition/experiments/models.lock.json). A configured pin, a dead endpoint, or arbitrary Swift metadata cannot establish enforcement or runtime provenance. |
-| 7. Full workflow and negatives | **R1 with R2–R5. [UNMERGED #153]**, **[UNMERGED #179]**. On the client VM, run the S04-07 deployment entry point from a clean checkout of the deployed commit. Any other commit stops it with `provenance_commit_mismatch`. Execute all mapped mandatory tests including the scenario below. Capture original runner report, exact export, negative assertions and sanitized traces. | All mandatory tests report pass. Zero skipped/blocked/flaky cases. Byte comparison succeeds. |
-| 8. Performance and recovery | **R4 with R5/R3.** Run the frozen workload, capture samples and verify burst behavior with [burst_collect.py](../../scripts/kubernetes/burst_collect.py), using `--tls-ca /etc/kafka/ca/ca.pem`. The [uploader](../../infrastructure/kubernetes/autoscaling/README.md#collecting-the-capture) runs on the client VM with `--ca-file`, and the collector runs where `kubectl` works. Copy the reviewed CSV to the collector before the start, and `uploads.json` as soon as the uploader has marked it complete, before the collector's timeout. **[OPEN]**: nobody owns the burst or this copy, and it has not been timed. Execute the separately approved S03-23 failover procedure on the disposable candidate or validate its qualifying checkpoint evidence before relying on it. | Both measurements and thresholds available, performance passes, zero lost burst jobs, recovery evidence and limitations recorded. |
+| 6. Security and runtime provenance | **R2/R3/R4/R5.** R2 verifies private Swift, object expiry and expirer, scoped service credentials and anonymous denial for existing objects. R3 checks the teacher grant and validator scope with R2 before testing Keystone module/action authorization. R4 verifies storage encryption with the [encryption-at-rest checks](../../docs/operations/encryption-at-rest.md) and SHA-256 of both loaded model files against the candidate model lock including Hugging Face revisions. R5 checks that gateway, PostgreSQL and Kafka verify peer names (Kafka TLS is in the chart, PostgreSQL TLS is **[NO PR]**) and trust chains and refuse plaintext, and records running digests. R5 compares each running CIRRUS digest with `versions.toml` at Y, because the runner does not. R1 confirms the clean checkout of Y. | Save minimal evidence from the [Swift transcript evaluator](../../docs/operations/swift-security-verification.md), [TLS cases](../../scripts/tls/README.md) and [model lock](../../services/recognition/experiments/models.lock.json). A configured pin, a dead endpoint, or arbitrary Swift metadata cannot establish enforcement or runtime provenance. |
+| 7. Full workflow and negatives | **R1 with R2–R5. [UNMERGED #153]**, **[UNMERGED #179]**. On the client VM, run the S04-07 deployment entry point from a clean checkout of Y. Any other commit, X included, stops it with `provenance_commit_mismatch`. Execute all mapped mandatory tests including the scenario below. Capture original runner report, exact export, negative assertions and sanitized traces. | All mandatory tests report pass. Zero skipped/blocked/flaky cases. Byte comparison succeeds. |
+| 8. Performance and recovery | **R4 with R5/R3.** Run the frozen workload, capture samples and verify burst behavior with [burst_collect.py](../../scripts/kubernetes/burst_collect.py), using `--tls-ca /etc/kafka/ca/ca.pem`. The [uploader](../../infrastructure/kubernetes/autoscaling/README.md#collecting-the-capture) runs on the client VM with `--ca-file`, and the collector runs where `kubectl` works. Copy the reviewed CSV to the collector before the start, and `uploads.json` as soon as the uploader has marked it complete, before the collector's timeout. R5 [operates the burst and makes this copy](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098936393). It has not been timed. Execute the separately approved S03-23 failover procedure on the disposable candidate or validate its qualifying checkpoint evidence before relying on it. | Both measurements and thresholds available, performance passes, zero lost burst jobs, recovery evidence and limitations recorded. |
 | 9. Per-run capture | **R1 / R2 with R5.** The independent tester follows the workflow on one live run. R3 with R5 records the S03-14 correlation and alert observations. R2 runs S04-10 (**[NO PR]**, #71) separately for A and B and preserves the original collector output. On the selected demo source run, capture the live recording and preserve the authorized backup before teardown. | The runner and collector succeeded and applicable live evidence is reviewable. Record pending post-run deliverables and preserve the producer records. |
 | 10. Teardown | **R5 → R3/R4 → R2.** Follow the reverse dependency order below. Record UTC finish after cleanup verification and seal the capture including the teardown record. | Before B, verify A's cleanup and custody of its preserved artifacts. Begin post-run completion after both teardowns. |
 
 ### Kubernetes install and removal order
 
-Based on the plan R5 posted on [#79](https://github.com/nine11-tech/CIRRUS/issues/79) on 2026-12-22, corrected to dev `181e6b3`. It has not been run on the real cluster. Run commands from the repository root. Values in `<...>` come from the approved ledger. Keep keys and passwords outside the repository, and the values file under `.local/`: Git ignores it and the render check reads only files inside the repository.
+Based on the plan R5 posted on [#79](https://github.com/nine11-tech/CIRRUS/issues/79) on 2026-12-22, corrected to dev `64124b5`. It has not been run on the real cluster. Run commands from the repository root. Values in `<...>` come from the approved ledger. Keep keys and passwords outside the repository, and the values file under `.local/`: Git ignores it and the render check reads only files inside the repository.
 
 #### Install
 
@@ -267,9 +295,9 @@ Based on the plan R5 posted on [#79](https://github.com/nine11-tech/CIRRUS/issue
    | Secret | `cirrus-students-db`, `cirrus-attendance-db`, `cirrus-attendance-finalizer-db`, `cirrus-notifications-db`, `cirrus-recognition-writer-db`, `cirrus-recognition-reader-db` (`dsn`, with users `students_api`, `attendance_api`, `attendance_finalizer`, `notifications_worker`, `recognition_worker`, `recognition_api`) |
    | Secret | `cirrus-attendance-swift`, `cirrus-recognition-swift` (`credential.json`) |
    | Secret | `cirrus-keystone-validation`, `cirrus-recognition-keystone` (`credential.json`). **[UNMERGED #205]** adds `cirrus-attendance-keystone` (`credential.json`) |
-   | Secret | `cirrus-module-scopes` (`module-scopes.json`): `synthetic-module`, its project and the role `teacher`. **[OPEN]** |
-   | Secret | `cirrus-service-identities` (`service-identities.json`): Attendance has `students.roster.read` and `recognition.read`, Recognition has `attendance.read`. **[OPEN]** |
-   | Secret | `cirrus-kafka-tls` (`keystore.pem`: unencrypted PKCS#8 key, then the certificate chain). **[OPEN]** |
+   | Secret | `cirrus-module-scopes` (`module-scopes.json`): `synthetic-module`, its project and the role `teacher`. R5 writes it |
+   | Secret | `cirrus-service-identities` (`service-identities.json`): Attendance has `students.roster.read` and `recognition.read`, Recognition has `attendance.read`. R5 writes it |
+   | Secret | `cirrus-kafka-tls` (`keystore.pem`: unencrypted PKCS#8 key, then the certificate chain). R5 makes it |
    | Secret | `cirrus-gateway-tls` (`tls.crt`, `tls.key`), made below |
    | ConfigMap | `cirrus-kafka-ca`, `cirrus-swift-ca`, `cirrus-gateway-ca` (`ca.pem`) |
    | ConfigMap | `cirrus-keystone-ca` (`ca.crt` only) |
@@ -299,7 +327,7 @@ Based on the plan R5 posted on [#79](https://github.com/nine11-tech/CIRRUS/issue
 
    Give `ca.pem` to R1, and the fingerprint through another channel. R1 compares both.
 
-4. **Images and values.** Build teacher-web with the Keystone project ID. The sign-in form is pre-filled with it and stays editable. Publish and pin every `cirrus-*` image, all from the candidate commit, then check the real values (**[OPEN]**: no owner for this file). In them, `CIRRUS_ATTENDANCE_BASE_URL` must be `https://<floating IP>/api/v1/attendance`. A host name cannot work, because the gateway certificate covers only the IP address. **[UNMERGED #205]** replaces this setting with one input, `gateway.floatingIp`. The workers must be able to pull every image: the chart has no pull secret (**[OPEN]** if the packages are private).
+4. **Images and values.** Build teacher-web with the Keystone project ID. The sign-in form is pre-filled with it and stays editable. Build every `cirrus-*` image from X, publish it, pin its digest in Y, then check the real values file (R5) in the checkout of Y. It sets the similarity threshold to `0.5`. In it, `CIRRUS_ATTENDANCE_BASE_URL` must be `https://<floating IP>/api/v1/attendance`. A host name cannot work, because the gateway certificate covers only the IP address. **[UNMERGED #205]** replaces this setting with one input, `gateway.floatingIp`. The chart has no pull secret, so every package must be public. This is decided for the five service images and **[OPEN]** for `cirrus-migrations` and `cirrus-teacher-web`.
 
    ```sh
    make web-image-release VITE_KEYSTONE_PROJECT_ID=<project ID>
@@ -343,7 +371,7 @@ Based on the plan R5 posted on [#79](https://github.com/nine11-tech/CIRRUS/issue
 
 #### Roster
 
-After the release and the gateway check. The helper is in **[UNMERGED #202]**. Who runs it is **[OPEN]**. The `cirrus-admin` steps come from the [Auth README](../../services/auth/README.md#roster-administrator) and have not been tried on a real Keystone.
+After the release and the gateway check. The helper is on dev (#202). Who runs it is **[OPEN]**. The `cirrus-admin` steps come from the [Auth README](../../services/auth/README.md#roster-administrator) and have not been tried on a real Keystone.
 
 1. **Create and check (R2, cloud administrator).** `cirrus-module-scopes` must already list the module. Keep the shell open for the last step.
 
@@ -357,7 +385,7 @@ After the release and the gateway check. The helper is in **[UNMERGED #202]**. W
    openstack role assignment list --user "$USER_ID" --effective --names  # only cirrus-admin
    ```
 
-2. **Use (operator, on the client VM).** Get a token with the "Get the token" block of the Auth README, just before the import. Copy it to the client VM with mode 0600, never on a command line. Then, from the checkout of the deployed commit:
+2. **Use (operator, on the client VM).** Get a token with the "Get the token" block of the Auth README, just before the import. Copy it to the client VM with mode 0600, never on a command line. Then, from the checkout of Y:
 
    ```sh
    export CIRRUS_DATA_MODE=synthetic
@@ -400,7 +428,7 @@ Continue only when no CIRRUS claim or volume remains. Then delete the other Secr
 
 Then remove the platform in this order (R2). The exact host rules and their removal commands are **[OPEN]** until R2 posts them on [#57](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8091680491). Confirm the commands below there before using them. Check the project before each delete.
 
-1. **443 rules and floating IP.** Delete both 443 rules: the one for `<demo router external IP>/32`, and the one for pods if it was approved. Then release the floating IP.
+1. **443 rules and floating IP.** Delete both 443 rules: the one for `<demo router external IP>/32`, and the one for pods if it was added. Then release the floating IP.
 
    ```sh
    openstack security group rule list <gateway security group>
@@ -445,7 +473,7 @@ Record the UTC time and the check of each step in the teardown record.
 
 ### Teacher scenario and golden CSV
 
-This scenario needs the release images, the Keystone setup on the host, the verified [roster](#roster), and Attendance with its finalizer (**[UNMERGED #202]**, **[UNMERGED #205]**). The real worker marks every detection unknown, so R1 prepares the P/A decisions by hand ([agreed for 3 January](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8073415745)). The runner of #179 types them from the review plan. Say both in the evidence. A pass with `recognition: not_proven` proves the workflow, not the recognition. R1 signs in as the synthetic teacher through Keystone, selects the authorized class session and its official synthetic roster snapshot, and uploads the approved synthetic photo. Save the receipt and correlation ID. R2 verifies the exact private Swift object and expiry. R5 follows `photo.stored` to recognition and `recognition.completed` back to attendance on Kafka using v1 envelopes. R4 confirms the worker reads those Swift bytes and uses the pinned models. R3 verifies enrollment/roster comparison, review binding to the result and snapshot/version, and PostgreSQL references and audit. R1 reviews uncertain or unmatched cases, explicitly saves decisions, finalizes with an audited reason and downloads the P/A CSV. R5 verifies the final attendance notification through the approved synthetic delivery sink and its event/status without recording personal addresses. [REST and Kafka contracts](../../contracts/README.md)
+This scenario needs the release images, the Keystone setup on the host, the verified [roster](#roster), and Attendance with its finalizer (**[UNMERGED #205]**). The real worker marks every detection unknown, so R1 prepares the P/A decisions by hand ([agreed for 3 January](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8073415745)). The runner of #179 types them from the review plan. The threshold of `0.5` only affects candidate similarity and never sets P or A. Say all of this in the evidence. A pass with `recognition: not_proven` proves the workflow, not the recognition. R1 signs in as the synthetic teacher through Keystone, selects the authorized class session and its official synthetic roster snapshot, and uploads the approved synthetic photo. Save the receipt and correlation ID. R2 verifies the exact private Swift object and expiry. R5 follows `photo.stored` to recognition and `recognition.completed` back to attendance on Kafka using v1 envelopes. R4 confirms the worker reads those Swift bytes and uses the pinned models. R3 verifies enrollment/roster comparison, review binding to the result and snapshot/version, and PostgreSQL references and audit. R1 reviews uncertain or unmatched cases, explicitly saves decisions, finalizes with an audited reason and downloads the P/A CSV. R5 verifies the final attendance notification through the approved synthetic delivery sink and its event/status without recording personal addresses. [REST and Kafka contracts](../../contracts/README.md)
 
 R1 runs the following against the actual downloaded bytes using fresh protected run paths. `cmp` must exit 0. Exit 1 is a mismatch and exit greater than 1 indicates a comparison error. Either blocks acceptance. Keep the raw bytes. Preserve line endings, row order, encoding and delimiters.
 
@@ -455,7 +483,7 @@ cmp "$RUN_EVIDENCE/golden.csv" "$RUN_EVIDENCE/downloaded.csv" &&
 sha256sum "$RUN_EVIDENCE/golden.csv" "$RUN_EVIDENCE/downloaded.csv"
 ```
 
-Baseline golden SHA-256 is `ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4`. Re-evaluate from the approved candidate Git blob. A screenshot, parsed comparison or configured expected hash alone is insufficient.
+`CANDIDATE_SHA` is commit Y. Baseline golden SHA-256 is `ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4`. Re-evaluate from the approved candidate Git blob. A screenshot, parsed comparison or configured expected hash alone is insufficient.
 
 ### Negative acceptance scenarios
 
