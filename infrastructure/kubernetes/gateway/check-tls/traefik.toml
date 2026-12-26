@@ -1,0 +1,19 @@
+# S03-17 gateway certificate check: Traefik static configuration (file provider, no Kubernetes).
+# Started by `make gateway-tls-check` (scripts/gateway/gateway_tls_check.py) from the pinned image.
+# Only websecure, on :443 as clients see it on the floating IP (the k3s chart listens on 8443
+# and its Service publishes 443). There is no web entry point, so nothing listens on :80.
+# make gateway-config pins this: exactly one entry point, websecure, on :443.
+
+[global]
+  checkNewVersion = false
+  sendAnonymousUsage = false
+
+[log]
+  level = "ERROR"
+
+[entryPoints.websecure]
+  address = ":443"
+
+[providers.file]
+  directory = "/config/dynamic"
+  watch = false

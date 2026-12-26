@@ -20,6 +20,13 @@ validation cannot drift apart.
 
 check/dynamic.toml (the Traefik file-provider copy used by make gateway-check) must route
 and limit the same way; its documented differences are pinned here as well.
+
+S03-17: tlsstore.yaml is the default TLSStore, whose defaultCertificate names the deployer's
+kubernetes.io/tls Secret cirrus-gateway-tls by name only, so no route falls back to Traefik's
+self-signed default. A missing store, a store with another name or no Secret, a Secret object
+or PEM data anywhere in the gateway directory, and insecureSkipVerify in any gateway object
+or check config are problems. check-tls/ (make gateway-tls-check) is pinned too: websecure on
+:443 is its only entry point, so nothing listens on :80.
 Exit 0 = PASS, 1 = problems. Standard library only.
 """
 import ast
@@ -74,6 +81,9 @@ HELM_ARGUMENTS = ['--providers.kubernetesingress.strictprefixmatching=true',
                   '--providers.kubernetescrd.allowExternalNameServices=true'] + [
     f'--entryPoints.{entry}.transport.respondingTimeouts.{key}={value}'
     for entry in ('websecure', 'web') for key, value in CLIENT_TIMEOUTS.items()]
+# S03-17: the web entry point is not published by the Service (no :80 on the node). The map form
+# is the one the chart k3s v1.35.10+k3s1 embeds (traefik 40.1.7+up40.1.0) reads.
+HELM_VALUES = {'additionalArguments': HELM_ARGUMENTS, 'ports': {'web': {'expose': {'default': False}}}}
 INGRESSES = {'cirrus-api': ('auth', 'students', 'notifications'), 'cirrus-api-attendance': ('attendance',)}
 # Keystone stays outside Kubernetes (DevStack). The browser reaches only its token API, through
 # the gateway, so sign-in and revocation are same-origin. Traefik forwards X-Auth-Token and
@@ -145,6 +155,69 @@ def expected_routes(prefixes):
         route('cirrus-teacher-web', rules['teacher-web'],
               {'name': WEB_SERVICE, 'port': 'http', 'serversTransport': 'api-transport'}),
     ]
+# S03-17: the certificate on websecure. Traefik uses only the TLSStore named "default"; the
+# Secret is created by the deployer (README, "Gateway certificate"), never committed.
+TLS_STORE, GATEWAY_SECRET = 'default', 'cirrus-gateway-tls'
+CHECK_TLS_STATIC = {'global': {'checkNewVersion': False, 'sendAnonymousUsage': False}, 'log': {'level': 'ERROR'},
+                    'entryPoints': {'websecure': {'address': ':443'}},
+                    'providers': {'file': {'directory': '/config/dynamic', 'watch': False}}}
+CHECK_TLS_ROUTES = {'http': {
+    'routers': {'all': {'entryPoints': ['websecure'], 'rule': 'PathPrefix(`/`)', 'service': 'backend', 'tls': {}}},
+    'services': {'backend': {'loadBalancer': {'servers': [{'url': 'http://backend:8080'}]}}}}}
+CHECK_TLS_STORE = {'tls': {'stores': {'default': {'defaultCertificate': {
+    'certFile': '/config/certs/tls.crt', 'keyFile': '/config/certs/tls.key'}}}}}
+
+
+def expected_tlsstore():
+    return {'apiVersion': 'traefik.io/v1alpha1', 'kind': 'TLSStore',
+            'metadata': {'name': TLS_STORE, 'namespace': NAMESPACE},
+            'spec': {'defaultCertificate': {'secretName': GATEWAY_SECRET}}}
+
+
+def tlsstore_problems(docs):
+    """The default TLSStore, exactly. The first problems say what a client would then get."""
+    stores = [d for d in docs if d.get('kind') == 'TLSStore']
+    if not stores:
+        return ['tlsstore.yaml: no TLSStore; Traefik would serve its self-signed default certificate on websecure']
+    problems = []
+    if len(docs) != 1 or len(stores) != 1:
+        problems.append(f'tlsstore.yaml: {len(docs)} objects, expected exactly one TLSStore')
+    store = stores[0]
+    if store.get('metadata', {}).get('name') != TLS_STORE:
+        problems.append(f'tlsstore.yaml: TLSStore {store.get("metadata", {}).get("name")!r} is ignored by Traefik, '
+                        f'which uses only the one named {TLS_STORE!r}')
+    cert_ref = store.get('spec', {}).get('defaultCertificate', {}).get('secretName') \
+        if isinstance(store.get('spec', {}).get('defaultCertificate'), dict) else None
+    if cert_ref != GATEWAY_SECRET:
+        problems.append(f'tlsstore.yaml: defaultCertificate.secretName is {cert_ref!r}, expected {GATEWAY_SECRET!r} '
+                        '(without it Traefik serves its self-signed default)')
+    return problems + diff('tlsstore.yaml', store, expected_tlsstore())
+
+
+def insecure_problems(named):
+    """insecureSkipVerify in any gateway object or check config, whatever its value."""
+    return [f'{where}: insecureSkipVerify is set; every TLS connection of the gateway must verify its peer'
+            for where, value in named.items() if 'insecureskipverify' in json.dumps(value).lower()]
+
+
+def committed_secret_problems(named):
+    """The certificate and its key come from the deployer; no Secret or PEM data in git."""
+    problems = [f'{where}: a Secret object; the gateway Secret is created by the deployer, never committed'
+                for where, docs in named.items() if isinstance(docs, list)
+                and any(d.get('kind') == 'Secret' for d in docs)]
+    for path in sorted(GATEWAY.rglob('*')):
+        if path.is_file() and b'-----BEGIN' in path.read_bytes():
+            problems.append(f'{path.relative_to(GATEWAY)}: PEM data; certificates and keys are never committed')
+    return problems
+
+
+def check_tls_problems(static, routes, store):
+    """check-tls/: websecure on :443 only (nothing on :80), the TLS route, the default store."""
+    return (diff('check-tls/traefik.toml', static, CHECK_TLS_STATIC)
+            + diff('check-tls/routes.toml', routes, CHECK_TLS_ROUTES)
+            + diff('check-tls/store.toml', store, CHECK_TLS_STORE))
+
+
 # The check's deliberate differences (README, "make gateway-check").
 CHECK_TRANSPORT = {'dialTimeout': '1s', 'responseHeaderTimeout': '5s', 'idleConnTimeout': '90s'}
 CHECK_HEALTH = {'path': '/healthz', 'interval': '1s', 'timeout': '500ms'}
@@ -300,7 +373,11 @@ def helm_problems(helm):
         values = json.loads(spec.get('valuesContent', ''))
     except ValueError as error:
         return problems + [f'traefik-config.yaml: valuesContent is not JSON: {error}']
-    return problems + diff('traefik-config.yaml valuesContent', values, {'additionalArguments': HELM_ARGUMENTS})
+    web = (values.get('ports') or {}).get('web') if isinstance(values, dict) else None
+    if not (isinstance(web, dict) and web.get('expose') == {'default': False}):
+        problems.append('traefik-config.yaml: valuesContent must set ports.web.expose to {"default": false}; '
+                        'otherwise the k3s Service publishes plain HTTP on :80 (S03-17)')
+    return problems + diff('traefik-config.yaml valuesContent', values, HELM_VALUES)
 
 
 def check_config_problems(dynamic, static, prefixes):
@@ -336,16 +413,23 @@ def check_config_problems(dynamic, static, prefixes):
 def problems():
     try:
         ingress, middlewares, helm = load('ingress.yaml'), load('middlewares.yaml'), load('traefik-config.yaml')
-        routes = load('ingressroutes.yaml')
+        routes, tlsstore = load('ingressroutes.yaml'), load('tlsstore.yaml')
     except (OSError, ParseError) as error:
         return [str(error)]
     prefixes = contract_prefixes()
     found = kubernetes_problems(ingress, middlewares, helm, prefixes, routes)
     if found and found[0].startswith('contracts:'):
         return found
-    dynamic = tomllib.loads((GATEWAY / 'check/dynamic.toml').read_text())
-    static = tomllib.loads((GATEWAY / 'check/traefik.toml').read_text())
-    return found + check_config_problems(dynamic, static, prefixes)
+    def toml(name):
+        return tomllib.loads((GATEWAY / name).read_text(encoding='utf-8'))
+    dynamic, static = toml('check/dynamic.toml'), toml('check/traefik.toml')
+    tls_check = {name: toml(f'check-tls/{name}') for name in ('traefik.toml', 'routes.toml', 'store.toml')}
+    named = {'ingress.yaml': ingress, 'middlewares.yaml': middlewares, 'traefik-config.yaml': helm,
+             'ingressroutes.yaml': routes, 'tlsstore.yaml': tlsstore, 'check/dynamic.toml': dynamic,
+             'check/traefik.toml': static, **{f'check-tls/{n}': v for n, v in tls_check.items()}}
+    return (found + check_config_problems(dynamic, static, prefixes) + tlsstore_problems(tlsstore)
+            + insecure_problems(named) + committed_secret_problems(named)
+            + check_tls_problems(tls_check['traefik.toml'], tls_check['routes.toml'], tls_check['store.toml']))
 
 
 def main():
@@ -353,7 +437,7 @@ def main():
     for problem in found:
         print(f'FAIL: {problem}')
     if not found:
-        print('PASS: gateway manifests and check config (S03-18)')
+        print('PASS: gateway manifests and check configs (S03-18, S03-17 certificate)')
     return 1 if found else 0
 
 

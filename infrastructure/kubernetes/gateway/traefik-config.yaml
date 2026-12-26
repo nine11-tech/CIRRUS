@@ -10,7 +10,13 @@
 #   flags with "field not found"). It lets any IngressRoute target an ExternalName Service;
 #   only the cirrus namespace defines IngressRoutes, and make gateway-config pins them;
 # - 120 s read / 180 s idle: room for a 10 MiB photo on a slow classroom uplink.
-# TLS certificates and refusing plain HTTP on :80 are S03-17.
+# - ports.web.expose.default=false (S03-17): the Service no longer publishes the web entry point,
+#   so ServiceLB binds no :80 on the node and plain HTTP finds no listener. The key is the map
+#   form of the chart k3s v1.35.10+k3s1 embeds (traefik 40.1.7+up40.1.0, templates/service.yaml:
+#   `index $config.expose "default"`); that chart has no values schema, so a misspelt key would be
+#   ignored silently, and make gateway-config pins this one exactly. websecure stays exposed (443).
+#   The security group's single TCP/443 rule (R2) stays as defence in depth.
+# S03-17: the certificate is the default TLSStore (tlsstore.yaml).
 {
   "apiVersion": "helm.cattle.io/v1",
   "kind": "HelmChartConfig",
@@ -19,6 +25,6 @@
     "namespace": "kube-system"
   },
   "spec": {
-    "valuesContent": "{\n  \"additionalArguments\": [\n    \"--providers.kubernetesingress.strictprefixmatching=true\",\n    \"--providers.kubernetescrd.allowExternalNameServices=true\",\n    \"--entryPoints.websecure.transport.respondingTimeouts.readTimeout=120s\",\n    \"--entryPoints.websecure.transport.respondingTimeouts.idleTimeout=180s\",\n    \"--entryPoints.web.transport.respondingTimeouts.readTimeout=120s\",\n    \"--entryPoints.web.transport.respondingTimeouts.idleTimeout=180s\"\n  ]\n}"
+    "valuesContent": "{\n  \"additionalArguments\": [\n    \"--providers.kubernetesingress.strictprefixmatching=true\",\n    \"--providers.kubernetescrd.allowExternalNameServices=true\",\n    \"--entryPoints.websecure.transport.respondingTimeouts.readTimeout=120s\",\n    \"--entryPoints.websecure.transport.respondingTimeouts.idleTimeout=180s\",\n    \"--entryPoints.web.transport.respondingTimeouts.readTimeout=120s\",\n    \"--entryPoints.web.transport.respondingTimeouts.idleTimeout=180s\"\n  ],\n  \"ports\": {\n    \"web\": {\n      \"expose\": {\n        \"default\": false\n      }\n    }\n  }\n}"
   }
 }
