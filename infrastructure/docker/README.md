@@ -68,5 +68,32 @@ the default command (and the read API's) with no settings, which must refuse wit
 own message and never with a missing module. `make service-images` also rebuilds each image
 without cache and compares the digests.
 
-Not covered here: pushing the images and pinning their digests in `infrastructure/versions.toml`
-(the release step), and arm64 on a real arm64 CPU (the build checks arm64 under emulation only).
+A passing `make service-images` (all five services, both platforms, with the rebuild) writes
+`.local/service-images/build.json`: the commit, whether the tree was clean before and after, and
+each archive's SHA-256 and digests. Not covered here: arm64 on a real arm64 CPU (the build checks
+arm64 under emulation only).
+
+### Publishing
+
+`make publish-service-images COMMIT=<full HEAD>` (`scripts/build/publish_service_images.py`)
+pushes the archives that `make service-images` checked, byte for byte, to
+`ghcr.io/nine11-tech/cirrus-<service>`. It speaks the registry HTTP API itself, so the
+pushed index is the checked one: no rebuild at push time and no extra tool to pin (a copy tool
+such as skopeo would be one more pinned image; `buildx --push` would rebuild). Before any network
+use it refuses unless `COMMIT` is HEAD, the tree is clean, `build.json` names that commit, a
+clean build, both platforms and the rebuild, and every archive and blob hashes as recorded. It
+then pushes each image (tag `git-<12 hex>`), reads the index back by tag and by digest, and only
+when all five match writes `target`, `current` and `status = "candidate"` into
+`infrastructure/versions.toml`, drops the placeholders, puts the references into the render
+fixture and runs `scripts/checks/pins.py`. `make release-service-images COMMIT=<HEAD>` does the
+source check, the build and the publish in one command.
+
+Credentials come from `CIRRUS_REGISTRY_USER` and `CIRRUS_REGISTRY_PASSWORD` in the environment
+(a GitHub token with `write:packages`), or from `docker login` state; never an argument, never
+printed. Running it in the tool container, pass the names only (`-e CIRRUS_REGISTRY_USER -e
+CIRRUS_REGISTRY_PASSWORD`), so the values stay out of the command line.
+
+`--local-registry --registry localhost/nine11-tech` is the dry run: plain HTTP to a loopback
+registry (the pinned `images.registry`, run on port 80 because the pin rule allows no registry
+port in a reference). `--verify` reads every pinned digest back without credentials, which only
+passes once the packages are public.

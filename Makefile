@@ -3,7 +3,8 @@
 	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-tls-check gateway-config \
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
 	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check burst-check tls-check observability-check \
-	web-image-config web-image web-image-release service-images-config service-images
+	web-image-config web-image web-image-release service-images-config service-images publish-service-images \
+	release-service-images
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -101,6 +102,17 @@ web-image-release:
 # each without cache and compare the digests, then check every image (scripts/checks/service_images.py).
 service-images:
 	python3 -B scripts/checks/service_images.py --build --rebuild
+# S03 (#61): push the checked archives of `make service-images` to ghcr.io/nine11-tech, read each
+# digest back and pin it in infrastructure/versions.toml (scripts/build/publish_service_images.py).
+# COMMIT must be the full HEAD of a clean tree. Credentials: CIRRUS_REGISTRY_USER and
+# CIRRUS_REGISTRY_PASSWORD in the environment, or docker login. release-service-images checks the
+# source first, then builds, checks and publishes: build day in one command.
+publish-service-images:
+	python3 -B scripts/build/publish_service_images.py --commit "$(COMMIT)"
+release-service-images:
+	python3 -B scripts/build/publish_service_images.py --commit "$(COMMIT)" --check-source
+	python3 -B scripts/checks/service_images.py --build --rebuild
+	python3 -B scripts/build/publish_service_images.py --commit "$(COMMIT)"
 observability-check:
 	python3 -B -m scripts.observability.rehearsal
 sample-repro:

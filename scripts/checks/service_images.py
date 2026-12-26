@@ -34,10 +34,16 @@ platforms (default linux/amd64, the Nova guests' CPU) into .local/service-images
 one in the index, and runs --image on it. --rebuild builds again without cache and compares
 the index digests. A platform that is not the host's runs under emulation, which is not a test
 on the target CPU. Downloads: the base images and the packages of the locks.
+
+When a --build of all five services for both platforms with --rebuild passes, it writes
+.local/service-images/build.json: the commit built, whether the tree was clean before and after
+the build, and each archive's SHA-256 and digests. scripts/build/publish_service_images.py pushes
+only archives that record vouches for.
 Exit 0 = PASS, 1 = FAIL, 2 = usage or Docker problem.
 """
 import argparse
 import ast
+import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -55,6 +61,7 @@ ROOT = Path(__file__).resolve().parents[2]
 RECIPES = 'infrastructure/docker'
 MANIFEST = 'infrastructure/versions.toml'
 OUT = '.local/service-images'
+RECORD = 'build.json'
 PLATFORMS = ('linux/amd64', 'linux/arm64')
 SOURCE_DATE_EPOCH = web_image.SOURCE_DATE_EPOCH
 TIMEOUT = web_image.TIMEOUT
@@ -627,9 +634,46 @@ class Builder:
             raise RuntimeError(f'buildctl build {service} failed:\n{result.stderr[-6000:]}')
 
 
+def source_state(root):
+    """(commit, clean) of the checkout: HEAD and whether `git status` lists anything. The
+    archives in .local/ are ignored by git, so building does not make the tree dirty."""
+    def git(*args):
+        result = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True,
+                                check=False, timeout=60)
+        if result.returncode:
+            raise RuntimeError(f'git {" ".join(args)} failed: {result.stderr.strip()[-300:]}')
+        return result.stdout
+    return git('rev-parse', 'HEAD').strip(), not git('status', '--porcelain', '--untracked-files=all').strip()
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(chunk)
+    return 'sha256:' + digest.hexdigest()
+
+
+def write_record(root, out, start, end, platforms, buildkit, digests):
+    """build.json for the publish step. Written only after a full, passing --build --rebuild."""
+    record = {
+        'commit': start[0], 'clean': start[1] and end[1] and start[0] == end[0],
+        'platforms': list(platforms), 'rebuild': True, 'buildkit': buildkit,
+        'source_date_epoch': SOURCE_DATE_EPOCH,
+        'services': {service: {'archive': f'{service}.tar', 'sha256': file_sha256(out / f'{service}.tar'),
+                               'index': index, 'manifests': {p: m for p, (m, _) in manifests.items()}}
+                     for service, (index, manifests) in digests.items()},
+    }
+    (out / RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+    print(f'record {OUT}/{RECORD}: commit {record["commit"]}, clean {record["clean"]}')
+
+
 def build(root=ROOT, services=tuple(SERVICES), platforms=PLATFORMS, rebuild=False):
     root = Path(root).resolve()
     problems = []
+    (root / OUT / RECORD).unlink(missing_ok=True)
+    start = source_state(root)
+    digests = {}
     for service in services:
         problems += config_problems(root, service)
     if problems:
@@ -639,6 +683,7 @@ def build(root=ROOT, services=tuple(SERVICES), platforms=PLATFORMS, rebuild=Fals
         for service in services:
             builder.build(service, platforms, f'type=oci,dest=/out/{service}.tar,rewrite-timestamp=true')
             index, manifests = oci_digests(builder.out / f'{service}.tar')
+            digests[service] = (index, manifests)
             print(f'{service}: index digest {index}')
             for platform in platforms:
                 if platform not in manifests:
@@ -665,6 +710,8 @@ def build(root=ROOT, services=tuple(SERVICES), platforms=PLATFORMS, rebuild=Fals
                 if again != index or again_manifests != manifests:
                     problems.append(f'{service}: rebuild without cache gave {again} {again_manifests}, '
                                     f'first build {index} {manifests}')
+        if not problems and rebuild and set(services) == set(SERVICES) and tuple(platforms) == PLATFORMS:
+            write_record(root, builder.out, start, source_state(root), platforms, builder.image, digests)
     return problems
 
 

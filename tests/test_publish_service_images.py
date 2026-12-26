@@ -1,0 +1,418 @@
+"""Offline tests for scripts/build/publish_service_images.py (S03, #61).
+
+A small in-process registry (OCI distribution API subset) on 127.0.0.1 stands in for GHCR, and
+each test builds five synthetic OCI archives in a throwaway git checkout. Nothing leaves the host.
+"""
+import base64
+import contextlib
+import hashlib
+import http.server
+import importlib.util
+import io
+import json
+import os
+import re
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import threading
+import tomllib
+import unittest
+from unittest import mock
+import urllib.parse
+import uuid
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location('publish_service_images', ROOT / 'scripts/build/publish_service_images.py')
+publish = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(publish)
+sys.path.insert(0, str(ROOT / 'scripts/checks'))
+import pins  # noqa: E402
+
+INDEX = 'application/vnd.oci.image.index.v1+json'
+MANIFEST = 'application/vnd.oci.image.manifest.v1+json'
+USER, KEY = 'synthetic-user', 'synthetic-registry-key-0123456789'
+
+
+def sha(data):
+    return 'sha256:' + hashlib.sha256(data).hexdigest()
+
+
+def oci_archive(path, service):
+    """An OCI layout tar with an index of linux/amd64 and linux/arm64 manifests."""
+    blobs, entries = {}, []
+    for arch in ('amd64', 'arm64'):
+        layer = f'synthetic layer {service} {arch}'.encode()
+        config = json.dumps({'architecture': arch, 'os': 'linux', 'rootfs': {'type': 'layers'}}).encode()
+        manifest = json.dumps({'schemaVersion': 2, 'mediaType': MANIFEST,
+                               'config': {'mediaType': 'application/vnd.oci.image.config.v1+json',
+                                          'digest': sha(config), 'size': len(config)},
+                               'layers': [{'mediaType': 'application/vnd.oci.image.layer.v1.tar+gzip',
+                                           'digest': sha(layer), 'size': len(layer)}]}).encode()
+        for blob in (layer, config, manifest):
+            blobs[sha(blob)] = blob
+        entries.append({'mediaType': MANIFEST, 'digest': sha(manifest), 'size': len(manifest),
+                        'platform': {'os': 'linux', 'architecture': arch}})
+    index = json.dumps({'schemaVersion': 2, 'mediaType': INDEX, 'manifests': entries}).encode()
+    blobs[sha(index)] = index
+    layout = json.dumps({'schemaVersion': 2, 'manifests': [{'mediaType': INDEX, 'digest': sha(index),
+                                                            'size': len(index)}]}).encode()
+    with tarfile.open(path, 'w') as tar:
+        for name, data in [('index.json', layout), ('oci-layout', b'{"imageLayoutVersion":"1.0.0"}')] + \
+                [(f'blobs/sha256/{d.removeprefix("sha256:")}', b) for d, b in blobs.items()]:
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            tar.addfile(info, io.BytesIO(data))
+    return sha(index), {f'linux/{e["platform"]["architecture"]}': e['digest'] for e in entries}
+
+
+class FakeRegistry:
+    """Blobs and manifests in memory. auth=True demands a bearer from /token for USER:KEY."""
+
+    def __init__(self, auth=False, serve_other_bytes=False):
+        self.blobs, self.manifests, self.uploads = {}, {}, {}
+        self.auth, self.serve_other_bytes, self.requests = auth, serve_other_bytes, []
+        fake = self
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, *_):
+                pass
+
+            def reply(self, status, body=b'', headers=None):
+                self.send_response(status)
+                for name, value in (headers or {}).items():
+                    self.send_header(name, value)
+                self.send_header('Content-Length', str(len(body)))
+                self.end_headers()
+                if self.command != 'HEAD':
+                    self.wfile.write(body)
+
+            def handle_any(self):
+                url = urllib.parse.urlsplit(self.path)
+                length = int(self.headers.get('Content-Length') or 0)
+                data = self.rfile.read(length) if length else b''
+                fake.requests.append((self.command, url.path, self.headers.get('Authorization')))
+                if url.path == '/token':
+                    expected = 'Basic ' + base64.b64encode(f'{USER}:{KEY}'.encode()).decode()
+                    if self.headers.get('Authorization') != expected:
+                        return self.reply(401, b'{"errors":[{"code":"DENIED"}]}')
+                    return self.reply(200, json.dumps({'token': 'issued-bearer-value'}).encode())
+                if fake.auth and self.headers.get('Authorization') != 'Bearer issued-bearer-value':
+                    realm = f'http://{self.headers["Host"]}/token'
+                    return self.reply(401, b'{}', {'WWW-Authenticate': f'Bearer realm="{realm}",service="fake"'})
+                parts = url.path.split('/')
+                if parts[:2] != ['', 'v2']:
+                    return self.reply(404)
+                if '/blobs/uploads/' in url.path:
+                    repository = url.path[len('/v2/'):url.path.index('/blobs/uploads/')]
+                    if self.command == 'POST':
+                        upload = uuid.uuid4().hex
+                        fake.uploads[upload] = repository
+                        return self.reply(202, headers={'Location': f'/v2/{repository}/blobs/uploads/{upload}'})
+                    digest = urllib.parse.parse_qs(url.query)['digest'][0]
+                    if sha(data) != digest:
+                        return self.reply(400, b'{"errors":[{"code":"DIGEST_INVALID"}]}')
+                    fake.blobs[(repository, digest)] = data
+                    return self.reply(201)
+                if '/blobs/' in url.path:
+                    repository, _, digest = url.path[len('/v2/'):].partition('/blobs/')
+                    return self.reply(200 if (repository, digest) in fake.blobs else 404)
+                if '/manifests/' in url.path:
+                    repository, _, reference = url.path[len('/v2/'):].partition('/manifests/')
+                    if self.command == 'PUT':
+                        document = json.loads(data)
+                        children = [d['digest'] for d in document.get('manifests', [])]
+                        children += [d['digest'] for d in [document.get('config', {})] + document.get('layers', []) if d]
+                        if any((repository, c) not in fake.blobs and (repository, c) not in fake.manifests
+                               for c in children):
+                            return self.reply(400, b'{"errors":[{"code":"MANIFEST_BLOB_UNKNOWN"}]}')
+                        record = (self.headers['Content-Type'], data)
+                        fake.manifests[(repository, reference)] = record
+                        fake.manifests[(repository, sha(data))] = record
+                        return self.reply(201, headers={'Docker-Content-Digest': sha(data)})
+                    if (repository, reference) not in fake.manifests:
+                        return self.reply(404)
+                    media_type, body = fake.manifests[(repository, reference)]
+                    if fake.serve_other_bytes:
+                        body = body + b' '
+                    return self.reply(200, body, {'Content-Type': media_type, 'Docker-Content-Digest': sha(body)})
+                return self.reply(404)
+
+            do_GET = do_HEAD = do_POST = do_PUT = handle_any
+
+        self.server = http.server.ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.registry = f'127.0.0.1:{self.server.server_address[1]}/nine11-tech'
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, *_):
+        self.server.shutdown()
+        self.server.server_close()
+
+
+def git(root, *args):
+    return subprocess.run(['git', '-C', str(root), '-c', 'user.name=t', '-c', 'user.email=t@example.invalid',
+                           *args], capture_output=True, text=True, check=True).stdout.strip()
+
+
+class PublishTests(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        for rel in (publish.MANIFEST, publish.FIXTURE):
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(ROOT / rel, self.root / rel)
+        (self.root / '.gitignore').write_text('.local/\n')
+        git(self.root, 'init', '-q')
+        git(self.root, 'add', '-A')
+        git(self.root, 'commit', '-q', '-m', 'synthetic')
+        self.head = git(self.root, 'rev-parse', 'HEAD')
+        out = self.root / publish.OUT
+        out.mkdir(parents=True)
+        services = {}
+        for service in publish.SERVICES:
+            index, manifests = oci_archive(out / f'{service}.tar', service)
+            services[service] = {'archive': f'{service}.tar', 'sha256': publish.service_images.file_sha256(out / f'{service}.tar'),
+                                 'index': index, 'manifests': manifests}
+        self.record = {'commit': self.head, 'clean': True, 'platforms': list(publish.PLATFORMS), 'rebuild': True,
+                       'buildkit': 'synthetic', 'source_date_epoch': 0, 'services': services}
+        self.write_record()
+        environment = {k: v for k, v in os.environ.items() if k not in (publish.ENV_USER, publish.ENV_KEY)}
+        environment['DOCKER_CONFIG'] = str(self.root / 'no-docker-config')
+        patcher = mock.patch.dict(os.environ, environment, clear=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def write_record(self):
+        (self.root / publish.OUT / publish.RECORD).write_text(json.dumps(self.record))
+
+    def run_main(self, *args, registry=None, commit=None):
+        out = io.StringIO()
+        argv = ['--root', str(self.root), '--commit', commit or self.head, '--local-registry']
+        if registry:
+            argv += ['--registry', registry]
+        with contextlib.redirect_stdout(out), mock.patch.object(publish, 'run_pins', return_value=0):
+            code = publish.main(argv + list(args))
+        return code, out.getvalue()
+
+    def manifest(self):
+        return tomllib.loads((self.root / publish.MANIFEST).read_text())
+
+    def assertUnpinned(self):
+        self.assertEqual(self.manifest()['images']['cirrus-auth']['status'], 'tbd')
+        self.assertEqual(git(self.root, 'status', '--porcelain'), '')
+
+    # publishing
+    def test_publish_pushes_reads_back_and_pins(self):
+        with FakeRegistry() as registry:
+            code, output = self.run_main(registry=registry.registry)
+            self.assertEqual(code, 0, output)
+            tag = f'git-{self.head[:12]}'
+            for service in publish.SERVICES:
+                index = self.record['services'][service]['index']
+                repository = f'nine11-tech/cirrus-{service}'
+                self.assertEqual(sha(registry.manifests[(repository, tag)][1]), index)
+                reference = f'{registry.registry}/cirrus-{service}:{tag}@{index}'
+                entry = self.manifest()['images'][f'cirrus-{service}']
+                self.assertEqual((entry['target'], entry['current'], entry['status']), (reference, reference, 'candidate'))
+                self.assertNotIn('placeholder', entry)
+                self.assertIn(f'image: {reference}', (self.root / publish.FIXTURE).read_text())
+            fixture = (self.root / publish.FIXTURE).read_text()
+            for service in publish.SERVICES:
+                self.assertNotIn(f'cirrus-{service}:0.0.0-placeholder', fixture)
+            # pins.py itself is run on ghcr.io references in PinTests: its image rule has no registry port.
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                self.assertEqual(publish.main(['--root', str(self.root), '--verify', '--local-registry']), 0, out.getvalue())
+
+    def test_existing_blobs_are_not_uploaded_again(self):
+        with FakeRegistry() as registry:
+            self.assertEqual(self.run_main(registry=registry.registry)[0], 0)
+            git(self.root, 'checkout', '-q', '--', '.')
+            uploads = sum(1 for method, *_ in registry.requests if method == 'POST')
+            code, output = self.run_main(registry=registry.registry)
+            self.assertEqual(code, 0, output)
+            self.assertEqual(sum(1 for method, *_ in registry.requests if method == 'POST'), uploads)
+            self.assertIn('(0 new)', output)
+
+    def test_readback_with_other_bytes_fails_and_pins_nothing(self):
+        with FakeRegistry(serve_other_bytes=True) as registry:
+            code, output = self.run_main(registry=registry.registry)
+        self.assertEqual(code, 1, output)
+        self.assertIn('reads back as', output)
+        self.assertUnpinned()
+
+    def test_bearer_login_from_the_environment_is_never_printed(self):
+        with FakeRegistry(auth=True) as registry, \
+                mock.patch.dict(os.environ, {publish.ENV_USER: USER, publish.ENV_KEY: KEY}):
+            code, output = self.run_main(registry=registry.registry)
+            self.assertEqual(code, 0, output)
+            self.assertTrue(any(auth == 'Bearer issued-bearer-value' for *_, auth in registry.requests))
+        self.assertNotIn(KEY, output)
+        self.assertNotIn('issued-bearer-value', output)
+
+    def test_bearer_login_from_docker_config(self):
+        folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, folder, ignore_errors=True)
+        with FakeRegistry(auth=True) as registry:
+            host = registry.registry.split('/')[0]
+            (folder / 'config.json').write_text(json.dumps(
+                {'auths': {host: {'auth': base64.b64encode(f'{USER}:{KEY}'.encode()).decode()}}}))
+            with mock.patch.dict(os.environ, {'DOCKER_CONFIG': str(folder)}):
+                code, output = self.run_main(registry=registry.registry)
+        self.assertEqual(code, 0, output)
+        self.assertNotIn(KEY, output)
+
+    def test_wrong_login_fails_without_printing_it(self):
+        with FakeRegistry(auth=True) as registry, \
+                mock.patch.dict(os.environ, {publish.ENV_USER: USER, publish.ENV_KEY: 'wrong-' + KEY}):
+            code, output = self.run_main(registry=registry.registry)
+        self.assertEqual(code, 1, output)
+        self.assertIn('token service refused', output)
+        self.assertNotIn(KEY, output)
+        self.assertUnpinned()
+
+    def test_no_login_for_a_registry_that_needs_one_fails(self):
+        with FakeRegistry(auth=True) as registry:
+            code, output = self.run_main(registry=registry.registry)
+        self.assertEqual(code, 1, output)
+        self.assertUnpinned()
+
+    def test_half_a_login_is_refused(self):
+        with FakeRegistry() as registry, mock.patch.dict(os.environ, {publish.ENV_USER: USER}):
+            code, output = self.run_main(registry=registry.registry)
+            self.assertEqual(registry.requests, [])
+        self.assertEqual(code, 2, output)
+
+    # refusals before any network use
+    def assertRefused(self, fragment, *args, commit=None):
+        with FakeRegistry() as registry:
+            code, output = self.run_main(*args, registry=registry.registry, commit=commit)
+            self.assertEqual(registry.requests, [], output)
+        self.assertEqual(code, 2, output)
+        self.assertIn(fragment, output)
+        self.assertUnpinned()
+
+    def test_commit_must_be_head(self):
+        self.assertRefused('not the intended commit', commit='0' * 40)
+
+    def test_commit_must_be_full(self):
+        self.assertRefused('full 40-hex commit', commit=self.head[:12])
+
+    def test_tree_must_be_clean(self):
+        (self.root / 'stray.txt').write_text('x')
+        with FakeRegistry() as registry:
+            code, output = self.run_main(registry=registry.registry)
+            self.assertEqual(registry.requests, [])
+        self.assertEqual(code, 2, output)
+        self.assertIn('not clean', output)
+
+    def test_record_must_name_the_commit(self):
+        self.record['commit'] = '1' * 40
+        self.write_record()
+        self.assertRefused('was built from')
+
+    def test_record_must_cover_the_rebuild_both_platforms_and_all_services(self):
+        for change, fragment in ((('rebuild', False), 'no-cache rebuild'), (('clean', False), 'not clean during'),
+                                 (('platforms', ['linux/amd64']), 'platforms')):
+            with self.subTest(change=change):
+                saved = self.record[change[0]]
+                self.record[change[0]] = change[1]
+                self.write_record()
+                self.assertRefused(fragment)
+                self.record[change[0]] = saved
+        del self.record['services']['auth']
+        self.write_record()
+        self.assertRefused('services')
+
+    def test_missing_record_is_refused(self):
+        (self.root / publish.OUT / publish.RECORD).unlink()
+        self.assertRefused('build.json is missing')
+
+    def test_replaced_archive_is_refused(self):
+        oci_archive(self.root / publish.OUT / 'students.tar', 'other')
+        self.assertRefused('students: students.tar is not the archive the build recorded')
+
+    def test_corrupted_blob_is_refused_even_with_a_matching_record(self):
+        path = self.root / publish.OUT / 'notifications.tar'
+        with tarfile.open(path) as tar:
+            members = [(m, tar.extractfile(m).read()) for m in tar.getmembers()]
+        with tarfile.open(path, 'w') as tar:
+            for member, data in members:
+                if member.name.startswith('blobs/') and data.startswith(b'synthetic layer'):
+                    data = data.replace(b'synthetic', b'SYNTHETIC')
+                tar.addfile(member, io.BytesIO(data))
+        self.record['services']['notifications']['sha256'] = publish.service_images.file_sha256(path)
+        self.write_record()
+        self.assertRefused('does not hash to its name')
+
+    def test_plain_http_only_to_loopback(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = publish.main(['--root', str(self.root), '--commit', self.head, '--local-registry',
+                                 '--registry', 'ghcr.io/nine11-tech'])
+        self.assertEqual(code, 2)
+        self.assertIn('loopback host only', out.getvalue())
+
+    def test_floating_tag_is_refused(self):
+        self.assertRefused('non-floating', '--tag', 'latest')
+
+    def test_check_source_only(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertEqual(publish.main(['--root', str(self.root), '--commit', self.head, '--check-source']), 0)
+            self.assertEqual(publish.main(['--root', str(self.root), '--commit', '0' * 40, '--check-source']), 2)
+
+    def test_credentials_are_never_an_argument(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), self.assertRaises(SystemExit):
+            publish.main(['--help'])
+        options = set(re.findall(r'--[a-z-]+', out.getvalue()))
+        self.assertEqual(options, {'--help', '--commit', '--registry', '--tag', '--local-registry',
+                                   '--check-source', '--verify', '--root'})
+
+
+class PinTests(unittest.TestCase):
+    TEXT = (ROOT / publish.MANIFEST).read_text(encoding='utf-8')
+    PINNED = {s: f'ghcr.io/nine11-tech/cirrus-{s}:git-0123456789ab@sha256:{str(i) * 64}'
+              for i, s in enumerate(publish.SERVICES, 1)}
+
+    def test_pinned_manifest_passes_the_pin_rules(self):
+        text, placeholders = publish.pin_manifest(self.TEXT, self.PINNED)
+        self.assertEqual(pins.check_manifest(tomllib.loads(text)), [])
+        self.assertEqual(sorted(placeholders.values()), sorted(self.PINNED.values()))
+        before, after = tomllib.loads(self.TEXT), tomllib.loads(text)
+        changed = {k for k in before['images'] if before['images'][k] != after['images'][k]}
+        self.assertEqual(changed, {f'cirrus-{s}' for s in publish.SERVICES})
+        self.assertEqual({k: v for k, v in before.items() if k != 'images'},
+                         {k: v for k, v in after.items() if k != 'images'})
+
+    def test_pinning_again_with_the_same_digest_is_allowed(self):
+        text, _ = publish.pin_manifest(self.TEXT, self.PINNED)
+        self.assertEqual(publish.pin_manifest(text, self.PINNED)[0], text)
+
+    def test_a_different_digest_is_refused(self):
+        text, _ = publish.pin_manifest(self.TEXT, self.PINNED)
+        other = dict(self.PINNED, auth=self.PINNED['auth'].replace('1' * 64, 'a' * 64))
+        with self.assertRaises(publish.Refused):
+            publish.pin_manifest(text, other)
+
+
+class MakeTests(unittest.TestCase):
+    def test_make_targets(self):
+        result = subprocess.run(['make', '-n', 'release-service-images', 'COMMIT=' + 'a' * 40], cwd=ROOT,
+                                capture_output=True, text=True, check=True)
+        lines = [line for line in result.stdout.splitlines() if 'publish_service_images.py' in line or 'service_images.py' in line]
+        self.assertIn('--check-source', lines[0])
+        self.assertIn('service_images.py --build --rebuild', '\n'.join(lines))
+        self.assertTrue(lines[-1].endswith(f'publish_service_images.py --commit "{"a" * 40}"'), lines[-1])
+
+
+if __name__ == '__main__':
+    unittest.main()

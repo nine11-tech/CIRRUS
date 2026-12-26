@@ -200,6 +200,14 @@ evidence = "S01-06"
 owner = "R5"
 status = "approved"
 
+[images.registry]
+current = "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+target = "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
+note = "Local registry for the dry run of make publish-service-images (scripts/build/publish_service_images.py). Test tool only, never deployed."
+evidence = "#61"
+owner = "R5"
+status = "candidate"
+
 [images.helm]
 current = "alpine/helm:3.22.1@sha256:8191701ad1f82ee3695c87211fcbfe6d7b1bb7df92ac1c8de9ccdb0995a6a2c1"
 target = "alpine/helm:3.22.1@sha256:8191701ad1f82ee3695c87211fcbfe6d7b1bb7df92ac1c8de9ccdb0995a6a2c1"
