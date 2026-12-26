@@ -22,7 +22,7 @@ ENV PYTHONDONTWRITEBYTECODE=1
 COPY tests/contracts/requirements.lock /locks/contracts.lock
 COPY tests/kafka/requirements.lock /locks/kafka.lock
 COPY services/notifications/requirements.lock /locks/notifications.lock
-RUN python3 -m pip install --require-hashes --no-deps --only-binary=:all: --no-compile --no-cache-dir \
+RUN python3 -m pip install --require-hashes --no-deps --only-binary=:all: --no-compile --no-cache-dir --timeout=120 \
         --disable-pip-version-check --root-user-action=ignore --prefix=/install \
         -r /locks/contracts.lock -r /locks/kafka.lock -r /locks/notifications.lock \
     && PYTHONPATH=/install/lib/python3.12/site-packages python3 -m pip check --disable-pip-version-check

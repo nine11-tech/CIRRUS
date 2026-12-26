@@ -21,7 +21,7 @@ FROM python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194
 ENV PYTHONDONTWRITEBYTECODE=1
 COPY tests/contracts/requirements.lock /locks/contracts.lock
 COPY services/students/requirements.lock /locks/students.lock
-RUN python3 -m pip install --require-hashes --no-deps --only-binary=:all: --no-compile --no-cache-dir \
+RUN python3 -m pip install --require-hashes --no-deps --only-binary=:all: --no-compile --no-cache-dir --timeout=120 \
         --disable-pip-version-check --root-user-action=ignore --prefix=/install \
         -r /locks/contracts.lock -r /locks/students.lock \
     && PYTHONPATH=/install/lib/python3.12/site-packages python3 -m pip check --disable-pip-version-check

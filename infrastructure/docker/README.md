@@ -40,7 +40,8 @@ What every recipe does, and `scripts/checks/service_images.py --config` enforces
 
 - **Pinned inputs.** The bases are `images.python` (and `images.postgres`, only as the source of
   libpq) by digest. Packages come only from the service's hash-locked files: `pip install
-  --require-hashes --no-deps --only-binary=:all:`, then `pip check`. No apt, no ADD, no other
+  --require-hashes --no-deps --only-binary=:all:`, then `pip check` (`--timeout=120`: an arm64 build
+  under emulation reads large wheels slower than pip's 15 s default). No apt, no ADD, no other
   download. pip, ensurepip, idlelib, tkinter and the test package are removed from the final image.
 - **libpq without apt.** psycopg is pure Python and loads libpq, which the python base lacks.
   The `libpq` stage copies `libpq.so.5` and the nine libraries it links that the python base

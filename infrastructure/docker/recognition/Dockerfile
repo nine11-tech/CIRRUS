@@ -30,7 +30,7 @@ FROM python:3.12.16-slim-trixie@sha256:5e2bdb1b0d542d5039cffb8181c65930093949194
 ENV PYTHONDONTWRITEBYTECODE=1
 COPY services/attendance/requirements.lock /locks/attendance.lock
 COPY services/recognition/experiments/requirements.lock /locks/recognition-experiments.lock
-RUN python3 -m pip install --require-hashes --no-deps --only-binary=:all: --no-compile --no-cache-dir \
+RUN python3 -m pip install --require-hashes --no-deps --only-binary=:all: --no-compile --no-cache-dir --timeout=120 \
         --disable-pip-version-check --root-user-action=ignore --prefix=/install \
         -r /locks/attendance.lock -r /locks/recognition-experiments.lock \
     && PYTHONPATH=/install/lib/python3.12/site-packages python3 -m pip check --disable-pip-version-check
