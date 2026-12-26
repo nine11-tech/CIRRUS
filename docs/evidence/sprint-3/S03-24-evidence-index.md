@@ -70,6 +70,68 @@ The [golden CSV](../../../tests/fixtures/attendance/expected-reviewed.csv) at
 Recheck it at the release SHA. A passing burst shows rising lag, more Ready
 replicas within the configured cap, lag returning to zero and no lost jobs.
 
+## R3 preparation for the integrated candidate · 26 December 2026
+
+The checked-in synthetic roster is SHA-256
+`8b20617ff7e4d58ccb31f291f468c02ae05ee1cf380df0bbdbd44c19e4a30ccb`;
+the reviewed golden CSV is SHA-256
+`ce074b3e3154bd018a1f53032d201dabbe3e03cbab3335c62fa89d234cb161d4`.
+The roster and CSV both list `SYN-003`, `SYN-001`, `SYN-006`, `SYN-002`,
+`SYN-005`, `SYN-004` in that order. Recompute both hashes from the integrated
+candidate's committed files before the run, and compare the actual reviewed
+export byte for byte with that candidate's CSV. These local fixture checks are
+not evidence that the deployed roster or export exists.
+
+1. Keep the #61 integration release at PostgreSQL x1 and Kafka x1. The #60 HA
+   profile is a separate exercise. Confirm #57 and #58, the exact candidate,
+   signed images and release-specific role and chart configuration before use.
+2. The scoped `cirrus-admin` implementation is proposed in
+   [#204](https://github.com/nine11-tech/CIRRUS/pull/204); its live Keystone
+   policy and provisioning remain unverified. Only after the change is approved,
+   merged and deployed, an authorized operator may use #202's documented
+   `scripts.kubernetes.import_demo_roster` helper with a protected admin token,
+   synthetic mode, the real gateway CA and explicit `--apply`. First run its
+   read-only mode. The helper verifies the exact ordered current roster and stops
+   on denial or conflict. Do not bypass authorization or write another service's
+   database. Remove the temporary administrator assignment after the approved
+   load and verify revocation. No real roster load is reported here.
+3. Record the actual login and grants without credentials. Compare
+   `attendance_api`, `attendance_finalizer` and `students_api` against the
+   candidate's respective files in `database/roles/`; they are the authoritative
+   expected privileges, including column-level grants. Read-only operator checks
+   should capture `session_user`, `current_user`, and `pg_roles` flags
+   `rolsuper`, `rolcreaterole`, `rolcreatedb`, `rolbypassrls` and `rolcanlogin`,
+   plus schema, table, column and function privileges. Verify, among other
+   boundaries, that Students has no Attendance writes, Attendance has no Students
+   writes, and the finalizer has no `INSERT` on its outbox and can update only
+   delivery-state columns. Also check ownership and inherited memberships; a
+   list of direct GRANT statements alone does not prove effective privileges.
+   The live privilege results are pending.
+4. Option A uses `https://<floating-IP>/api/v1/...` and the trusted gateway CA.
+   R2 must test from an approved pod with a client that verifies the certificate
+   and IP identity, against the actual allocated address. Record TLS success,
+   endpoint and HTTP status; an authenticated API call may be needed to establish
+   routing. Also record wrong-CA and wrong-IP rejection. Do not disable
+   certificate or hostname verification. Pod reachability remains unverified.
+5. The authorized teacher performs the synthetic workflow and explicit human
+   review before finalization. Capture export status, content type, six ordered
+   rows, byte comparison and both SHA-256 values. The fixed synthetic decisions
+   are in `tests/fixtures/attendance/review-decisions.json`.
+6. Agree the burst count, rate, timeout and replica cap before starting. The
+   existing `scripts/kubernetes/burst_collect.py` samples lag and Ready replicas
+   and independently reconciles acknowledged upload IDs with published events,
+   terminal outcomes, DLQ and finalizations. Use its `--tls-ca` option for Kafka
+   and the documented bounded uploader with the trusted gateway CA. Preserve
+   timestamped baseline, rising lag, scale-up within cap, sustained zero lag
+   after uploads complete, and independent accepted-to-terminal reconciliation.
+   Missing, duplicated, failed or DLQ outcomes must be reported rather than
+   inferred away from a zero lag. No burst or live integration result is claimed.
+
+PR #202 is draft pending current-head reviews; #205 is the separate chart handoff.
+The approved-host plan, real gateway and real Keystone observations remain
+dependencies. Store sanitized captures in the controlled evidence location;
+never record credentials, tokens, images, embeddings or raw database dumps.
+
 ## Local REST rehearsal · 23 December 2026, after the #173 reviews
 
 At `d3af16d` (dev `3ed8d90` merged in) the harness ran from 21:26:58 to 21:28:49 UTC with
