@@ -161,7 +161,9 @@ def runtime_main():
             try:
                 with attendance_server((args.bind, args.port), config['connect'], config['validator'],
                                        config['dependencies'], project_id=config['project_id'],
-                                       upload_service=upload) as server:
+                                       upload_service=upload,
+                                       max_photo_bytes=config.get('max_photo_bytes', 10485760),
+                                       max_concurrent_uploads=config.get('max_concurrent_uploads', 4)) as server:
                     if producer is not None:
                         dispatcher = Thread(target=run_outbox, args=(producer, config['connect'], stop), daemon=True)
                         dispatcher.start()

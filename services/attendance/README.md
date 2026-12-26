@@ -389,3 +389,74 @@ Recognition worker emits completion metadata but does not serve the full result
 REST resource; an event alone cannot substitute for its protected detections.
 
 S03-07 adds synthetic photo retention maintenance; see the [runbook](../../docs/operations/privacy-retention.md).
+
+
+### S03-24 release factory (R3/R5 handoff)
+
+The release HTTP process must use the combined factory, not the legacy
+argument-free photo-only mode. The finalization dispatcher is a distinct process:
+
+```sh
+python3 -B -m services.attendance --factory services.attendance.runtime_factory:attendance_config --mode http --bind 0.0.0.0 --port 8083
+python3 -B -m services.attendance --factory services.attendance.runtime_factory:finalizer_config --mode outbox
+```
+
+Use the HTTP workload's existing Attendance settings (project ID, photo bounds,
+Swift container/project/storage URL/CA/credential, retention, concurrency,
+`CIRRUS_DATABASE_DSN_FILE`) plus:
+
+| HTTP factory setting | Requirement |
+| --- | --- |
+| `CIRRUS_STUDENTS_BASE_URL` | HTTPS gateway origin ending in `/api/v1/students` |
+| `CIRRUS_RECOGNITION_BASE_URL` | HTTPS gateway origin ending in `/api/v1/recognition` |
+| `CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE` | Absolute path to the private gateway CA bundle, hostname verification enabled |
+| `CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE`, `CIRRUS_KEYSTONE_CA_FILE`, `CIRRUS_KEYSTONE_SERVICE_PROJECT_ID`, `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE`, `CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE` | Live validator configuration as in Auth; service map grants Recognition the scoped Attendance read |
+| `CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE` | Dedicated Attendance worker credential for renewable Students roster and Recognition result read tokens |
+| `KAFKA_BOOTSTRAP_SERVERS`, `CIRRUS_KAFKA_CA_FILE` | Broker address and mandatory TLS CA |
+
+HTTP mode selects the live validator explicitly; legacy
+`CIRRUS_ATTENDANCE_AUTH_FACTORY` and bind/port environment variables do not
+select the factory or bind address in the above command. Keep the existing
+legacy mode for existing local tests and deployments until the chart handoff
+lands. The HTTP command's bind/port arguments are explicit; set the Service and
+probe to the same port (GET /healthz). The finalizer takes only
+`CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE` and the two Kafka settings. Each DSN
+must specify host, dbname, user and password, without libpq environment,
+service or passfile fallback; the HTTP login is exactly `attendance_api`,
+the finalizer exactly `attendance_finalizer`. Use Secrets
+`cirrus-attendance-db` and `cirrus-attendance-finalizer-db` respectively
+(check the chart's key names), copied into protected regular owner-only files.
+Never mount a finalizer DB credential into the HTTP workload. Mount the CA
+bundles as ConfigMaps, not private signing keys. No synthetic HTTP, fixed
+bearer, plaintext Kafka or Swift TempAuth fallback is enabled by these factories.
+The chart workload wiring and live-start/role/TLS checks remain follow-up
+acceptance work with R5; this is not evidence of a deployed cluster.
+
+### Frozen synthetic roster (#61)
+
+From repository root, verify the exact current roster with an authorized
+teacher or scoped service read token stored in a mode-0400 or mode-0600
+owner-only file, not on the command line:
+
+```sh
+CIRRUS_DATA_MODE=synthetic python3 -B -m scripts.kubernetes.import_demo_roster \
+  --base-url "$STUDENTS_HTTPS_BASE_URL" --ca-file "$GATEWAY_CA_FILE" \
+  --read-token-file "$ROSTER_READ_TOKEN_FILE"
+```
+
+For a clean synthetic deployment, add
+`--apply --admin-token-file "$ROSTER_ADMIN_TOKEN_FILE"` to the same command
+**only after** the Students owner has approved a real Keystone administrator
+grant path. The current Students validator on dev does not grant
+project/module `students.manage` rights to an admin: the exact
+required permissions are in the Students OpenAPI contract. The import therefore
+must not be claimed operational until that policy is resolved and tested.
+The command first checks the current roster; if it already matches, it writes
+nothing. Otherwise only a 404 plus an explicit apply allows a fresh
+module/student/enrollment/roster sequence, using stable idempotency keys,
+expected version 0 and the frozen ordered rows. A denial or unexpected
+conflict stops; no replacement roster, direct database write or fake auth.
+Read back the current published version and names/order before confirming.
+The server allocates its own snapshot ID; use the returned ID for the
+Attendance session, not the fixture label. The golden reviewed CSV remains
+a separate end-to-end acceptance check.
