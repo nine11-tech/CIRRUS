@@ -22,6 +22,27 @@
 {{- fail (printf "%s: %s is set twice" $component $env) }}
 {{- end }}
 {{- end }}
+{{- /* gatewayEnv: ENV_NAME -> path on the gateway, rendered https://<gateway.floatingIp><path>.
+The address must be a literal IP (the gateway CA is IP-only, S03-17); k8s_render.py parses it. */ -}}
+{{- $gatewayHost := "" }}
+{{- if $svc.gatewayEnv }}
+{{- $ip := toString (($.Values.gateway | default dict).floatingIp | default "") }}
+{{- if eq $ip "" }}
+{{- fail (printf "%s: gateway.floatingIp is a deployment input and must be set (gatewayEnv)" $component) }}
+{{- end }}
+{{- if regexMatch "^(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9][0-9]|[1-9]?[0-9])){3}$" $ip }}
+{{- $gatewayHost = $ip }}
+{{- else if regexMatch "^[0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*$" $ip }}
+{{- $gatewayHost = printf "[%s]" $ip }}
+{{- else }}
+{{- fail (printf "%s: gateway.floatingIp %q must be a literal IPv4 or IPv6 address; the gateway certificate names no host" $component $ip) }}
+{{- end }}
+{{- end }}
+{{- range $env, $path := $svc.gatewayEnv }}
+{{- if or (hasKey ($svc.env | default dict) $env) (hasKey ($svc.secretEnv | default dict) $env) (hasKey ($svc.credentialFiles | default dict) $env) (hasKey ($svc.configFiles | default dict) $env) }}
+{{- fail (printf "%s: %s is set twice" $component $env) }}
+{{- end }}
+{{- end }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -107,6 +128,10 @@ spec:
           {{- end }}
           env:
             {{- include "cirrus.env" (dict "component" $component "env" $svc.env "secretEnv" $svc.secretEnv) | trim | nindent 12 }}
+            {{- range $env, $path := $svc.gatewayEnv }}
+            - name: {{ $env }}
+              value: {{ printf "https://%s%s" $gatewayHost $path | quote }}
+            {{- end }}
             {{- range $env, $_ := $svc.credentialFiles }}
             - name: {{ $env }}
               value: {{ printf "%s/%s" (include "cirrus.credentialFileDir" $) (lower $env) | quote }}

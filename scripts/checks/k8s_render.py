@@ -17,15 +17,23 @@ The manifests are then checked:
              file: a Secret volume is mounted only in an init container, which copies it into
              a read-only, in-memory /run/cirrus/secrets for the service; no other plain env
              value has a credential-like name; tracked fixtures hold no Secret
-  settings   the auth, students, attendance, notifications, recognition and recognition-api
-             containers run their entry point (SERVICE_COMMANDS) and get every setting it and
-             its Keystone factory read at startup
+  settings   the auth, students, attendance, attendance-finalizer, notifications,
+             recognition and recognition-api containers run their entry point
+             (SERVICE_COMMANDS) and get every setting their entry points and Keystone
+             factories read at startup
              (SERVICE_SETTINGS), with the values or shape they require (SETTING_VALUES,
              SETTING_RULES), and none they refuse (FORBIDDEN_SETTINGS); each file the code
              reads as private (owner-only, no symlink) is a credentialFiles copy, never a
              ConfigMap or a plain path (PRIVATE_FILES)
-  probes     auth and students are ready on GET /healthz with a timeout above the services'
-             5 s database and socket timeouts, and have no liveness probe (HEALTH_PROBES)
+  probes     auth, students and attendance are ready on GET /healthz with a timeout above
+             the services' 5 s database and socket timeouts, and have no liveness probe
+             (HEALTH_PROBES)
+  gateway    attendance reaches Students and Recognition, and the Recognition read API reaches
+             Attendance, at https://<one literal IP>/api/v1/... (gateway.floatingIp, the same
+             IP across the release), verified against the gateway CA ConfigMap (GATEWAY_CA)
+  split      attendance-finalizer (S03-24) gets exactly its own settings and mounts and nothing
+             else (EXACT_SETTINGS), one replica, no port; a role's DSN Secret is mounted only by
+             its own workload, so the HTTP API never holds the finalizer login
   model      the recognition worker's CIRRUS_RECOGNITION_MODEL_CACHE is a read-only mount of a
              read-only PersistentVolumeClaim, not an empty or writable volume
   web        teacher-web (S03-24) is static files only: one container, no setting, no
@@ -48,6 +56,7 @@ copy is rejected by the expected stage: helm (schema or template) or this check.
 Exit 0 = PASS, 1 = FAIL.
 """
 import argparse
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -82,21 +91,22 @@ CHART_PLACEMENT = {
     'cirrus-kafka-topics': 'general',     # release Job, next to Kafka
     'cirrus-migrations': 'general',       # release Job, next to PostgreSQL
     'cirrus-database-roles': 'general',   # release Job, next to PostgreSQL
+    'cirrus-attendance-finalizer': 'general',  # Attendance's outbox dispatcher, next to it
 }
 ROLES_JOB = 'cirrus-database-roles'
 # The database role each service logs in as, and the setting naming its DSN file.
 ROLE_LOGINS = {
     'attendance_api': ('cirrus-attendance', 'CIRRUS_DATABASE_DSN_FILE'),
+    'attendance_finalizer': ('cirrus-attendance-finalizer', 'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE'),
     'notifications_worker': ('cirrus-notifications', 'CIRRUS_NOTIFICATIONS_DSN_FILE'),
     'recognition_worker': ('cirrus-recognition', 'CIRRUS_RECOGNITION_DSN_FILE'),
     'recognition_api': ('cirrus-recognition-api', 'CIRRUS_RECOGNITION_DSN_FILE'),
     'students_api': ('cirrus-students', 'CIRRUS_STUDENTS_DSN_FILE'),
 }
 # Roles whose workload the chart does not run yet: the Job still sets them, from this Secret,
-# so the DSN Secret exists when the workload lands (infrastructure/kubernetes/README.md, Not yet).
-JOB_ONLY_LOGINS = {
-    'attendance_finalizer': 'cirrus-attendance-finalizer-db',  # runtime_main --mode outbox
-}
+# so the DSN Secret exists when the workload lands. None now: Students (#203) and the
+# Attendance finalizer (#205) both run.
+JOB_ONLY_LOGINS = {}
 RESERVATIONS = 'cirrus-capacity-reservations'
 TEACHER_WEB = 'cirrus-teacher-web'
 TOPICS_JOB = 'cirrus-kafka-topics'
@@ -138,13 +148,22 @@ SERVICE_SETTINGS = {
         'CIRRUS_STUDENTS_BIND_HOST', 'CIRRUS_STUDENTS_PORT', 'CIRRUS_STUDENTS_PROJECT_ID',
         'CIRRUS_STUDENTS_DSN_FILE',
     },
-    'cirrus-attendance': KEYSTONE_SETTINGS | {  # services/attendance/__main__.py
-        'CIRRUS_ATTENDANCE_AUTH_FACTORY', 'CIRRUS_ATTENDANCE_BIND_HOST', 'CIRRUS_ATTENDANCE_PORT',
+    # services/attendance/runtime_factory.py attendance_config (runtime_main --mode http). The
+    # bind address and port are arguments (SERVICE_COMMANDS), not settings.
+    'cirrus-attendance': KEYSTONE_SETTINGS | {
         'CIRRUS_ATTENDANCE_PROJECT_ID', 'CIRRUS_DATABASE_DSN_FILE', 'CIRRUS_MAX_PHOTO_BYTES',
         'CIRRUS_SWIFT_CA_FILE', 'CIRRUS_SWIFT_CONTAINER', 'CIRRUS_SWIFT_CREDENTIAL_FILE',
         'CIRRUS_SWIFT_PROJECT_ID', 'CIRRUS_SWIFT_RETENTION_SECONDS', 'CIRRUS_SWIFT_STORAGE_URL',
         'CIRRUS_UPLOAD_CONCURRENCY', 'KAFKA_BOOTSTRAP_SERVERS',
         'CIRRUS_KAFKA_CA_FILE',  # services/kafka_tls.py (S03-17)
+        # Students and Recognition through the gateway (#61, option A), and its CA.
+        'CIRRUS_STUDENTS_BASE_URL', 'CIRRUS_RECOGNITION_BASE_URL', 'CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE',
+        # The service's own Keystone credential (services/auth/service_token.py).
+        'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE',
+    },
+    # services/attendance/runtime_factory.py finalizer_config (runtime_main --mode outbox).
+    'cirrus-attendance-finalizer': {
+        'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE', 'KAFKA_BOOTSTRAP_SERVERS', 'CIRRUS_KAFKA_CA_FILE',
     },
     'cirrus-recognition': {  # services/recognition/consumer.py and runtime.py
         'CIRRUS_MAX_PHOTO_BYTES', 'CIRRUS_RECOGNITION_MODEL_CACHE',
@@ -171,6 +190,11 @@ SERVICE_SETTINGS = {
 SERVICE_COMMANDS = {
     'cirrus-auth': ['python3', '-B', '-m', 'services.auth'],  # never --synthetic
     'cirrus-students': ['python3', '-B', '-m', 'services.students'],
+    'cirrus-attendance': ['python3', '-B', '-m', 'services.attendance', '--factory',
+                          'services.attendance.runtime_factory:attendance_config', '--mode', 'http',
+                          '--bind', '0.0.0.0', '--port', '8080'],
+    'cirrus-attendance-finalizer': ['python3', '-B', '-m', 'services.attendance', '--factory',
+                                    'services.attendance.runtime_factory:finalizer_config', '--mode', 'outbox'],
     'cirrus-notifications': ['python3', '-B', '-m', 'services.notifications.notifications', '--from-environment'],
 }
 # Values a setting must have where the chart sets it.
@@ -185,7 +209,17 @@ FORBIDDEN_SETTINGS = {
     ('cirrus-auth', 'CIRRUS_AUTH_MODE'): 'it selects the synthetic demo, which the real Auth refuses',
     # auth_validator gives services no rights and never reads the map: do not hand it over.
     ('cirrus-auth', SERVICE_MAP_SETTING): 'Auth gives services no rights and does not read the service map',
+    # Least privilege (#202): the HTTP API never holds the finalizer's login.
+    ('cirrus-attendance', 'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE'):
+        'the finalizer login belongs to cirrus-attendance-finalizer only',
 }
+# Workloads that get their SERVICE_SETTINGS and nothing else: no other setting, no envFrom and
+# no volume beyond /tmp and the copies and ConfigMaps of those settings (least privilege, #202).
+EXACT_SETTINGS = {'cirrus-attendance-finalizer'}
+# Workloads that run one replica and serve nothing: no port, no Service.
+SINGLE_WORKERS = {'cirrus-attendance-finalizer'}
+# Workloads whose --port argument must be their http containerPort (the Service targets it).
+PORT_ARGUMENTS = {'cirrus-attendance'}
 # Files the code opens as private: regular, owned by the service user, mode 0400/0600, one
 # link, no symlink (services/auth/keystone.py _credential and _private_object,
 # services/recognition/__main__.py private_text, services/attendance/__main__.py,
@@ -197,7 +231,7 @@ PRIVATE_FILES = {
     'CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE', 'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE',
     'CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE', 'CIRRUS_DATABASE_DSN_FILE',
     'CIRRUS_RECOGNITION_DSN_FILE', 'CIRRUS_SWIFT_CREDENTIAL_FILE', 'CIRRUS_NOTIFICATIONS_DSN_FILE',
-    'CIRRUS_STUDENTS_DSN_FILE',  # services/startup.py private_line
+    'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE', 'CIRRUS_STUDENTS_DSN_FILE',  # services/startup.py private_line
 }
 # The worker loads the pinned models from this folder (services/recognition/runtime.py).
 MODEL_WORKLOAD = 'cirrus-recognition'
@@ -239,19 +273,65 @@ def bind_port_problem(value):
     return None
 
 
+def gateway_url_problem(path):
+    """A rule: why this is not https://<literal IP><path>, the gateway by its floating IP. The
+    gateway certificate is IP-only (S03-17), and services/attendance/runtime_factory.py _origin
+    requires https and exactly this path."""
+    def problem(value):
+        try:
+            parts = urllib.parse.urlsplit(value or '')
+            host, port = parts.hostname, parts.port
+        except ValueError:
+            return 'is not a URL with a literal IP; the gateway is https://<gateway.floatingIp>' + path
+        if parts.scheme != 'https':
+            return 'must be an https:// URL'
+        if parts.username is not None or parts.password is not None or parts.query or parts.fragment:
+            return 'must carry no credentials, query or fragment'
+        try:
+            if '%' in (host or ''):  # a zone ID names a link, not the floating IP
+                raise ValueError
+            ipaddress.ip_address(host or '')
+        except ValueError:
+            return 'must name the gateway by its literal floating IP (gateway.floatingIp); the gateway CA is IP-only'
+        if port is not None:
+            return 'must use the gateway\'s port 443, without a port in the URL'
+        if parts.path != path:
+            return f'must be the gateway path {path}'
+        return None
+    return problem
+
+
+GATEWAY_URLS = {('cirrus-attendance', 'CIRRUS_STUDENTS_BASE_URL'): '/api/v1/students',
+                ('cirrus-attendance', 'CIRRUS_RECOGNITION_BASE_URL'): '/api/v1/recognition',
+                ('cirrus-recognition-api', 'CIRRUS_ATTENDANCE_BASE_URL'): ATTENDANCE_PATH}
+# The gateway CA (S03-17): scripts/tls/gateway-cert.sh writes it as ca.pem; the deployer puts it
+# in this ConfigMap. Each setting that verifies the gateway reads that key and nothing else.
+GATEWAY_CA = ('ConfigMap', 'cirrus-gateway-ca', 'ca.pem')
+GATEWAY_CA_SETTINGS = {'cirrus-attendance': 'CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE',
+                       'cirrus-recognition-api': 'CIRRUS_ATTENDANCE_CA_FILE'}
+
 # Settings whose shape the entry point checks at startup: (workload, setting) -> problem or None.
+def both(*rules):
+    """A rule: the first problem any of these rules finds, or None."""
+    return lambda value: next((p for p in (rule(value) for rule in rules) if p), None)
+
+
+# The read API's Attendance URL meets both what AttendanceBindings accepts and the gateway rule.
 SETTING_RULES = {
-    ('cirrus-recognition-api', 'CIRRUS_ATTENDANCE_BASE_URL'): attendance_base_url_problem,
+    **{key: gateway_url_problem(path) for key, path in GATEWAY_URLS.items()},
+    ('cirrus-recognition-api', 'CIRRUS_ATTENDANCE_BASE_URL'):
+        both(attendance_base_url_problem, gateway_url_problem(ATTENDANCE_PATH)),
     ('cirrus-auth', 'CIRRUS_AUTH_BIND_HOST'): bind_host_problem,
     ('cirrus-auth', 'CIRRUS_AUTH_PORT'): bind_port_problem,
     ('cirrus-students', 'CIRRUS_STUDENTS_BIND_HOST'): bind_host_problem,
     ('cirrus-students', 'CIRRUS_STUDENTS_PORT'): bind_port_problem,
 }
-# Readiness on GET /healthz, with a timeout above this many seconds: the Students probe runs
-# SELECT 1 with connect_timeout=5 (services/students/store.py), and both servers give a slow
-# client 5 s or more (services/auth/http.py, services/students/http.py). Readiness only: a
-# Keystone or database outage must not restart the process (the services' READMEs).
-HEALTH_PROBES = {'cirrus-auth': 5, 'cirrus-students': 5}
+# Readiness on GET /healthz, with a timeout above this many seconds: the Students and Attendance
+# probes run SELECT 1 with connect_timeout=5 (services/students/store.py,
+# services/attendance/runtime_store.py), and the Auth and Students servers give a slow client
+# 5 s or more (services/auth/http.py, services/students/http.py). Readiness only: a Keystone or
+# database outage must not restart the process (the services' READMEs).
+HEALTH_PROBES = {'cirrus-auth': 5, 'cirrus-students': 5, 'cirrus-attendance': 5}
 
 HELM_SCRIPT = r'''set -eu
 export HELM_CACHE_HOME=/tmp/helm/cache HELM_CONFIG_HOME=/tmp/helm/config HELM_DATA_HOME=/tmp/helm/data
@@ -268,7 +348,7 @@ helm template convert /tmp/convert
 # --- inputs -------------------------------------------------------------------------------
 
 def libpq_variables():
-    """The libpq variables Students refuses, from the module the service itself uses."""
+    """The libpq variables Students and the Attendance factories refuse, from the module the code uses."""
     text = (ROOT / 'services/libpq_env.py').read_text(encoding='utf-8')
     block = re.search(r'LIBPQ_VARIABLES = frozenset\(\{(.*?)\}\)', text, re.S).group(1)
     return sorted(re.findall(r"'(PG[A-Z_]+)'", block))
@@ -278,6 +358,11 @@ def libpq_variables():
 # (services/students/__main__.py refuse_pg_environment, services/libpq_env.py).
 FORBIDDEN_SETTINGS.update({('cirrus-students', name): 'Students refuses libpq variables; the DSN comes only '
                            'from CIRRUS_STUDENTS_DSN_FILE' for name in libpq_variables()})
+# Both Attendance processes take their DSN from its file only and refuse every libpq variable,
+# even empty (services/attendance/runtime_factory.py _database, services/libpq_env.py).
+FORBIDDEN_SETTINGS.update({(workload, name): 'Attendance refuses libpq variables; the DSN comes only from '
+                           'its file' for workload in ('cirrus-attendance', 'cirrus-attendance-finalizer')
+                           for name in libpq_variables()})
 
 
 def load_manifest(root):
@@ -544,8 +629,8 @@ def check_private_files(docs):
 
 
 def check_health_probes(docs):
-    """auth and students: readiness on GET /healthz (port http) with a long enough timeout,
-    and no liveness probe."""
+    """HEALTH_PROBES workloads: readiness on GET /healthz (port http) with a long enough
+    timeout, and no liveness probe."""
     problems = []
     for _, name, spec in workloads(docs):
         floor = HEALTH_PROBES.get(name)
@@ -564,6 +649,81 @@ def check_health_probes(docs):
                 if kind in container:
                     problems.append(f'{where}: no {kind}; /healthz is for readiness only, and a Keystone '
                                     'or database outage must not restart the process')
+    return problems
+
+
+def check_gateway(docs):
+    """#61 option A: one floating IP for every gateway URL, within a workload and across the
+    release, and each setting that verifies the gateway reads the gateway CA (GATEWAY_CA), not
+    the Keystone or another CA."""
+    problems, release_hosts = [], {}
+    for _, name, spec in workloads(docs):
+        for container in spec.get('containers') or []:
+            where = f'{name}/{container.get("name")}'
+            values = {e.get('name'): e.get('value') for e in container.get('env') or []}
+            hosts = set()
+            for (workload, setting), _ in GATEWAY_URLS.items():
+                if workload == name and setting in values:
+                    try:
+                        hosts.add(urllib.parse.urlsplit(values[setting] or '').hostname)
+                    except ValueError:
+                        hosts.add(None)
+            if len(hosts) > 1:
+                problems.append(f'{where}: the gateway URLs name {len(hosts)} hosts; all must be the one '
+                                'gateway.floatingIp')
+            for host in hosts:
+                release_hosts.setdefault(host, set()).add(name)
+            setting = GATEWAY_CA_SETTINGS.get(name)
+            if setting in values and mounted_from(spec, container, values[setting] or '') != GATEWAY_CA:
+                problems.append(f'{where}: {setting} must be key {GATEWAY_CA[2]} of ConfigMap {GATEWAY_CA[1]}, '
+                                'the gateway CA (configFiles)')
+    if len(release_hosts) > 1:
+        named = '; '.join(f'{host}: {", ".join(sorted(names))}' for host, names in
+                          sorted(release_hosts.items(), key=lambda item: str(item[0])))
+        problems.append(f'release: the gateway URLs name {len(release_hosts)} hosts ({named}); all must be '
+                        'the one gateway.floatingIp')
+    return problems
+
+
+def volume_name(prefix, setting):
+    """The chart's volume name for a credentialFiles (src) or configFiles (cfg) setting."""
+    return f'{prefix}-{setting.lower().replace("_", "-")}'
+
+
+def check_split(docs):
+    """Least privilege between the Attendance processes (#202): an EXACT_SETTINGS workload gets
+    its settings and mounts only; a SINGLE_WORKERS workload runs one replica and serves nothing;
+    a PORT_ARGUMENTS workload listens on its http containerPort."""
+    problems = []
+    services = {doc['metadata']['name'] for doc in docs if doc.get('kind') == 'Service'}
+    for doc, name, spec in workloads(docs):
+        if name in EXACT_SETTINGS:
+            allowed = SERVICE_SETTINGS[name]
+            volumes = {'tmp', 'secret-files'} | {volume_name(p, s) for s in allowed for p in ('src', 'cfg')}
+            for container in containers(spec):
+                where = f'{name}/{container.get("name")}'
+                extra = sorted({e.get('name') for e in container.get('env') or []} - allowed)
+                if extra:
+                    problems.append(f'{where}: takes only {", ".join(sorted(allowed))}, not {", ".join(extra)}')
+                if container.get('envFrom'):
+                    problems.append(f'{where}: takes only its own settings, no envFrom')
+            for volume in spec.get('volumes') or []:
+                if volume.get('name') not in volumes:
+                    problems.append(f'{name}: volume "{volume.get("name")}" is not one of its own settings\' '
+                                    'files; it mounts nothing else')
+        if name in SINGLE_WORKERS:
+            if (doc.get('spec') or {}).get('replicas', 1) != 1:
+                problems.append(f'{name}: runs exactly one replica')
+            if name in services or any(c.get('ports') for c in spec.get('containers') or []):
+                problems.append(f'{name}: serves nothing, so no port and no Service')
+        if name in PORT_ARGUMENTS:
+            for container in spec.get('containers') or []:
+                arguments = (container.get('command') or []) + (container.get('args') or [])
+                given = arguments[arguments.index('--port') + 1] if '--port' in arguments[:-1] else None
+                ports = [str(p.get('containerPort')) for p in container.get('ports') or [] if p.get('name') == 'http']
+                if not ports or given != ports[0]:
+                    problems.append(f'{name}/{container.get("name")}: --port {given} must be its http '
+                                    f'containerPort {ports[0] if ports else None} (the Service targets it)')
     return problems
 
 
@@ -728,6 +888,17 @@ def check_roles(root, docs):
         if not wanted or got != wanted:
             problems.append(f'{ROLES_JOB}: {role} reads Secret {got!r}, but {service} reads its '
                             f'{setting} from {wanted!r}')
+    # A login's DSN Secret reaches only its own workload, under any setting name: the HTTP API
+    # must never hold the finalizer login, nor any service another one's (least privilege).
+    owners = {job_sources[role]: service for role, (service, _) in ROLE_LOGINS.items() if role in job_sources}
+    for _, name, pod in workloads(docs):
+        if name == ROLES_JOB:
+            continue
+        for volume in pod.get('volumes') or []:
+            login = (volume.get('secret') or {}).get('secretName')
+            if login in owners and owners[login] != name:
+                problems.append(f'{name}: mounts Secret {login}, the database login of {owners[login]}; '
+                                'only that workload may')
     weights = {doc['metadata']['name']: int((doc['metadata'].get('annotations') or {}).get('helm.sh/hook-weight', 0))
                for doc in docs if doc.get('kind') == 'Job'}
     if 'cirrus-migrations' not in weights or weights[ROLES_JOB] <= weights['cirrus-migrations']:
@@ -986,7 +1157,8 @@ def check_manifests(root, docs, release=False):
         return ['render produced no workload']
     return (check_images(docs, pinned, placeholders, release) + check_resources(docs)
             + check_credential_files(docs) + check_private_files(docs) + check_service_settings(docs)
-            + check_health_probes(docs) + check_model_cache(docs) + check_keystone_ca(docs) + check_teacher_web(docs)
+            + check_health_probes(docs) + check_gateway(docs) + check_split(docs)
+            + check_model_cache(docs) + check_keystone_ca(docs) + check_teacher_web(docs)
             + check_topics(root, docs) + check_roles(root, docs) + check_kafka_tls(root, docs)
             + check_autoscaling_handoff(docs, scaled)
             + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools, scaled))
@@ -1075,8 +1247,31 @@ MUTATIONS = (
      {'services': {'recognition': {'credentialFiles': {'CIRRUS_RECOGNITION_DSN_FILE': None}}}}),
     ('read API without its Attendance CA', 'check', 'cirrus-recognition-api: missing settings',
      {'services': {'recognition-api': {'configFiles': None}}}),
-    ('Attendance URL without its path', 'check', 'CIRRUS_ATTENDANCE_BASE_URL=\'https://gateway.fixture.invalid\' must end in',
-     {'services': {'recognition-api': {'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://gateway.fixture.invalid'}}}}),
+    ('Attendance URL without its path', 'check', 'CIRRUS_ATTENDANCE_BASE_URL=\'https://192.0.2.10\' must end in',
+     {'services': {'recognition-api': {'gatewayEnv': {'CIRRUS_ATTENDANCE_BASE_URL': None},
+                                       'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://192.0.2.10'}}}}),
+    # The read API's Attendance URL (#61 option A, #205 review): built from gateway.floatingIp too.
+    ('Attendance URL by host name', 'check',
+     "CIRRUS_ATTENDANCE_BASE_URL='https://gateway.example/api/v1/attendance' must name the gateway by its literal",
+     {'services': {'recognition-api': {'gatewayEnv': {'CIRRUS_ATTENDANCE_BASE_URL': None},
+                                       'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://gateway.example/api/v1/attendance'}}}}),
+    ('Attendance URL on another address', 'check', 'release: the gateway URLs name 2 hosts',
+     {'services': {'recognition-api': {'gatewayEnv': {'CIRRUS_ATTENDANCE_BASE_URL': None},
+                                       'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://192.0.2.11/api/v1/attendance'}}}}),
+    ('Attendance URL with a trailing slash', 'check', 'must be the gateway path /api/v1/attendance',
+     {'services': {'recognition-api': {'gatewayEnv': {'CIRRUS_ATTENDANCE_BASE_URL': None},
+                                       'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://192.0.2.10/api/v1/attendance/'}}}}),
+    ('Attendance URL over http', 'check', "CIRRUS_ATTENDANCE_BASE_URL='http://192.0.2.10/api/v1/attendance' must be an https",
+     {'services': {'recognition-api': {'gatewayEnv': {'CIRRUS_ATTENDANCE_BASE_URL': None},
+                                       'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'http://192.0.2.10/api/v1/attendance'}}}}),
+    ('Attendance URL on another port', 'check', "must use the gateway's port 443",
+     {'services': {'recognition-api': {'gatewayEnv': {'CIRRUS_ATTENDANCE_BASE_URL': None},
+                                       'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://192.0.2.10:8443/api/v1/attendance'}}}}),
+    ('Attendance URL also set as env', 'helm', 'CIRRUS_ATTENDANCE_BASE_URL is set twice',
+     {'services': {'recognition-api': {'env': {'CIRRUS_ATTENDANCE_BASE_URL': 'https://192.0.2.10/api/v1/attendance'}}}}),
+    ('read API without the Attendance URL', 'check',
+     'cirrus-recognition-api: missing settings its entry point reads: CIRRUS_ATTENDANCE_BASE_URL',
+     {'services': {'recognition-api': {'gatewayEnv': None}}}),
     ('read API on the recognition guest', 'check', 'cirrus-recognition-api: nodeSelector',
      {'services': {'recognition-api': {'pool': 'recognition'}}}),
     ('a topic left out', 'check', 'differ from infrastructure/kafka/topics.json',
@@ -1201,7 +1396,141 @@ MUTATIONS = (
      {'services': {'students': {'probes': None}}}),
     ('students restarted by a liveness probe', 'check', 'cirrus-students/students: no livenessProbe',
      {'services': {'students': {'probes': {'livenessProbe': {'httpGet': {'path': '/healthz', 'port': 'http'}}}}}}),
-    # Roles the Job sets before their workload exists (#61): each from its agreed Secret.
+    # Attendance HTTP (S03-24, #61, #202): the factory command, the gateway by its floating IP
+    # and its CA, the service credential, readiness on /healthz, and never the finalizer login.
+    ('attendance in the legacy photo-only mode', 'check', 'cirrus-attendance: must run python3 -B -m services.attendance',
+     {'services': {'attendance': {'command': None, 'args': []}}}),
+    ('attendance running the outbox mode', 'check', 'cirrus-attendance: must run python3 -B -m services.attendance',
+     {'services': {'attendance': {'args': ['--factory', 'services.attendance.runtime_factory:attendance_config',
+                                           '--mode', 'outbox']}}}),
+    ('attendance with the finalizer factory', 'check', 'cirrus-attendance: must run python3 -B -m services.attendance',
+     {'services': {'attendance': {'args': ['--factory', 'services.attendance.runtime_factory:finalizer_config',
+                                           '--mode', 'http', '--bind', '0.0.0.0', '--port', '8080']}}}),
+    ('attendance --port apart from its Service port', 'check',
+     'cirrus-attendance/attendance: --port 8080 must be its http containerPort 8083',
+     {'services': {'attendance': {'port': 8083}}}),
+    ('floating IP left out', 'helm', 'gateway.floatingIp is a deployment input',
+     {'gateway': {'floatingIp': ''}}),
+    ('floating IP as a host name', 'helm', 'must be a literal IPv4 or IPv6 address',
+     {'gateway': {'floatingIp': 'gateway.example'}}),
+    ('floating IP out of range', 'helm', 'must be a literal IPv4 or IPv6 address',
+     {'gateway': {'floatingIp': '192.0.2.256'}}),
+    # The template's IPv6 pattern is loose on purpose; the check parses the address.
+    ('floating IP with a port', 'check',
+     "CIRRUS_STUDENTS_BASE_URL='https://[192.0.2.10:443]/api/v1/students' is not a URL with a literal IP",
+     {'gateway': {'floatingIp': '192.0.2.10:443'}}),
+    ('floating IP as a malformed IPv6', 'check',
+     "CIRRUS_RECOGNITION_BASE_URL='https://[2001:db8:::1]/api/v1/recognition' is not a URL with a literal IP",
+     {'gateway': {'floatingIp': '2001:db8:::1'}}),
+    ('Students URL over http', 'check', "CIRRUS_STUDENTS_BASE_URL='http://192.0.2.10/api/v1/students' must be an https:// URL",
+     {'services': {'attendance': {'gatewayEnv': {'CIRRUS_STUDENTS_BASE_URL': None},
+                                  'env': {'CIRRUS_STUDENTS_BASE_URL': 'http://192.0.2.10/api/v1/students'}}}}),
+    ('Students URL by host name', 'check', 'CIRRUS_STUDENTS_BASE_URL=\'https://gateway.example/api/v1/students\' must name',
+     {'services': {'attendance': {'gatewayEnv': {'CIRRUS_STUDENTS_BASE_URL': None},
+                                  'env': {'CIRRUS_STUDENTS_BASE_URL': 'https://gateway.example/api/v1/students'}}}}),
+    ('Recognition URL on another address', 'check', 'cirrus-attendance/attendance: the gateway URLs name 2 hosts',
+     {'services': {'attendance': {'gatewayEnv': {'CIRRUS_RECOGNITION_BASE_URL': None},
+                                  'env': {'CIRRUS_RECOGNITION_BASE_URL': 'https://192.0.2.11/api/v1/recognition'}}}}),
+    ('Recognition URL without its gateway path', 'check', 'must be the gateway path /api/v1/recognition',
+     {'services': {'attendance': {'gatewayEnv': {'CIRRUS_RECOGNITION_BASE_URL': '/api/v1/recognitions'}}}}),
+    ('gateway URL path outside /api/v1', 'helm', 'gatewayEnv',
+     {'services': {'attendance': {'gatewayEnv': {'CIRRUS_STUDENTS_BASE_URL': '//evil.example/api/v1/students'}}}}),
+    ('gateway URL also set as env', 'helm', 'CIRRUS_STUDENTS_BASE_URL is set twice',
+     {'services': {'attendance': {'env': {'CIRRUS_STUDENTS_BASE_URL': 'https://192.0.2.10/api/v1/students'}}}}),
+    ('attendance without the Students URL', 'check',
+     'cirrus-attendance: missing settings its entry point reads: CIRRUS_STUDENTS_BASE_URL',
+     {'services': {'attendance': {'gatewayEnv': {'CIRRUS_STUDENTS_BASE_URL': None}}}}),
+    ('dependency CA from the Keystone CA', 'check',
+     'CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE must be key ca.pem of ConfigMap cirrus-gateway-ca',
+     {'services': {'attendance': {'configFiles': {'CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE': {
+         'configMap': 'cirrus-keystone-ca', 'key': 'ca.crt'}}}}}),
+    ('dependency CA from another key', 'check',
+     'CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE must be key ca.pem of ConfigMap cirrus-gateway-ca',
+     {'services': {'attendance': {'configFiles': {'CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE': {'key': 'tls.crt'}}}}}),
+    ('attendance without the dependency CA', 'check',
+     'cirrus-attendance: missing settings its entry point reads: CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE',
+     {'services': {'attendance': {'configFiles': {'CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE': None}}}}),
+    ('attendance without its service credential', 'check',
+     'cirrus-attendance: missing settings its entry point reads: CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE',
+     {'services': {'attendance': {'credentialFiles': {'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE': None}}}}),
+    ('attendance service credential from a ConfigMap', 'check',
+     'cirrus-attendance/attendance: CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE must be a credentialFiles copy',
+     {'services': {'attendance': {
+         'credentialFiles': {'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE': None},
+         'configFiles': {'CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE': {'configMap': 'cirrus-attendance-keystone',
+                                                                     'key': 'credential.json'}}}}}),
+    ('attendance given the finalizer DSN', 'check',
+     'cirrus-attendance: CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE must not be set',
+     {'services': {'attendance': {'credentialFiles': {'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE': {
+         'name': 'cirrus-attendance-finalizer-db', 'key': 'dsn'}}}}}),
+    ('attendance holding the finalizer login by another name', 'check',
+     'cirrus-attendance: mounts Secret cirrus-attendance-finalizer-db, the database login of cirrus-attendance-finalizer',
+     {'services': {'attendance': {'credentialFiles': {'CIRRUS_SPARE_DSN_FILE': {
+         'name': 'cirrus-attendance-finalizer-db', 'key': 'dsn'}}}}}),
+    ('attendance with a libpq variable', 'check', 'cirrus-attendance: PGHOST must not be set',
+     {'services': {'attendance': {'env': {'PGHOST': 'cirrus-postgres'}}}}),
+    ('attendance probe timeout within 5 s', 'check',
+     'cirrus-attendance/attendance: readinessProbe timeoutSeconds must exceed 5 s',
+     {'services': {'attendance': {'probes': {'readinessProbe': {'timeoutSeconds': 5}}}}}),
+    ('attendance without a readiness probe', 'check',
+     'cirrus-attendance/attendance: needs a readinessProbe on GET /healthz',
+     {'services': {'attendance': {'probes': None}}}),
+    ('attendance restarted by a liveness probe', 'check', 'cirrus-attendance/attendance: no livenessProbe',
+     {'services': {'attendance': {'probes': {'livenessProbe': {'httpGet': {'path': '/healthz', 'port': 'http'}}}}}}),
+    # The finalizer (S03-24, #202): its own login and the broker, nothing else, one replica.
+    ('finalizer left out', 'check', 'attendance_finalizer is the login of cirrus-attendance-finalizer, which is not rendered',
+     {'services': {'attendance-finalizer': {'enabled': False}}}),
+    ('finalizer without its start command', 'check',
+     'cirrus-attendance-finalizer: must run python3 -B -m services.attendance',
+     {'services': {'attendance-finalizer': {'command': None}}}),
+    ('finalizer in HTTP mode', 'check', 'cirrus-attendance-finalizer: must run python3 -B -m services.attendance',
+     {'services': {'attendance-finalizer': {'args': ['--factory', 'services.attendance.runtime_factory:finalizer_config',
+                                                     '--mode', 'http']}}}),
+    ('finalizer with the HTTP DSN', 'check',
+     'cirrus-attendance-finalizer/attendance-finalizer: takes only CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE',
+     {'services': {'attendance-finalizer': {'credentialFiles': {'CIRRUS_DATABASE_DSN_FILE': {
+         'name': 'cirrus-attendance-db', 'key': 'dsn'}}}}}),
+    ('finalizer with a Keystone credential', 'check',
+     'cirrus-attendance-finalizer/attendance-finalizer: takes only CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE',
+     {'services': {'attendance-finalizer': {'credentialFiles': {'CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE': {
+         'name': 'cirrus-keystone-validation', 'key': 'credential.json'}}}}}),
+    ('finalizer with the Keystone CA', 'check',
+     'cirrus-attendance-finalizer/attendance-finalizer: takes only CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE',
+     {'services': {'attendance-finalizer': {'configFiles': {'CIRRUS_KEYSTONE_CA_FILE': {
+         'configMap': 'cirrus-keystone-ca', 'key': 'ca.crt'}}}}}),
+    ('finalizer with a Swift setting', 'check',
+     'cirrus-attendance-finalizer/attendance-finalizer: takes only CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE',
+     {'services': {'attendance-finalizer': {'env': {'CIRRUS_SWIFT_STORAGE_URL': 'https://swift.fixture.invalid/v1'}}}}),
+    ('finalizer with a Secret value', 'check',
+     'cirrus-attendance-finalizer/attendance-finalizer: takes only CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE',
+     {'services': {'attendance-finalizer': {'secretEnv': {'CIRRUS_SWIFT_KEY': {
+         'name': 'cirrus-attendance-swift', 'key': 'credential.json'}}}}}),
+    ('finalizer with a libpq variable', 'check', 'cirrus-attendance-finalizer: PGPASSFILE must not be set',
+     {'services': {'attendance-finalizer': {'env': {'PGPASSFILE': '/tmp/pgpass'}}}}),
+    ('finalizer with a model volume', 'check',
+     'cirrus-attendance-finalizer: volume "model-cache" is not one of its own settings',
+     {'services': {'attendance-finalizer': {'modelCache': {'claimName': 'cirrus-recognition-models'}}}}),
+    ('finalizer with two replicas', 'check', 'cirrus-attendance-finalizer: runs exactly one replica',
+     {'services': {'attendance-finalizer': {'replicas': 2}}}),
+    ('finalizer with a port and Service', 'check', 'cirrus-attendance-finalizer: serves nothing',
+     {'services': {'attendance-finalizer': {'port': 8080}}}),
+    ('finalizer without the Kafka CA', 'check',
+     'cirrus-attendance-finalizer: missing settings its entry point reads: CIRRUS_KAFKA_CA_FILE',
+     {'services': {'attendance-finalizer': {'configFiles': None}}}),
+    ('finalizer DSN from a ConfigMap', 'check', 'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE must be the credential-file copy',
+     {'services': {'attendance-finalizer': {'credentialFiles': None, 'configFiles': {
+         'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE': {'configMap': 'cirrus-attendance-finalizer-db', 'key': 'dsn'},
+         'CIRRUS_KAFKA_CA_FILE': {'configMap': 'cirrus-kafka-ca', 'key': 'ca.pem'}}}}}),
+    ('finalizer DSN moved, not its role', 'check', 'attendance_finalizer reads Secret',
+     {'services': {'attendance-finalizer': {'credentialFiles': {'CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE': {
+         'name': 'cirrus-attendance-finalizer-db-v2', 'key': 'dsn'}}}}}),
+    ('finalizer holding the HTTP login by another name', 'check',
+     'cirrus-attendance-finalizer: mounts Secret cirrus-attendance-db, the database login of cirrus-attendance',
+     {'services': {'attendance-finalizer': {'credentialFiles': {'CIRRUS_SPARE_DSN_FILE': {
+         'name': 'cirrus-attendance-db', 'key': 'dsn'}}}}}),
+    ('finalizer on the recognition guest', 'check', 'cirrus-attendance-finalizer: nodeSelector',
+     {'services': {'attendance-finalizer': {'pool': 'recognition'}}}),
+    # Each role from its agreed Secret (#61).
     ('attendance_finalizer from another Secret', 'check', 'attendance_finalizer reads Secret',
      {'databaseRoles': {'logins': {'attendance_finalizer': {'name': 'cirrus-attendance-db', 'key': 'dsn'}}}}),
     ('Kafka without TLS settings', 'helm', 'tls',
@@ -1215,7 +1544,7 @@ MUTATIONS = (
     ('broker CA moved, KEDA left behind', 'check', 'TriggerAuthentication',
      {'kafka': {'tls': {'ca': {'configMap': 'cirrus-kafka-ca-v2'}}},
       'services': {s: {'configFiles': {'CIRRUS_KAFKA_CA_FILE': {'configMap': 'cirrus-kafka-ca-v2'}}}
-                   for s in ('attendance', 'notifications', 'recognition')}}),
+                   for s in ('attendance', 'attendance-finalizer', 'notifications', 'recognition')}}),
     ('roles Job turned off', 'check', 'the database roles Job must be rendered',
      {'databaseRoles': {'enabled': False}}),
     # teacher-web (S03-24): rendered, so neither dropped nor reserved as well.

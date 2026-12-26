@@ -30,6 +30,15 @@ pools:
 
 imagePullPolicy: IfNotPresent
 
+# The S03-18 gateway, as the services inside the cluster reach it (#61, option A).
+#   floatingIp  the Neutron floating IP of cirrus-general, a literal IPv4 or IPv6 address.
+#               Required, no default: it does not exist until the deploy. The gateway
+#               certificate is IP-only (S03-17), so no host name can stand in for it. The chart
+#               builds each service's gatewayEnv URL from it (https://<floatingIp><path>, IPv6
+#               in brackets), and the render fails if it is missing or not an address.
+gateway:
+  floatingIp: ""
+
 # Pod identity for the service images (a numeric, non-root user the images must define).
 serviceSecurity:
   runAsUser: 10001
@@ -159,16 +168,22 @@ services:
     ingress: {enabled: false}
 
   attendance:
-    # The S02-19 photo upload endpoint (services/attendance/__main__.py). Settings below are
-    # the names it reads at startup; scripts/checks/k8s_render.py keeps them in step.
+    # The Attendance HTTP API (S03-24): sessions, review, finalization requests, P/A export and
+    # the photo upload, with its photo.stored dispatcher (services/attendance/runtime_factory.py
+    # attendance_config, run by services/attendance/__main__.py runtime_main --mode http).
+    # Settings below are the names that factory reads; scripts/checks/k8s_render.py keeps them
+    # in step. The finalizer is a separate workload (attendance-finalizer) with its own login.
     enabled: true
     pool: general
     replicas: 1
     port: 8080
-    args: []
+    command: ["python3", "-B", "-m", "services.attendance"]
+    # --bind and --port are arguments, not settings: the factory reads neither. --port must be
+    # `port` above (the render check compares them); the gateway routes to the Service by its
+    # port name, http.
+    args: ["--factory", "services.attendance.runtime_factory:attendance_config", "--mode", "http",
+           "--bind", "0.0.0.0", "--port", "8080"]
     env:
-      CIRRUS_ATTENDANCE_BIND_HOST: 0.0.0.0
-      CIRRUS_ATTENDANCE_PORT: "8080"
       KAFKA_BOOTSTRAP_SERVERS: cirrus-kafka:9092
       # The #148 handoff value; the service refuses any other.
       CIRRUS_MAX_PHOTO_BYTES: "10485760"
@@ -179,14 +194,26 @@ services:
       CIRRUS_SWIFT_STORAGE_URL: ""
       CIRRUS_SWIFT_CONTAINER: ""
       CIRRUS_SWIFT_RETENTION_SECONDS: ""
-      CIRRUS_ATTENDANCE_AUTH_FACTORY: ""
       # Project of the Keystone validation credential (services/auth/keystone.py).
       CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: ""
+    # Students and Recognition through the gateway (#61, option A): each setting is
+    # https://<gateway.floatingIp><path>, built by the chart from the one gateway.floatingIp
+    # input. The gateway CA is IP-only (S03-17), so the address is the IP, never a host name.
+    gatewayEnv:
+      CIRRUS_STUDENTS_BASE_URL: /api/v1/students
+      CIRRUS_RECOGNITION_BASE_URL: /api/v1/recognition
     credentialFiles:
-      # PostgreSQL DSN for the attendance role (the chart does not create the role).
+      # One line: the PostgreSQL DSN of the attendance_api role (database/roles/attendance_api.sql),
+      # the login the database roles Job sets from the same Secret. Never the finalizer's.
       CIRRUS_DATABASE_DSN_FILE:
         name: cirrus-attendance-db
         key: dsn
+      # The attendance-service user's own Keystone application credential. Attendance gets its
+      # Students roster and Recognition result bearers with it and renews them before expiry
+      # (services/auth/service_token.py). Never the validation or the Swift credential.
+      CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE:
+        name: cirrus-attendance-keystone
+        key: credential.json
       # Keystone application credential with the uploader role (S03-06).
       CIRRUS_SWIFT_CREDENTIAL_FILE:
         name: cirrus-attendance-swift
@@ -218,10 +245,57 @@ services:
       CIRRUS_KAFKA_CA_FILE:
         configMap: cirrus-kafka-ca
         key: ca.pem
-    probes: {}
+      # The gateway CA (S03-17, scripts/tls/gateway-cert.sh writes it as ca.pem): Attendance
+      # verifies Students and Recognition at https://<floating IP> against it, and only it.
+      # The same ConfigMap as recognition-api's CIRRUS_ATTENDANCE_CA_FILE.
+      CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE:
+        configMap: cirrus-gateway-ca
+        key: ca.pem
+    # /healthz runs SELECT 1 with the DSN's 5 s connect_timeout (services/attendance/runtime_store.py),
+    # so the probe waits longer than that. Readiness only: a database outage must not restart
+    # the process.
+    probes:
+      readinessProbe:
+        httpGet: {path: /healthz, port: http}
+        periodSeconds: 10
+        timeoutSeconds: 7
+        failureThreshold: 3
     resources:
       requests: {cpu: 100m, memory: 128Mi}
       limits: {cpu: 500m, memory: 384Mi}
+    autoscaling: {enabled: false}
+    ingress: {enabled: false}
+
+  attendance-finalizer:
+    # The Attendance finalization dispatcher (S03-24): publishes attendance.generated from the
+    # finalization outbox (services/attendance/runtime_factory.py finalizer_config, run with
+    # --mode outbox). Same image as attendance. No HTTP, so no port and no Service. It gets
+    # exactly its three settings: its own login, the broker and the broker CA. The render check
+    # refuses any other setting or mount here (Keystone, Swift, the HTTP DSN, PG*).
+    enabled: true
+    pool: general
+    # One dispatcher (#202).
+    replicas: 1
+    command: ["python3", "-B", "-m", "services.attendance"]
+    args: ["--factory", "services.attendance.runtime_factory:finalizer_config", "--mode", "outbox"]
+    env:
+      KAFKA_BOOTSTRAP_SERVERS: cirrus-kafka:9092
+    credentialFiles:
+      # One line: the PostgreSQL DSN of the attendance_finalizer role
+      # (database/roles/attendance_finalizer.sql), the login the roles Job sets from this Secret.
+      CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE:
+        name: cirrus-attendance-finalizer-db
+        key: dsn
+    configFiles:
+      # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
+      CIRRUS_KAFKA_CA_FILE:
+        configMap: cirrus-kafka-ca
+        key: ca.pem
+    probes: {}
+    # A single-threaded loop: one transaction per event, then a 1 s sleep when idle.
+    resources:
+      requests: {cpu: 25m, memory: 64Mi}
+      limits: {cpu: 250m, memory: 128Mi}
     autoscaling: {enabled: false}
     ingress: {enabled: false}
 
@@ -325,15 +399,17 @@ services:
       CIRRUS_RECOGNITION_PORT: "8080"
       # Deployment inputs, no default: set them per environment.
       CIRRUS_RECOGNITION_PROJECT_ID: ""
-      # The API reads the session and photo binding from Attendance over verified HTTPS only
-      # (docs/decisions/0007-recognition-read-model.md). In the cluster Attendance serves plain HTTP, so this is the gateway's
-      # HTTPS address with the Attendance path, e.g. https://<gateway host>/api/v1/attendance (the API
-      # refuses to start without that path: services/recognition/bindings.py), with its CA in cirrus-gateway-ca.
-      CIRRUS_ATTENDANCE_BASE_URL: ""
       # Trusted local factory for the Recognition Keystone validator (module:function).
       CIRRUS_RECOGNITION_AUTH_FACTORY: ""
       # Project of the Keystone validation credential (services/auth/keystone.py).
       CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: ""
+    # The API reads the session and photo binding from Attendance over verified HTTPS only
+    # (docs/decisions/0007-recognition-read-model.md). In the cluster Attendance serves plain
+    # HTTP, so this is the gateway with the Attendance path (the API refuses to start without
+    # it: services/recognition/bindings.py), built like attendance's gatewayEnv from the one
+    # gateway.floatingIp, so the two can never name different addresses (#61, option A).
+    gatewayEnv:
+      CIRRUS_ATTENDANCE_BASE_URL: /api/v1/attendance
     credentialFiles:
       # PostgreSQL DSN for the recognition reader role (SELECT only).
       CIRRUS_RECOGNITION_DSN_FILE:
@@ -479,7 +555,7 @@ databaseRoles:
   activeDeadlineSeconds: 900
   logins:
     attendance_api: {name: cirrus-attendance-db, key: dsn}
-    # No workload reads this one yet (README, Not yet): the Job creates the role from it.
+    # The attendance-finalizer workload's own login; never mounted in attendance.
     attendance_finalizer: {name: cirrus-attendance-finalizer-db, key: dsn}
     notifications_worker: {name: cirrus-notifications-db, key: dsn}
     recognition_worker: {name: cirrus-recognition-writer-db, key: dsn}
