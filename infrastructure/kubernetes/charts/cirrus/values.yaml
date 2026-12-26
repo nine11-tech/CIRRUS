@@ -59,14 +59,42 @@ serviceSecurity:
 #   ingress      reserved for S03-18 (gateway); must stay disabled until that template lands
 services:
   auth:
+    # The Auth API (services/auth/__main__.py): GET /api/v1/auth/me and access checks, with
+    # identities from Keystone only (auth_validator). It gives services no rights, so it reads
+    # no service map. The synthetic demo (--synthetic, CIRRUS_AUTH_MODE=fake) is refused here.
     enabled: true
     pool: general
     replicas: 1
     port: 8080
+    command: ["python3", "-B", "-m", "services.auth"]
     args: []
     env:
-      CIRRUS_LISTEN_PORT: "8080"
-    probes: {}
+      # An IPv4 address or a host name only, never IPv6 (services/startup.py bind_address).
+      CIRRUS_AUTH_BIND_HOST: 0.0.0.0
+      CIRRUS_AUTH_PORT: "8080"
+      # Project of the Keystone validation credential (services/auth/keystone.py).
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: ""
+    credentialFiles:
+      # The Keystone validator's private files, the same Secrets as attendance's.
+      CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE:
+        name: cirrus-keystone-validation
+        key: credential.json
+      CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE:
+        name: cirrus-module-scopes
+        key: module-scopes.json
+    configFiles:
+      # The same Keystone CA, key ca.crt (see attendance).
+      CIRRUS_KEYSTONE_CA_FILE:
+        configMap: cirrus-keystone-ca
+        key: ca.crt
+    # /healthz answers without Keystone or a database (services/auth/README.md). Readiness
+    # only: a Keystone outage must not restart the process.
+    probes:
+      readinessProbe:
+        httpGet: {path: /healthz, port: http}
+        periodSeconds: 10
+        timeoutSeconds: 7
+        failureThreshold: 3
     resources:
       requests: {cpu: 50m, memory: 96Mi}
       limits: {cpu: 500m, memory: 256Mi}
@@ -74,21 +102,56 @@ services:
     ingress: {enabled: false}
 
   students:
+    # The Students API (services/students/__main__.py), identities from Keystone only
+    # (students_validator). Every setting is required; the DSN comes only from its file, and
+    # the service refuses any libpq variable (PGHOST, PGPASSWORD, ...) in its environment.
     enabled: true
     pool: general
     replicas: 1
     port: 8080
+    command: ["python3", "-B", "-m", "services.students"]
     args: []
     env:
-      CIRRUS_LISTEN_PORT: "8080"
-      CIRRUS_DB_HOST: cirrus-postgres
-      CIRRUS_DB_NAME: cirrus
-      CIRRUS_DB_USER: students
-    secretEnv:
-      CIRRUS_DB_PASSWORD:
+      # An IPv4 address or a host name only, never IPv6 (services/startup.py bind_address).
+      CIRRUS_STUDENTS_BIND_HOST: 0.0.0.0
+      CIRRUS_STUDENTS_PORT: "8080"
+      # Deployment inputs, no default: set them per environment.
+      # The CIRRUS project this deployment's database belongs to; a module of the scopes
+      # file must belong to it.
+      CIRRUS_STUDENTS_PROJECT_ID: ""
+      # Project of the Keystone validation credential (services/auth/keystone.py).
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: ""
+    credentialFiles:
+      # One line: the PostgreSQL DSN of the students_api role (database/roles/students_api.sql),
+      # the login the database roles Job sets from the same Secret.
+      CIRRUS_STUDENTS_DSN_FILE:
         name: cirrus-students-db
-        key: password
-    probes: {}
+        key: dsn
+      # The Keystone validator's private files, the same Secrets as attendance's.
+      CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE:
+        name: cirrus-keystone-validation
+        key: credential.json
+      CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE:
+        name: cirrus-module-scopes
+        key: module-scopes.json
+      # Required here: Attendance's service user needs students.roster.read in it.
+      CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE:
+        name: cirrus-service-identities
+        key: service-identities.json
+    configFiles:
+      # The same Keystone CA, key ca.crt (see attendance).
+      CIRRUS_KEYSTONE_CA_FILE:
+        configMap: cirrus-keystone-ca
+        key: ca.crt
+    # /healthz runs SELECT 1 with the DSN's 5 s connect_timeout (services/students/store.py),
+    # so the probe waits longer than that. Readiness only: a database outage must not restart
+    # the process (services/students/README.md).
+    probes:
+      readinessProbe:
+        httpGet: {path: /healthz, port: http}
+        periodSeconds: 10
+        timeoutSeconds: 7
+        failureThreshold: 3
     resources:
       requests: {cpu: 50m, memory: 128Mi}
       limits: {cpu: 500m, memory: 256Mi}
@@ -416,7 +479,7 @@ databaseRoles:
   activeDeadlineSeconds: 900
   logins:
     attendance_api: {name: cirrus-attendance-db, key: dsn}
-    # No workload reads these two yet (README, Not yet): the Job creates the roles from them.
+    # No workload reads this one yet (README, Not yet): the Job creates the role from it.
     attendance_finalizer: {name: cirrus-attendance-finalizer-db, key: dsn}
     notifications_worker: {name: cirrus-notifications-db, key: dsn}
     recognition_worker: {name: cirrus-recognition-writer-db, key: dsn}
