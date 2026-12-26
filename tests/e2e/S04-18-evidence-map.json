@@ -1,0 +1,494 @@
+{
+  "issue": "S04-18",
+  "github_issue": 79,
+  "release_policy": "config/release-checklist.json",
+  "report_example": "tests/fixtures/release-acceptance/complete.json",
+  "brief_source": "docs/source/requirements.txt",
+  "dependencies": [
+    "S03-22",
+    "S03-23",
+    "S03-24",
+    "S04-07",
+    "S04-10",
+    "S04-11",
+    "S04-16"
+  ],
+  "criteria": [
+    {
+      "criterion": "Both clean deployments pass 100% of mandatory functional tests and the frozen performance targets",
+      "checks": [
+        "two-clean-devstack-deployments",
+        "all-mandatory-tests-and-frozen-targets-passed"
+      ],
+      "owner": "R1",
+      "blocking_dependencies": [
+        "S03-22",
+        "S03-23",
+        "S03-24",
+        "S04-07",
+        "S04-10",
+        "S04-09"
+      ],
+      "report_fields": [
+        "deployments",
+        "performance_targets.frozen_at",
+        "performance_targets",
+        "issues.S04-18.two-clean-devstack-deployments",
+        "issues.S04-18.all-mandatory-tests-and-frozen-targets-passed"
+      ],
+      "verification": "Verify two independent clean starts and teardown records, both complete mandatory result sets and both measurements against the same prior approved plan. Record approval time in performance_targets.frozen_at. Preserve approval source, immutable plan reference and plan SHA-256 in the checksummed issue artifact referenced by issues.S04-18.all-mandatory-tests-and-frozen-targets-passed.artifact."
+    },
+    {
+      "criterion": "Two real evidence bundles map each brief requirement to observed results and record commit, model and image digests",
+      "checks": [
+        "two-brief-to-observation-maps",
+        "commit-model-and-image-provenance"
+      ],
+      "owner": "R1",
+      "blocking_dependencies": [
+        "S04-07",
+        "S04-10",
+        "S03-24"
+      ],
+      "report_fields": [
+        "deployments[].runner_artifact",
+        "deployments[].collector_artifact",
+        "deployments[].runtime",
+        "deployments[].brief_observations",
+        "release",
+        "artifacts",
+        "issues.S04-18.two-brief-to-observation-maps",
+        "issues.S04-18.commit-model-and-image-provenance"
+      ],
+      "verification": "Verify both per-run producer records, each brief observation and its supporting capture, candidate Git identity, loaded model bytes, and running platform digests."
+    },
+    {
+      "criterion": "An independent tester follows the runbook and teacher guide; final screenshots and limitations are captured",
+      "checks": [
+        "independent-runbook-and-guide-walkthrough",
+        "final-screenshots-and-limitations"
+      ],
+      "owner": "R1",
+      "blocking_dependencies": [
+        "S04-11",
+        "S04-16"
+      ],
+      "report_fields": [
+        "walkthrough",
+        "artifacts",
+        "issues.S04-18.independent-runbook-and-guide-walkthrough",
+        "issues.S04-18.final-screenshots-and-limitations"
+      ],
+      "verification": "Verify a tester distinct from both deployment operators used the exact runbook and teacher guide, followed an accepted run, and preserved sanitized screens and limitations."
+    }
+  ],
+  "brief_requirements": {
+    "attendance-workflow": {
+      "brief_lines": "4–13, 32",
+      "owner": "R1",
+      "blocking_dependencies": [
+        "S03-24",
+        "S04-07"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.attendance-workflow",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Review receipt, correlated result, frozen official roster, audited review/finalization, and actual browser CSV. Replay the workflow and compare bytes."
+    },
+    "five-services": {
+      "brief_lines": "15",
+      "owner": "R5",
+      "blocking_dependencies": [
+        "S03-21"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.five-services",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Verify all five gateway routes and healthy workloads against the service inventory and REST contracts."
+    },
+    "openstack-services": {
+      "brief_lines": "16",
+      "owner": "R2",
+      "blocking_dependencies": [
+        "S02-17",
+        "S02-18",
+        "S03-20"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.openstack-services",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Verify Keystone scope, Nova guests, Neutron network, Glance image, Swift access, and Heat stack status against the resource inventory."
+    },
+    "containers-orchestration": {
+      "brief_lines": "17",
+      "owner": "R5",
+      "blocking_dependencies": [
+        "S03-20",
+        "S03-21"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.containers-orchestration",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Verify Docker build provenance, Ready nodes, deployed Helm workloads, image IDs, and rollout and resilience observations."
+    },
+    "service-models": {
+      "brief_lines": "18",
+      "owner": "R2",
+      "blocking_dependencies": [
+        "S04-06",
+        "S04-11"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.service-models",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Compare the IaaS/PaaS/SaaS rationale to the observed inventory and document each placement and limit."
+    },
+    "swift-privacy-retention": {
+      "brief_lines": "19",
+      "owner": "R2",
+      "blocking_dependencies": [
+        "S02-18",
+        "S03-22",
+        "S04-04"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.swift-privacy-retention",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Validate owner HEAD and anonymous denial, scoped access, object expiry and expirer observations, disk ciphertext and matching authorized API bytes."
+    },
+    "postgresql-structured-data": {
+      "brief_lines": "20",
+      "owner": "R3",
+      "blocking_dependencies": [
+        "S03-21",
+        "S03-24"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.postgresql-structured-data",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Inspect schema, migrations and redacted role-scoped queries for enrollment, roster, attendance, audit, and Swift references. Verify absence of photo payloads."
+    },
+    "kafka-event-flow": {
+      "brief_lines": "21",
+      "owner": "R5",
+      "blocking_dependencies": [
+        "S03-21",
+        "S03-24"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.kafka-event-flow",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Validate correlated v1 events and consumer observations for all flow stages, lag and completed job counts, without image bytes or embeddings."
+    },
+    "autoscaling": {
+      "brief_lines": "22",
+      "owner": "R5",
+      "blocking_dependencies": [
+        "S03-13",
+        "S03-24"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.autoscaling",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Verify ordered lag and replica samples against the cap. Require lag rise, worker scale-up under load, lag zero and zero lost jobs."
+    },
+    "replication-and-single-host-limits": {
+      "brief_lines": "23",
+      "owner": "R3",
+      "blocking_dependencies": [
+        "S03-19",
+        "S03-23"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.replication-and-single-host-limits",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Verify replica and routing inventory, pre/post committed attendance and recovery timings for PostgreSQL and Kafka. Record shared physical failure domain."
+    },
+    "cloud-security-and-biometric-privacy": {
+      "brief_lines": "24",
+      "owner": "R4",
+      "blocking_dependencies": [
+        "S03-22",
+        "S04-04"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.cloud-security-and-biometric-privacy",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Check institutional authorization, data minimization, human review, Keystone/least privilege, secret handling, TLS and storage encryption observations."
+    },
+    "observability": {
+      "brief_lines": "25",
+      "owner": "R3",
+      "blocking_dependencies": [
+        "S03-14",
+        "S04-10"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.observability",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Follow a sanitized correlation through central logs, metrics and traces, then link actual alert/recovery observations.",
+      "support": [
+        "R5"
+      ]
+    },
+    "cicd": {
+      "brief_lines": "26",
+      "owner": "R5",
+      "blocking_dependencies": [
+        "S04-01",
+        "S04-20"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.cicd",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Link candidate-pinned automated build/test/deploy logs and observed release digest and rollback results."
+    },
+    "sizing-cost-and-retention": {
+      "brief_lines": "27",
+      "owner": "R4",
+      "blocking_dependencies": [
+        "S01-18",
+        "S04-06",
+        "S04-09"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.sizing-cost-and-retention",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Compare measured host/workload CPU, RAM, disk and retention to the approved budget. Identify separately any cost assumptions."
+    },
+    "deployed-application": {
+      "brief_lines": "29",
+      "owner": "R1",
+      "blocking_dependencies": [
+        "S03-21",
+        "S03-24",
+        "S04-07"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.deployed-application",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Verify gateway-backed teacher workflow and sanitized runtime inventory on each clean DevStack installation."
+    },
+    "architecture-diagram": {
+      "brief_lines": "30",
+      "owner": "R1",
+      "blocking_dependencies": [
+        "S04-10"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.architecture-diagram",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Capture both live inventories including PostgreSQL and Swift. After both runs, R1 leads final architecture with R2/R5 supporting. Use a separately reviewed renderer or transformation that represents observed deviations, compare the diagram with both inventories and attach the reviewed final SVG/PNG references before qualification.",
+      "post_run_dependencies": [
+        "S04-17"
+      ]
+    },
+    "technical-documentation": {
+      "brief_lines": "31",
+      "owner": "R3",
+      "blocking_dependencies": [
+        "S04-11",
+        "S04-10"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.technical-documentation",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "R3 leads technical-documentation evidence and reviews revisioned operations, recovery and technical rationale against observed results. R1 handles recording and report handoff."
+    },
+    "teacher-guide-and-demo-flow": {
+      "brief_lines": "32",
+      "owner": "R1",
+      "blocking_dependencies": [
+        "S04-16",
+        "S03-24"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.teacher-guide-and-demo-flow",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Follow the revisioned guide from upload through reviewed P/A export. Attach screenshots and note any deviations."
+    },
+    "team-and-defense-deliverables": {
+      "brief_lines": "34–38",
+      "owner": "R1",
+      "blocking_dependencies": [
+        "S01-15"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.team-and-defense-deliverables",
+        "deployments[].collector_artifact",
+        "demo.recording_artifact",
+        "demo.restore_artifact"
+      ],
+      "verification": "Preserve the live recording and authorized backup before source-run teardown. After both clean runs, verify registration, the final PowerPoint and video, the isolated snapshot restore and the actual in-person functional-test record before qualification. Keep missing evidence blocking.",
+      "post_run_dependencies": [
+        "S04-12",
+        "S04-19"
+      ]
+    },
+    "actual-ai-prompt-appendix": {
+      "brief_lines": "39",
+      "owner": "R2",
+      "blocking_dependencies": [
+        "S02-18",
+        "S04-14"
+      ],
+      "report_fields": [
+        "deployments[].brief_observations.actual-ai-prompt-appendix",
+        "deployments[].collector_artifact"
+      ],
+      "verification": "Check actual deployment and Terraform Swift prompts against dated actions, files and verified results. Preserve genuine sanitized records only."
+    }
+  },
+  "mandatory_functional_tests": {
+    "keystone-and-module-access": {
+      "owner": "R3",
+      "blocking_dependencies": [
+        "S03-21",
+        "S03-22"
+      ],
+      "report_fields": [
+        "deployments[].functional_tests.keystone-and-module-access",
+        "deployments[].runner_artifact"
+      ],
+      "verification": "Check real Keystone authentication and module scope with allowed and denied synthetic accounts."
+    },
+    "teacher-photo-upload": {
+      "owner": "R1",
+      "blocking_dependencies": [
+        "S04-07",
+        "S03-24"
+      ],
+      "report_fields": [
+        "deployments[].functional_tests.teacher-photo-upload",
+        "deployments[].runner_artifact"
+      ],
+      "verification": "Submit a synthetic image in the browser and verify receipt, correlation and job discovery."
+    },
+    "swift-private-storage-and-retention": {
+      "owner": "R2",
+      "blocking_dependencies": [
+        "S02-18",
+        "S03-22"
+      ],
+      "report_fields": [
+        "deployments[].functional_tests.swift-private-storage-and-retention",
+        "deployments[].runner_artifact"
+      ],
+      "verification": "Verify exact uploaded object, scoped access, denied anonymous GET, expiry and expirer."
+    },
+    "recognition-from-swift": {
+      "owner": "R4",
+      "blocking_dependencies": [
+        "S03-24",
+        "S04-09"
+      ],
+      "report_fields": [
+        "deployments[].functional_tests.recognition-from-swift",
+        "deployments[].runner_artifact"
+      ],
+      "verification": "Bind actual worker fetch and result to the Swift object and the loaded model checksums."
+    },
+    "kafka-correlated-events": {
+      "owner": "R5",
+      "blocking_dependencies": [
+        "S03-21",
+        "S03-24"
+      ],
+      "report_fields": [
+        "deployments[].functional_tests.kafka-correlated-events",
+        "deployments[].runner_artifact"
+      ],
+      "verification": "Validate the v1 envelopes and topic/group observations along the same correlation."
+    },
+    "postgresql-structured-data-and-object-references": {
+      "owner": "R3",
+      "blocking_dependencies": [
+        "S03-21",
+        "S03-24"
+      ],
+      "report_fields": [
+        "deployments[].functional_tests.postgresql-structured-data-and-object-references",
+        "deployments[].runner_artifact"
+      ],
+      "verification": "Inspect scoped metadata, roster, attendance and audit using read-only queries."
+    },
+    "official-roster-comparison": {
+      "owner": "R3",
+      "blocking_dependencies": [
+        "S03-24"
+      ],
+      "report_fields": [
+        "deployments[].functional_tests.official-roster-comparison",
+        "deployments[].runner_artifact"
+      ],
+      "verification": "Verify comparison to the exact official synthetic snapshot and version, including absentees."
+    },
+    "human-review-before-finalization": {
+      "owner": "R1",
+      "blocking_dependencies": [
+        "S04-07",
+        "S03-24"
+      ],
+      "report_fields": [
+        "deployments[].functional_tests.human-review-before-finalization",
+        "deployments[].runner_artifact"
+      ],
+      "verification": "Verify current authorized review, reason and audit before finalization, including rejected premature action."
+    },
+    "golden-pa-export": {
+      "owner": "R1",
+      "blocking_dependencies": [
+        "S04-07",
+        "S03-24"
+      ],
+      "report_fields": [
+        "deployments[].functional_tests.golden-pa-export",
+        "deployments[].runner_artifact"
+      ],
+      "verification": "Compare the browser-downloaded bytes against the exact candidate Git blob."
+    },
+    "notification": {
+      "owner": "R5",
+      "blocking_dependencies": [
+        "S03-15",
+        "S03-21"
+      ],
+      "report_fields": [
+        "deployments[].functional_tests.notification",
+        "deployments[].runner_artifact"
+      ],
+      "verification": "Observe the terminal attendance notification and persistence/delivery status on an approved test sink."
+    },
+    "deny-unauthorized-or-invalid-workflow": {
+      "owner": "R3",
+      "blocking_dependencies": [
+        "S03-22",
+        "S03-24",
+        "S04-07"
+      ],
+      "report_fields": [
+        "deployments[].functional_tests.deny-unauthorized-or-invalid-workflow",
+        "deployments[].runner_artifact"
+      ],
+      "verification": "Exercise runbook negative scenarios and verify fail-closed outcomes and unchanged state."
+    }
+  }
+}
