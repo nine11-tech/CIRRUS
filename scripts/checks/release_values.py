@@ -77,7 +77,7 @@ EXPECTED_PENDING = {
     'services.attendance.env.CIRRUS_SWIFT_CONTAINER', 'services.attendance.env.CIRRUS_SWIFT_RETENTION_SECONDS',
     'services.attendance.env.CIRRUS_KEYSTONE_SERVICE_PROJECT_ID',
     'services.notifications.image',
-    'services.recognition.image', 'services.recognition.env.CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD',
+    'services.recognition.image',
     'services.recognition.env.CIRRUS_SWIFT_PROJECT_ID', 'services.recognition.env.CIRRUS_SWIFT_STORAGE_URL',
     'services.recognition.env.CIRRUS_SWIFT_CONTAINER',
     'services.recognition-api.image', 'services.recognition-api.env.CIRRUS_RECOGNITION_PROJECT_ID',
@@ -94,7 +94,7 @@ def synthetic_fill(text):
         'CIRRUS project ID': cirrus, 'Keystone service project ID': service, 'Swift project ID': swift,
         'Swift storage URL': f'https://swift.fixture.invalid/v1/AUTH_{swift}',
         'Swift container for photos': 'cirrus-photos', 'photo retention in seconds': '86400',
-        'similarity threshold': '0.42', 'https://<floating IP>': 'https://203.0.113.10/api/v1/attendance',
+        'https://<floating IP>': 'https://203.0.113.10/api/v1/attendance',
     }
 
     def value(match):
@@ -151,9 +151,9 @@ def self_test():
         print(f'  synthetic fill: {"refused" if found else "passes the release render"}', flush=True)
         if found:
             problems.append('the synthetically filled template fails: ' + '; '.join(found)[:2000])
-        one_left = swap(filled, '"0.42"', '"PENDING(similarity threshold; from @nine11-tech)"')
+        one_left = swap(filled, '"86400"', '"PENDING(photo retention in seconds; from @nine11-tech)"')
         found = check(one_left)
-        if not any('CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD: still pending' in p for p in found):
+        if not any('CIRRUS_SWIFT_RETENTION_SECONDS: still pending' in p for p in found):
             problems.append(f'one value left pending was not refused: {found}')
         else:
             print('  one value left pending: refused', flush=True)

@@ -17,7 +17,6 @@ The manifests are then checked:
              file: a Secret volume is mounted only in an init container, which copies it into
              a read-only, in-memory /run/cirrus/secrets for the service; no other plain env
              value has a credential-like name; tracked fixtures hold no Secret
-  pull       every pod names the same one image pull Secret (imagePullSecret, #61) or none
   settings   the auth, students, attendance, notifications, recognition and recognition-api
              containers run their entry point (SERVICE_COMMANDS) and get every setting it and
              its Keystone factory read at startup
@@ -45,8 +44,8 @@ The manifests are then checked:
              component on a worker is rendered or reserved
 
 --self-test renders bad copies of the fixture (one override each) and passes only if every
-copy is rejected by the expected stage: helm (schema or template) or this check. It also renders
-good copies that must pass (GOOD_COPIES) and runs the release values self-test (release_values.py).
+copy is rejected by the expected stage: helm (schema or template) or this check. It then runs
+the release values self-test (release_values.py).
 Exit 0 = PASS, 1 = FAIL.
 """
 import argparse
@@ -468,20 +467,6 @@ def check_secrets(docs):
         for volume in spec.get('volumes') or []:
             if 'secret' in volume and not (volume['secret'] or {}).get('secretName'):
                 problems.append(f'{name}: secret volume "{volume.get("name")}" needs a secretName')
-    return problems
-
-
-def check_image_pull_secrets(docs):
-    """#61: imagePullSecret is all or nothing. Every pod names the same one Secret, or none does."""
-    problems, seen = [], {}
-    for _, name, spec in workloads(docs):
-        refs = spec.get('imagePullSecrets') or []
-        if len(refs) > 1 or any(set(ref) != {'name'} or not ref.get('name') for ref in refs):
-            problems.append(f'{name}: imagePullSecrets must be one {{name}} entry (imagePullSecret), not {refs}')
-        seen[name] = tuple(ref.get('name') for ref in refs)
-    if len(set(seen.values())) > 1:
-        detail = ', '.join(f'{n}={list(v) or "none"}' for n, v in sorted(seen.items()))
-        problems.append(f'imagePullSecrets differ between pods ({detail}): every pod must use imagePullSecret')
     return problems
 
 
@@ -1005,7 +990,7 @@ def check_manifests(root, docs, release=False):
             + check_health_probes(docs) + check_model_cache(docs) + check_keystone_ca(docs) + check_teacher_web(docs)
             + check_topics(root, docs) + check_roles(root, docs) + check_kafka_tls(root, docs)
             + check_autoscaling_handoff(docs, scaled)
-            + check_security(docs) + check_secrets(docs) + check_image_pull_secrets(docs) + check_placement(docs, placement, pools, scaled))
+            + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools, scaled))
 
 
 # --- helm in a container ------------------------------------------------------------------
@@ -1321,18 +1306,6 @@ MUTATIONS = (
      {'services': {'recognition': {'modelCache': {'claimName': None}}}}),
     ('model cache with emptyDir settings', 'helm', 'modelCache',
      {'services': {'recognition': {'modelCache': {'sizeLimit': '1Gi'}}}}),
-    ('image pull secret that is no Secret name', 'helm', 'imagePullSecret',
-     {'imagePullSecret': 'Cirrus_GHCR'}),
-    ('image pull secret as a list', 'helm', 'imagePullSecret',
-     {'imagePullSecret': ['cirrus-ghcr']}),
-)
-
-# Good copies: each must pass the check, and its rendered manifests must satisfy the predicate.
-GOOD_COPIES = (
-    ('image pull secret on every pod', {'imagePullSecret': 'cirrus-ghcr'},
-     lambda docs: all(spec.get('imagePullSecrets') == [{'name': 'cirrus-ghcr'}] for _, _, spec in workloads(docs))),
-    ('no image pull secret by default', {},
-     lambda docs: all('imagePullSecrets' not in spec for _, _, spec in workloads(docs))),
 )
 
 
@@ -1350,14 +1323,6 @@ def self_test(root):
                             f'(expected {expected}): {found[0][:500]}')
         else:
             print(f'  rejected as expected ({stage}): {label}')
-    for label, override, holds in GOOD_COPIES:
-        status, out, err = helm(root, override=override)
-        docs = parse_converted(out) if not status else []
-        found = check_manifests(root, docs) if not status else [f'helm (exit {status}): {err.strip()[-500:]}']
-        if found or not holds(docs):
-            problems.append(f'good copy "{label}" failed: {(found or ["rendered manifests do not show it"])[0][:500]}')
-        else:
-            print(f'  accepted as expected: {label}')
     import release_values  # noqa: E402  (S03-24: the release values template, filled and not)
     problems += release_values.self_test()
     return problems

@@ -20,9 +20,22 @@ cluster or real values yet.
 | Application credentials (validation, Swift uploader and reader, Recognition service user) | @khalidfaqir, privately | step 3 |
 | Swift project, storage URL, container; DevStack CA bundle | @khalidfaqir, privately | steps 3 and 4 |
 | Floating IP (#57), and the gateway certificate from it (#200) | @khalidfaqir; certificate by @oubellaismail | steps 3 and 4 |
-| Image digests (#208 publish, teacher-web, migrations) | @oubellaismail | step 4 |
-| Similarity threshold, photo retention | @nine11-tech | step 4 |
-| Whether the GHCR packages are private | @nine11-tech | step 4 (`imagePullSecret`) |
+| Image digests (#208 publish, teacher-web, migrations), pinned in candidate Y | @oubellaismail | step 4 |
+| Photo retention | @nine11-tech | step 4 |
+
+The similarity threshold is decided: `0.5`, set in the template by @nine11-tech's decision on #61.
+It is uncalibrated and only sets which candidate similarities Recognition reports. It never
+determines attendance: the teacher enters P/A. The five `cirrus-*` GHCR packages are public, so
+no image pull Secret is needed.
+
+## The deployed commit
+
+The images are built from candidate X, a commit on the temporary branch
+`integration/s03-checkpoint-2027-01-03` that includes the reviewed heads of #153 and #179.
+Candidate Y is X plus a change to `infrastructure/versions.toml` and docs only, which pins the
+digests built from X. The chart, the runner checkout (the "clean clone of the deployed commit"
+below) and the provenance `commitSha` all use Y. Until Y exists the image digests stay
+placeholders, and step 4 cannot pass.
 
 ## 1. Kafka CA and broker keystore
 
@@ -83,10 +96,7 @@ kubectl --context <context> apply -n cirrus \
     -f infrastructure/kubernetes/autoscaling/recognition-kafka-triggerauthentication.yaml
 ```
 
-If the GHCR packages are private, the operator also creates a `docker-registry` Secret by hand
-with a read-only registry token. This kit does not handle registry tokens. Then set
-`imagePullSecret` to its name in step 4. The recognition model claim is filled as the chart
-README describes ("The recognition model").
+The recognition model claim is filled as the chart README describes ("The recognition model").
 
 ## 4. Release values
 
@@ -98,7 +108,7 @@ make release-values-check VALUES="$PRIVATE/values-release.yaml"
 
 The check names every input that is still pending and fails. With nothing pending, it renders
 the chart with the file and applies `k8s_render.py --release`, so each image must be a
-published digest pinned in `infrastructure/versions.toml`. `gateway.floatingIp` comes with #205.
+published digest pinned in `infrastructure/versions.toml`: run it from the clone of candidate Y. `gateway.floatingIp` comes with #205.
 Until #205 is merged it is not a chart value.
 
 ## 5. Install
@@ -134,4 +144,4 @@ Offline, with synthetic inputs and the pinned images:
   Attendance and Recognition validators themselves.
 
 Not proved: the real cluster, the real IDs and credentials, the published digests, the floating
-IP and its certificate, the threshold and retention, and the GHCR pull access.
+IP and its certificate, the retention, the public GHCR packages and the uncalibrated threshold.

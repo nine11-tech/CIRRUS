@@ -21,9 +21,12 @@
 #                          https://<floating IP>/api/v1/... with the cirrus-gateway-ca CA).
 #   the Attendance finalizer and cirrus-attendance-keystone, also added by #205.
 
-# Optional: only if the GHCR packages are private (decision of @nine11-tech). The name of a
-# kubernetes.io/dockerconfigjson Secret the operator creates; empty means no pull secret.
-imagePullSecret: ""
+# Images and the deployed commit (decision on #61). The five cirrus-* GHCR packages are public,
+# so no pull secret is needed. The images are built from candidate X, a commit on the temporary
+# branch integration/s03-checkpoint-2027-01-03 that includes the reviewed heads of #153 and #179.
+# Candidate Y is X plus a change to infrastructure/versions.toml and docs only, pinning their
+# digests. The chart, the runner checkout and the provenance commitSha all use Y. Every image
+# below stays a placeholder until Y exists; then copy each digest from Y's versions.toml.
 
 services:
   auth:
@@ -62,8 +65,9 @@ services:
     # Published digest from #208 (@oubellaismail); the read API below runs the same image.
     image: ghcr.io/nine11-tech/cirrus-recognition:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
     env:
-      # The face similarity threshold (from @nine11-tech).
-      CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD: "PENDING(similarity threshold; from @nine11-tech)"
+      # Decided by @nine11-tech on #61: 0.5, uncalibrated. It only sets which candidate
+      # similarities Recognition reports; it never determines attendance. The teacher enters P/A.
+      CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD: "0.5"
       # The same Swift values as attendance (from @khalidfaqir).
       CIRRUS_SWIFT_PROJECT_ID: "PENDING(Swift project ID; from @khalidfaqir)"
       CIRRUS_SWIFT_STORAGE_URL: "PENDING(Swift storage URL https://.../v1/AUTH_<Swift project ID>; from @khalidfaqir)"

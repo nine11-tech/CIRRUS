@@ -30,11 +30,6 @@ pools:
 
 imagePullPolicy: IfNotPresent
 
-# Optional (#61): the name of an existing kubernetes.io/dockerconfigjson Secret in the namespace,
-# for private registry packages. Empty (the default) adds nothing to any pod; set, every pod uses
-# it. The chart never creates it (infrastructure/kubernetes/README.md, "Image pull access").
-imagePullSecret: ""
-
 # Pod identity for the service images (a numeric, non-root user the images must define).
 serviceSecurity:
   runAsUser: 10001

@@ -444,12 +444,6 @@ over TCP with SCRAM, and `recognition_api` was refused a `DELETE`.
 against an isolated cluster (exact grants, rotation, revocation, no password in the server
 log, bad inputs); it runs with the other PostgreSQL tests.
 
-**Image pull access (#61).** `imagePullSecret` is empty by default, and then no pod has
-`imagePullSecrets`. Set it to the name of an existing `kubernetes.io/dockerconfigjson` Secret
-in the namespace, and every pod (services, PostgreSQL, Kafka and the hook Jobs) uses it. The chart
-never creates that Secret. Whether the GHCR packages need one is still open on #61. The render
-check requires every pod to name the same one Secret or none (`check_image_pull_secrets`).
-
 **Release inputs (#61).** [deploy_objects.py](../../scripts/kubernetes/deploy_objects.py) checks
 a private folder holding one file per key and creates every Secret and ConfigMap below. It takes
 the list from this chart's `values.yaml` and the gateway manifests (`--list`), and
@@ -541,7 +535,7 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 107 bad copies of the fixture and two good ones (a pull secret on every pod, and none by default), then runs the release values self-test (`release_values.py`). Examples
+`--self-test`, which `make k8s-render` runs, renders 105 bad copies of the fixture, then runs the release values self-test (`release_values.py`). Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
