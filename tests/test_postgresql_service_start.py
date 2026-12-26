@@ -76,7 +76,7 @@ class StudentsProcessTests(ServiceProcessCase):
 
     def setUp(self):
         super().setUp()
-        self.grant(READ_MODULE | READ_ROSTER | NEEDS['getStudent'])      # what Keystone callers can reach today
+        self.grant(READ_MODULE | READ_ROSTER | NEEDS['getStudent'])      # what teachers and services can reach
         self.port = free_port()
         self.settings = {
             **self.settings, 'CIRRUS_STUDENTS_BIND_HOST': '127.0.0.1', 'CIRRUS_STUDENTS_PORT': str(self.port),
@@ -154,7 +154,8 @@ class StudentsProcessTests(ServiceProcessCase):
     def test_each_operation_needs_exactly_these_grants(self):
         """With its grants an operation works; without any single one of them it answers 503.
 
-        The administrator is a stand-in: no Keystone identity holds students.manage today.
+        The administrator is a stand-in that holds every right at once: a real cirrus-admin has no
+        students.read (tests/test_postgresql_roster_admin.py).
         """
         class Administrator:
             def validate(self, _credential):

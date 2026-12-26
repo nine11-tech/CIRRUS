@@ -19,8 +19,13 @@ _LIMIT = 1024 * 1024
 _TOKEN = re.compile(r"[A-Za-z0-9._~+/\-=]{1,8192}\Z", re.ASCII)
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}\Z", re.ASCII)
 
-# Roles CIRRUS gives a meaning to. A token that holds two of them gets no rights.
-_KNOWN_ROLES = frozenset({"teacher", "admin", "student", "worker"})
+# The Keystone role of a person who loads the official roster. It is CIRRUS's own role: OpenStack's
+# `admin` is cloud-wide by default, even when assigned on one project, and gives nothing here.
+ADMIN_ROLE = "cirrus-admin"
+# Role names an Identity may carry. A verified ADMIN_ROLE becomes the contracts' role `admin`.
+_IDENTITY_ROLES = frozenset({"teacher", "admin", "student", "worker"})
+# Keystone roles CIRRUS gives a meaning to. A token that holds two of them gets no rights.
+_KNOWN_ROLES = _IDENTITY_ROLES | {ADMIN_ROLE}
 # The one definition of what a verified teacher may do: on themselves, and on each module
 # whose group assignment Keystone confirms. The contracts decide the operations.
 TEACHER_SELF = frozenset({"auth.self.read", "auth.access-check"})
@@ -29,7 +34,11 @@ TEACHER_MODULE = frozenset({
     "attendance.create", "attendance.read", "attendance.upload", "attendance.reconcile",
     "attendance.review", "attendance.finalize", "attendance.export",
 })
-# Each service's validator keeps only its own part.
+# What a verified administrator may do, in Students only: create records on the project, then enrol
+# and publish on its reviewed modules. The roster read gives the version a publication must name.
+ADMIN_PROJECT = frozenset({"students.manage"})
+ADMIN_MODULE = frozenset({"students.manage", "students.roster.read"})
+# Each service's validator keeps only its own part of the teacher set.
 AUTH_PERMISSIONS = TEACHER_SELF | TEACHER_MODULE
 STUDENTS_PERMISSIONS = frozenset({"students.read", "students.roster.read"})
 RECOGNITION_PERMISSIONS = frozenset({"recognition.read"})
@@ -404,6 +413,8 @@ class KeystoneValidator(KeystoneClient):
                 for grant in service_map.values())):
             raise ValueError("invalid service identities")
         self.service_map = MappingProxyType(service_map.copy())
+        # Only students_validator() turns this on. Elsewhere an administrator has no rights.
+        self.administration = False
         # Only the validator's own token is reused. Callers are checked on every request.
         self._service_token = RenewableToken(lambda: self.issue(self.service_project, "service"),
                                              lambda: self.clock())
@@ -416,6 +427,13 @@ class KeystoneValidator(KeystoneClient):
             if status != 401 or last:
                 return status, body
             self._service_token.discard(bearer)
+
+    def human_role(self, methods, role_names):
+        """The one role a person may use here, or None: a pure password login and no second CIRRUS role."""
+        held = role_names & _KNOWN_ROLES
+        if methods == {"password"} and (held == {"teacher"} or (self.administration and held == {ADMIN_ROLE})):
+            return next(iter(held))
+        return None
 
     def validate(self, credential):
         if not isinstance(credential, str) or not _TOKEN.fullmatch(credential):
@@ -445,16 +463,16 @@ class KeystoneValidator(KeystoneClient):
                 return None
             methods_set = frozenset(methods)
             role_names = frozenset(r["name"] for r in roles)
-            names = role_names & _KNOWN_ROLES
+            names = role_names & _IDENTITY_ROLES
             # A trust acts for somebody else: with impersonation the token names the teacher, while
             # a colleague logged in with their own password. CIRRUS has no delegation.
             if "OS-TRUST:trust" in token:
                 return Identity(subject, project, names, False)
             if methods_set == {"application_credential"}:
                 return self._service_identity(subject, project, role_names)
-            # Only a pure password login that holds teacher and no other CIRRUS role can be a
-            # teacher. Neither fact establishes a module grant.
-            if methods_set != {"password"} or names != {"teacher"}:
+            # The token alone never establishes a grant: the group assignment below does.
+            human_role = self.human_role(methods_set, role_names)
+            if human_role is None:
                 return Identity(subject, project, names, False)
             if self.grant_resolver is not None and (type(self.max_evidence_age) is not timedelta
                                                     or self.max_evidence_age <= timedelta(0)):
@@ -485,15 +503,23 @@ class KeystoneValidator(KeystoneClient):
                     or now - grants.observed_at > self.max_evidence_age
                     or grants.valid_until - grants.observed_at > self.max_evidence_age):
                 return Identity(subject, project, names, False)
+            administrator = human_role == ADMIN_ROLE
+
+            def granted(role):
+                return role in grants.verified_roles and any(
+                    (group, project, role) in grants.assignments for group in grants.group_ids)
+
             modules = {
-                module: TEACHER_MODULE & self.permissions
+                module: ADMIN_MODULE if administrator else TEACHER_MODULE & self.permissions
                 for module, mapping in self.module_map.items()
-                if mapping.project_id == project and mapping.required_role in grants.verified_roles
-                and any((group, project, mapping.required_role) in grants.assignments
-                        for group in grants.group_ids)
+                if mapping.project_id == project
+                and granted(ADMIN_ROLE if administrator else mapping.required_role)
             }
             if not modules:
                 return Identity(subject, project, names, False)
+            if administrator:
+                return Identity(subject, project, frozenset({"admin"}), True,
+                                project_permissions=ADMIN_PROJECT, module_permissions=modules)
             return Identity(subject, project, names, True, TEACHER_SELF & self.permissions,
                             module_permissions=modules)
         except IdentityUnavailable:
@@ -504,7 +530,7 @@ class KeystoneValidator(KeystoneClient):
 
     def _service_identity(self, subject, project, role_names):
         """Rights of a reviewed service user, or none. Never a human."""
-        denied = Identity(subject, project, role_names & _KNOWN_ROLES, False)
+        denied = Identity(subject, project, role_names & _IDENTITY_ROLES, False)
         grant = self.service_map.get(subject)
         # Compare every role in the token: any role besides `worker`, known or not, gives no rights.
         if grant is None or grant.project_id != project or role_names != {"worker"}:
@@ -569,10 +595,14 @@ class KeystoneGroupResolver:
             raise IdentityUnavailable("Keystone identity response or grants invalid", operation, outcome) from None
 
     def __call__(self, subject, project, methods, roles):
-        if methods != frozenset({"password"}) or roles & _KNOWN_ROLES != {"teacher"}:
+        human_role = self.validator.human_role(methods, roles)
+        if human_role is None:
             return None
-        if not any(m.project_id == project for m in self.validator.module_map.values()):
+        required = {m.required_role for m in self.validator.module_map.values() if m.project_id == project}
+        if not required:
             return None
+        if human_role == ADMIN_ROLE:
+            required = {ADMIN_ROLE}
         observed = self.validator.clock()
         groups = self._collection(f"/users/{subject}/groups", "groups")
         assignments = set()
@@ -580,8 +610,7 @@ class KeystoneGroupResolver:
             values = self._collection(f"/projects/{project}/groups/{group}/roles", "roles")
             for role in values.values():
                 name = role["name"]
-                if name in roles and any(m.project_id == project and m.required_role == name
-                                         for m in self.validator.module_map.values()):
+                if name in roles and name in required:
                     assignments.add((group, project, name))
         # Membership must still exist after role lookup. A changed set invalidates
         # the observation; no atomic snapshot across Keystone endpoints is claimed.
@@ -613,13 +642,16 @@ def recognition_validator():
 
 
 def students_validator():
-    """Student and roster reads only."""
-    return _live_validator(STUDENTS_PERMISSIONS)
+    """Student and roster reads, and the only validator that accepts a roster administrator."""
+    validator = _live_validator(STUDENTS_PERMISSIONS)
+    validator.administration = True
+    return validator
 
 
 def auth_validator():
     """Self rights and the whole teacher set: /me and access checks answer for every service.
 
-    No CIRRUS service calls Auth, so service identities get no rights here.
+    No CIRRUS service calls Auth, so service identities get no rights here. An administrator gets
+    none either: loading a roster calls Students only (ADR 0008).
     """
     return _live_validator(AUTH_PERMISSIONS, services=False)

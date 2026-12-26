@@ -113,15 +113,15 @@ Secrets are created out of band in the `cirrus` namespace, from files that never
 | Secret | Keys | Used by |
 | --- | --- | --- |
 | `cirrus-postgres` | `password` | PostgreSQL bootstrap superuser |
-| `cirrus-students-db` | `password`, `dsn` | `password`: the students proposal setting (`secretEnv`). `dsn`: the `students_api` login the roles Job sets (`databaseRoles.logins`); no workload reads it yet |
+| `cirrus-students-db` | `dsn` | students' PostgreSQL DSN file, role `students_api` (`CIRRUS_STUDENTS_DSN_FILE`) |
 | `cirrus-attendance-finalizer-db` | `dsn` | the `attendance_finalizer` login the roles Job sets; the finalization dispatcher is not deployed yet |
 | `cirrus-notifications-db` | `dsn` | notifications' PostgreSQL DSN file, role `notifications_worker` (`CIRRUS_NOTIFICATIONS_DSN_FILE`) |
 | `cirrus-attendance-db` | `dsn` | attendance's PostgreSQL DSN file (`CIRRUS_DATABASE_DSN_FILE`) |
 | `cirrus-attendance-swift` | `credential.json` | Keystone application credential, uploader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
 | `cirrus-recognition-swift` | `credential.json` | Keystone application credential, reader role (`CIRRUS_SWIFT_CREDENTIAL_FILE`) |
-| `cirrus-keystone-validation` | `credential.json` | attendance and read API: the validation user's application credential, role `service` (`CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE`) |
-| `cirrus-module-scopes` | `module-scopes.json` | attendance and read API: module to project and role (`CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE`) |
-| `cirrus-service-identities` | `service-identities.json` | attendance and read API: the calling services' Keystone user IDs and rights (`CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE`) |
+| `cirrus-keystone-validation` | `credential.json` | auth, students, attendance and read API: the validation user's application credential, role `service` (`CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE`) |
+| `cirrus-module-scopes` | `module-scopes.json` | auth, students, attendance and read API: module to project and role (`CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE`) |
+| `cirrus-service-identities` | `service-identities.json` | students, attendance and read API (not auth): the calling services' Keystone user IDs and rights (`CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE`) |
 | `cirrus-recognition-keystone` | `credential.json` | read API: the recognition-service user's application credential, role `worker` (`CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE`) |
 | `cirrus-kafka-tls` | `keystore.pem` | the Kafka broker's private key (unencrypted PKCS#8) followed by its certificate chain (`kafka.tls.keystoreRef`) |
 
@@ -163,11 +163,11 @@ kubectl apply -n cirrus -f infrastructure/kubernetes/autoscaling/recognition-kaf
 The chart does not issue or rotate the certificate. A new keystore takes effect when the broker
 restarts.
 
-**Credential files are copied, not mounted.** The attendance, notifications and recognition
-services read their DSN and Swift credential from files, and refuse a file that is a symlink,
-has more than one link, is not owned by the service user or is not mode 0400/0600
-(`services/attendance/__main__.py`, `services/notifications/notifications/__main__.py`,
-`infrastructure/swift/http_adapter.py`). A Secret volume
+**Credential files are copied, not mounted.** The students, attendance, notifications and
+recognition services read their DSN and Swift credential from files, and refuse a file that is
+a symlink, has more than one link, is not owned by the service user or is not mode 0400/0600
+(`services/startup.py`, `services/attendance/__main__.py`,
+`services/notifications/notifications/__main__.py`, `infrastructure/swift/http_adapter.py`). A Secret volume
 fails all of these: the kubelet serves each key as a root-owned symlink into `..data`. So the
 Secret volume is mounted only in an init container, `install-secret-files`, which runs as the
 service user and copies each key with `umask 0377` into an in-memory `emptyDir` at
@@ -193,12 +193,13 @@ newline, while the hook Jobs send `PGPASSWORD` with it. In the
 these commands do: the recognition worker's `KAFKA_BOOTSTRAP_SERVERS` is the full name
 `cirrus-kafka.cirrus.svc.cluster.local`, which KEDA needs.
 
-**Settings follow the code.** The attendance, notifications, recognition and read API settings
-are the names their entry points read (`services/attendance/__main__.py`,
+**Settings follow the code.** The settings of every service but teacher-web are the names
+their entry points read (`services/auth/__main__.py`, `services/students/__main__.py`,
+`services/startup.py`, `services/attendance/__main__.py`,
 `services/notifications/notifications/__main__.py`, `services/recognition/consumer.py` and
-`runtime.py`, `services/recognition/__main__.py`), plus, for attendance and the read API, the
-Keystone factory settings (`services/auth/keystone.py`, `services/auth/service_token.py`; see
-"Keystone settings" below).
+`runtime.py`, `services/recognition/__main__.py`), plus, for auth, students, attendance and the
+read API, the Keystone factory settings (`services/auth/keystone.py`,
+`services/auth/service_token.py`; see "Keystone settings" below).
 The render check requires each of them (`SERVICE_SETTINGS`), and `tests/test_k8s_render.py`
 fails if an entry point starts reading a name the chart does not set. The worker runs with
 `CIRRUS_RECOGNITION_PERSIST_RESULTS=1` (the check fails on any other value), so each terminal
@@ -208,10 +209,36 @@ reads `CIRRUS_RECOGNITION_DSN_FILE`, a recognition-writer DSN.
 Values with no safe default (project IDs, the Swift endpoint and container, retention,
 the identity factories, the Keystone service project, the similarity threshold, the Attendance URL the read API calls) are
 empty in `values.yaml`, and an empty value stops the render, so each environment must set
-them. The worker does not listen on a port, so it has no `port` and no Service. The auth
-and students settings (`CIRRUS_LISTEN_PORT`, `CIRRUS_DB_*`) remain this chart's proposal:
-their entry points on dev read no settings yet. Each service owner confirms them when they
-build the image.
+them. The worker does not listen on a port, so it has no `port` and no Service.
+
+**Auth and Students** (S03-24, settings listed on #61 and checked against the code on dev)
+run their real entry points, `command: python3 -B -m services.auth` and
+`python3 -B -m services.students` (`SERVICE_COMMANDS`), on port 8080 as `cirrus-auth` and
+`cirrus-students`, the Services the S03-18 gateway routes `/api/v1/auth` and `/api/v1/students`
+to. Both refuse to start without every setting ([Auth](../../services/auth/README.md),
+[Students](../../services/students/README.md#start-the-service)):
+
+- Auth: `CIRRUS_AUTH_BIND_HOST` and `CIRRUS_AUTH_PORT`, plus the four Keystone settings
+  `services/startup.py` requires (validation credential, CA, service project, module scopes).
+  `auth_validator` gives services no rights and reads no service map, so the chart gives
+  Auth none, and the render check refuses one there. It also refuses `CIRRUS_AUTH_MODE` and
+  `--synthetic`, which select the public demo identities;
+- Students: `CIRRUS_STUDENTS_BIND_HOST`, `CIRRUS_STUDENTS_PORT`, `CIRRUS_STUDENTS_PROJECT_ID`
+  (deployment input: the project the database belongs to, which a module of the scopes file
+  must belong to), `CIRRUS_STUDENTS_DSN_FILE` (the `students_api` DSN from `cirrus-students-db`
+  key `dsn`, a `credentialFiles` copy) and the five Keystone settings, the service map
+  included: Attendance's service user needs `students.roster.read` in it to read a roster.
+  Students takes its DSN only from that file and refuses any variable libpq reads
+  (`services/libpq_env.py`); the render check refuses each of them on Students.
+
+The bind hosts are `0.0.0.0`: the services accept an IPv4 address or a host name only, never
+IPv6, and the render check applies the same rule (`bind_host_problem`, `bind_port_problem`),
+which a test compares with `services/startup.py`. Both have a readiness probe on `GET /healthz`
+with `timeoutSeconds: 7`, and the render check requires more than 5 s (`HEALTH_PROBES`):
+Students' probe runs `SELECT 1` with the DSN's 5 s `connect_timeout`, and Auth's server gives
+a slow client 5 s. Neither has a liveness probe: Students starts without its database and is
+ready once it answers, Auth's probe does not ask Keystone, and an outage of either must not
+restart the process. Their sizes (96–256 MiB and 128–256 MiB) are proposals, not measurements.
 
 **Notifications** runs its two consumer groups with
 `command: python3 -B -m services.notifications.notifications --from-environment` (the render
@@ -239,8 +266,10 @@ the read API). Its 96–256 MiB is a proposal, not a measurement.
 **Keystone settings.** Attendance and the read API load a Keystone identity factory
 (`CIRRUS_ATTENDANCE_AUTH_FACTORY`, `CIRRUS_RECOGNITION_AUTH_FACTORY`; for a real deployment
 `services.auth.keystone:live_attendance_validator` and `services.auth.keystone:recognition_validator`).
-Every factory reads the same settings, so both workloads get all of them
-([Auth README](../../services/auth/README.md#keystone-integration) has the file formats):
+Auth and Students load theirs in code (`auth_validator`, `students_validator`).
+Every factory reads the same settings, so these four workloads get them, except the service
+map on Auth ([Auth README](../../services/auth/README.md#keystone-integration) has the file
+formats):
 
 | Setting | From | Notes |
 | --- | --- | --- |
@@ -248,7 +277,7 @@ Every factory reads the same settings, so both workloads get all of them
 | `CIRRUS_KEYSTONE_CA_FILE` | `configFiles`, ConfigMap `cirrus-keystone-ca` (key `ca.crt`) | not secret; read by the TLS context, which follows the ConfigMap's symlink. The gateway's `keystone-transport` reads the same ConfigMap, and Traefik takes only its `tls.ca` or `ca.crt` key, so the chart uses `ca.crt` and the render check refuses any other key |
 | `CIRRUS_KEYSTONE_SERVICE_PROJECT_ID` | `env`, deployment input | project of the validation credential |
 | `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE` | `credentialFiles`, `cirrus-module-scopes` | required: the live factories stop without module scopes |
-| `CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE` | `credentialFiles`, `cirrus-service-identities` | without it no service identity has rights: Attendance would refuse the read API's calls |
+| `CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE` | `credentialFiles`, `cirrus-service-identities` | without it no service identity has rights: Attendance would refuse the read API's calls. Required by Students; not given to Auth |
 | `CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE` | `credentialFiles`, `cirrus-recognition-keystone` | read API only: the recognition-service user, role `worker` |
 
 The deployer creates the Keystone CA once per environment, as the
@@ -263,11 +292,10 @@ renews it before expiry (`services/auth/service_token.py`). It refuses to start 
 the test-only `CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE` together, so the chart no longer sets
 the token file and the render check refuses it on the read API (`FORBIDDEN_SETTINGS`).
 Attendance reads no service credential yet: it makes no call to another service with one, so
-the chart gives it none until its code does. The one service map file serves both workloads,
-because each validator keeps only its own permissions from an entry (`_service_identity`). The worker (`recognition`) loads
-no Keystone factory and gets none of these. Since #199, the Students and Auth entry points
-load `students_validator` and `auth_validator` and refuse to start without the Keystone
-settings (`services/startup.py`); this chart does not give them those settings yet (see "Not yet").
+the chart gives it none until its code does. The one service map file serves all three workloads that read it,
+because each validator keeps only its own permissions from an entry (`_service_identity`); so
+does Students, where Attendance's entry needs `students.roster.read`. The worker
+(`recognition`) loads no Keystone factory and gets none of these.
 
 **The recognition model.** The worker loads the selected detector and recognizer of
 [models.lock.json](../../services/recognition/experiments/models.lock.json) from the folder
@@ -383,9 +411,10 @@ resources exist, in hook-weight order, and wait for each:
   `recognition_api`, `students_api` (the Students HTTP service) and `attendance_finalizer` (the
   finalization dispatcher, `runtime_main --mode outbox`).
   [tests/test_postgresql_service_roles.py](../../tests/test_postgresql_service_roles.py) reruns
-  the Students HTTP tests and the finalization outbox tests as those two. Their workloads are
-  not in the chart yet, so the render check requires only that the Job sets them from their
-  agreed Secrets (`JOB_ONLY_LOGINS`).
+  the Students HTTP tests and the finalization outbox tests as those two. Students reads its
+  DSN from the same Secret the Job sets `students_api` from (`ROLE_LOGINS`). The finalization
+  dispatcher is not in the chart yet, so the render check requires only that the Job sets
+  `attendance_finalizer` from its agreed Secret (`JOB_ONLY_LOGINS`).
   [tests/test_postgresql_attendance_role.py](../../tests/test_postgresql_attendance_role.py)
   reruns Attendance's own PostgreSQL tests with the service connected as `attendance_api`;
   removing any one of its privileges makes them fail.
@@ -448,10 +477,14 @@ same helm container and turns each manifest into JSON. The check covers:
 - the hardening listed above holds;
 - no Secret is rendered and credentials come from `secretKeyRef` or the copied credential files;
 - a Secret volume is mounted only by an init container;
-- attendance, notifications, recognition and the read API get every setting their entry points
-  and Keystone factories read, notifications runs its `--from-environment` command, the worker
-  persists results, the read API's Attendance URL ends in `/api/v1/attendance`, and the read
-  API has no test-only Attendance token file;
+- auth, students, attendance, notifications, recognition and the read API get every setting
+  their entry points and Keystone factories read; auth, students and notifications run their
+  entry point (never Auth's `--synthetic` demo), the worker persists results, the read API's
+  Attendance URL ends in `/api/v1/attendance`, and the read API has no test-only Attendance
+  token file; Auth gets no `CIRRUS_AUTH_MODE` and no service map, Students no libpq variable,
+  and both bind to an IPv4 address or host name and a valid port;
+- auth and students are ready on `GET /healthz` (port `http`) with a timeout above 5 s, and
+  have no liveness or startup probe;
 - every file the code reads as private (`PRIVATE_FILES`: the Keystone credentials, module
   scopes and service map, the DSNs and the Swift credentials) is a `credentialFiles` copy,
   never a ConfigMap;
@@ -484,7 +517,7 @@ same helm container and turns each manifest into JSON. The check covers:
   target counts at its `maxReplicaCount`. Reservations count on their pool, and every plan
   component on a worker is rendered or reserved.
 
-`--self-test`, which `make k8s-render` runs, renders 80 bad copies of the fixture. Examples
+`--self-test`, which `make k8s-render` runs, renders 105 bad copies of the fixture. Examples
 include an image without a digest, a missing limit, a credential in plain env, a service on
 the wrong VM, an over-budget pool, a root user, autoscaling or ingress enabled too early, an
 empty deployment input, a setting the service reads left out, an init container over the
@@ -499,8 +532,15 @@ left out, also reserved, without an image or limits, over budget, on the recogni
 with a setting, a Secret, a credential file or a ConfigMap, on another port, without a
 readiness probe, or as another user; notifications without its `--from-environment` command,
 its Kafka address or its DSN, with its DSN from a ConfigMap, a `secretEnv` value or a plain
-path, without its role, or with its DSN moved but not its role; a Job-only role
-(`students_api`, `attendance_finalizer`) left out or read from another Secret; a Keystone
+path, without its role, or with its DSN moved but not its role; auth without its start
+command, in its `--synthetic` demo or its fake identity mode, without its bind host or module
+scopes, given the service map, with its validation credential from a ConfigMap, the Keystone
+CA from key `ca.pem`, an IPv6 bind or a 5 s probe timeout; students without its start command
+or project, without the service map or with it from a ConfigMap, without the Keystone CA or
+with it from another ConfigMap, with its DSN from a ConfigMap, a `secretEnv` value or a plain
+path, with its DSN moved but not its role, without `students_api`, with a libpq variable, an
+IPv6 bind, the default 1 s probe timeout, no readiness probe or a liveness probe; the Job-only
+`attendance_finalizer` read from another Secret; a Keystone
 credential, module scopes or service map from a ConfigMap, a Keystone setting left out, the
 Keystone CA from key `ca.pem` or from another ConfigMap, the test-only token file next to the
 service credential, and a model cache that is missing or not a claim.
@@ -517,11 +557,9 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`, a plainte
   build, and the arm64 image has run only under emulation.
 - A role for the S03-07 retention maintenance job (`services/retention.py`): the chart does
   not run it, and its grants (docs/operations/privacy-retention.md) need their own role.
-- The Students workload on its role. `students_api` exists and is set from `cirrus-students-db`
-  key `dsn`, but services/students has no entry point yet, so the chart still runs the proposal
-  settings (`CIRRUS_DB_*`, `CIRRUS_DB_PASSWORD` from the `password` key). When the entry point
-  lands it should read that DSN as a `credentialFiles` copy, move to `ROLE_LOGINS`, and the
-  proposal settings and `password` key go.
+- Auth and Students images: `images.cirrus-auth` and `images.cirrus-students` are
+  placeholders, so the chart's commands and their `sh` and `cat` for the credential-file
+  installer are checked against the code only, not against a built image.
 - The Notifications HTTP API (S02-04) and a health probe: the consumers have no endpoint, so
   the pod has no readiness probe and the gateway route has no Service behind it.
 - Attendance's full runtime in the chart. `python -m services.attendance` (what the chart
@@ -530,16 +568,13 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`, a plainte
   (`runtime_main`) wires them. The finalization dispatcher (`--mode outbox`, which publishes
   `attendance.generated`) is not deployed either. Its role, `attendance_finalizer`, exists, and
   the Job sets it from `cirrus-attendance-finalizer-db`, ready for that workload.
-- Probes for the other services: only the read API and teacher-web have a health endpoint
-  (`probes` takes them).
+- Probes for the other services: only auth, students, the read API and teacher-web have a
+  health endpoint (`probes` takes them).
 - The recognition model claim on k3s: the fill Job is rehearsed in local containers with
   synthetic files only, not run on a cluster or against Hugging Face. The worker's startup
   check against `models.lock.json` is the verification.
-- Keystone for Students and Auth: since #199 their entry points load `students_validator` and
-  `auth_validator` and need the Keystone settings (Students also the service map and its
-  DSN file), but this chart sets none of them yet. Attendance's own service credential
-  (`CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE`) waits until Attendance calls another service
-  with it.
+- Attendance's own service credential (`CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE`) waits until
+  Attendance calls another service with it, including its roster reads from Students.
 - A real Keystone: the settings are rendered and checked, not used against Keystone yet;
   the validation user's policy change is in the Auth README and is not verified.
 - The observability workload: the chart holds its reservation only.

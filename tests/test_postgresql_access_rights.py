@@ -18,6 +18,7 @@ import unittest
 from unittest.mock import patch
 
 from infrastructure.swift.http_adapter import WireObjectRef
+from scripts.checks import contracts
 from scripts.checks.postgresql import TemporaryPostgres
 from services.attendance import http as attendance_http, runtime_store
 from services.attendance.clients import Dependencies, RestClient
@@ -33,7 +34,7 @@ from services.recognition.worker import RecognitionOutput, _stable_id
 from services.students import store as students_store
 from services.students.http import students_server
 from tests.integration import checkpoint1_swift
-from tests.keystone_fixtures import (GROUP, MODULE, PROJECT, TEACHER, FakeKeystone, environment,
+from tests.keystone_fixtures import (ADMINISTRATOR, GROUP, MODULE, PROJECT, TEACHER, FakeKeystone, environment,
                                      private_json, service_map)
 from tests.test_attendance_service import fixtures
 from tests.test_attendance_upload import IMAGE, multipart
@@ -69,7 +70,7 @@ class AccessRightsFixture(unittest.TestCase):
         cls.tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
         cls.tls.load_cert_chain(str(server / 'server.crt'), str(server / 'server.key'))
         cls.connect = staticmethod(runtime_store.postgres_connector(cls.dsn))
-        # The roster gets there by a reviewed seed: no identity holds students.manage (D2).
+        # A seed is enough here. tests/test_postgresql_roster_admin.py loads the roster as a cirrus-admin.
         cls.roster, _result, cls.review = fixtures()
         with students_store.postgres_connector(cls.dsn)() as db:
             db.execute('SELECT students.bind_verified_actor(%s, %s)', ('synthetic-seed', TRACE))
@@ -277,6 +278,43 @@ class AccessRightsTests(AccessRightsFixture):
                                          methods=('application_credential',))
         for service, target in (('attendance', path), ('students', '/modules'), ('auth', '/me')):
             self.assertEqual(self.request('GET', service, target, validation)[0], 403)
+
+    def test_a_roster_administrator_opens_nothing_outside_students(self):
+        path, review = self.reviewed(self.keystone.login(), 'administrator')
+        session_id = path.split('/')[-1]
+        session, photo_id, result_id = self.recognized(self.keystone.login(), 'administrator-read')
+        job = self.request('GET', 'recognition', f"/jobs?session_id={session['session_id']}&photo_id={photo_id}",
+                           self.keystone.login())[1]['items'][0]['job_id']
+        self.keystone.add_administrator()
+        bearer = self.keystone.login(ADMINISTRATOR)
+        self.assertEqual(self.request('GET', 'students', f'/modules/{MODULE}/rosters/current', bearer)[0], 200)
+        reviewed = dict(self.review, snapshot_id=session['snapshot_id'], roster_version=session['roster_version'],
+                        recognition_result_id=result_id, expected_revision=3)
+        bodies = {
+            'createAttendanceSession': {name: session[name] for name in ('module_id', 'snapshot_id', 'roster_version')},
+            'reconcileAttendance': {'recognition_result_id': result_id, 'expected_revision': 2},
+            'saveAttendanceReviewDraft': reviewed, 'reviewAttendance': reviewed,
+            'finalizeAttendance': self.final_body(review)}
+        called = set()
+        for target, methods in contracts.http_spec('attendance')['paths'].items():
+            for method, operation in methods.items():
+                name = operation['operationId']
+                called.add(name)
+                with self.subTest(operation=name):
+                    if name == 'storeSessionPhoto':
+                        self.assertEqual(self.upload(bearer, session_id, 'administrator-upload')[0], 403)
+                        continue
+                    self.assertEqual(self.request(method.upper(), 'attendance', target.format(session_id=session_id),
+                                                  bearer, bodies.get(name), key='administrator')[0], 403)
+        self.assertLessEqual(set(bodies), called)
+        # POST /jobs is not served over HTTP; its rule is covered in tests/test_keystone_roster_admin.py.
+        for target in (f"/jobs?session_id={session['session_id']}&photo_id={photo_id}", '/jobs/' + job,
+                       '/results/' + result_id):
+            with self.subTest(target=target):
+                self.assertEqual(self.request('GET', 'recognition', target, bearer)[0], 403)
+        self.assertEqual(self.request('GET', 'auth', '/me', bearer)[0], 403)
+        self.assertEqual(self.request('POST', 'auth', '/access-checks', bearer,
+                                      {'module_id': MODULE, 'action': 'students.manage'})[0], 403)
 
     def test_keystone_calls_per_request_stay_bounded(self):
         """The UI gives a job read 5 s, so the number of calls in a row matters."""
