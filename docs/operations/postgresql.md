@@ -9,6 +9,8 @@ standby. Il affiche les lignes récupérées, les LSN et le temps mesuré. Il ne
 touche aucun cluster existant. Voir [les preuves S03-19](../evidence/sprint-3/S03-19.md)
 pour les résultats et les limites de la réplication asynchrone. S03-23 reste
 responsable de l’intégration et de l’acceptation sur l’hôte désigné.
+La [préparation S03-23](s03-23-ha-preparation.md) précise le budget, le
+scénario Attendance synthétique, le fencing et les preuves encore nécessaires.
 
 ## S02-06 — runner, fixtures et audit (base isolée)
 

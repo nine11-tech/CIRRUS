@@ -10,6 +10,28 @@ import subprocess
 import tempfile
 import time
 
+ROOT = pathlib.Path(__file__).resolve().parents[2]
+ATTENDANCE_QUERY = ("SELECT json_build_object('session', s.session_id, 'snapshot', s.snapshot_id, "
+                    "'revision', s.revision, 'roster', (SELECT json_agg(json_build_array(r.student_id, "
+                    "r.student_name, r.roster_position) ORDER BY r.roster_position) FROM attendance.roster_rows r "
+                    "WHERE r.snapshot_id=s.snapshot_id)) FROM attendance.sessions s "
+                    "WHERE s.session_id='s03-23-session'")
+
+
+def verify_attendance_snapshot(before, after):
+    """Reject absent or changed synthetic Attendance rows without echoing row values."""
+    try:
+        expected, actual = json.loads(before), json.loads(after)
+        frozen = json.loads((ROOT / 'tests/fixtures/attendance/official-roster.json').read_text(encoding='utf-8'))
+    except (TypeError, ValueError):
+        raise AssertionError('Attendance fixture is absent or malformed') from None
+    rows = [[student['student_id'], student['student_name'], index]
+            for index, student in enumerate(frozen['students'], 1)]
+    if (not isinstance(expected, dict) or expected != actual or expected.get('session') != 's03-23-session'
+            or expected.get('snapshot') != 's03-23-roster' or expected.get('revision') != 1
+            or expected.get('roster') != rows):
+        raise AssertionError('Attendance fixture mismatch')
+
 
 def binary(name):
     bindir = subprocess.check_output(["pg_config", "--bindir"], text=True).strip()
@@ -89,7 +111,7 @@ def cleanup_instances(pg_ctl, root, paths, started, ctl):
     return failures
 
 
-def rehearse():
+def rehearse(*, attendance_fixture=False):
     if os.geteuid() == 0:
         raise RuntimeError("run as a non-root user; initdb refuses root")
     initdb, pg_ctl, psql, basebackup = (binary(x) for x in ("initdb", "pg_ctl", "psql", "pg_basebackup"))
@@ -124,6 +146,9 @@ def rehearse():
             # psql's password command encrypts locally; raw input is never SQL or argv.
             provision_password(psql, sockets, primary_port, env, replication_key)
             sql(primary_port, "CREATE TABLE ha_fixture (id text PRIMARY KEY, value text NOT NULL)")
+            if attendance_fixture:
+                run([psql, "-X", "-v", "ON_ERROR_STOP=1", "-h", str(sockets), "-p", str(primary_port),
+                     "-d", "postgres", "-f", str(ROOT / "database/migrations/attendance/001_initial.sql")], env=env)
             run([basebackup, "-D", str(standby), "-h", "127.0.0.1", "-p", str(primary_port), "-U", "cirrus_replication", "-X", "stream", "-R", "-C", "-S", "cirrus_s03_19"], env=env)
             check_standby_configuration(standby / "postgresql.auto.conf", replication_key)
             with (standby / "postgresql.conf").open("a") as config:
@@ -133,6 +158,14 @@ def rehearse():
                 config.write(f"\nprimary_conninfo = 'host=127.0.0.1 port={primary_port} user=cirrus_replication passfile={passfile} application_name=cirrus_standby'\n")
             ctl(standby, "start", "-w")
             wait_for(lambda: sql(primary_port, "SELECT count(*) FROM pg_stat_replication WHERE state='streaming'") == "1" and sql(standby_port, "SELECT pg_is_in_recovery()") == "t", "standby did not enter physical streaming replication")
+            if attendance_fixture:
+                run([psql, "-X", "-v", "ON_ERROR_STOP=1", "-h", str(sockets), "-p", str(primary_port),
+                     "-d", "postgres", "-f", str(ROOT / "tests/fixtures/postgresql/s03_23_attendance.sql")], env=env)
+                attendance_before = sql(primary_port, ATTENDANCE_QUERY)
+                verify_attendance_snapshot(attendance_before, attendance_before)
+                attendance_lsn = sql(primary_port, "SELECT pg_current_wal_lsn()")
+                wait_for(lambda: sql(standby_port, ATTENDANCE_QUERY) == attendance_before,
+                         "standby did not replay committed Attendance fixture", (subprocess.CalledProcessError,))
             sql(primary_port, "INSERT INTO ha_fixture VALUES ('fixture-001','alpha'),('fixture-002','beta')")
             committed_lsn = sql(primary_port, "SELECT pg_current_wal_lsn()")
             expected = "fixture-001|alpha\nfixture-002|beta"
@@ -153,7 +186,13 @@ def rehearse():
             elapsed = round(time.monotonic() - start, 3)
             if recovered != expected or sql(standby_port, "SELECT pg_is_in_recovery()") != "f":
                 raise AssertionError(f"recovery mismatch: {recovered!r}")
-            return {"status": "PASS", "postgres_version": sql(standby_port, "SHOW server_version"), "recovered": recovered.splitlines(), "row_count": 3, "first_commit_lsn": committed_lsn, "standby_replay_lsn_before_failure": replay_lsn, "recovery_seconds": elapsed, "mode": "asynchronous; manual promotion; verified fixture only"}
+            result = {"status": "PASS", "postgres_version": sql(standby_port, "SHOW server_version"), "recovered": recovered.splitlines(), "row_count": 3, "first_commit_lsn": committed_lsn, "standby_replay_lsn_before_failure": replay_lsn, "recovery_seconds": elapsed, "mode": "asynchronous; manual promotion; verified fixture only"}
+            if attendance_fixture:
+                verify_attendance_snapshot(attendance_before, sql(standby_port, ATTENDANCE_QUERY))
+                result['attendance_fixture'] = 'six ordered synthetic rows and session match after promotion'
+                result['attendance_commit_lsn'] = attendance_lsn
+                result['attendance_recovery_seconds'] = round(time.monotonic() - start, 3)
+            return result
         finally:
             failures = cleanup_instances(pg_ctl, root, (standby, primary), started, ctl)
             if failures:
