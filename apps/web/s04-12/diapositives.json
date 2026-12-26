@@ -1,0 +1,193 @@
+{
+  "title": "CIRRUS · Soutenance préliminaire",
+  "date": "15 janvier 2027",
+  "audit_dev": "e20d3ae1aa2fe035910151428191eff43b64d723",
+  "baseline": "b3c202e125b819fda54dd64d75277d93ec3c0f09",
+  "architecture": "e6252a03cc6189a617a4ec9f8cea0a6a01480533",
+  "speakers": [
+    {"id": "R1", "name": "Abderrahman Chaoui", "role": "Produit, interface et parcours de présence"},
+    {"id": "R2", "name": "Khalid", "role": "OpenStack et infrastructure cloud"},
+    {"id": "R3", "name": "Hamza", "role": "Backend, données et sécurité"},
+    {"id": "R4", "name": "Anass", "role": "Reconnaissance, ML et confidentialité"},
+    {"id": "R5", "name": "Ismail", "role": "DevOps, CI/CD et validation opérationnelle"}
+  ],
+  "slides": [
+    {
+      "speaker": "R1", "seconds": 40, "layout": "cover",
+      "title": "CIRRUS",
+      "subtitle": ["De la photo de classe", "à la présence validée"],
+      "status": "OBJECTIF · A CONFIRMER #79",
+      "note": "Comment passer d’une photo à une feuille de présence sans confondre un visage manqué avec une absence ? Dans CIRRUS, l’enseignant garde le dernier mot. Nous allons suivre une séance fictive, puis examiner les preuves disponibles pour chaque étape. Le parcours sur DevStack reste A CONFIRMER #79."
+    },
+    {
+      "speaker": "R1", "seconds": 55, "layout": "rows",
+      "title": "Le parcours de l’enseignant",
+      "status": "REJEU WEB SIMULÉ · MSW",
+      "items": [
+        ["Préparer", "Choisir le module et la séance autorisés"],
+        ["Examiner", "Résoudre les ambiguïtés et décider P/A"],
+        ["Finaliser", "Motiver la validation, puis exporter le CSV"]
+      ],
+      "evidence": "A CONFIRMER #79 · Captures et CSV sur site",
+      "note": "Dans le navigateur, MSW simule les réponses. Sur les six inscrits fictifs, Gamma n’est pas détecté. Après un appel simulé, l’enseignant le marque présent. Il motive chaque décision et confirme les deux absences. Le fichier attendu contient quatre P et deux A dans l’ordre officiel. Ce rejeu utilise des résultats préparés en mémoire. Le dépôt et le calcul sur la plateforme restent A CONFIRMER #61."
+    },
+    {
+      "speaker": "R1", "seconds": 55, "layout": "steps",
+      "title": "De la photo au relevé P/A",
+      "status": "CIBLE · A CONFIRMER #61",
+      "items": [
+        ["Dépôt", "Photo dans", "Swift"],
+        ["Traitement", "Événements", "via Kafka"],
+        ["Comparaison", "Liste officielle", "via PostgreSQL"],
+        ["Décision", "Revue humaine", "puis export"]
+      ],
+      "evidence": "A CONFIRMER #79 · Parcours corrélé du dépôt jusqu’à l’export",
+      "note": "La démo web #133 simule le dépôt et le traitement. La répétition locale REST du 23 décembre (#173) utilise les vrais services Auth, Students, Attendance et Recognition, avec PostgreSQL et Swift SAIO. Keystone, la passerelle, la livraison de photo.stored et les détections restent des substituts. Kafka et le modèle sont absents. Le CSV conforme vérifie les choix sur ce scénario seulement. Le parcours complet sur la plateforme reste A CONFIRMER #61. Khalid présente la cible."
+    },
+    {
+      "speaker": "R2", "seconds": 35, "layout": "architecture",
+      "title": "Architecture cible sur un seul PC",
+      "status": "SCHÉMA SYNTHÉTIQUE · A CONFIRMER #79",
+      "web": ["Enseignant · Web → passerelle REST"],
+      "services": ["auth", "students", "recognition", "attendance", "notifications"],
+      "platform": ["Kafka · événements", "PostgreSQL · données"],
+      "cloud": ["Keystone · Nova · Neutron", "Glance · Heat · Swift"],
+      "evidence": "A CONFIRMER #79 · Inventaire réel et schéma revérifié",
+      "note": "Le schéma #156 regroupe cinq services derrière une passerelle REST. Keystone porte l’identité, Swift les photos, PostgreSQL les données structurées et Kafka les événements. R1 pilote le schéma final avec R2 et R5. Comparer chaque composant à l’inventaire du PC et montrer les écarts. A CONFIRMER #79."
+    },
+    {
+      "speaker": "R2", "seconds": 30, "layout": "layers",
+      "title": "Architecture cible",
+      "status": "PLACEMENT CIBLE · A CONFIRMER #79",
+      "tiers": [["SaaS", 3], ["PaaS", 3], ["IaaS", 2]],
+      "layers": [
+        ["Enseignant · interface web"],
+        ["API Gateway · ingress"],
+        ["auth · Keystone", "students", "notifications", "attendance", "recognition worker"],
+        ["Kafka · photo.stored · recognition.completed · attendance.generated"],
+        ["PostgreSQL"],
+        ["k3s · 3 VM Nova"],
+        ["OpenStack DevStack · Keystone · Nova · Neutron · Glance · Heat", "Swift · conteneur privé"],
+        ["1 PC physique"]
+      ],
+      "links": [["attendance", "Swift · conteneur privé"], ["recognition worker", "Swift · conteneur privé"]],
+      "evidence": "A CONFIRMER #79 · Ressources observées sur le PC désigné",
+      "note": "L’enseignant utilise l’application web. Les services partagent une plateforme autogérée sur trois VM prévues. Les traits bleus indiquent les accès au stockage objet. Trois événements du parcours figurent ici. Le catalogue comprend aussi notification.requested. Le placement réel reste A CONFIRMER #79."
+    },
+    {
+      "speaker": "R2", "seconds": 25, "layout": "pipeline",
+      "title": "Flux de données",
+      "status": "ORDRE CAUSAL CIBLE · A CONFIRMER #61",
+      "nodes": [
+        ["component", "Photo"],
+        ["component", "Swift", "conteneur privé"],
+        ["event", "Kafka", "photo.stored"],
+        ["component", "Reconnaissance", "modèles Hugging Face"],
+        ["event", "recognition", ".completed"],
+        ["component", "Attendance", "+ PostgreSQL"],
+        ["component", "Comparaison", "liste officielle"],
+        ["human", "Revue humaine"],
+        ["component", "Export CSV P/A"]
+      ],
+      "evidence": "A CONFIRMER #79 · Trace corrélée de la photo à l’export",
+      "note": "Dans la cible, photo.stored déclenche le traitement. Puis recognition.completed référence le résultat via Kafka. Aujourd’hui, Attendance ne lit pas cet événement (#188). Il lit le résultat par REST. Trace et CSV corrélés restent A CONFIRMER #61."
+    },
+    {
+      "speaker": "R2", "seconds": 30, "layout": "rows",
+      "title": "Provisionnement et résilience",
+      "status": "S03-12 SIMULÉ · A CONFIRMER #79",
+      "items": [
+        ["IaaS", "Terraform prépare le réseau et Swift. Heat décrit les VM."],
+        ["PaaS autogéré", "k3s prévu sur trois VM Nova, avec Kafka et PostgreSQL"],
+        ["Limite", "Une panne du PC touche les trois VM."]
+      ],
+      "evidence": "A CONFIRMER #79 · Topologie mesurée, ressources et reprise",
+      "note": "Le 6 décembre, Terraform a créé deux conteneurs Swift. Le deuxième passage n’a rien modifié. Pour k3s, les tests de démarrage utilisent des données Nova simulées. Planification, réplication et reprise sur le PC restent A CONFIRMER #79. Hamza explique la séparation des données."
+    },
+    {
+      "speaker": "R3", "seconds": 55, "layout": "rows",
+      "title": "Les frontières de données",
+      "status": "CONTRATS V1 · A CONFIRMER #61",
+      "items": [
+        ["Swift", "Photos privées de séance et de référence"],
+        ["PostgreSQL", "Références d’objets et données structurées"],
+        ["REST et Kafka v1", "Contrats explicites et identifiants corrélés"]
+      ],
+      "evidence": "A CONFIRMER #79 · Journaux expurgés et résultat du rapprochement",
+      "note": "Attendance écrit le reçu et prépare l’événement dans sa propre base. Une ligne en attente ne démontre pas la livraison au courtier. Les messages transportent des références et une corrélation, sans photo ni descripteur biométrique. Chaque service reste seul responsable de ses écritures. Il faudra suivre la même corrélation du reçu au résultat, puis vérifier la version de la liste et la révision relue. Livraison sur le parcours complet, rapprochement et audit distribué restent A CONFIRMER #61."
+    },
+    {
+      "speaker": "R3", "seconds": 65, "layout": "rows",
+      "title": "Sécurité et confidentialité",
+      "status": "ESSAIS ISOLÉS · A CONFIRMER #79",
+      "items": [
+        ["Keystone", "Droits enseignant par module, vérifiés à chaque requête"],
+        ["Swift", "Accès anonyme refusé en S02-18 · chiffrement testé à part"],
+        ["Sur la cible", "Vérifier TLS, droits par module et expiration"]
+      ],
+      "evidence": "A CONFIRMER #79 · Refus d’accès, TLS et contrôles de stockage",
+      "note": "Dans le code fusionné, l’enseignant reçoit par module les droits du dépôt à l’export (#191). Les tests utilisent un Keystone simulé. Connexion navigateur et droits réels restent A CONFIRMER #61. Deux lectures anonymes des conteneurs ont reçu un refus 401 en S02-18. Un essai isolé montre le chiffrement Swift à la réception et un autre teste PostgreSQL sur LUKS. Vérifier les disques déployés, l’expiration et le refus du HTTP en clair. A CONFIRMER #79. Utiliser seulement des données synthétiques autorisées et des traces expurgées. Prévoir un appel alternatif. Anass explique les limites du modèle."
+    },
+    {
+      "speaker": "R4", "seconds": 65, "layout": "steps",
+      "title": "Du visage à la proposition",
+      "status": "CPU LOCAL · SANS APPARIEMENT · A CONFIRMER #61",
+      "items": [
+        ["Charger", "Objet Swift", "autorisé"],
+        ["Détecter", "Visages", "avec YuNet"],
+        ["Décrire", "Descripteurs", "SFace"],
+        ["Signaler", "Incertitudes", "à revoir"]
+      ],
+      "evidence": "A CONFIRMER #79 · Modèles identifiés et exécution corrélée",
+      "note": "YuNet détecte les visages, SFace produit les descripteurs dans l’essai CPU. Le worker fusionné enregistre chaque visage détecté comme inconnu, sans proposer d’identité. L’appariement aux références n’existe pas encore. L’API HTTP donne la tâche, son état et le résultat (#175). Elle a répondu en répétition locale. Sa route est définie dans la passerelle (#180). Le tout sur la plateforme reste A CONFIRMER #61. Un inconnu, un doublon ou une détection manquée exige une décision humaine."
+    },
+    {
+      "speaker": "R4", "seconds": 55, "layout": "rows",
+      "title": "Ce que mesure l’essai ML",
+      "status": "ESSAI CPU LOCAL · S03-08",
+      "items": [
+        ["Jeu d’essai", "Deux identités fictives · quatre variantes"],
+        ["Mesure CPU", "12 paires de même identité et 12 de personnes différentes"],
+        ["Limite", "Une seule image source, comparaisons corrélées"]
+      ],
+      "evidence": "A CONFIRMER #79 · Mesures sur le PC désigné",
+      "note": "Les variantes changent la luminosité ou appliquent un flou léger. Les comparaisons positives et négatives partagent la même source et sont corrélées. Le seuil exploratoire privilégie la réduction des fausses associations sur cet essai. La précision en salle réelle, le comportement démographique et la performance de bout en bout restent non établis. Pour la démonstration, présenter le protocole et les limites de la fixture autorisée. Confier à Ismail le lien entre les essais locaux et la preuve de déploiement."
+    },
+    {
+      "speaker": "R5", "seconds": 65, "layout": "rows",
+      "title": "Du contrôle local à la recette",
+      "status": "KEDA EN ESSAI · A CONFIRMER #61",
+      "items": [
+        ["Intégration", "S02-19 : un dépôt réussi sur DevStack le 21 décembre (#37)"],
+        ["KEDA sur k3s local", "1 → 3 → 1 réplique avec un substitut inactif"],
+        ["Essai attendu", "Mesurer le retard Kafka et retrouver chaque tâche"]
+      ],
+      "evidence": "A CONFIRMER #79 · Traces de CI, perturbations et reprise sur cible",
+      "note": "La CI vérifie les verrous, le code, les secrets et les tests. Le 21 décembre, le lanceur S02-19 a réussi un dépôt avec les vrais Keystone et Swift de DevStack et un Kafka temporaire (#37). L’installation propre chronométrée reste à faire (#164). Dans S03-13, le retard injecté atteint 120. KEDA passe à trois répliques. Le test avance les offsets et les répliques reviennent à une. Pour #61, il faut traiter des tâches synthétiques, observer le plafond puis un retard nul sans perte. A CONFIRMER #79 pour les relances, la quarantaine, les alertes et la reprise."
+    },
+    {
+      "speaker": "R5", "seconds": 65, "layout": "rows",
+      "title": "Deux recettes DevStack à réaliser",
+      "status": "RECETTES A ET B · A CONFIRMER #79",
+      "items": [
+        ["Exécuter", "Préparer le lanceur S04-07 et le collecteur S04-10"],
+        ["Comparer", "Tests obligatoires et cibles de performance"],
+        ["Documenter", "Révision, modèles, images et écarts"]
+      ],
+      "evidence": "A CONFIRMER #79 · Deux dossiers réels et un testeur indépendant",
+      "note": "Rappeler la dépendance officielle. Deux déploiements propres sont requis sur le PC désigné. Chacun doit passer 100 % des tests fonctionnels obligatoires et les cibles de performance gelées. Rattacher chaque résultat au commit candidat et aux empreintes des images et modèles. Le testeur indépendant déroule le runbook et le guide enseignant. Ses captures expurgées, les résultats négatifs et les limitations rejoignent les deux dossiers. Les exercices Sprint 2 et les fixtures restent des preuves de portée différente. Le bilan de recette finale est toujours attendu."
+    },
+    {
+      "speaker": "R5", "seconds": 80, "layout": "rows",
+      "title": "Le jour de la soutenance",
+      "status": "PLAN · A CONFIRMER #80",
+      "items": [
+        ["Diaporama", "Cinq interventions · 12 min"],
+        ["Vidéo · ≤10 min", "Photo → Swift → reconnaissance → Kafka", "PostgreSQL → liste officielle → revue → CSV P/A"],
+        ["Secours en salle", "Direct → vidéo vérifiée → captures expurgées"]
+      ],
+      "evidence": "A CONFIRMER #79 · Captures et résultats",
+      "note": "Distinguer les 12 minutes d’exposé des tests en salle et de la vidéo obligatoire. R1 pilote le direct et la narration. R5 enregistre et lance la copie hors ligne sur signal de R1. Si la lecture échoue, R1 montre les captures autorisées. Vidéo et restauration A CONFIRMER #80. Répétition A CONFIRMER #73.\n\nRepères vidéo hors exposé, selon #159. Observations A CONFIRMER #79. Chaque étape n’est montrée que si une capture de la même exécution la prouve. L’ordre des écrans diffère de la causalité en diapo 6.\n\n- 00:00–00:45 — R1/R2 · Objectif, photo synthétique autorisée, appel alternatif et recette source.\n- 00:45–01:45 — R1 · Connexion Keystone hors capture des secrets, module, séance et liste versionnée.\n- 01:45–02:35 — R1 · Sélection, dépôt et reçu lié à la séance.\n- 02:35–03:25 — R1/R2 · Swift, accès, expiration et chiffrement sur preuve.\n- 03:25–04:25 — R4 · Lecture Swift, modèle Hugging Face et résultat.\n- 04:25–05:25 — R5/R1 · Kafka v1, photo.stored avant traitement, recognition.completed après, cinq services.\n- 05:25–07:05 — R3/R1 · PostgreSQL, liste officielle, rapprochement et ouverture de la revue.\n- 07:05–08:10 — R1 · Résoudre les cas, motiver les décisions et confirmer les absences.\n- 08:10–09:15 — R1/R3/R5 · Finalisation, audit, attendance.generated, notification et comparaison du CSV.\n- 09:15–10:00 — R1 · Comparaison, architecture et limites avec les preuves de R2 à R5. Fin de voix à 09:45, puis 15 secondes sans narration."
+    }
+  ]
+}
