@@ -7,7 +7,7 @@ The service has no login accounts or biometric data path.
 
 | Operation | Behavior |
 | --- | --- |
-| `POST /students`, `POST /modules` | A verified human administrator with the configured project grant creates an academic record. Duplicate IDs return `409`. |
+| `POST /students`, `POST /modules` | A verified human administrator with the configured project grant creates an academic record. Duplicate IDs return `409`. In a deployment this is a [`cirrus-admin`](../auth/README.md#roster-administrator), also for the two writes below. |
 | `GET /students/{student_id}` | An eligible caller needs `students.read` on a module with an active enrollment for the student. Missing and invisible records return `404`. |
 | `GET /modules`, `GET /modules/{module_id}` | Uses explicit `students.read` module grants. The list returns the first 1,000 visible IDs in database sort order, the contract's response limit. |
 | `PUT /modules/{module_id}/enrollments/{student_id}` | An admin with `students.manage` on the module sets `enrolled` or `withdrawn`. Both records must exist. The composite key keeps one relationship and repeating the same state preserves its update timestamp. |
@@ -166,7 +166,9 @@ Every operation needs `USAGE ON SCHEMA students`. On top of that, exactly:
 UPDATE on `created_at` and `row_count` is there for the row locks; the service never changes these columns.
 The grant alone would still allow a change of `modules.created_at`. The guard against that comes with the
 `students_api` role in #197.
-No Keystone identity holds `students.manage` today, so a deployment can only reach the reads.
+Teachers and services reach only the reads. The writes need `students.manage`, which only a verified
+[roster administrator](../auth/README.md#roster-administrator) holds (Keystone role `cirrus-admin`).
+`tests/test_postgresql_roster_admin.py` loads the frozen roster that way, as `students_api`.
 `tests/test_postgresql_service_start.py` proves this table by removing one right at a time.
 
 ### Hosting the adapter in tests
@@ -213,7 +215,7 @@ request input. S02-04 supplies the shared trusted identity/policy interface.
 Tests run both
 Auth `/me` and Students against the same synthetic validator and real disposable
 PostgreSQL. `/me.module_ids` is the broader assignment scope; Students' listing
-is the subset with `students.read`. Live Keystone, production transport and
+is the subset with `students.read`, which a roster administrator does not have. Live Keystone, production transport and
 role provisioning remain deployment work. There is no demo credential.
 
 ## Local validation
