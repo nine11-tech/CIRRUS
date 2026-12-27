@@ -337,6 +337,15 @@ class ImageChecks(unittest.TestCase):
         self.assertEqual(set(images.SERVICES['recognition']['stops']), {'worker', 'read-api'})
         self.assertEqual(set(images.SERVICES['attendance']['stops']), {'http', 'finalizer'})
 
+    def test_notifications_is_stopped_only_once_its_consumers_run(self):
+        # A fixed wait is not readiness: under a busy builder the stop landed in the imports (#208).
+        pattern = images.SERVICES['notifications']['stops']['consumer']['ready_log']
+        line = ('%3|1798332394.811|FAIL|rdkafka#consumer-2| [thrd:127.0.0.1:9/bootstrap]: 127.0.0.1:9/bootstrap: '
+                'Connect to ipv4#127.0.0.1:9 failed: Connection refused')
+        self.assertRegex(line, pattern)
+        for early in ('', 'Traceback (most recent call last):', '%3|1|FAIL|rdkafka#producer-1| 127.0.0.1:9'):
+            self.assertNotRegex(early, pattern)
+
     def test_image_configuration(self):
         for service in images.SERVICES:
             self.assertEqual(images.image_config_problems(self.info(service), service), [], service)

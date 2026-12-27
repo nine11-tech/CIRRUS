@@ -132,10 +132,14 @@ SERVICES = {
         'refusals': {(): 'FAIL: KAFKA_BOOTSTRAP_SERVERS must be set'},
         'stopsignal': 'SIGINT',
         # The local mode (SQLite) runs the same consume loop (runner.run) as --from-environment,
-        # which needs PostgreSQL; the broker address answers nothing.
+        # which needs PostgreSQL; the broker address answers nothing. It has no port, so it is in
+        # its loop once its Kafka consumers log their first refused connection (`ready_log`): a
+        # stop before that (under a busy builder, the imports alone can outlast a fixed wait)
+        # interrupts the imports and tests nothing.
         'stops': {
             'consumer': {'command': ['python3', '-B', '-m', 'services.notifications.notifications',
-                                     '--bootstrap', '127.0.0.1:9', '--db', '/tmp/notifications-stop.sqlite3']},
+                                     '--bootstrap', '127.0.0.1:9', '--db', '/tmp/notifications-stop.sqlite3'],
+                         'ready_log': r'rdkafka#consumer-\d+\|.*127\.0\.0\.1:9'},
         },
     },
     'recognition': {
@@ -611,7 +615,7 @@ def stop_check(ref, service, platform, root):
         docker(*args, ref, *(case.get('command') or []), text=True, timeout=60)
         try:
             ready = False
-            for _ in range(60):
+            for _ in range(120):
                 state = json.loads(docker('inspect', name, text=True).stdout)[0]['State']
                 if not state['Running']:
                     break
@@ -620,6 +624,9 @@ def stop_check(ref, service, platform, root):
                                    'import socket; socket.create_connection(("127.0.0.1", %d), 1).close()' % case['port'],
                                    check=False, text=True, timeout=30)
                     ready = probe.returncode == 0
+                elif case.get('ready_log'):
+                    logs = docker('logs', name, check=False, text=True)
+                    ready = bool(re.search(case['ready_log'], logs.stdout + logs.stderr))
                 else:
                     ready = state['Running'] and _ >= 5
                 if ready:
