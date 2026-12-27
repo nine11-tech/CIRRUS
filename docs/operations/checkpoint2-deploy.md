@@ -169,6 +169,23 @@ helm --kube-context <context> install cirrus infrastructure/kubernetes/charts/ci
     --namespace cirrus -f "$PRIVATE/values-release.yaml" --timeout 20m
 ```
 
+Before the acceptance run, restart the broker once and check that the topics survive. This needs
+[#210](https://github.com/nine11-tech/CIRRUS/pull/210) merged into the deployed commit: without
+it Kafka writes its logs to a container-scoped volume, not to its claim, and loses every topic at
+each restart (found by the #58 rehearsal). The log folder is `KAFKA_LOG_DIRS` from #210
+(`/var/lib/kafka/kraft`):
+
+```bash
+kubectl --context <context> -n cirrus exec cirrus-kafka-0 -- sh -c 'ls /var/lib/kafka/kraft' > "$PRIVATE/kafka-before.txt"
+kubectl --context <context> -n cirrus delete pod cirrus-kafka-0
+kubectl --context <context> -n cirrus wait --for=condition=Ready pod/cirrus-kafka-0 --timeout=10m
+kubectl --context <context> -n cirrus exec cirrus-kafka-0 -- sh -c 'ls /var/lib/kafka/kraft' > "$PRIVATE/kafka-after.txt"
+diff "$PRIVATE/kafka-before.txt" "$PRIVATE/kafka-after.txt" && echo "topics survived the restart"
+```
+
+Both lists must hold `meta.properties` and one folder per topic partition of the catalogue, and
+the diff must be empty. If not, stop: the run does not start.
+
 Then follow [#158](https://github.com/nine11-tech/CIRRUS/pull/158) for the acceptance run. If
 the deployed commit, the pod-to-floating-IP path, the gateway certificate, the teacher login or
 the roster is not ready at 19:30, the run does not start (the checklist on #61).
