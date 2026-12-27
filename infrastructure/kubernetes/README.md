@@ -512,7 +512,9 @@ the list from this chart's `values.yaml` and the gateway manifests (`--list`), a
 `make deploy-objects-check` compares it with what the rendered chart mounts.
 [values-release.example.yaml](values-release.example.yaml) lists every release value still to
 fill in, and who gives it. `make release-values-check VALUES=<copy>` refuses a copy with any left
-over. The order for January 3 is in the
+over, or with values the services refuse at start (a Swift project other than the Attendance
+project, a storage URL for another account, Recognition's Swift values differing from
+Attendance's, a finalizer image other than attendance's). The order for January 3 is in the
 [checkpoint 2 runbook](../../docs/operations/checkpoint2-deploy.md).
 
 **Install and removal order.** Create the Secrets and ConfigMaps the values reference first

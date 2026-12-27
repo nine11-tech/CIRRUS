@@ -14,12 +14,10 @@
 # Every other setting keeps the chart default (charts/cirrus/values.yaml). Secrets and ConfigMaps
 # are not values: scripts/kubernetes/deploy_objects.py creates them (docs/operations/checkpoint2-deploy.md).
 #
-# Not on dev yet, so not in this template:
-#   gateway.floatingIp     the floating IP (from @khalidfaqir, #57). #205 adds this value; until it
-#                          is merged the chart has no such setting. The floating IP is used below
-#                          in CIRRUS_ATTENDANCE_BASE_URL (decision on #61: services call
-#                          https://<floating IP>/api/v1/... with the cirrus-gateway-ca CA).
-#   the Attendance finalizer and cirrus-attendance-keystone, also added by #205.
+# Besides the chart's own render rules, the check refuses a filled copy whose values the services
+# would refuse at start (release_values.py consistency): the Swift account is the CIRRUS project
+# (services/attendance/runtime_factory.py, infrastructure/swift/http_adapter.py), Recognition reads
+# the photos Attendance stores, and the finalizer runs the attendance image.
 
 # Images and the deployed commit (decision on #61). The five cirrus-* GHCR packages are public,
 # so no pull secret is needed. The images are built from candidate X, a commit on the temporary
@@ -27,6 +25,12 @@
 # Candidate Y is X plus a change to infrastructure/versions.toml and docs only, pinning their
 # digests. The chart, the runner checkout and the provenance commitSha all use Y. Every image
 # below stays a placeholder until Y exists; then copy each digest from Y's versions.toml.
+
+# The gateway as the services inside the cluster reach it (#61, option A). The chart builds every
+# service-to-service URL from it: https://<floatingIp>/api/v1/<service> (gatewayEnv), verified
+# against cirrus-gateway-ca. The gateway certificate is IP-only (S03-17).
+gateway:
+  floatingIp: "PENDING(floating IP of cirrus-general, a literal IPv4 or IPv6 address; from @khalidfaqir)"
 
 services:
   auth:
@@ -47,17 +51,22 @@ services:
     # Published digest from #208 (@oubellaismail).
     image: ghcr.io/nine11-tech/cirrus-attendance:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
     env:
-      # From @khalidfaqir (Keystone and Swift values, sent privately).
+      # From @khalidfaqir (Keystone and Swift values, sent privately). The photos live in the
+      # CIRRUS project's own Swift account: Attendance refuses a Swift project other than its own.
       CIRRUS_ATTENDANCE_PROJECT_ID: "PENDING(CIRRUS project ID; from @khalidfaqir)"
-      CIRRUS_SWIFT_PROJECT_ID: "PENDING(Swift project ID; from @khalidfaqir)"
-      CIRRUS_SWIFT_STORAGE_URL: "PENDING(Swift storage URL https://.../v1/AUTH_<Swift project ID>; from @khalidfaqir)"
+      CIRRUS_SWIFT_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
+      CIRRUS_SWIFT_STORAGE_URL: "PENDING(Swift storage URL https://.../v1/AUTH_<CIRRUS project ID>; from @khalidfaqir)"
       CIRRUS_SWIFT_CONTAINER: "PENDING(Swift container for photos; from @khalidfaqir)"
       # Photo retention in seconds: to be confirmed on #61 by @nine11-tech
       # (docs/operations/privacy-retention.md).
       CIRRUS_SWIFT_RETENTION_SECONDS: "PENDING(photo retention in seconds; from @nine11-tech)"
-      # The live Keystone factory (infrastructure/kubernetes/README.md, "Keystone settings").
-      CIRRUS_ATTENDANCE_AUTH_FACTORY: services.auth.keystone:live_attendance_validator
+      # The chart runs runtime_factory:attendance_config, which uses the live Keystone validator
+      # itself (#202), so there is no Attendance factory setting.
       CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(Keystone service project ID; from @khalidfaqir)"
+  attendance-finalizer:
+    # The attendance image from #208 (@oubellaismail), the same digest as services.attendance.
+    # It has no other input: its settings are fixed by the chart (#205).
+    image: ghcr.io/nine11-tech/cirrus-attendance:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
   notifications:
     # Published digest from #208 (@oubellaismail).
     image: ghcr.io/nine11-tech/cirrus-notifications:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
@@ -68,17 +77,16 @@ services:
       # Decided by @nine11-tech on #61: 0.5, uncalibrated. It only sets which candidate
       # similarities Recognition reports; it never determines attendance. The teacher enters P/A.
       CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD: "0.5"
-      # The same Swift values as attendance (from @khalidfaqir).
-      CIRRUS_SWIFT_PROJECT_ID: "PENDING(Swift project ID; from @khalidfaqir)"
-      CIRRUS_SWIFT_STORAGE_URL: "PENDING(Swift storage URL https://.../v1/AUTH_<Swift project ID>; from @khalidfaqir)"
+      # The same Swift values as attendance: the worker reads the photos Attendance stores.
+      CIRRUS_SWIFT_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
+      CIRRUS_SWIFT_STORAGE_URL: "PENDING(Swift storage URL https://.../v1/AUTH_<CIRRUS project ID>; from @khalidfaqir)"
       CIRRUS_SWIFT_CONTAINER: "PENDING(Swift container for photos; from @khalidfaqir)"
   recognition-api:
     # The recognition image from #208 (@oubellaismail), the same digest as services.recognition.
     image: ghcr.io/nine11-tech/cirrus-recognition:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
     env:
       CIRRUS_RECOGNITION_PROJECT_ID: "PENDING(CIRRUS project ID; from @khalidfaqir)"
-      # https://<floating IP>/api/v1/attendance (floating IP from @khalidfaqir, #57; decision on #61).
-      CIRRUS_ATTENDANCE_BASE_URL: "PENDING(https://<floating IP>/api/v1/attendance; floating IP from @khalidfaqir)"
+      # CIRRUS_ATTENDANCE_BASE_URL is not set here: the chart builds it from gateway.floatingIp.
       CIRRUS_RECOGNITION_AUTH_FACTORY: services.auth.keystone:recognition_validator
       CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(Keystone service project ID; from @khalidfaqir)"
   teacher-web:

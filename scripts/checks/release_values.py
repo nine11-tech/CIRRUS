@@ -9,11 +9,17 @@
    no network) and checked as a release: `k8s_render.py --release` rules, so every image must be
    pinned in versions.toml. The file may be anywhere (keep the filled copy outside the repository):
    its text reaches helm on stdin, never through the repository mount.
+3. Before the render, values the services would refuse at start (consistency): Attendance's
+   Swift project is its own project (services/attendance/runtime_factory.py attendance_config);
+   each Swift storage URL is the account of its Swift project (infrastructure/swift/http_adapter.py);
+   the Recognition worker's Swift values are Attendance's, since it reads the photos Attendance
+   stores; and attendance-finalizer runs the attendance image (#205).
 
 --self-test (Docker) proves both halves on the committed template: it fails with exactly the
 expected pending keys; filled with synthetic real-looking values (random IDs, TEST-NET-3
 floating IP, made-up digests added to an in-memory copy of versions.toml only) it passes the
-release render; and filled but one value left pending, or one image left a placeholder, it fails.
+release render; and filled but one value left pending, one image left a placeholder, an image
+not in versions.toml, a Swift project other than Attendance's, or one value emptied, it fails.
 Exit 0 = PASS, 1 = FAIL.
 """
 import argparse
@@ -21,6 +27,7 @@ from pathlib import Path
 import re
 import secrets
 import sys
+from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -32,10 +39,12 @@ CHART_VALUES = f'{k8s_render.CHART}/values.yaml'
 PENDING = re.compile(r'PENDING\(([^)]*)\)')
 PLACEHOLDER = re.compile(r'[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._+-]*placeholder[A-Za-z0-9._+-]*@sha256:0{64}')
 KEY = re.compile(r'^(\s*)([A-Za-z0-9_.-]+):(.*)$')
+SWIFT = ('CIRRUS_SWIFT_PROJECT_ID', 'CIRRUS_SWIFT_STORAGE_URL', 'CIRRUS_SWIFT_CONTAINER')
+ATTENDANCE, RECOGNITION = 'services.attendance', 'services.recognition'
 
 
-def pending(text):
-    """[(key path, what)] for every PENDING(...) value and placeholder image."""
+def scalars(text):
+    """[(key path, raw value)] for every key line, comments skipped (the template's own layout)."""
     found, path = [], []
     for line in text.splitlines():
         if not line.strip() or line.lstrip().startswith('#'):
@@ -45,12 +54,41 @@ def pending(text):
             continue
         depth = len(match[1]) // 2
         path = path[:depth] + [match[2]]
-        value = match[3].split(' #', 1)[0]
-        for what in PENDING.findall(value):
-            found.append(('.'.join(path), what))
-        if PLACEHOLDER.search(value):
-            found.append(('.'.join(path), 'placeholder image: the published digest'))
+        found.append(('.'.join(path), match[3].split(' #', 1)[0].strip()))
     return found
+
+
+def pending(text):
+    """[(key path, what)] for every PENDING(...) value and placeholder image."""
+    found = []
+    for path, value in scalars(text):
+        for what in PENDING.findall(value):
+            found.append((path, what))
+        if PLACEHOLDER.search(value):
+            found.append((path, 'placeholder image: the published digest'))
+    return found
+
+
+def consistency(text):
+    """Problems with values the services refuse at start, though each one alone renders."""
+    values = {path: value.strip('"\'') for path, value in scalars(text) if value}
+    env = lambda service, name: values.get(f'{service}.env.{name}')  # noqa: E731
+    problems = []
+    if env(ATTENDANCE, 'CIRRUS_SWIFT_PROJECT_ID') != env(ATTENDANCE, 'CIRRUS_ATTENDANCE_PROJECT_ID'):
+        problems.append(f'{ATTENDANCE}.env.CIRRUS_SWIFT_PROJECT_ID must equal CIRRUS_ATTENDANCE_PROJECT_ID: '
+                        'Attendance refuses another Swift project (runtime_factory.py attendance_config)')
+    for service in (ATTENDANCE, RECOGNITION):
+        project, url = env(service, 'CIRRUS_SWIFT_PROJECT_ID'), env(service, 'CIRRUS_SWIFT_STORAGE_URL')
+        if project and url and not urlsplit(url).path.rstrip('/').endswith('/v1/AUTH_' + project):
+            problems.append(f'{service}.env.CIRRUS_SWIFT_STORAGE_URL must end in /v1/AUTH_<its CIRRUS_SWIFT_PROJECT_ID>: '
+                            'the Swift adapter refuses another account (infrastructure/swift/http_adapter.py)')
+    for name in SWIFT:
+        if env(RECOGNITION, name) != env(ATTENDANCE, name):
+            problems.append(f'{RECOGNITION}.env.{name} must equal {ATTENDANCE}.env.{name}: '
+                            'the worker reads the photos Attendance stores')
+    if values.get('services.attendance-finalizer.image') != values.get(f'{ATTENDANCE}.image'):
+        problems.append('services.attendance-finalizer.image must equal services.attendance.image (#205)')
+    return problems
 
 
 def render(text, release=True):
@@ -62,6 +100,9 @@ def check(text):
     left = pending(text)
     if left:
         return [f'{path}: still pending ({what})' for path, what in left]
+    mismatched = consistency(text)
+    if mismatched:
+        return [f'consistency: {p}' for p in mismatched]
     stage, problems = render(text)
     return [f'{stage}: {p}' for p in problems]
 
@@ -76,12 +117,12 @@ EXPECTED_PENDING = {
     'services.attendance.env.CIRRUS_SWIFT_PROJECT_ID', 'services.attendance.env.CIRRUS_SWIFT_STORAGE_URL',
     'services.attendance.env.CIRRUS_SWIFT_CONTAINER', 'services.attendance.env.CIRRUS_SWIFT_RETENTION_SECONDS',
     'services.attendance.env.CIRRUS_KEYSTONE_SERVICE_PROJECT_ID',
+    'services.attendance-finalizer.image', 'gateway.floatingIp',
     'services.notifications.image',
     'services.recognition.image',
     'services.recognition.env.CIRRUS_SWIFT_PROJECT_ID', 'services.recognition.env.CIRRUS_SWIFT_STORAGE_URL',
     'services.recognition.env.CIRRUS_SWIFT_CONTAINER',
     'services.recognition-api.image', 'services.recognition-api.env.CIRRUS_RECOGNITION_PROJECT_ID',
-    'services.recognition-api.env.CIRRUS_ATTENDANCE_BASE_URL',
     'services.recognition-api.env.CIRRUS_KEYSTONE_SERVICE_PROJECT_ID',
     'services.teacher-web.image', 'migrations.image',
 }
@@ -89,12 +130,12 @@ EXPECTED_PENDING = {
 
 def synthetic_fill(text):
     """(filled text, synthetic image refs): real-looking made-up values for every pending input."""
-    cirrus, service, swift = (secrets.token_hex(16) for _ in range(3))
+    cirrus, service = (secrets.token_hex(16) for _ in range(2))
     values = {
-        'CIRRUS project ID': cirrus, 'Keystone service project ID': service, 'Swift project ID': swift,
-        'Swift storage URL': f'https://swift.fixture.invalid/v1/AUTH_{swift}',
+        'CIRRUS project ID': cirrus, 'Keystone service project ID': service,
+        'Swift storage URL': f'https://swift.fixture.invalid/v1/AUTH_{cirrus}',
         'Swift container for photos': 'cirrus-photos', 'photo retention in seconds': '86400',
-        'https://<floating IP>': 'https://203.0.113.10/api/v1/attendance',
+        'floating IP': '203.0.113.10',
     }
 
     def value(match):
@@ -124,6 +165,11 @@ def with_synthetic_images(refs):
 
     k8s_render.load_manifest = load
     return lambda: setattr(k8s_render, 'load_manifest', original)
+
+
+def project_of(text):
+    """The CIRRUS project ID a filled template gives Attendance."""
+    return dict(scalars(text))[f'{ATTENDANCE}.env.CIRRUS_ATTENDANCE_PROJECT_ID'].strip('"')
 
 
 def swap(text, old, new):
@@ -170,7 +216,17 @@ def self_test():
             problems.append(f'an image not pinned in versions.toml was not refused: {found}')
         else:
             print('  an image not in versions.toml: refused', flush=True)
-        empty = swap(filled, 'CIRRUS_SWIFT_CONTAINER: "cirrus-photos"', 'CIRRUS_SWIFT_CONTAINER: ""')
+        other = swap(filled, f'CIRRUS_SWIFT_PROJECT_ID: "{project_of(filled)}"',
+                     f'CIRRUS_SWIFT_PROJECT_ID: "{secrets.token_hex(16)}"')
+        found = check(other)
+        if not any('CIRRUS_SWIFT_PROJECT_ID must equal CIRRUS_ATTENDANCE_PROJECT_ID' in p for p in found):
+            problems.append(f'a Swift project other than the Attendance project was not refused: {found}')
+        else:
+            print('  a Swift project other than Attendance\'s: refused', flush=True)
+        # Both copies, so the consistency rule holds and the chart's own check must refuse it.
+        empty = filled
+        for _ in (ATTENDANCE, RECOGNITION):
+            empty = swap(empty, 'CIRRUS_SWIFT_CONTAINER: "cirrus-photos"', 'CIRRUS_SWIFT_CONTAINER: ""')
         found = check(empty)
         if not any('CIRRUS_SWIFT_CONTAINER is a deployment input' in p for p in found):
             problems.append(f'an emptied value was not refused: {found}')

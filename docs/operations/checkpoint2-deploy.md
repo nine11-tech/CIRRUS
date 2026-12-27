@@ -106,10 +106,17 @@ cp infrastructure/kubernetes/values-release.example.yaml "$PRIVATE/values-releas
 make release-values-check VALUES="$PRIVATE/values-release.yaml"
 ```
 
-The check names every input that is still pending and fails. With nothing pending, it renders
-the chart with the file and applies `k8s_render.py --release`, so each image must be a
-published digest pinned in `infrastructure/versions.toml`: run it from the clone of candidate Y. `gateway.floatingIp` comes with #205.
-Until #205 is merged it is not a chart value.
+The check names every input that is still pending and fails. `gateway.floatingIp` is one of
+them: the chart (#205) builds every service-to-service URL from it, so no URL is filled in by
+hand. With nothing pending, it refuses values the services would refuse at start:
+- the Swift project of Attendance and of Recognition must be the CIRRUS project;
+- each Swift storage URL must be `.../v1/AUTH_<that project>`;
+- Recognition's Swift values must equal Attendance's;
+- the finalizer image must equal the attendance image.
+
+Then it renders the chart with the file and applies `k8s_render.py --release`, so each image
+must be a published digest pinned in `infrastructure/versions.toml`. Run it from the clone of
+candidate Y.
 
 ## 5. Install
 

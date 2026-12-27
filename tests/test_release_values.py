@@ -69,13 +69,62 @@ class Template(unittest.TestCase):
         filled, refs = release_values.synthetic_fill(self.text)
         self.assertEqual(release_values.pending(filled), [])
         self.assertEqual(len(refs), 7)
-        self.assertIn('https://203.0.113.10/api/v1/attendance', filled)
+        self.assertIn('floatingIp: "203.0.113.10"', filled)
+        self.assertEqual(release_values.consistency(filled), [])
+
+    def test_template_sets_no_setting_the_render_check_refuses(self):
+        """FORBIDDEN_SETTINGS (#202, #205) are not values to fill: none is in the template."""
+        import k8s_render
+        for path, _ in release_values.scalars(self.text):
+            parts = path.split('.')
+            if len(parts) == 4 and parts[0] == 'services' and parts[2] == 'env':
+                self.assertNotIn(('cirrus-' + parts[1], parts[3]), k8s_render.FORBIDDEN_SETTINGS, path)
+
+    def test_no_url_for_the_gateway_is_asked_for(self):
+        """#205 builds every gateway URL from gateway.floatingIp; a second copy would disagree."""
+        names = {path.rsplit('.', 1)[-1] for path, _ in release_values.scalars(self.text)}
+        for name in ('CIRRUS_ATTENDANCE_BASE_URL', 'CIRRUS_STUDENTS_BASE_URL', 'CIRRUS_RECOGNITION_BASE_URL',
+                     'CIRRUS_ATTENDANCE_AUTH_FACTORY'):
+            self.assertNotIn(name, names)
 
     def test_pending_scan(self):
         text = ('a:\n  b:\n    C: "PENDING(x; from @y)"\n  # D: "PENDING(comment)"\n'
                 '  image: r/x:0.0.0-placeholder@sha256:' + '0' * 64 + '\n  e: fine\n')
         self.assertEqual(release_values.pending(text), [('a.b.C', 'x; from @y'),
                                                         ('a.image', 'placeholder image: the published digest')])
+
+    def test_consistency(self):
+        filled, _ = release_values.synthetic_fill(self.text)
+        project = release_values.project_of(filled)
+
+        def refused(old, new, reason):
+            self.assertIn(old, filled)
+            found = release_values.consistency(filled.replace(old, new, 1))
+            self.assertTrue(any(reason in p for p in found), found)
+
+        refused(f'CIRRUS_SWIFT_PROJECT_ID: "{project}"', 'CIRRUS_SWIFT_PROJECT_ID: "' + 'a' * 32 + '"',
+                'must equal CIRRUS_ATTENDANCE_PROJECT_ID')
+        refused(f'/v1/AUTH_{project}"', '/v1/AUTH_' + 'b' * 32 + '"', 'must end in /v1/AUTH_')
+        refused('CIRRUS_SWIFT_CONTAINER: "cirrus-photos"', 'CIRRUS_SWIFT_CONTAINER: "other"',
+                'services.recognition.env.CIRRUS_SWIFT_CONTAINER must equal')
+        finalizer = filled.split('attendance-finalizer:', 1)[1].split('image: ', 1)[1].split('\n', 1)[0]
+        refused('image: ' + finalizer + '\n  notifications', 'image: ' + finalizer[:-1] + '0\n  notifications',
+                'attendance-finalizer.image must equal')
+
+    def test_check_refuses_a_mismatch_before_rendering(self):
+        filled, _ = release_values.synthetic_fill(self.text)
+        project = release_values.project_of(filled)
+        other = filled.replace(f'CIRRUS_SWIFT_PROJECT_ID: "{project}"', 'CIRRUS_SWIFT_PROJECT_ID: "' + 'c' * 32 + '"', 1)
+        rendered = []
+        original = release_values.render
+        release_values.render = lambda text, release=True: rendered.append(text) or ('check', [])
+        try:
+            found = release_values.check(other)
+            self.assertEqual(release_values.check(filled), [])
+        finally:
+            release_values.render = original
+        self.assertTrue(found and all(p.startswith('consistency: ') for p in found), found)
+        self.assertEqual(rendered, [filled], 'only the consistent copy reaches helm')
 
     def test_swap_refuses_a_missing_text(self):
         with self.assertRaises(AssertionError):
