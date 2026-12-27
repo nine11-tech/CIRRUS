@@ -33,6 +33,10 @@ const identifierPattern = /^[A-Za-z0-9._:-]{1,128}$/;
 const identifier = { test: (value) => typeof value === "string" && identifierPattern.test(value) };
 const nonEmpty = (value) => typeof value === "string" && value.trim().length > 0;
 
+/** An imageID names its repository and ends with its digest: "<repository>@<digest>". A tag or a bare image ID does not. */
+const carriesDigest = (image, digest) => typeof image === "string" && /^[^\s@]+@[^\s@]+$/.test(image)
+  && image.endsWith(`@${digest}`);
+
 /** The digest pinned for a workload, or null for a missing pin, "not built" or the all-zero placeholder. */
 function pinnedDigest(workload, entries = []) {
   const current = entries.find(({ id }) => id === IMAGE_PINS[workload])?.current;
@@ -66,8 +70,7 @@ export function validateProvenance(document, configured, commitSha, { requiredWo
 
   const images = Array.isArray(document.images) ? document.images : [];
   const imageProblem = !Array.isArray(document.images) || images.some((entry) => !identifier.test(entry?.workload ?? "")
-    || !nonEmpty(entry.image) || /\s/.test(entry.image) || !/^sha256:[a-f0-9]{64}$/.test(entry.digest ?? "")
-    || (entry.image.includes("@") && !entry.image.endsWith(`@${entry.digest}`))
+    || !/^sha256:[a-f0-9]{64}$/.test(entry.digest ?? "") || !carriesDigest(entry.image, entry.digest)
     || !/^linux\/(amd64|arm64)$/.test(entry.platform ?? ""));
   const workloads = images.map((entry) => entry?.workload);
   if (imageProblem || new Set(workloads).size !== workloads.length

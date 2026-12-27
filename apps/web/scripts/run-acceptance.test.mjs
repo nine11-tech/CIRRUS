@@ -239,6 +239,15 @@ function provenanceDocument(overrides = {}) {
   };
 }
 const configured = { models: { selected: lockModels }, images: { entries: syntheticPins } };
+// The CLI reads the real versions.toml. Repeat each digest that is pinned there, so that a CLI test gives the same
+// result before and after the cirrus-* images are pinned. An image that is not pinned keeps its made-up digest.
+function checkoutProvenance() {
+  return provenanceDocument({ images: provenanceDocument().images.map((entry) => {
+    const current = pins.find(({ id }) => id === IMAGE_PINS[entry.workload])?.current;
+    const digest = /@(sha256:[a-f0-9]{64})$/.exec(current ?? "")?.[1];
+    return digest ? { ...entry, image: `registry.invalid/${entry.workload}@${digest}`, digest } : entry;
+  }) });
+}
 const context = { requiredWorkloads: workloads };
 
 test("provenance: a complete observed document is accepted and keeps observed values", () => {
@@ -266,6 +275,25 @@ test("provenance: the eleven workloads are required and extra workloads are reco
   assert.deepEqual(outcome.observed.images.find(({ workload }) => workload === "other"),
     { ...extra, required: false, matchesConfigured: null });
   assert.ok(outcome.observed.images.filter(({ required }) => required).length === workloads.length);
+});
+
+test("image pins: each workload is compared with its own key in versions.toml", () => {
+  assert.deepEqual(IMAGE_PINS, {
+    auth: "cirrus-auth",
+    students: "cirrus-students",
+    recognition: "cirrus-recognition",
+    "recognition-api": "cirrus-recognition",
+    attendance: "cirrus-attendance",
+    "attendance-finalizer": "cirrus-attendance",
+    notifications: "cirrus-notifications",
+    "teacher-web": "cirrus-teacher-web",
+    migrations: "cirrus-migrations",
+    postgresql: "postgres",
+    kafka: "kafka",
+    gateway: "traefik",
+  });
+  const keys = pins.map(({ id }) => id);
+  for (const key of Object.values(IMAGE_PINS)) assert.ok(keys.includes(key), key);
 });
 
 test("provenance: collectedAt in the future or older than 24 hours blocks", () => {
@@ -305,20 +333,24 @@ test("provenance: missing or malformed fields block instead of passing", () => {
   }
 });
 
-test("provenance: an image reference must carry its own digest when it names one", () => {
-  const [first, ...rest] = provenanceDocument().images;
-  const image = `${first.image.split("@")[0]}@sha256:${"d".repeat(64)}`;
-  assert.equal(validateProvenance(provenanceDocument({ images: [{ ...first, image }, ...rest] }), configured, headSha, context).status,
-    "invalid");
-});
-
 const withImage = (workload, change) => provenanceDocument({ images: provenanceDocument().images.map((entry) =>
   entry.workload === workload ? { ...entry, ...change } : entry) });
+
+test("provenance: an image reference must name its repository and end with its own digest", () => {
+  const { image: good, digest } = provenanceDocument().images[0];
+  const repository = good.split("@")[0];
+  assert.equal(validateProvenance(withImage("auth", { image: good }), configured, headSha, context).status, "ok");
+  for (const image of [repository, `${repository}:1`, digest, `@${digest}`, `${repository}${digest}`,
+    `${repository}@sha256:${"d".repeat(64)}`, `${good}0`, `${good} `, ` ${good}`, `a@${good}`, "", undefined, 1]) {
+    const outcome = validateProvenance(withImage("auth", { image }), configured, headSha, context);
+    assert.deepEqual([outcome.status, outcome.problems], ["invalid", ["provenance.images"]], String(image));
+  }
+});
 
 test("provenance: a malformed digest alone blocks", () => {
   const digest = pinOf("auth").split("@")[1];
   for (const bad of [digest.toUpperCase().replace("SHA256", "sha256"), digest.slice(0, -1), `${digest}0`, digest.slice(7)]) {
-    const outcome = validateProvenance(withImage("auth", { image: "registry.invalid/auth:1", digest: bad }), configured,
+    const outcome = validateProvenance(withImage("auth", { image: `registry.invalid/auth@${bad}`, digest: bad }), configured,
       headSha, context);
     assert.deepEqual([outcome.status, outcome.problems], ["invalid", ["provenance.images"]], bad);
   }
@@ -612,7 +644,7 @@ test("deployment: a model checksum mismatch fails before contacting the service"
 test("deployment: an unreachable service blocks, is labelled stand-in on loopback and leaks no secret", async () => {
   await withDirectory(async (directory) => {
     const path = join(directory, "unreachable.json");
-    const inputs = await deploymentInputs(directory);
+    const inputs = await deploymentInputs(directory, { provenance: checkoutProvenance() });
     const run = runAcceptance(["--mode", "deployment", "--base-url", `https://127.0.0.1:${await closedPort()}`, ...inputs,
       "--report", path]);
     assert.equal(run.status, 2, run.stderr);
@@ -639,7 +671,7 @@ test("deployment: a server certificate from another CA fails TLS verification", 
     await new Promise((done) => server.listen(0, "127.0.0.1", done));
     try {
       const path = join(directory, "tls.json");
-      const inputs = await deploymentInputs(directory, { ca: trusted.ca });
+      const inputs = await deploymentInputs(directory, { ca: trusted.ca, provenance: checkoutProvenance() });
       const run = await runAcceptanceAsync(["--mode", "deployment", "--base-url", `https://127.0.0.1:${server.address().port}`,
         ...inputs, "--report", path]);
       assert.equal(run.status, 1, run.stderr);
@@ -861,6 +893,32 @@ test("image pins: a missing pin blocks a deployment but not a stand-in, a differ
   for (const target of [{ address: "192.0.2.10" }, { address: "127.0.0.1", standIn: true }]) {
     const { report, calls } = await drive({ ...target, provenance: withImage("kafka", { image: `other@${digest}`, digest }) });
     assert.deepEqual(report.result, { status: "failed", reason: "image_digest_mismatch", workloads: ["kafka"] });
+    assert.deepEqual(calls, []);
+  }
+});
+
+test("required workloads: a deployment without a workload that the runner adds blocks before any contact", async () => {
+  for (const missing of ["teacher-web", "recognition-api", "attendance-finalizer"]) {
+    const images = provenanceDocument().images.filter(({ workload }) => workload !== missing);
+    const { report, calls } = await drive({ address: "192.0.2.10", provenance: provenanceDocument({ images }) });
+    assert.deepEqual(report.result, { status: "blocked", reason: "deployment_input_invalid",
+      problems: ["provenance.images"] }, missing);
+    assert.deepEqual(calls, []);
+    assert.equal(report.target.deploymentEvidence, false);
+  }
+});
+
+test("image pins: an observed migrations image without a pin blocks a deployment", async () => {
+  const digest = digestOf("cirrus-migrations");
+  const migrations = { workload: "migrations", image: `registry.invalid/cirrus-migrations@${digest}`, digest,
+    platform: "linux/amd64" };
+  const provenance = provenanceDocument({ images: [...provenanceDocument().images, migrations] });
+  const withPin = (current) => syntheticPins.map((entry) => entry.id === "cirrus-migrations" ? { ...entry, current } : entry);
+  const pinned = await drive({ address: "192.0.2.10", provenance });
+  assert.equal(pinned.report.result.status, "passed");
+  for (const entries of [withPin("not built"), syntheticPins.filter(({ id }) => id !== "cirrus-migrations")]) {
+    const { report, calls } = await drive({ address: "192.0.2.10", provenance, entries });
+    assert.deepEqual(report.result, { status: "blocked", reason: "image_pin_missing", workloads: ["migrations"] });
     assert.deepEqual(calls, []);
   }
 });
