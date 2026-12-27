@@ -81,26 +81,37 @@ The roster and CSV both list `SYN-003`, `SYN-001`, `SYN-006`, `SYN-002`,
 candidate's committed files before the run, and compare the actual reviewed
 export byte for byte with that candidate's CSV. These local fixture checks are
 not evidence that the deployed roster or export exists.
+The frozen photo is `generated-two-faces.png` from `s02-09-fixture-v1`,
+SHA-256 `f9906307bfa76ba8f8435d9cdbf82881e33585d23e9b6f82c301a8f7e4e49793`.
+It depicts two fictional adults and is not committed. The golden P/A values
+are predefined human decisions, not recognition results.
+
+Follow the current [#158 release acceptance runbook](https://github.com/nine11-tech/CIRRUS/pull/158)
+for the ordered live procedure; this index records R3's evidence boundaries.
 
 1. Keep the #61 integration release at PostgreSQL x1 and Kafka x1. The #60 HA
    profile is a separate exercise. Confirm #57 and #58, the exact candidate,
-   signed images and release-specific role and chart configuration before use.
+   images pinned by digest and release-specific role and chart configuration before use.
 2. The scoped `cirrus-admin` implementation in
    [#204](https://github.com/nine11-tech/CIRRUS/pull/204) is merged; its live
    Keystone policy, provisioning and authorization remain unverified. Only after
-   deployment and verification, an authorized operator may use #202's documented
+   deployment and verification, an authorized operator may use the merged #202's documented
    `scripts.kubernetes.import_demo_roster` helper with a protected admin token,
-   synthetic mode, the real gateway CA and explicit `--apply`. First run its
-   read-only mode. The helper verifies the exact ordered current roster and stops
+   synthetic mode, the real gateway CA, `--read-token-file` and explicit `--apply`.
+   Run it from the demo client VM in the demo project, subject to the host capacity
+   go/no-go. First run its read-only mode; a 404 on an empty deployment is expected.
+   The helper verifies the exact ordered current roster and stops
    on denial or conflict. Do not bypass authorization or write another service's
-   database. Remove the temporary administrator assignment after the approved
-   load and verify revocation. No real roster load is reported here.
+   database. Following the [Auth roster administrator instructions](../../../services/auth/README.md),
+   delete the temporary bearer file, remove the user from the group, delete the
+   temporary `cirrus-admin` user and verify revocation. No real roster load is reported here.
 3. Record the actual login and grants without credentials. Compare
    `attendance_api`, `attendance_finalizer` and `students_api` against the
    candidate's respective files in `database/roles/`; they are the authoritative
    expected privileges, including column-level grants. Read-only operator checks
    should capture `session_user`, `current_user`, and `pg_roles` flags
-   `rolsuper`, `rolcreaterole`, `rolcreatedb`, `rolbypassrls` and `rolcanlogin`,
+   `rolsuper`, `rolcreaterole`, `rolcreatedb`, `rolbypassrls`, `rolreplication`,
+   `rolinherit` and `rolcanlogin`,
    plus schema, table, column and function privileges. Verify, among other
    boundaries, that Students has no Attendance writes, Attendance has no Students
    writes, and the finalizer has no `INSERT` on its outbox and can update only
@@ -112,11 +123,18 @@ not evidence that the deployed roster or export exists.
    and IP identity, against the actual allocated address. Record TLS success,
    endpoint and HTTP status; an authenticated API call may be needed to establish
    routing. Also record wrong-CA and wrong-IP rejection. Do not disable
-   certificate or hostname verification. Pod reachability remains unverified.
-5. The authorized teacher performs the synthetic workflow and explicit human
-   review before finalization. Capture export status, content type, six ordered
-   rows, byte comparison and both SHA-256 values. The fixed synthetic decisions
-   are in `tests/fixtures/attendance/review-decisions.json`.
+   certificate or hostname verification. The approved gateway 443 rule admits
+   `172.24.4.167/32`; one extra /32 for the source actually observed from a
+   general-pool pod is approved under #57's scope. R2 must capture that source
+   and verify CA-checked HTTPS; pod reachability remains unverified.
+5. The runner uses the teacher account to enter the predefined P/A decisions in
+   the [January 3 review plan](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098226295)
+   (local [exact copy](s03-24-review-plan.json), SHA-256
+   `1fe6f4ce84bf541ba5c95501935182f16c9b48350a7227bede04e1a033080214`).
+   Resolve the actual live face IDs using the plan's unlinked default; do not
+   attribute identity or attendance decisions to recognition. The mock-only
+   `review-decisions.json` must not be submitted to the live run. Capture export
+   status, content type, six ordered rows, byte comparison and both hashes.
 6. Agree the burst count, rate, timeout and replica cap before starting. The
    existing `scripts/kubernetes/burst_collect.py` samples lag and Ready replicas
    and independently reconciles acknowledged upload IDs with published events,
@@ -127,9 +145,10 @@ not evidence that the deployed roster or export exists.
    Missing, duplicated, failed or DLQ outcomes must be reported rather than
    inferred away from a zero lag. No burst or live integration result is claimed.
 
-PR #202 is draft pending current-head reviews; #205 is the separate chart handoff.
-The approved-host plan, real gateway and real Keystone observations remain
-dependencies. Store sanitized captures in the controlled evidence location;
+PRs #202 and #204 are merged, not verified as deployed; #205 is the separate
+chart handoff. The host plan, real gateway and real Keystone observations remain
+dependencies. Store sanitized captures in the controlled untracked evidence directory
+described in [release acceptance](../../operations/release-acceptance.md);
 never record credentials, tokens, images, embeddings or raw database dumps.
 
 ## Local REST rehearsal · 23 December 2026, after the #173 reviews
