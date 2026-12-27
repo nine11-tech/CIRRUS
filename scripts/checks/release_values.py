@@ -18,8 +18,10 @@
    Recognition API's project is Attendance's: Attendance reads rosters with a token for its own
    project, which Students refuses for any other (services/students/http.py authorize), and
    Attendance refuses the Recognition API's token for any other project
-   (services/attendance/http.py). Each Keystone service project ID passes the services' own check
-   (services/auth/keystone.py _ID). Each service runs its own image: the versions.toml key of its
+   (services/attendance/http.py). The four Keystone service project IDs (Auth, Students,
+   Attendance, Recognition API) are the CIRRUS project too, 32 lowercase hex: one CIRRUS project
+   for every service in DevStack (decision on #209, to confirm by @khalidfaqir; the services
+   themselves only check services/auth/keystone.py _ID). Each service runs its own image: the versions.toml key of its
    image (cirrus-auth for Auth, ...) is the one EXPECTED_IMAGES gives it.
 
     python3 -B scripts/checks/release_values.py --pin-images   (make release-values-pin)
@@ -52,8 +54,6 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import k8s_render  # noqa: E402
 import pins  # noqa: E402
-sys.path.insert(0, str(ROOT))
-from services.auth import keystone  # noqa: E402
 
 TEMPLATE = ROOT / 'infrastructure/kubernetes/values-release.example.yaml'
 CHART_VALUES = f'{k8s_render.CHART}/values.yaml'
@@ -65,6 +65,8 @@ ATTENDANCE, RECOGNITION = 'services.attendance', 'services.recognition'
 # Exactly the project scope check of infrastructure/swift/http_adapter.py (both providers):
 # re.fullmatch(r"[a-f0-9]{32}", project_id). tests/test_release_values.py runs both on the same IDs.
 SWIFT_PROJECT_ID = re.compile(r'[a-f0-9]{32}')
+SERVICE_PROJECTS = tuple(f'services.{service}.env.CIRRUS_KEYSTONE_SERVICE_PROJECT_ID'
+                         for service in ('auth', 'students', 'attendance', 'recognition-api'))
 IMAGE_LINE = re.compile(r'^([ \t]*image:[ \t]*)(\S+)([ \t]*(?:#.*)?)$', re.M)
 
 
@@ -126,9 +128,14 @@ def consistency(text):
              'Attendance refuses the Recognition API\'s token for any other project (services/attendance/http.py)')):
         if path in values and values[path] != project:
             problems.append(f'{path} must equal {ATTENDANCE}.env.CIRRUS_ATTENDANCE_PROJECT_ID: {reason}')
-    for path, value in sorted(values.items()):
-        if path.endswith('.env.CIRRUS_KEYSTONE_SERVICE_PROJECT_ID') and not keystone._ID.fullmatch(value):
-            problems.append(f'{path} is not a Keystone project ID the services accept (services/auth/keystone.py _ID)')
+    for path in SERVICE_PROJECTS:
+        if path not in values:
+            continue
+        if not SWIFT_PROJECT_ID.fullmatch(values[path]):
+            problems.append(f'{path} must be exactly 32 lowercase hex characters, a Keystone project ID')
+        if values[path] != project:
+            problems.append(f'{path} must equal {ATTENDANCE}.env.CIRRUS_ATTENDANCE_PROJECT_ID: one CIRRUS project '
+                            'for every service (decision on #209, to confirm by @khalidfaqir)')
     for path, key in EXPECTED_IMAGES.items():
         if path in values and image_key(values[path]) != key:
             problems.append(f'{path} must be the {key} image, not {image_key(values[path])}')
@@ -223,9 +230,9 @@ def expected_pending(manifest):
 
 def synthetic_fill(text):
     """(filled text, synthetic image refs): real-looking made-up values for every pending input."""
-    cirrus, service = (secrets.token_hex(16) for _ in range(2))
+    cirrus = secrets.token_hex(16)
     values = {
-        'CIRRUS project ID': cirrus, 'Keystone service project ID': service,
+        'CIRRUS project ID': cirrus,
         'Swift storage URL': f'https://swift.fixture.invalid/v1/AUTH_{cirrus}',
         'Swift container for photos': 'cirrus-photos', 'photo retention in seconds': '86400',
         'floating IP': '203.0.113.10',

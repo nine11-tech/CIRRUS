@@ -40,7 +40,7 @@ services:
     image: ghcr.io/nine11-tech/cirrus-auth:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
     env:
       # Project of the Keystone validation credential (from @khalidfaqir, private).
-      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(Keystone service project ID; from @khalidfaqir)"
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
   students:
     # Published digest from #208 (@oubellaismail).
     image: ghcr.io/nine11-tech/cirrus-students:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
@@ -48,7 +48,7 @@ services:
       # The CIRRUS project the roster belongs to; a module of cirrus-module-scopes must be on it
       # (from @khalidfaqir, private).
       CIRRUS_STUDENTS_PROJECT_ID: "PENDING(CIRRUS project ID; from @khalidfaqir)"
-      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(Keystone service project ID; from @khalidfaqir)"
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
   attendance:
     # Published digest from #208 (@oubellaismail).
     image: ghcr.io/nine11-tech/cirrus-attendance:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
@@ -64,7 +64,7 @@ services:
       CIRRUS_SWIFT_RETENTION_SECONDS: "PENDING(photo retention in seconds; from @nine11-tech)"
       # The chart runs runtime_factory:attendance_config, which uses the live Keystone validator
       # itself (#202), so there is no Attendance factory setting.
-      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(Keystone service project ID; from @khalidfaqir)"
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
   attendance-finalizer:
     # The attendance image from #208 (@oubellaismail), the same digest as services.attendance.
     # It has no other input: its settings are fixed by the chart (#205).
@@ -90,7 +90,7 @@ services:
       CIRRUS_RECOGNITION_PROJECT_ID: "PENDING(CIRRUS project ID; from @khalidfaqir)"
       # CIRRUS_ATTENDANCE_BASE_URL is not set here: the chart builds it from gateway.floatingIp.
       CIRRUS_RECOGNITION_AUTH_FACTORY: services.auth.keystone:recognition_validator
-      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(Keystone service project ID; from @khalidfaqir)"
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
   teacher-web:
     # make web-image-release VITE_KEYSTONE_PROJECT_ID=<CIRRUS project ID>, published digest
     # (@oubellaismail).

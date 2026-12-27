@@ -15,7 +15,7 @@ cluster or real values yet.
 
 | Input | From | Used in |
 | --- | --- | --- |
-| Keystone project IDs (CIRRUS project, validation credential's project) | @khalidfaqir, privately | step 2 (`ids.json`), step 4 (values) |
+| The CIRRUS project ID: every service's project, and the Keystone service project of all four (Auth, Students, Attendance, Recognition API) too, one CIRRUS project in DevStack (decision on #209, to confirm by @khalidfaqir) | @khalidfaqir, privately | step 2 (`ids.json`), step 4 (values) |
 | Keystone user IDs of the Attendance and Recognition service users | @khalidfaqir, privately | step 2 |
 | Application credentials (validation, Swift uploader and reader, Recognition service user) | @khalidfaqir, privately | step 3 |
 | Swift project, storage URL, container; DevStack CA bundle | @khalidfaqir, privately | steps 3 and 4 |
@@ -91,12 +91,15 @@ file per key, mode 0600, folders mode 0700. The DSNs (`dsn`) are one line each f
 16–128 character password of letters, digits, `_` and `-` (for example `openssl rand -hex 24`).
 Write the PostgreSQL superuser `password` with `printf '%s'` (no newline). Copy in the step 1
 and 2 files and the gateway pair (`tls.crt`, `tls.key`) from `gateway-cert.sh`. Then check
-it, which creates nothing and prints no value. `--valid-until` is the end of the approved run
-window in UTC (on #61): every certificate in the folder must still be valid then.
+it, which creates nothing and prints no value. `--valid-until` is the end of the run window in
+UTC: every certificate in the folder must still be valid then. The proposed end is
+`2027-01-05T23:59:59Z` (the January 3 checkpoint, the January 4 sign-off and one day of slack),
+pending @nine11-tech's confirmation on #61; use the confirmed value if it differs. Certificates
+issued on January 2 for 14 days end on January 16, well after it.
 
 ```bash
 python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --gateway-ip <floating IP> \
-    --valid-until <end of the run window, e.g. 2027-01-16T00:00:00Z>
+    --valid-until 2027-01-05T23:59:59Z
 ```
 
 When it passes, create the namespace if needed and apply:
@@ -104,7 +107,7 @@ When it passes, create the namespace if needed and apply:
 ```bash
 kubectl --context <context> create namespace cirrus
 python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --apply --context <context> \
-    --valid-until <end of the run window>
+    --valid-until 2027-01-05T23:59:59Z
 ```
 
 Keystone runs on DevStack, outside the cluster, so the gateway reaches it through an
@@ -150,7 +153,9 @@ hand. With nothing pending, it refuses values the services would refuse at start
   never a UUID with dashes);
 - Students' and the Recognition API's project must be Attendance's: Students refuses
   Attendance's roster token for another project, and Attendance refuses the Recognition API's;
-- each Keystone service project ID must pass the services' own check (`keystone.py` `_ID`);
+- each of the four `CIRRUS_KEYSTONE_SERVICE_PROJECT_ID` values must be the CIRRUS project too, 32
+  lowercase hex (decision on #209: one CIRRUS project for every service, to confirm by
+  @khalidfaqir; the rule relaxes if DevStack has a separate service project);
 - each service must run its own image (the Students image for Auth is refused);
 - each Swift storage URL must be `.../v1/AUTH_<that project>`;
 - Recognition's Swift values must equal Attendance's;

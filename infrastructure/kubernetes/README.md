@@ -516,8 +516,8 @@ fill in, and who gives it. `make release-values-check VALUES=<copy>` refuses a c
 over, or with values the services refuse at start (a Swift project other than the Attendance
 project or not 32 lowercase hex characters, a storage URL for another account, Recognition's
 Swift values differing from Attendance's, a finalizer image other than attendance's, a Students
-or Recognition API project other than Attendance's, a Keystone service project ID the services
-refuse, a service given another service's image). Once
+or Recognition API project other than Attendance's, a Keystone service project ID other than
+the CIRRUS project, a service given another service's image). Once
 versions.toml pins an image, `make release-values-pin` rewrites the template's placeholder for
 it, so `make pins` still passes. The order for January 3 is in the
 [checkpoint 2 runbook](../../docs/operations/checkpoint2-deploy.md).

@@ -168,19 +168,31 @@ class Template(unittest.TestCase):
                     self.assertTrue(any(f'.{name} must equal services.attendance.env.CIRRUS_ATTENDANCE_PROJECT_ID'
                                         in p for p in found), found)
 
-    def test_keystone_service_project_ids_pass_the_services_check(self):
+    def test_each_keystone_service_project_is_the_cirrus_project(self):
+        """Decision on #209: all four are the CIRRUS project (Attendance's), 32 lowercase hex."""
         filled, _ = release_values.synthetic_fill(self.text)
-        line = re.search(r'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "([^"]+)"', filled)
+        project = release_values.project_of(filled)
         self.assertEqual(release_values.consistency(filled), [])
-        for good in ('service', 'a' * 32, 'Service_1.x-y'):
-            with self.subTest(good=good):
-                self.assertEqual(release_values.consistency(filled.replace(line[0], line[0].replace(line[1], good))), [])
-        # An empty value is the chart's own refusal (a deployment input), not this one.
-        for bad in ('has space', 'bad/slash', '-leading', 'x' * 129, '\u00e9'):
-            with self.subTest(bad=bad):
-                found = release_values.consistency(filled.replace(line[0], line[0].replace(line[1], bad)))
-                self.assertEqual(sum('CIRRUS_KEYSTONE_SERVICE_PROJECT_ID is not a Keystone project ID' in p
-                                     for p in found), 4, found)
+        self.assertEqual(len(release_values.SERVICE_PROJECTS), 4)
+        for path in release_values.SERVICE_PROJECTS:
+            self.assertEqual(dict(release_values.scalars(filled))[path], f'"{project}"', path)
+            service = path.split('.')[1]
+            head, rest = filled.split(f'\n  {service}:\n', 1)
+            line = f'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "{project}"'
+            self.assertIn(line, rest)
+            for bad, reasons in (('a' * 32 if project != 'a' * 32 else 'b' * 32, ('must equal',)),
+                                 ('service', ('32 lowercase hex', 'must equal')),
+                                 (project.upper(), ('32 lowercase hex', 'must equal')),
+                                 (project[:31], ('32 lowercase hex', 'must equal')),
+                                 (project + '0', ('32 lowercase hex', 'must equal')),
+                                 ('01234567-89ab-cdef-0123-456789abcdef', ('32 lowercase hex', 'must equal'))):
+                with self.subTest(path=path, bad=bad):
+                    changed = head + f'\n  {service}:\n' + rest.replace(line, f'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "{bad}"', 1)
+                    found = release_values.consistency(changed)
+                    mine = [p for p in found if p.startswith(path + ' ')]
+                    for reason in reasons:
+                        self.assertTrue(any(reason in p for p in mine), found)
+                    self.assertFalse([p for p in found if not p.startswith(path + ' ')], found)
 
     def test_each_service_runs_its_own_image(self):
         filled, _ = release_values.synthetic_fill(self.text)
