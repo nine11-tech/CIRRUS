@@ -1,7 +1,7 @@
 """S03-24 (#61): check a private input folder, then create every Secret and ConfigMap the release needs.
 
-    python3 -B scripts/kubernetes/deploy_objects.py INPUT [--namespace cirrus]                 (dry run)
-    python3 -B scripts/kubernetes/deploy_objects.py INPUT --apply --context CONTEXT [--kubectl PATH]
+    python3 -B scripts/kubernetes/deploy_objects.py INPUT --valid-until TIME [--namespace cirrus]   (dry run)
+    python3 -B scripts/kubernetes/deploy_objects.py INPUT --valid-until TIME --apply --context CONTEXT [--kubectl PATH]
     python3 -B scripts/kubernetes/deploy_objects.py --list
 
 The objects come from the chart, never from a list kept here (objects()):
@@ -37,6 +37,9 @@ then checked with the parsers the services use where they can run here:
   tls.crt, tls.key   the gateway pair: the key matches, and it verifies against cirrus-gateway-ca
                      (--gateway-ip also checks the address)
   ca.pem, ca.crt     PEM CA certificates only (one or more), each CA:TRUE
+Every certificate in keystore.pem, tls.crt and the CA files must still be valid at --valid-until,
+the end of the run window (ISO 8601 with an offset, e.g. 2027-01-16T00:00:00Z): openssl x509
+-checkend. A certificate that would end during the run is refused now, not found on the day.
 Nothing is created unless every check passes.
 
 The dry run (default) prints, for each object, the kubectl command --apply runs and the object
@@ -53,6 +56,7 @@ Needs Python 3.12+, OpenSSL 3 and, for --apply, kubectl. Exit 0 = done, 1 = a ch
 import argparse
 import ast
 import base64
+from datetime import datetime, timezone
 import json
 import os
 from pathlib import Path
@@ -328,6 +332,28 @@ def openssl(*args, data=None):
     return result.returncode, result.stdout
 
 
+def check_lifetime(path, checkend):
+    """Refuse a file holding a certificate that ends within checkend seconds (before the run window ends)."""
+    try:
+        certificates = [der for label, der in pem_blocks(path.read_bytes()) if label == 'CERTIFICATE']
+    except (ValueError, base64.binascii.Error):
+        return  # the file's own check names it
+    for der in certificates:
+        if openssl('x509', '-inform', 'DER', '-noout', '-checkend', checkend, data=der)[0]:
+            raise Problem(f'{path}: a certificate ends before the end of the run window (--valid-until)')
+
+
+def run_window_seconds(text, now=None):
+    """Seconds from now to the end of the run window; ValueError unless it is a future time with an offset."""
+    when = datetime.fromisoformat(text)
+    if when.tzinfo is None:
+        raise ValueError('needs a UTC offset, for example 2027-01-16T00:00:00Z')
+    seconds = int((when - (now or datetime.now(timezone.utc))).total_seconds())
+    if seconds <= 0:
+        raise ValueError('is not in the future')
+    return seconds
+
+
 def check_ca_bundle(path):
     try:
         blocks = pem_blocks(path.read_bytes())
@@ -394,7 +420,7 @@ def check_gateway_pair(cert_path, key_path, ca_path, gateway_ip):
         raise Problem(f'{cert_path}: does not verify against {ca_path}' + (f' for {gateway_ip}' if gateway_ip else ''))
 
 
-def check_contents(root, wanted, namespace, gateway_ip=None):
+def check_contents(root, wanted, namespace, gateway_ip=None, checkend=None):
     problems, logins, database = [], role_logins(), postgres_database()
     path = {(kind, name, key): root / folder_name(kind) / name / key for (kind, name), keys in wanted.items()
             for key in keys}
@@ -439,6 +465,8 @@ def check_contents(root, wanted, namespace, gateway_ip=None):
                         path.get(('ConfigMap', GATEWAY_CA, 'ca.pem'), root / 'missing'), gateway_ip)
         elif key != 'service-identities.json':
             problems.append(f'{file}: no check for Secret key {key}')
+        if checkend is not None and (key in CA_KEYS or key in ('keystore.pem', 'tls.crt')):
+            attempt(check_lifetime, file, checkend)
     for (kind, name, key), file in path.items():
         if key == 'service-identities.json':
             if scopes is None:
@@ -534,6 +562,8 @@ def main(argv=None):
     parser.add_argument('--context', help='kubectl context, required with --apply')
     parser.add_argument('--kubectl', default='kubectl')
     parser.add_argument('--gateway-ip', help='also check the gateway certificate for this address')
+    parser.add_argument('--valid-until', metavar='TIME',
+                        help='the end of the run window (ISO 8601 with an offset); required with INPUT')
     args = parser.parse_args(argv)
     wanted = objects()
     if args.list:
@@ -544,6 +574,12 @@ def main(argv=None):
         parser.error('INPUT is required')
     if args.apply and not args.context:
         parser.error('--apply needs --context')
+    if not args.valid_until:
+        parser.error('--valid-until is required: the end of the run window, for example 2027-01-16T00:00:00Z')
+    try:
+        checkend = run_window_seconds(args.valid_until)
+    except ValueError as error:
+        parser.error(f'--valid-until {args.valid_until}: {error}')
     if not re.fullmatch(r'[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?', args.namespace):
         parser.error('invalid namespace')
     if not shutil.which('openssl'):
@@ -556,7 +592,7 @@ def main(argv=None):
     try:
         problems = layout(root, wanted)
         if not problems:
-            problems = check_contents(root, wanted, args.namespace, args.gateway_ip)
+            problems = check_contents(root, wanted, args.namespace, args.gateway_ip, checkend)
     except Problem as problem:
         problems = [str(problem)]
     except (OSError, UnicodeError) as error:

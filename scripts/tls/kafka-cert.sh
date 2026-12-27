@@ -132,8 +132,14 @@ issue() {  # issue CA_DIR OUT_DIR NAMESPACE
     empty_dir "$out"
     cert_days="$(days "${CIRRUS_CERT_DAYS:-}" 7 30)"
     sans="$(names "$ns" | sed 's/^/DNS:/' | paste -sd, -)"
+    # The broker key is written to work first: remove it on every exit, also after Ctrl-C (INT),
+    # TERM or HUP. A POSIX sh runs no EXIT trap when a signal kills it, so each signal exits instead.
+    work=""
+    trap '[ -z "$work" ] || rm -rf "$work"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    trap 'exit 129' HUP
     work="$(mktemp -d)"
-    trap 'rm -rf "$work"' EXIT
     printf '%s\n' 'basicConstraints=critical,CA:FALSE' 'keyUsage=critical,digitalSignature' \
         'extendedKeyUsage=serverAuth' "subjectAltName=$sans" \
         'subjectKeyIdentifier=hash' 'authorityKeyIdentifier=keyid' > "$work/broker.ext"

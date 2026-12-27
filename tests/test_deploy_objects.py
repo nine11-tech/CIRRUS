@@ -6,6 +6,7 @@ gateway-cert.sh); the pinned Python image and the CI runner have it.
 """
 import base64
 import contextlib
+from datetime import datetime, timedelta, timezone
 import io
 import json
 import os
@@ -145,6 +146,29 @@ class Validation(Inputs, unittest.TestCase):
     def test_synthetic_inputs_pass(self):
         self.assertEqual(self.problems(), [])
         self.assertEqual(self.problems(gateway_ip=synthetic_inputs.GATEWAY_IP), [])
+
+    def test_certificates_must_outlast_the_run_window(self):
+        """Synthetic lifetimes: the other CA files 2 days, the Kafka keystore and the gateway pair 7
+        (the scripts' default), the Kafka and gateway CAs 30 (the scripts' default)."""
+        wanted, day = objects_module.objects(), 86400
+        self.assertEqual(objects_module.check_contents(self.root, wanted, 'cirrus', checkend=day), [])
+        ending = lambda found: {p.split(':', 1)[0].rsplit('/', 2)[-2] for p in found  # noqa: E731
+                                if 'ends before the end of the run window' in p}
+        script_cas = {objects_module.KAFKA_CA, objects_module.GATEWAY_CA}
+        other_cas = {name for (kind, name) in wanted if kind == 'ConfigMap'} - script_cas
+        leaves = {'cirrus-kafka-tls', 'cirrus-gateway-tls'}
+        for days, refused in ((3, other_cas), (8, other_cas | leaves), (31, other_cas | leaves | script_cas)):
+            with self.subTest(days=days):
+                found = objects_module.check_contents(self.root, wanted, 'cirrus', checkend=days * day)
+                self.assertEqual(ending(found), refused, found)
+
+    def test_run_window_end(self):
+        now = datetime(2027, 1, 2, 12, tzinfo=timezone.utc)
+        self.assertEqual(objects_module.run_window_seconds('2027-01-16T00:00:00Z', now), 13 * 86400 + 12 * 3600)
+        self.assertEqual(objects_module.run_window_seconds('2027-01-02T14:00:00+01:00', now), 3600)
+        for bad in ('2027-01-16T00:00:00', '2027-01-02T12:00:00Z', '2027-01-01T00:00:00Z', 'January 16', ''):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                objects_module.run_window_seconds(bad, now)
 
     def test_gateway_ip_is_checked_when_given(self):
         found = self.problems(gateway_ip='203.0.113.11')
@@ -339,13 +363,15 @@ class Apply(Inputs, unittest.TestCase):
         (self.bin / 'kubectl').write_text(FAKE_KUBECTL)
         (self.bin / 'kubectl').chmod(0o755)
         self.log, self.stdin = self.bin / 'argv.log', self.bin / 'stdin.log'
+        self.window, self.no_window = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(), False
 
     def main(self, *args, env=None):
         out, err = io.StringIO(), io.StringIO()
         environment = {'FAKE_LOG': str(self.log), 'FAKE_STDIN': str(self.stdin), **(env or {})}
         with mock.patch.dict(os.environ, environment), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
-                status = objects_module.main([str(self.root), *args])
+                status = objects_module.main([str(self.root), *args] + (
+                    [] if '--valid-until' in args or self.no_window else ['--valid-until', self.window]))
             except SystemExit as exit_:
                 status = exit_.code
         return status, out.getvalue(), err.getvalue()
@@ -358,6 +384,27 @@ class Apply(Inputs, unittest.TestCase):
                 found += [data, base64.b64encode(data)]
                 found += [line.strip() for line in data.splitlines() if len(line.strip()) >= 12 and b'-----' not in line]
         return [v for v in found if len(v) >= 12]
+
+    def test_the_run_window_end_is_required(self):
+        self.no_window = True
+        status, _, err = self.main()
+        self.assertEqual(status, 2)
+        self.assertIn('--valid-until is required', err)
+        for bad in ('2027-01-16T00:00:00', '2000-01-01T00:00:00Z'):
+            with self.subTest(bad=bad):
+                status, _, err = self.main('--valid-until', bad)
+                self.assertEqual(status, 2)
+                self.assertIn(f'--valid-until {bad}:', err)
+        self.assertFalse(self.log.exists())
+
+    def test_a_certificate_ending_in_the_window_creates_nothing(self):
+        later = (datetime.now(timezone.utc) + timedelta(days=8)).isoformat()
+        status, _, err = self.main('--apply', '--context', 'x', '--kubectl', str(self.bin / 'kubectl'),
+                                   '--valid-until', later)
+        self.assertEqual(status, 1)
+        self.assertIn('nothing was created', err)
+        self.assertIn('cirrus-kafka-tls/keystore.pem: a certificate ends before the end of the run window', err)
+        self.assertFalse(self.log.exists(), 'kubectl ran although a certificate ends in the window')
 
     def test_apply_needs_a_context(self):
         status, _, err = self.main('--apply', '--kubectl', str(self.bin / 'kubectl'))

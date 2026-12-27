@@ -157,6 +157,42 @@ class Template(unittest.TestCase):
         self.assertFalse(any(p.startswith('services.attendance.env.CIRRUS_SWIFT_PROJECT_ID must be exactly')
                              for p in found), found)
 
+    def test_students_and_recognition_api_use_the_attendance_project(self):
+        filled, _ = release_values.synthetic_fill(self.text)
+        project = release_values.project_of(filled)
+        for name in ('CIRRUS_STUDENTS_PROJECT_ID', 'CIRRUS_RECOGNITION_PROJECT_ID'):
+            self.assertIn(f'{name}: "{project}"', filled)
+            for bad in ('a' * 32, 'not-a-project', project.upper()):
+                with self.subTest(name=name, bad=bad):
+                    found = release_values.consistency(filled.replace(f'{name}: "{project}"', f'{name}: "{bad}"'))
+                    self.assertTrue(any(f'.{name} must equal services.attendance.env.CIRRUS_ATTENDANCE_PROJECT_ID'
+                                        in p for p in found), found)
+
+    def test_keystone_service_project_ids_pass_the_services_check(self):
+        filled, _ = release_values.synthetic_fill(self.text)
+        line = re.search(r'CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "([^"]+)"', filled)
+        self.assertEqual(release_values.consistency(filled), [])
+        for good in ('service', 'a' * 32, 'Service_1.x-y'):
+            with self.subTest(good=good):
+                self.assertEqual(release_values.consistency(filled.replace(line[0], line[0].replace(line[1], good))), [])
+        # An empty value is the chart's own refusal (a deployment input), not this one.
+        for bad in ('has space', 'bad/slash', '-leading', 'x' * 129, '\u00e9'):
+            with self.subTest(bad=bad):
+                found = release_values.consistency(filled.replace(line[0], line[0].replace(line[1], bad)))
+                self.assertEqual(sum('CIRRUS_KEYSTONE_SERVICE_PROJECT_ID is not a Keystone project ID' in p
+                                     for p in found), 4, found)
+
+    def test_each_service_runs_its_own_image(self):
+        filled, _ = release_values.synthetic_fill(self.text)
+        values = dict(release_values.scalars(filled))
+        self.assertEqual(release_values.consistency(filled), [])
+        auth, students = values['services.auth.image'], values['services.students.image']
+        found = release_values.consistency(filled.replace(auth, students, 1))
+        self.assertIn('services.auth.image must be the cirrus-auth image, not cirrus-students', found)
+        teacher = values['services.teacher-web.image']
+        found = release_values.consistency(filled.replace(teacher, auth, 1))
+        self.assertIn('services.teacher-web.image must be the cirrus-teacher-web image, not cirrus-auth', found)
+
     def test_swap_refuses_a_missing_text(self):
         with self.assertRaises(AssertionError):
             release_values.swap('abc', 'x', 'y')
@@ -208,6 +244,35 @@ class SwiftProjectIdMatchesTheAdapter(unittest.TestCase):
 PUBLISHED = ('cirrus-auth', 'cirrus-students', 'cirrus-attendance', 'cirrus-notifications', 'cirrus-recognition')
 
 
+RELEASE_KEYS = sorted(set(release_values.EXPECTED_IMAGES.values()))
+
+
+def placeholder(key):
+    return f'ghcr.io/nine11-tech/{key}:0.0.0-placeholder@sha256:' + '0' * 64
+
+
+def unpublished_manifest(text):
+    """versions.toml text with every release image back at "tbd" with its placeholder (as #208's
+    tests do), so these tests start from the same state on dev and on candidate Y."""
+    for key in RELEASE_KEYS:
+        start = text.index(f'[images.{key}]\n')
+        end = text.find('\n[', start + 1)
+        end = len(text) if end < 0 else end + 1
+        body = re.sub(r'^placeholder = .*\n', '', text[start:end], flags=re.M)
+        body = re.sub(r'^current = .*$', 'current = "not published"', body, count=1, flags=re.M)
+        body = re.sub(r'^target = .*$', f'target = "TBD"\nplaceholder = "{placeholder(key)}"', body, count=1, flags=re.M)
+        body = re.sub(r'^status = .*$', 'status = "tbd"', body, count=1, flags=re.M)
+        text = text[:start] + body + text[end:]
+    return text
+
+
+def unpublished_images(text):
+    """A values file with every release image back at its placeholder."""
+    for key in RELEASE_KEYS:
+        text = re.sub(rf'(image:[ \t]*)\S*/{re.escape(key)}:\S+@sha256:[0-9a-f]{{64}}', rf'\g<1>{placeholder(key)}', text)
+    return text
+
+
 def publish(manifest_text, fixture_text, keys):
     """What #208's publish leaves (publish_service_images.py pin_files): each key's current and target
     a made-up pinned digest, status "candidate", placeholder line removed, and the render fixture's
@@ -238,8 +303,12 @@ class AfterThePublish(unittest.TestCase):
         self.root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.root)
         shutil.copytree(ROOT / 'infrastructure/kubernetes', self.root / 'infrastructure/kubernetes')
-        shutil.copy(ROOT / 'infrastructure/versions.toml', self.root / 'infrastructure/versions.toml')
+        # Start unpublished whatever this checkout is: on candidate Y the real files are pinned.
+        (self.root / 'infrastructure/versions.toml').write_text(
+            unpublished_manifest((ROOT / 'infrastructure/versions.toml').read_text(encoding='utf-8')), encoding='utf-8')
         self.template = self.root / 'infrastructure/kubernetes/values-release.example.yaml'
+        for path in (self.template, self.root / self.FIXTURE):
+            path.write_text(unpublished_images(path.read_text(encoding='utf-8')), encoding='utf-8')
 
     def publish(self, keys):
         manifest, fixture = (self.root / 'infrastructure/versions.toml'), (self.root / self.FIXTURE)
@@ -251,6 +320,15 @@ class AfterThePublish(unittest.TestCase):
 
     def pins_problems(self, manifest):
         return self.pins.check_manifest(manifest) + self.pins.check_images(self.root, manifest)
+
+    def test_the_unpublished_copy_is_the_dev_state(self):
+        manifest = release_values.load_manifest(self.root)
+        for key in RELEASE_KEYS:
+            self.assertEqual((manifest['images'][key]['status'], manifest['images'][key]['placeholder']),
+                             ('tbd', placeholder(key)))
+        text = self.template.read_text(encoding='utf-8')
+        self.assertEqual({path for path, _ in release_values.pending(text)}, release_values.expected_pending(manifest))
+        self.assertEqual(len(release_values.PLACEHOLDER.findall(text)), len(release_values.EXPECTED_IMAGES))
 
     def test_before_the_publish_the_kit_files_pass_pins(self):
         manifest = release_values.load_manifest(self.root)

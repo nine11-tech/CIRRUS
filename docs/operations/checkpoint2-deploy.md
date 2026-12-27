@@ -48,13 +48,17 @@ pass.
 ```bash
 mkdir -m 700 "$PRIVATE/kafka-ca" "$PRIVATE/kafka-out"
 sh scripts/tls/kafka-cert.sh ca "$PRIVATE/kafka-ca"
-sh scripts/tls/kafka-cert.sh issue "$PRIVATE/kafka-ca" "$PRIVATE/kafka-out"
+CIRRUS_CERT_DAYS=14 sh scripts/tls/kafka-cert.sh issue "$PRIVATE/kafka-ca" "$PRIVATE/kafka-out"
 ```
 
 `kafka-out/keystore.pem` becomes the Secret `cirrus-kafka-tls` and `kafka-out/ca.pem` the
 ConfigMap `cirrus-kafka-ca`. `kafka-ca/ca.key` stays where it is: it is never copied into the
-input folder. The certificate lasts 7 days by default (`CIRRUS_CERT_DAYS`, at most 30); issue it
-on January 2 or 3. [scripts/tls/README.md](../../scripts/tls/README.md#the-kafka-broker-certificate-kafka-certsh)
+input folder. Issue it on January 2 or 3 with `CIRRUS_CERT_DAYS=14` (the script's default is 7,
+at most 30): issued on January 2, a 7-day certificate ends on January 9, inside the run window.
+The CA lasts 30 days. Issue the gateway pair (`gateway-cert.sh`, #200) with
+`CIRRUS_CERT_DAYS=14` too: its default is also 7. Step 3 refuses any certificate, these two or a
+CA, that ends before the end of the run window.
+[scripts/tls/README.md](../../scripts/tls/README.md#the-kafka-broker-certificate-kafka-certsh)
 explains the names and the CA's name constraints.
 
 ## 2. Module scopes and service map
@@ -87,20 +91,46 @@ file per key, mode 0600, folders mode 0700. The DSNs (`dsn`) are one line each f
 16–128 character password of letters, digits, `_` and `-` (for example `openssl rand -hex 24`).
 Write the PostgreSQL superuser `password` with `printf '%s'` (no newline). Copy in the step 1
 and 2 files and the gateway pair (`tls.crt`, `tls.key`) from `gateway-cert.sh`. Then check
-it, which creates nothing and prints no value:
+it, which creates nothing and prints no value. `--valid-until` is the end of the approved run
+window in UTC (on #61): every certificate in the folder must still be valid then.
 
 ```bash
-python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --gateway-ip <floating IP>
+python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --gateway-ip <floating IP> \
+    --valid-until <end of the run window, e.g. 2027-01-16T00:00:00Z>
 ```
 
 When it passes, create the namespace if needed and apply:
 
 ```bash
 kubectl --context <context> create namespace cirrus
-python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --apply --context <context>
+python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --apply --context <context> \
+    --valid-until <end of the run window>
+```
+
+Keystone runs on DevStack, outside the cluster, so the gateway reaches it through an
+ExternalName Service that the deployer creates (the
+[gateway README](../../infrastructure/kubernetes/gateway/README.md#what-the-other-pieces-must-provide)).
+The host must be a name in Keystone's certificate, the one `cirrus-keystone-ca` verifies:
+
+```bash
+kubectl --context <context> -n cirrus create service externalname cirrus-keystone \
+    --external-name <Keystone host> --tcp=443:443
+```
+
+KEDA comes before the TriggerAuthentication: `TriggerAuthentication` is a KEDA resource, and the
+API server refuses it until KEDA's CRDs are installed. Install the pinned KEDA (`kubernetes.keda`
+in `infrastructure/versions.toml`: the release manifest checked by its SHA-256, its three images
+rewritten to the digests under `images.keda*`, as
+[keda_live_check.sh](../../scripts/kubernetes/keda_live_check.sh) does), wait until its
+Deployments in the `keda` namespace are Available, then:
+
+```bash
 kubectl --context <context> apply -n cirrus \
     -f infrastructure/kubernetes/autoscaling/recognition-kafka-triggerauthentication.yaml
 ```
+
+KEDA has not yet been installed on the real k3s
+([S03-13 evidence](../evidence/sprint-3/S03-13.md)); this step is its first install there.
 
 The recognition model claim is filled as the chart README describes ("The recognition model").
 
@@ -118,6 +148,10 @@ hand. With nothing pending, it refuses values the services would refuse at start
 - the Swift project of Attendance and of Recognition must be the CIRRUS project, exactly 32
   lowercase hex characters (the Swift adapter's own check; a Keystone project ID is that form,
   never a UUID with dashes);
+- Students' and the Recognition API's project must be Attendance's: Students refuses
+  Attendance's roster token for another project, and Attendance refuses the Recognition API's;
+- each Keystone service project ID must pass the services' own check (`keystone.py` `_ID`);
+- each service must run its own image (the Students image for Auth is refused);
 - each Swift storage URL must be `.../v1/AUTH_<that project>`;
 - Recognition's Swift values must equal Attendance's;
 - the finalizer image must equal the attendance image.
@@ -138,6 +172,15 @@ helm --kube-context <context> install cirrus infrastructure/kubernetes/charts/ci
 Then follow [#158](https://github.com/nine11-tech/CIRRUS/pull/158) for the acceptance run. If
 the deployed commit, the pod-to-floating-IP path, the gateway certificate, the teacher login or
 the roster is not ready at 19:30, the run does not start (the checklist on #61).
+
+## 6. After the run
+
+Once the evidence is attached to #61, delete the private folder: it holds the Kafka CA key, the
+broker and gateway keys, every DSN and application credential, and the filled values copy.
+
+```bash
+rm -rf -- "$PRIVATE"
+```
 
 ## What is proved
 

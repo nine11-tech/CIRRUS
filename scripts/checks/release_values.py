@@ -14,7 +14,13 @@
    each Swift storage URL is the account of its Swift project (infrastructure/swift/http_adapter.py);
    the Recognition worker's Swift values are Attendance's, since it reads the photos Attendance
    stores; and attendance-finalizer runs the attendance image (#205). Each Swift project ID is
-   exactly 32 lowercase hex characters, the adapter's own project scope check.
+   exactly 32 lowercase hex characters, the adapter's own project scope check. Students' and the
+   Recognition API's project is Attendance's: Attendance reads rosters with a token for its own
+   project, which Students refuses for any other (services/students/http.py authorize), and
+   Attendance refuses the Recognition API's token for any other project
+   (services/attendance/http.py). Each Keystone service project ID passes the services' own check
+   (services/auth/keystone.py _ID). Each service runs its own image: the versions.toml key of its
+   image (cirrus-auth for Auth, ...) is the one EXPECTED_IMAGES gives it.
 
     python3 -B scripts/checks/release_values.py --pin-images   (make release-values-pin)
 
@@ -29,7 +35,8 @@ expected pending keys (images only while versions.toml still lists them as place
 with synthetic real-looking values (random IDs, TEST-NET-3 floating IP, made-up digests added to
 an in-memory copy of versions.toml only) it passes the release render; and filled but one value
 left pending, one image left a placeholder, an image not in versions.toml, a Swift project other
-than Attendance's, a project ID that is not lowercase hex, or one value emptied, it fails.
+than Attendance's, a project ID that is not lowercase hex, a Students project other than
+Attendance's, the Students image for Auth, or one value emptied, it fails.
 Exit 0 = PASS, 1 = FAIL.
 """
 import argparse
@@ -45,6 +52,8 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import k8s_render  # noqa: E402
 import pins  # noqa: E402
+sys.path.insert(0, str(ROOT))
+from services.auth import keystone  # noqa: E402
 
 TEMPLATE = ROOT / 'infrastructure/kubernetes/values-release.example.yaml'
 CHART_VALUES = f'{k8s_render.CHART}/values.yaml'
@@ -109,6 +118,20 @@ def consistency(text):
                             'the worker reads the photos Attendance stores')
     if values.get('services.attendance-finalizer.image') != values.get(f'{ATTENDANCE}.image'):
         problems.append('services.attendance-finalizer.image must equal services.attendance.image (#205)')
+    project = env(ATTENDANCE, 'CIRRUS_ATTENDANCE_PROJECT_ID')
+    for path, reason in (
+            ('services.students.env.CIRRUS_STUDENTS_PROJECT_ID',
+             'Students refuses Attendance\'s roster token for any other project (services/students/http.py authorize)'),
+            ('services.recognition-api.env.CIRRUS_RECOGNITION_PROJECT_ID',
+             'Attendance refuses the Recognition API\'s token for any other project (services/attendance/http.py)')):
+        if path in values and values[path] != project:
+            problems.append(f'{path} must equal {ATTENDANCE}.env.CIRRUS_ATTENDANCE_PROJECT_ID: {reason}')
+    for path, value in sorted(values.items()):
+        if path.endswith('.env.CIRRUS_KEYSTONE_SERVICE_PROJECT_ID') and not keystone._ID.fullmatch(value):
+            problems.append(f'{path} is not a Keystone project ID the services accept (services/auth/keystone.py _ID)')
+    for path, key in EXPECTED_IMAGES.items():
+        if path in values and image_key(values[path]) != key:
+            problems.append(f'{path} must be the {key} image, not {image_key(values[path])}')
     return problems
 
 
@@ -303,6 +326,19 @@ def self_test():
             problems.append(f'a project ID that is not lowercase hex was not refused: {found}')
         else:
             print('  a project ID that is not lowercase hex: refused', flush=True)
+        students = swap(filled, f'CIRRUS_STUDENTS_PROJECT_ID: "{project}"', 'CIRRUS_STUDENTS_PROJECT_ID: "not-a-project"')
+        found = check(students)
+        if not any('CIRRUS_STUDENTS_PROJECT_ID must equal' in p for p in found):
+            problems.append(f'a Students project other than Attendance\'s was not refused: {found}')
+        else:
+            print('  a Students project other than Attendance\'s: refused', flush=True)
+        values = dict(scalars(filled))
+        wrong_image = swap(filled, auth, values['services.students.image'].strip('"\''))
+        found = check(wrong_image)
+        if not any('services.auth.image must be the cirrus-auth image' in p for p in found):
+            problems.append(f'the Students image for Auth was not refused: {found}')
+        else:
+            print('  the Students image for Auth: refused', flush=True)
         # Both copies, so the consistency rule holds and the chart's own check must refuse it.
         empty = filled
         for _ in (ATTENDANCE, RECOGNITION):

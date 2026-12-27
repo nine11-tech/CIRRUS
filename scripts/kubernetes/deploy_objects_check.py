@@ -29,6 +29,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from datetime import datetime, timedelta, timezone
 import time
 import tomllib
 import uuid
@@ -44,6 +45,8 @@ import synthetic_inputs  # noqa: E402
 SCHEMAS = 'tests/fixtures/kubernetes/schemas'
 TRIGGER_AUTH = ROOT / 'infrastructure/kubernetes/autoscaling/recognition-kafka-triggerauthentication.yaml'
 LABEL = f'cirrus.deploy-objects-check={uuid.uuid4().hex[:10]}'
+# A run window that the synthetic certificates (2 days for the CA files, 7 for Kafka and the gateway) outlast.
+VALID_UNTIL = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
 
 
 def image(name):
@@ -130,7 +133,7 @@ def kubeconform(dry_run_path, work):
 
 
 def dry_run(inputs):
-    result = run([sys.executable, '-B', str(HERE / 'deploy_objects.py'), str(inputs)])
+    result = run([sys.executable, '-B', str(HERE / 'deploy_objects.py'), str(inputs), '--valid-until', VALID_UNTIL])
     if result.returncode:
         return None, [f'deploy_objects.py refused the synthetic inputs: {result.stderr.decode(errors="replace")}']
     return result.stdout, []
@@ -179,7 +182,8 @@ def k3s_apply(inputs, work):
                 dsn = next(inputs.glob('secret/cirrus-students-db/dsn'))
                 text = dsn.read_text()
                 dsn.write_text(re.sub(r'password=\S+', 'password=' + secrets.token_urlsafe(24), text))
-            result = run([sys.executable, '-B', str(HERE / 'deploy_objects.py'), str(inputs), '--apply',
+            result = run([sys.executable, '-B', str(HERE / 'deploy_objects.py'), str(inputs), '--valid-until', VALID_UNTIL,
+                          '--apply',
                           '--context', 'default', '--kubectl', str(wrapper)])
             output = (result.stdout + result.stderr)
             ok = result.returncode == 0
@@ -198,7 +202,7 @@ def k3s_apply(inputs, work):
         return problems
     finally:
         if container:
-            run(['docker', 'rm', '-f', container])
+            run(['docker', 'rm', '-f', '-v', container])  # -v: and its anonymous volumes
 
 
 def compare_cluster(container, inputs):

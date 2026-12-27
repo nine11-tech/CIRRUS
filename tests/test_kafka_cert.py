@@ -7,9 +7,11 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -151,6 +153,41 @@ class KafkaCertScript(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertIn('does not verify', result.stderr)
         self.assertEqual(os.listdir(out), [], 'nothing is left behind')
+
+    def test_ctrl_c_leaves_no_broker_key(self):
+        """Interrupted while signing (the broker key is already in the work folder), as Ctrl-C does it:
+        SIGINT to the whole process group. Nothing is left in TMPDIR and nothing in OUT_DIR."""
+        real = shutil.which('openssl')
+        tmp, bin_dir, out = self.dirs.new(), self.dirs.new(), self.dirs.new()
+        marker = bin_dir / 'signing'
+        (bin_dir / 'openssl').write_text(
+            '#!/bin/sh\n'
+            f'if [ "$1 $2" = "x509 -req" ]; then : > "{marker}"; exec sleep 30; fi\n'
+            f'exec "{real}" "$@"\n')
+        (bin_dir / 'openssl').chmod(0o755)
+        for sig, status in ((signal.SIGINT, 130), (signal.SIGTERM, 143)):
+            with self.subTest(signal=sig.name):
+                marker.unlink(missing_ok=True)
+                process = subprocess.Popen(
+                    ['sh', str(SCRIPT), 'issue', str(self.ca), str(out)], start_new_session=True,
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                    env={**os.environ, **ISOLATED_GIT, 'TMPDIR': str(tmp), 'PATH': f'{bin_dir}:{os.environ["PATH"]}'})
+                try:
+                    for _ in range(300):
+                        if marker.exists() or process.poll() is not None:
+                            break
+                        time.sleep(0.05)
+                    self.assertTrue(marker.exists(), 'the script never reached the signing step')
+                    held = [p for p in tmp.rglob('*') if p.name == 'broker.key']
+                    self.assertEqual(len(held), 1, 'the broker key is in the work folder while signing')
+                    os.killpg(process.pid, sig)
+                    self.assertEqual(process.wait(timeout=20), status)
+                finally:
+                    if process.poll() is None:
+                        os.killpg(process.pid, signal.SIGKILL)
+                        process.wait()
+                self.assertEqual(list(tmp.iterdir()), [])
+                self.assertEqual(list(out.iterdir()), [])
 
     def test_refuses_bad_input(self):
         used = self.dirs.new()

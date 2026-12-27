@@ -238,7 +238,7 @@ def run(probe_image=None):
         return 0
     finally:
         for container in reversed(created):
-            tls_check.docker('rm', '-f', container, check=False)
+            tls_check.docker('rm', '-f', '-v', container, check=False)  # -v: and its anonymous volumes
         for network in networks:
             tls_check.docker('network', 'rm', network, check=False)
 
