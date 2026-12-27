@@ -68,6 +68,8 @@ Each resource request independently enforces operation and recipient scope.
 - A `teacher` needs the specified action on the assigned module in the scoped project.
 - An `admin` needs explicit grants. Students and module creation require a human
   administrator with `students.manage` on the configured administration project.
+  With Keystone this is the role `cirrus-admin`, never OpenStack's `admin`: see
+  [Roster administrator](#roster-administrator).
 - A synthetic `student` credential is recognized and denied on the tested
   protected operations. S01-08 v1 defines academic student records and grants no
   student role access on these operations, including Auth's identity route.
@@ -150,16 +152,16 @@ The [real service](#start-the-service) uses it; the synthetic mode above does no
 
 Each service uses its own factory and receives only its own permissions:
 
-| Factory in `services.auth.keystone` | Service | Teacher permissions | Service identities |
-|---|---|---|---|
-| `auth_validator` | Auth | self rights and the whole teacher set, for `/me` and access checks | none |
-| `students_validator` | Students | `students.read`, `students.roster.read` | from the private map |
-| `live_attendance_validator` | Attendance | `attendance.create`, `.read`, `.upload`, `.reconcile`, `.review`, `.finalize`, `.export` | from the private map |
-| `recognition_validator` | Recognition | `recognition.read` | from the private map |
+| Factory in `services.auth.keystone` | Service | Teacher permissions | Roster administrator | Service identities |
+|---|---|---|---|---|
+| `auth_validator` | Auth | self rights and the whole teacher set, for `/me` and access checks | none | none |
+| `students_validator` | Students | `students.read`, `students.roster.read` | `students.manage` on the project; `students.manage` and `students.roster.read` on its reviewed modules | from the private map |
+| `live_attendance_validator` | Attendance | `attendance.create`, `.read`, `.upload`, `.reconcile`, `.review`, `.finalize`, `.export` | none | from the private map |
+| `recognition_validator` | Recognition | `recognition.read` | none | from the private map |
 
-A teacher needs a pure password token, not one from a Keystone trust, that holds `teacher` and none of `admin`, `student` or `worker`,
+A teacher needs a pure password token, not one from a Keystone trust, that holds `teacher` and none of `cirrus-admin`, `admin`, `student` or `worker`,
 and a group with the module's role on the module's project. All of it is read again on every request.
-Administrators receive no rights from these factories.
+The OpenStack role `admin` gives no rights in any factory, and removes those of a teacher or roster administrator.
 
 A received service token needs the method `application_credential`, a user and project from the private map, and
 `worker` as its only role. With any other role, known to CIRRUS or not (for example `reader`), it gets no rights.
@@ -202,6 +204,76 @@ Keystone setup for the operator:
   asks for when a token has them (not verified on the host);
 - the validation credential must be allowed to validate tokens, read `/users/{id}/groups` and read
   `/projects/{id}/groups/{id}/roles`. Keystone's defaults allow only the first; see below.
+
+### Roster administrator
+
+The person who loads the official roster holds the Keystone role `cirrus-admin`. The rights and the reasons are in
+[ADR 0008](../../docs/decisions/0008-access-rights.md#decision). The conditions are those of a teacher: a pure password
+token, no trust, no other CIRRUS role (`teacher`, `admin`, `student`, `worker`), and a current group with `cirrus-admin` on
+the project. There is no setting for it. The demo profile `admin` of the synthetic mode has more rights than this
+person, who gets 403 on `/me`.
+
+**NOT VERIFIED on a real Keystone.** The commands were checked only against the source of the OpenStack client and
+Keystone, `stable/2026.1`.
+
+**Create** (@khalidfaqir, in `bash`, logged in as the cloud administrator). Replace the first two values; the
+module file must already list the module for this project. Keep the shell open: the other steps reuse the variables.
+
+```bash
+PROJECT_ID='REPLACE: ID of the CIRRUS project'
+DOMAIN='REPLACE: domain of the CIRRUS users, for example Default'
+
+openstack role create --description 'CIRRUS: load the official roster' cirrus-admin
+GROUP_ID=$(openstack group create --domain "$DOMAIN" -f value -c id cirrus-roster-admins)
+openstack role add --group "$GROUP_ID" --project "$PROJECT_ID" cirrus-admin
+USER_ID=$(openstack user create --domain "$DOMAIN" --password-prompt -f value -c id cirrus-roster-admin)
+openstack group add user "$GROUP_ID" "$USER_ID"
+```
+
+- Create the role without `--domain`. Keystone never puts a domain-specific role in a token.
+- Give the role to the group only, and give this user no other role or group.
+- Do not make another role imply `cirrus-admin`, nor the reverse.
+- This user needs nothing new in Keystone's policy: CIRRUS makes the [same two group lookups](#keystone-policy-for-the-two-group-lookups)
+  as for a teacher.
+
+**Check.** The first command must show one line: the group, on the CIRRUS project. The second must show only `cirrus-admin`:
+
+```bash
+openstack role assignment list --role cirrus-admin --names
+openstack role assignment list --user "$USER_ID" --effective --names
+```
+
+**Get the token** for the import, into a private file. The password is typed, never written in the command:
+
+```bash
+AUTH_URL='REPLACE: https://KEYSTONE/identity/v3'
+CA_FILE='REPLACE: CA bundle of Keystone'
+BEARER_PATH="$HOME/cirrus-roster-bearer"
+
+( unset "${!OS_@}"; umask 077
+  read -rsp 'Password of cirrus-roster-admin: ' OS_PASSWORD; echo
+  export OS_IDENTITY_API_VERSION=3 OS_AUTH_TYPE=password OS_AUTH_URL="$AUTH_URL" OS_CACERT="$CA_FILE" \
+    OS_USER_ID="$USER_ID" OS_PROJECT_ID="$PROJECT_ID" OS_PASSWORD
+  openstack token issue -f value -c id > "$BEARER_PATH" )
+```
+
+The import helper of [#202](https://github.com/nine11-tech/CIRRUS/pull/202) accepts this file both as
+`--read-token-file` and as `--admin-token-file`. A second run only reads and compares.
+
+**Remove the user** when the helper has confirmed the roster:
+
+```bash
+rm -f -- "$BEARER_PATH"
+openstack group remove user "$GROUP_ID" "$USER_ID"
+openstack user delete "$USER_ID"
+openstack role assignment list --role cirrus-admin --names     # still the group
+openstack user list --group "$GROUP_ID"                        # must be empty
+```
+
+- If an import stops halfway, finish it with the same user. Students keeps one receipt per user and key, so another
+  user gets 409 on the records that already exist.
+- The empty group gives nobody rights. To remove everything, also run
+  `openstack group delete "$GROUP_ID"` and `openstack role delete cirrus-admin`.
 
 ### When a Keystone call fails
 

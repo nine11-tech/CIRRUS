@@ -24,6 +24,8 @@ OTHER_MODULE = 'synthetic-other-module'
 GROUP = 'synthetic-teachers'
 TEACHER = 'synthetic-teacher'
 SECOND_TEACHER = 'synthetic-second-teacher'
+ADMINISTRATOR = 'synthetic-roster-administrator'
+ADMIN_GROUP = 'synthetic-roster-administrators'
 VALIDATION = 'synthetic-validation'
 ATTENDANCE_SERVICE = 'synthetic-attendance-service'
 RECOGNITION_SERVICE = 'synthetic-recognition-service'
@@ -97,6 +99,11 @@ class FakeKeystone:
     def add_user(self, subject, *, roles, groups=(), project=PROJECT):
         self.passwords[subject] = (secrets.token_urlsafe(16), project, list(roles))
         self.memberships[subject] = set(groups)
+
+    def add_administrator(self):
+        """The roster administrator as the Auth README creates it: one user, one group, one role."""
+        self.add_user(ADMINISTRATOR, roles=['cirrus-admin'], groups=[ADMIN_GROUP])
+        self.group_roles[PROJECT, ADMIN_GROUP] = ['cirrus-admin']
 
     def add_application(self, subject, project, roles, url='https://identity.example/v3'):
         name, value = secrets.token_hex(16), secrets.token_urlsafe(24)
