@@ -37,11 +37,14 @@ const nonEmpty = (value) => typeof value === "string" && value.trim().length > 0
 const carriesDigest = (image, digest) => typeof image === "string" && /^[^\s@]+@[^\s@]+$/.test(image)
   && image.endsWith(`@${digest}`);
 
-/** The digest pinned for a workload, or null for a missing pin, "not built" or the all-zero placeholder. */
-function pinnedDigest(workload, entries = []) {
-  const current = entries.find(({ id }) => id === IMAGE_PINS[workload])?.current;
-  const digest = /^[^\s@]+@(sha256:[a-f0-9]{64})$/.exec(current ?? "")?.[1] ?? null;
-  return digest === `sha256:${"0".repeat(64)}` ? null : digest;
+/** The digest and the pod spec reference pinned for a workload, or null for a missing pin, "not built" or the all-zero
+ * placeholder. The chart renders `current` as it is. Only the gateway differs: k3s deploys it with `k3s_reference`, and
+ * without that key its pin counts as missing. */
+function pinned(workload, entries = []) {
+  const entry = entries.find(({ id }) => id === IMAGE_PINS[workload]);
+  const digest = /^[^\s@]+@(sha256:[a-f0-9]{64})$/.exec(entry?.current ?? "")?.[1];
+  const reference = workload === "gateway" ? entry?.k3sReference : entry?.current;
+  return !digest || digest === `sha256:${"0".repeat(64)}` || !nonEmpty(reference) ? null : { digest, reference };
 }
 
 /** Validate an S04-10 runtime provenance document. Never fills a gap from configured pins. */
@@ -83,10 +86,12 @@ export function validateProvenance(document, configured, commitSha, { requiredWo
     installationId: document.installationId,
     collectedAt: document.collectedAt,
     models: models.map(({ id, sha256: digest }) => ({ id, sha256: digest, matchesConfigured: digest === selected.get(id) })),
-    images: images.map(({ workload, image, digest, platform }) => {
-      const pinned = pinnedDigest(workload, configured.images?.entries);
-      return { workload, image, digest, platform, required: requiredWorkloads.includes(workload),
-        matchesConfigured: pinned === null ? null : digest === pinned };
+    images: images.map(({ workload, reference, image, digest, platform }) => {
+      const pin = pinned(workload, configured.images?.entries);
+      const written = nonEmpty(reference) ? reference : null;
+      return { workload, reference: written, image, digest, platform, required: requiredWorkloads.includes(workload),
+        matchesConfigured: pin === null ? null : digest === pin.digest,
+        referenceMatchesConfigured: pin === null ? null : written === pin.reference };
     }),
   };
   if (document.commitSha !== commitSha) return { status: "failed", reason: "provenance_commit_mismatch", observed };
@@ -98,6 +103,11 @@ export function validateProvenance(document, configured, commitSha, { requiredWo
   if (different.length > 0) {
     return { status: "failed", reason: "image_digest_mismatch", workloads: different, observed };
   }
+  // The repository in an imageID is only the name containerd holds, so the pod spec reference proves the repository.
+  const unnamed = named(({ reference }) => reference === null);
+  if (unnamed.length > 0) return { status: "failed", reason: "image_reference_missing", workloads: unnamed, observed };
+  const renamed = named(({ referenceMatchesConfigured }) => referenceMatchesConfigured === false);
+  if (renamed.length > 0) return { status: "failed", reason: "image_reference_mismatch", workloads: renamed, observed };
   const unpinned = named(({ workload, required, matchesConfigured }) => matchesConfigured === null
     && (required || Object.hasOwn(IMAGE_PINS, workload)));
   if (unpinned.length > 0) return { status: "blocked", reason: "image_pin_missing", workloads: unpinned, observed };

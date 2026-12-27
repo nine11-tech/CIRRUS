@@ -34,7 +34,8 @@ export async function configuredPins() {
     },
     images: {
       source: imageManifest,
-      entries: Object.entries(images).map(([id, { current, target, status }]) => ({ id, current, target, status })),
+      entries: Object.entries(images).map(([id, { current, target, status, k3s_reference: k3sReference }]) => (
+        { id, current, target, status, ...(k3sReference === undefined ? {} : { k3sReference }) })),
     },
   };
 }

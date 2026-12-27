@@ -5,7 +5,7 @@
 //
 // The stack supplies R1_BASE_URL (loopback HTTP), R1_USERNAME, R1_PASSWORD and R1_PROJECT_ID. This driver
 // puts a throwaway-CA TLS front on loopback, writes owner-only synthetic inputs to a private temporary
-// directory and checks eight cases. The provenance file is synthetic test data: its model checksums and image digests
+// directory and checks nine cases. The provenance file is synthetic test data: its model checksums and image digests
 // repeat the configured pins so the comparison runs, and a made-up digest stands for each image that is not
 // built yet. Every report is
 // labelled stand_in with deploymentEvidence false and never counts as S04-18 evidence.
@@ -146,9 +146,12 @@ try {
     commitSha,
     models: lock.models.filter(({ id }) => lock.selected.includes(id)).map(({ id, sha256 }) => ({ id, sha256 })),
     images: [...checklist.required_image_workloads, ...RUNNER_WORKLOADS].map((workload) => {
-      const pinned = pins.find(({ id }) => id === IMAGE_PINS[workload])?.current.split("@")[1];
+      const pin = pins.find(({ id }) => id === IMAGE_PINS[workload]);
+      const pinned = pin?.current.split("@")[1];
       const digest = pinned ?? `sha256:${createHash("sha256").update(`stand-in:${workload}`).digest("hex")}`;
-      return { workload, image: `stand-in.invalid/${workload}@${digest}`, digest, platform: "linux/amd64" };
+      const reference = !pinned ? `stand-in.invalid/${workload}:stand-in@${digest}`
+        : workload === "gateway" ? pin.k3sReference : pin.current;
+      return { workload, reference, image: `stand-in.invalid/${workload}@${digest}`, digest, platform: "linux/amd64" };
     }),
   };
   const provenance = await privateJson(join(directory, "provenance.json"), document);
@@ -156,6 +159,9 @@ try {
   const wrongImage = await privateJson(join(directory, "wrong-image.json"), { ...document, images: document.images.map(
     (entry) => entry.workload === "kafka" ? { ...entry, image: `stand-in.invalid/kafka@${otherKafka}`, digest: otherKafka }
       : entry) });
+  const wrongReference = await privateJson(join(directory, "wrong-reference.json"), { ...document,
+    images: document.images.map((entry) => entry.workload === "kafka"
+      ? { ...entry, reference: `stand-in.invalid/${entry.reference}` } : entry) });
 
   await rm(out, { recursive: true, force: true });
   await mkdir(out, { recursive: true });
@@ -177,6 +183,8 @@ try {
       reason: null, recognition: "not_proven:no_matches", counts: { detections: 2, unknown: 2, resolvedByDefault: 2 } },
     { name: "image-digest-mismatch", args: common({ provenance: wrongImage }), exit: 1, status: "failed",
       reason: "image_digest_mismatch" },
+    { name: "image-reference-mismatch", args: common({ provenance: wrongReference }), exit: 1, status: "failed",
+      reason: "image_reference_mismatch" },
     { name: "csv-mismatch", args: common({ "expected-csv": altered }), exit: 1, status: "failed", reason: "csv_mismatch" },
     { name: "sign-out-after-failure", args: common({ roster: wrongModule }), exit: 1, status: "failed",
       reason: "teacher_path_failed", failedStage: "roster", signOut: "pass" },
@@ -207,4 +215,4 @@ try {
 const summary = { kind: "S04-07 deployment runner against the R1 stand-in stack (not deployment evidence)", results };
 await writeFile(join(out, "summary.json"), JSON.stringify(summary, null, 1) + "\n");
 console.log(JSON.stringify(summary, null, 1));
-process.exitCode = results.length === 8 && results.every(({ ok }) => ok) ? 0 : 1;
+process.exitCode = results.length === 9 && results.every(({ ok }) => ok) ? 0 : 1;

@@ -221,6 +221,9 @@ const pins = (await configuredPins()).images.entries;
 const syntheticPins = pins.map((entry) => entry.id.startsWith("cirrus-")
   ? { ...entry, current: `registry.invalid/${entry.id}:synthetic@${digestOf(entry.id)}` } : entry);
 const pinOf = (workload) => syntheticPins.find(({ id }) => id === IMAGE_PINS[workload]).current;
+// The image in the pod spec: the pin itself, but k3s deploys the gateway from its own mirror and by tag.
+const gatewayReference = "rancher/mirrored-library-traefik:3.7.15";
+const referenceOf = (workload) => workload === "gateway" ? gatewayReference : pinOf(workload);
 // Synthetic test-only provenance. Its digests are made up and never describe a running image.
 function provenanceDocument(overrides = {}) {
   return {
@@ -233,19 +236,20 @@ function provenanceDocument(overrides = {}) {
     models: lockModels.map(({ id, sha256 }) => ({ id, sha256 })),
     images: workloads.map((workload) => {
       const [name, digest] = pinOf(workload).split("@");
-      return { workload, image: `${name}@${digest}`, digest, platform: "linux/amd64" };
+      return { workload, reference: referenceOf(workload), image: `${name}@${digest}`, digest, platform: "linux/amd64" };
     }),
     ...overrides,
   };
 }
 const configured = { models: { selected: lockModels }, images: { entries: syntheticPins } };
-// The CLI reads the real versions.toml. Repeat each digest that is pinned there, so that a CLI test gives the same
+// The CLI reads the real versions.toml. Repeat each reference and digest that is pinned there, so that a CLI test gives the same
 // result before and after the cirrus-* images are pinned. An image that is not pinned keeps its made-up digest.
 function checkoutProvenance() {
   return provenanceDocument({ images: provenanceDocument().images.map((entry) => {
     const current = pins.find(({ id }) => id === IMAGE_PINS[entry.workload])?.current;
     const digest = /@(sha256:[a-f0-9]{64})$/.exec(current ?? "")?.[1];
-    return digest ? { ...entry, image: `registry.invalid/${entry.workload}@${digest}`, digest } : entry;
+    return digest ? { ...entry, reference: entry.workload === "gateway" ? gatewayReference : current,
+      image: `registry.invalid/${entry.workload}@${digest}`, digest } : entry;
   }) });
 }
 const context = { requiredWorkloads: workloads };
@@ -267,13 +271,13 @@ test("provenance: the eleven workloads are required and extra workloads are reco
     assert.ok(outcome.problems.includes("provenance.images"));
   }
   const digest = `sha256:${"9".repeat(64)}`;
-  const extra = { workload: "other", image: `registry.invalid/cirrus/other@${digest}`, digest,
-    platform: "linux/arm64" };
+  const extra = { workload: "other", reference: "registry.invalid/cirrus/other:1",
+    image: `registry.invalid/cirrus/other@${digest}`, digest, platform: "linux/arm64" };
   const outcome = validateProvenance(provenanceDocument({ images: [...provenanceDocument().images, extra] }), configured,
     headSha, context);
   assert.equal(outcome.status, "ok", JSON.stringify(outcome));
   assert.deepEqual(outcome.observed.images.find(({ workload }) => workload === "other"),
-    { ...extra, required: false, matchesConfigured: null });
+    { ...extra, required: false, matchesConfigured: null, referenceMatchesConfigured: null });
   assert.ok(outcome.observed.images.filter(({ required }) => required).length === workloads.length);
 });
 
@@ -364,9 +368,87 @@ test("provenance: each observed image digest must equal its pin, also for worklo
     assert.deepEqual([outcome.status, outcome.reason, outcome.workloads], ["failed", "image_digest_mismatch", [workload]]);
     assert.equal(outcome.observed.images.find((entry) => entry.workload === workload).matchesConfigured, false);
   }
-  const migrations = { workload: "migrations", image: `registry.invalid/other@${digest}`, digest, platform: "linux/amd64" };
+  const migrations = { workload: "migrations", reference: pinOf("migrations"), image: `registry.invalid/other@${digest}`,
+    digest, platform: "linux/amd64" };
   assert.equal(validateProvenance(provenanceDocument({ images: [...provenanceDocument().images, migrations] }), configured,
     headSha, context).reason, "image_digest_mismatch");
+});
+
+const migrationsImage = (reference) => {
+  const digest = pinOf("migrations").split("@")[1];
+  return { workload: "migrations", reference, image: `registry.invalid/cirrus-migrations@${digest}`, digest,
+    platform: "linux/amd64" };
+};
+
+test("provenance: each pod spec reference must equal its pin in repository, tag and digest", () => {
+  const check = (document) => validateProvenance(document, configured, headSha, context);
+  for (const workload of [...workloads.filter((name) => name !== "gateway"), "migrations"]) {
+    const withReference = (reference) => workload === "migrations"
+      ? provenanceDocument({ images: [...provenanceDocument().images, migrationsImage(reference)] })
+      : withImage(workload, { reference });
+    const good = pinOf(workload);
+    const [name, digest] = good.split("@");
+    const [repository, tag] = name.split(":");
+    assert.equal(check(withReference(good)).status, "ok", workload);
+    for (const reference of [`registry.invalid/other:${tag}@${digest}`, `docker.io/library/${good}`,
+      `${repository}:other@${digest}`, `${repository}@${digest}`, name, `${name}@${digestOf("another image")}`,
+      `${good} `, good.toUpperCase()]) {
+      const outcome = check(withReference(reference));
+      assert.deepEqual([outcome.status, outcome.reason, outcome.workloads],
+        ["failed", "image_reference_mismatch", [workload]], reference);
+      const observed = outcome.observed.images.find((entry) => entry.workload === workload);
+      assert.deepEqual([observed.matchesConfigured, observed.referenceMatchesConfigured], [true, false]);
+    }
+  }
+  // Two workloads of the same registry must not be swapped either.
+  assert.equal(check(withImage("attendance", { reference: pinOf("students") })).reason, "image_reference_mismatch");
+});
+
+test("provenance: a missing pod spec reference fails, also for an extra workload", () => {
+  for (const reference of [undefined, null, "", " ", 1, [pinOf("auth")]]) {
+    const outcome = validateProvenance(withImage("auth", { reference }), configured, headSha, context);
+    assert.deepEqual([outcome.status, outcome.reason, outcome.workloads], ["failed", "image_reference_missing", ["auth"]]);
+  }
+  const digest = digestOf("other");
+  for (const extra of [migrationsImage(undefined),
+    { workload: "other", image: `registry.invalid/other@${digest}`, digest, platform: "linux/amd64" }]) {
+    const outcome = validateProvenance(provenanceDocument({ images: [...provenanceDocument().images, extra] }), configured,
+      headSha, context);
+    assert.deepEqual([outcome.reason, outcome.workloads], ["image_reference_missing", [extra.workload]]);
+  }
+});
+
+test("provenance: a foreign repository in the imageID passes with the right digest and reference", () => {
+  for (const workload of workloads) {
+    const digest = pinOf(workload).split("@")[1];
+    const outcome = validateProvenance(withImage(workload, { image: `docker.io/library/import-2026-12-27@${digest}` }),
+      configured, headSha, context);
+    assert.equal(outcome.status, "ok", workload);
+  }
+});
+
+test("gateway: the pod spec must hold the exact k3s reference of versions.toml, and the digest of the traefik pin", () => {
+  const traefik = pins.find(({ id }) => id === "traefik");
+  assert.equal(traefik.k3sReference, gatewayReference);
+  assert.deepEqual(pins.filter(({ k3sReference }) => k3sReference !== undefined).map(({ id }) => id), ["traefik"]);
+  const check = (change, pinned = configured) => validateProvenance(withImage("gateway", change), pinned, headSha, context);
+  assert.equal(check({}).status, "ok");
+  for (const reference of [traefik.current, "traefik:v3.7.15", "rancher/mirrored-library-traefik:3.7.14",
+    "rancher/mirrored-library-traefik", `docker.io/${gatewayReference}`, "registry.invalid/mirrored-library-traefik:3.7.15",
+    `${gatewayReference}@${traefik.current.split("@")[1]}`]) {
+    const outcome = check({ reference });
+    assert.deepEqual([outcome.status, outcome.reason, outcome.workloads],
+      ["failed", "image_reference_mismatch", ["gateway"]], reference);
+  }
+  assert.equal(check({ reference: undefined }).reason, "image_reference_missing");
+  const digest = digestOf("another image");
+  assert.equal(check({ image: `docker.io/rancher/mirrored-library-traefik@${digest}`, digest }).reason, "image_digest_mismatch");
+  // No other workload may use the k3s reference, and a manifest without the key blocks instead of skipping the check.
+  assert.equal(validateProvenance(withImage("auth", { reference: gatewayReference }), configured, headSha, context).reason,
+    "image_reference_mismatch");
+  const withoutKey = { ...configured, images: { entries: syntheticPins.map(({ k3sReference: _omitted, ...entry }) => entry) } };
+  const outcome = check({}, withoutKey);
+  assert.deepEqual([outcome.status, outcome.reason, outcome.workloads], ["blocked", "image_pin_missing", ["gateway"]]);
 });
 
 test("provenance: a pin that is missing, not built or a placeholder blocks", () => {
@@ -897,6 +979,19 @@ test("image pins: a missing pin blocks a deployment but not a stand-in, a differ
   }
 });
 
+test("image references: a missing or different reference fails before any contact, also for a stand-in", async () => {
+  const digest = pinOf("auth").split("@")[1];
+  for (const target of [{ address: "192.0.2.10" }, { address: "127.0.0.1", standIn: true }]) {
+    for (const [reference, reason] of [[undefined, "image_reference_missing"],
+      [`registry.invalid/other:synthetic@${digest}`, "image_reference_mismatch"]]) {
+      const { report, calls } = await drive({ ...target, provenance: withImage("auth", { reference }) });
+      assert.deepEqual(report.result, { status: "failed", reason, workloads: ["auth"] });
+      assert.deepEqual(calls, []);
+      assert.equal(report.target.deploymentEvidence, false);
+    }
+  }
+});
+
 test("required workloads: a deployment without a workload that the runner adds blocks before any contact", async () => {
   for (const missing of ["teacher-web", "recognition-api", "attendance-finalizer"]) {
     const images = provenanceDocument().images.filter(({ workload }) => workload !== missing);
@@ -909,10 +1004,7 @@ test("required workloads: a deployment without a workload that the runner adds b
 });
 
 test("image pins: an observed migrations image without a pin blocks a deployment", async () => {
-  const digest = digestOf("cirrus-migrations");
-  const migrations = { workload: "migrations", image: `registry.invalid/cirrus-migrations@${digest}`, digest,
-    platform: "linux/amd64" };
-  const provenance = provenanceDocument({ images: [...provenanceDocument().images, migrations] });
+  const provenance = provenanceDocument({ images: [...provenanceDocument().images, migrationsImage(pinOf("migrations"))] });
   const withPin = (current) => syntheticPins.map((entry) => entry.id === "cirrus-migrations" ? { ...entry, current } : entry);
   const pinned = await drive({ address: "192.0.2.10", provenance });
   assert.equal(pinned.report.result.status, "passed");
