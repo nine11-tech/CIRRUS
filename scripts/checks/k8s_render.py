@@ -117,6 +117,16 @@ CREDENTIAL_NAME = re.compile(r'password|passwd|secret|token|credential|api_?key|
 WORKLOADS = {'Deployment', 'StatefulSet', 'DaemonSet', 'Job', 'CronJob', 'ReplicaSet', 'Pod'}
 # Reviewed exception: the apache/kafka start script writes its generated config under /opt/kafka.
 WRITABLE_ROOT = {('cirrus-kafka', 'kafka')}
+# Where each StatefulSet keeps its data: (setting, the image's default when the setting is unset,
+# the VOLUMEs the pinned image declares, from `crictl inspecti` of the digests in versions.toml;
+# recheck them when a digest changes). containerd mounts an image VOLUME at its path unless a pod
+# volume is mounted exactly there, so data under such a VOLUME but outside that mount is lost at
+# every restart (#58 rehearsal: Kafka lost all topics).
+DATA_DIRS = {
+    ('cirrus-kafka', 'kafka'): ('KAFKA_LOG_DIRS', None,
+                                ('/etc/kafka/secrets', '/mnt/shared/config', '/var/lib/kafka/data')),
+    ('cirrus-postgres', 'postgres'): ('PGDATA', '/var/lib/postgresql/18/docker', ('/var/lib/postgresql',)),
+}
 # credentialFiles: where a service reads its credential copies (see values.yaml).
 CREDENTIAL_FILE_DIR = '/run/cirrus/secrets'
 # Settings the runnable services read at startup, besides the optional CIRRUS_SAIO_REHEARSAL
@@ -1102,6 +1112,52 @@ def check_kafka_tls(root, docs):
     return problems
 
 
+def within(path, folder):
+    folder = folder.rstrip('/')
+    return path.rstrip('/') == folder or path.startswith(folder + '/')
+
+
+def check_stateful_data(docs):
+    """S03-11: each StatefulSet's data folder is on its PersistentVolumeClaim, below the claim's
+    root, and not shadowed by a VOLUME its image declares (DATA_DIRS)."""
+    problems = []
+    for doc, name, spec in workloads(docs):
+        if doc.get('kind') != 'StatefulSet':
+            continue
+        claims = {(t.get('metadata') or {}).get('name')
+                  for t in (doc.get('spec') or {}).get('volumeClaimTemplates') or []}
+        for container in spec.get('containers') or []:
+            rule = DATA_DIRS.get((name, container.get('name')))
+            if not rule:
+                continue
+            setting, default, image_volumes = rule
+            where = f'{name}/{container.get("name")}'
+            env = {e.get('name'): e.get('value') for e in container.get('env') or []}
+            folders = [f.strip() for f in (env.get(setting) or default or '').split(',') if f.strip()]
+            if not folders:
+                problems.append(f'{where}: {setting} is not set; the data folder must be on the PersistentVolumeClaim')
+                continue
+            mounts = [(m.get('mountPath') or '', m.get('name')) for m in container.get('volumeMounts') or []]
+            exact = {path.rstrip('/') for path, _ in mounts}
+            for folder in folders:
+                layers = [(path, f'volume {volume}', volume in claims) for path, volume in mounts
+                          if path and within(folder, path)]
+                layers += [(path, f'the image VOLUME {path}', False) for path in image_volumes
+                           if path.rstrip('/') not in exact and within(folder, path)]
+                if not layers:
+                    problems.append(f'{where}: {setting} {folder} is on no volume; it must be on the '
+                                    'PersistentVolumeClaim')
+                    continue
+                path, what, on_claim = max(layers, key=lambda layer: len(layer[0].rstrip('/')))
+                if not on_claim:
+                    problems.append(f'{where}: {setting} {folder} is on {what}, not on the PersistentVolumeClaim, '
+                                    'so it is lost at every restart')
+                elif folder.rstrip('/') == path.rstrip('/'):
+                    problems.append(f'{where}: {setting} {folder} is the root of {what}; use a folder below it '
+                                    '(a file system root holds lost+found)')
+    return problems
+
+
 def check_placement(docs, placement, pools, scaled=None):
     """Per-pool budget. A ScaledObject target counts at maxReplicaCount, its scaled-out size.
     Reservations count like a workload; a plan component on a worker must be one or the other."""
@@ -1167,7 +1223,7 @@ def check_manifests(root, docs, release=False):
             + check_health_probes(docs) + check_gateway(docs) + check_split(docs)
             + check_model_cache(docs) + check_keystone_ca(docs) + check_teacher_web(docs)
             + check_topics(root, docs) + check_roles(root, docs) + check_kafka_tls(root, docs)
-            + check_autoscaling_handoff(docs, scaled)
+            + check_stateful_data(docs) + check_autoscaling_handoff(docs, scaled)
             + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools, scaled))
 
 
