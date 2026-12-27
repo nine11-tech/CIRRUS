@@ -85,10 +85,10 @@ not evidence that the deployed roster or export exists.
 1. Keep the #61 integration release at PostgreSQL x1 and Kafka x1. The #60 HA
    profile is a separate exercise. Confirm #57 and #58, the exact candidate,
    signed images and release-specific role and chart configuration before use.
-2. The scoped `cirrus-admin` implementation is proposed in
-   [#204](https://github.com/nine11-tech/CIRRUS/pull/204); its live Keystone
-   policy and provisioning remain unverified. Only after the change is approved,
-   merged and deployed, an authorized operator may use #202's documented
+2. The scoped `cirrus-admin` implementation in
+   [#204](https://github.com/nine11-tech/CIRRUS/pull/204) is merged; its live
+   Keystone policy, provisioning and authorization remain unverified. Only after
+   deployment and verification, an authorized operator may use #202's documented
    `scripts.kubernetes.import_demo_roster` helper with a protected admin token,
    synthetic mode, the real gateway CA and explicit `--apply`. First run its
    read-only mode. The helper verifies the exact ordered current roster and stops
