@@ -16,7 +16,14 @@ From a trusted checkout with the pinned Helm image available, run:
 python3 -m scripts.checks.s03_23_budget
 ```
 
-The command renders the release fixture and uses the release placement checker
+The team approved a separate HA rehearsal with application workloads stopped.
+The HA data containers proposed below total **3,328 MiB** in memory limits
+(2 × 512 + 3 × 768). This is not a complete node budget: inventory any Jobs,
+init-container peaks, reservations, other remaining workloads and node overhead
+in the actual rehearsal render and host before deciding whether it fits. It is
+also not a measurement of working-set memory or proof of deployability.
+
+The existing command models a different, simultaneous scenario: it renders the release fixture and uses the release placement checker
 to model PostgreSQL 2 x 512 MiB and Kafka 3 x 768 MiB, with CPU requests of
 100m and 250m per pod. The current resource-only scenario includes release
 Jobs, init-container peaks, reservations, recognition scale cap and the 1 GiB
@@ -25,7 +32,8 @@ the general worker's **5,120 MiB** allowance by **832 MiB**. The proposed
 Attendance finalizer in #205 adds 128 MiB if its current chart values are used;
 that is a separate unrendered estimate, not included in the 5,952 MiB. Re-run
 with the actual candidate values after integration. These are configured
-limits, not measured memory or proof that Kafka's proposed 384m heap fits.
+limits, not measured memory or proof that Kafka's proposed 384m heap fits. This
+simultaneous-stack result must not be used to reject the approved isolated rehearsal.
 
 The HA implementation still needs reviewed, digest-pinned workload wiring:
 dedicated persistent volumes and stable identities; PostgreSQL streaming
