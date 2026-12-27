@@ -1,4 +1,5 @@
-"""Publish the five checked service images (S03, #61). Python 3.12+, standard library.
+"""Publish the five checked service images (S03, #61), and on request the migrations and
+teacher-web images. Python 3.12+, standard library.
 
     python3 -B scripts/build/publish_service_images.py --commit <HEAD> --check-source
         refuse early unless HEAD is the given commit and the tree is clean
@@ -6,6 +7,8 @@
         push, read back, pin (make publish-service-images)
     python3 -B scripts/build/publish_service_images.py --verify
         read the pinned digests back, without credentials (after the packages are public)
+    ... [--also migrations] [--also teacher-web]
+        include those images in the same run (and in --verify)
 
 Publishing pushes the OCI archives that `make service-images` built and checked
 (.local/service-images/<service>.tar), byte for byte, through the registry's HTTP API. It does
@@ -13,14 +16,24 @@ not rebuild. It refuses before any network use unless:
 - --commit is the full 40-hex HEAD and the tree is clean;
 - .local/service-images/build.json (written by a passing `make service-images`) names that commit,
   a clean tree, both platforms and the no-cache rebuild, and lists all five services;
-- each archive's SHA-256 is the recorded one, every blob in it hashes to its name, and its index
-  digest is the recorded one.
+- each archive's SHA-256 is the recorded one, every blob in it hashes to its name, its index
+  digest is the recorded one, and every platform config carries the label
+  org.opencontainers.image.revision = --commit (scripts/release/release.py requires it).
 It then pushes every blob, the platform manifests and the index (tag --tag, default
 git-<12 hex of the commit>) to <registry>/cirrus-<service>, reads the index back by tag and by
 digest and checks both against the local digest. Only when all five match does it write
 infrastructure/versions.toml (target and current = <registry>/cirrus-<service>:<tag>@<digest>,
 status "candidate", placeholder removed) and replace the five placeholders in the render fixture
 (infrastructure/kubernetes/fixtures/values-fixture.yaml), then runs scripts/checks/pins.py.
+
+--also is an opt-in, all or nothing with the five: nothing is pushed unless every image named
+checks out. --also migrations needs the chart's Job image in the same build record
+(`service_images.py --build --rebuild --also migrations`, .local/service-images/migrations.tar).
+--also teacher-web needs .local/teacher-web/build.json from a passing `web_image.py --build
+--release --rebuild` of the same commit and clean tree, and VITE_KEYSTONE_PROJECT_ID in the
+environment equal to the project ID that record says is built in (the value is fixed in the
+image; publishing one built for another project is refused). Including either changes nothing in
+the five service images: each is its own build, archive and repository.
 
 Credentials: CIRRUS_REGISTRY_USER and CIRRUS_REGISTRY_PASSWORD from the environment, else the
 `docker login` state for the registry host ($DOCKER_CONFIG/config.json or ~/.docker/config.json:
@@ -47,7 +60,10 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'scripts/checks'))
 import service_images  # noqa: E402
 
+web_image = service_images.web_image
 SERVICES = tuple(service_images.SERVICES)
+ALSO = ('migrations', 'teacher-web')
+WEB_OUT, WEB_RECORD, PROJECT_SETTING = web_image.OUT, web_image.RECORD, web_image.PROJECT_SETTING
 PLATFORMS = service_images.PLATFORMS
 OUT = service_images.OUT
 RECORD = service_images.RECORD
@@ -84,7 +100,7 @@ def source_problems(root, commit):
     return problems
 
 
-def record_problems(record, commit):
+def record_problems(record, commit, also=()):
     problems = []
     if record.get('commit') != commit:
         problems.append(f'{RECORD} was built from {record.get("commit")}, not {commit}: run make service-images')
@@ -96,7 +112,52 @@ def record_problems(record, commit):
         problems.append(f'{RECORD}: the build was not compared with a no-cache rebuild')
     if set(record.get('services') or {}) != set(SERVICES):
         problems.append(f'{RECORD}: services {sorted(record.get("services") or {})}, expected {sorted(SERVICES)}')
+    if 'migrations' in also and 'migrations' not in (record.get('also') or {}):
+        problems.append(f'{RECORD}: no migrations image: build with service_images.py --build --rebuild --also migrations '
+                        '(make service-images ALSO=migrations)')
     return problems
+
+
+def web_record_problems(web, commit, project_id):
+    """The teacher-web build record (.local/teacher-web/build.json) against the publish."""
+    where = f'{WEB_OUT}/{WEB_RECORD}'
+    problems = web_image.project_id_problems(project_id, release=True)
+    if web.get('commit') != commit:
+        problems.append(f'{where} was built from {web.get("commit")}, not {commit}: run make web-image-release')
+    if web.get('clean') is not True:
+        problems.append(f'{where}: the tree was not clean during the build')
+    if tuple(web.get('platforms') or ()) != PLATFORMS:
+        problems.append(f'{where}: platforms {web.get("platforms")}, expected {list(PLATFORMS)}')
+    if web.get('rebuild') is not True:
+        problems.append(f'{where}: the build was not compared with a no-cache rebuild')
+    if web.get('release') is not True:
+        problems.append(f'{where}: not a release build (web_image.py --build --release)')
+    if project_id and web.get('project_id') != project_id:
+        problems.append(f'{where}: built for the Keystone project {web.get("project_id")!r}, '
+                        f'not the {PROJECT_SETTING} given ({project_id})')
+    return problems
+
+
+def load_web_record(root):
+    path = Path(root) / WEB_OUT / WEB_RECORD
+    try:
+        return json.loads(path.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        raise Refused(f'{WEB_OUT}/{WEB_RECORD} is missing: run make web-image-release (it builds with --rebuild) first')
+    except ValueError as error:
+        raise Refused(f'{WEB_OUT}/{WEB_RECORD} is not JSON: {error}')
+
+
+def targets(root, record, also=(), web=None):
+    """{image name: (record entry, archive path)}: the five services, then the opted-in images."""
+    root = Path(root)
+    out = {s: (record['services'][s], root / OUT / record['services'][s].get('archive', f'{s}.tar')) for s in SERVICES}
+    if 'migrations' in also:
+        entry = record['also']['migrations']
+        out['migrations'] = (entry, root / OUT / entry.get('archive', 'migrations.tar'))
+    if 'teacher-web' in also:
+        out['teacher-web'] = (web, root / WEB_OUT / web.get('archive', 'image.tar'))
+    return out
 
 
 def load_record(root):
@@ -170,11 +231,9 @@ class Archive:
         return self
 
 
-def archive_problems(root, record):
+def archive_problems(root, record, also=(), web=None):
     problems = []
-    for service in SERVICES:
-        entry = record['services'][service]
-        path = Path(root) / OUT / entry.get('archive', f'{service}.tar')
+    for service, (entry, path) in targets(root, record, also, web).items():
         if not path.is_file():
             problems.append(f'{service}: archive {path.name} is missing')
             continue
@@ -186,6 +245,9 @@ def archive_problems(root, record):
                 archive.walk()
                 if archive.top['digest'] != entry.get('index'):
                     problems.append(f'{service}: index {archive.top["digest"]} is not the recorded {entry.get("index")}')
+            for platform, labels in sorted(service_images.oci_labels(path).items()):
+                problems += [f'{service} {platform}: {p}'
+                             for p in service_images.revision_problems(labels, record.get('commit'))]
         except (Refused, KeyError, ValueError, tarfile.TarError) as error:
             problems.append(f'{service}: {error}')
     return problems
@@ -358,15 +420,14 @@ def split_registry(registry, local):
 
 # --- push and read back ----------------------------------------------------------------------
 
-def push(root, registry, record, tag, local):
-    """{service: reference}, after every index is read back with the local digest."""
+def push(root, registry, record, tag, local, also=(), web=None):
+    """{image: reference}, after every index is read back with the local digest."""
     host, namespace = split_registry(registry, local)
     client = Registry(host, plain_http=local, login=credentials(host))
     pinned = {}
-    for service in SERVICES:
+    for service, (_, path) in targets(root, record, also, web).items():
         repository = f'{namespace}/cirrus-{service}'
-        entry = record['services'][service]
-        with Archive(Path(root) / OUT / entry['archive']) as archive:
+        with Archive(path) as archive:
             archive.walk()
             sent = 0
             for descriptor in archive.blobs:
@@ -445,10 +506,10 @@ def run_pins(root):
 
 # --- verify -------------------------------------------------------------------------------------
 
-def verify(root, local, anonymous=True):
+def verify(root, local, anonymous=True, also=()):
     manifest = tomllib.loads((Path(root) / MANIFEST).read_text(encoding='utf-8'))
     problems = []
-    for service in SERVICES:
+    for service in (*SERVICES, *also):
         entry = manifest['images'][f'cirrus-{service}']
         reference = entry.get('target', '')
         if entry.get('status') == 'tbd' or '@' not in reference:
@@ -484,16 +545,19 @@ def main(argv=None):
     parser.add_argument('--local-registry', action='store_true', help='plain HTTP to a loopback registry (dry run)')
     parser.add_argument('--check-source', action='store_true', help='only check --commit and the tree')
     parser.add_argument('--verify', action='store_true', help='read the pinned digests back without credentials')
+    parser.add_argument('--also', action='append', choices=ALSO, default=[],
+                        help='also publish (or --verify) this image; repeat for both')
     parser.add_argument('--root', type=Path, default=ROOT)
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    also = tuple(dict.fromkeys(args.also))
     try:
         if args.verify:
-            found = verify(root, args.local_registry)
+            found = verify(root, args.local_registry, also=also)
             for problem in found:
                 print(f'FAIL: {problem}')
             if not found:
-                print('PASS: the five pinned service images read back with their digests')
+                print(f'PASS: the {len(SERVICES) + len(also)} pinned images read back with their digests')
             return 1 if found else 0
         if not args.commit:
             parser.error('--commit is required')
@@ -502,16 +566,26 @@ def main(argv=None):
             raise Refused(f'--tag "{tag}" is not a valid, non-floating tag')
         split_registry(args.registry, args.local_registry)
         problems = source_problems(root, args.commit)
+        project_id = os.environ.get(PROJECT_SETTING, '')
+        if 'teacher-web' in also:
+            problems += web_image.project_id_problems(project_id, release=True)
+        web = None
         if not problems and not args.check_source:
             record = load_record(root)
-            problems = record_problems(record, args.commit) or archive_problems(root, record)
+            problems = record_problems(record, args.commit, also)
+            if 'teacher-web' in also:
+                web = load_web_record(root)
+                problems += web_record_problems(web, args.commit, project_id)
+            problems = problems or archive_problems(root, record, also, web)
         if problems:
             raise Refused('\n'.join(problems))
         if args.check_source:
             print(f'PASS: HEAD is {args.commit} and the tree is clean')
             return 0
-        print(f'commit {args.commit}: archives match {OUT}/{RECORD}; publishing to {args.registry} as {tag}')
-        pinned = push(root, args.registry, record, tag, args.local_registry)
+        shown = f'{OUT}/{RECORD}' + (f' and {WEB_OUT}/{WEB_RECORD}' if web else '')
+        print(f'commit {args.commit}: archives match {shown}; publishing {len(SERVICES) + len(also)} images '
+              f'to {args.registry} as {tag}')
+        pinned = push(root, args.registry, record, tag, args.local_registry, also, web)
         pin_files(root, pinned)
         if run_pins(root):
             print('FAIL: make pins does not pass after pinning')

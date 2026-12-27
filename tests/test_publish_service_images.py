@@ -34,6 +34,7 @@ import pins  # noqa: E402
 
 INDEX = 'application/vnd.oci.image.index.v1+json'
 MANIFEST = 'application/vnd.oci.image.manifest.v1+json'
+LABEL = 'org.opencontainers.image.revision'
 USER, KEY = 'synthetic-user', 'synthetic-registry-key-0123456789'
 
 
@@ -42,9 +43,9 @@ def placeholder(service):
 
 
 def unpublished_manifest(text):
-    """versions.toml text with the five service images back at "tbd" with their placeholders, so
-    these tests do not change when the images are published and pinned."""
-    for service in publish.SERVICES:
+    """versions.toml text with the five service images (and the two opt-in images) back at "tbd"
+    with their placeholders, so these tests do not change when the images are published and pinned."""
+    for service in (*publish.SERVICES, *publish.ALSO):
         start, end = publish.table_span(text, f'cirrus-{service}')
         body = text[start:end]
         body = re.sub(r'^placeholder = .*\n', '', body, flags=re.M)
@@ -57,7 +58,7 @@ def unpublished_manifest(text):
 
 
 def unpublished_fixture(text):
-    for service in publish.SERVICES:
+    for service in (*publish.SERVICES, *publish.ALSO):
         text = re.sub(rf'image: \S*/cirrus-{service}:\S+@sha256:[0-9a-f]{{64}}', f'image: {placeholder(service)}', text)
     return text
 
@@ -66,12 +67,13 @@ def sha(data):
     return 'sha256:' + hashlib.sha256(data).hexdigest()
 
 
-def oci_archive(path, service):
-    """An OCI layout tar with an index of linux/amd64 and linux/arm64 manifests."""
+def oci_archive(path, service, revision):
+    """An OCI layout tar with an index of linux/amd64 and linux/arm64 manifests, labelled `revision`."""
     blobs, entries = {}, []
     for arch in ('amd64', 'arm64'):
         layer = f'synthetic layer {service} {arch}'.encode()
-        config = json.dumps({'architecture': arch, 'os': 'linux', 'rootfs': {'type': 'layers'}}).encode()
+        config = json.dumps({'architecture': arch, 'os': 'linux', 'rootfs': {'type': 'layers'},
+                             'config': {'Labels': {LABEL: revision} if revision else {}}}).encode()
         manifest = json.dumps({'schemaVersion': 2, 'mediaType': MANIFEST,
                                'config': {'mediaType': 'application/vnd.oci.image.config.v1+json',
                                           'digest': sha(config), 'size': len(config)},
@@ -202,7 +204,7 @@ class PublishTests(unittest.TestCase):
         out.mkdir(parents=True)
         services = {}
         for service in publish.SERVICES:
-            index, manifests = oci_archive(out / f'{service}.tar', service)
+            index, manifests = oci_archive(out / f'{service}.tar', service, self.head)
             services[service] = {'archive': f'{service}.tar', 'sha256': publish.service_images.file_sha256(out / f'{service}.tar'),
                                  'index': index, 'manifests': manifests}
         self.record = {'commit': self.head, 'clean': True, 'platforms': list(publish.PLATFORMS), 'rebuild': True,
@@ -361,7 +363,7 @@ class PublishTests(unittest.TestCase):
         self.assertRefused('build.json is missing')
 
     def test_replaced_archive_is_refused(self):
-        oci_archive(self.root / publish.OUT / 'students.tar', 'other')
+        oci_archive(self.root / publish.OUT / 'students.tar', 'other', self.head)
         self.assertRefused('students: students.tar is not the archive the build recorded')
 
     def test_corrupted_blob_is_refused_even_with_a_matching_record(self):
@@ -400,7 +402,130 @@ class PublishTests(unittest.TestCase):
             publish.main(['--help'])
         options = set(re.findall(r'--[a-z-]+', out.getvalue()))
         self.assertEqual(options, {'--help', '--commit', '--registry', '--tag', '--local-registry',
-                                   '--check-source', '--verify', '--root'})
+                                   '--check-source', '--verify', '--also', '--root'})
+
+
+class AlsoTests(PublishTests):
+    """--also migrations and --also teacher-web: the same run, refused as a whole when either fails.
+    Inheriting PublishTests also runs every five-service case with the opt-in records present."""
+
+    def setUp(self):
+        super().setUp()
+        self.project = uuid.uuid4().hex   # synthetic, generated per run
+        index, manifests = oci_archive(self.root / publish.OUT / 'migrations.tar', 'migrations', self.head)
+        self.record['also'] = {'migrations': {'archive': 'migrations.tar', 'index': index, 'manifests': manifests,
+                                              'sha256': publish.service_images.file_sha256(self.root / publish.OUT / 'migrations.tar')}}
+        self.write_record()
+        web_out = self.root / publish.WEB_OUT
+        web_out.mkdir(parents=True)
+        index, manifests = oci_archive(web_out / 'image.tar', 'teacher-web', self.head)
+        self.web = {'commit': self.head, 'clean': True, 'platforms': list(publish.PLATFORMS), 'rebuild': True,
+                    'release': True, 'project_id': self.project, 'archive': 'image.tar', 'index': index,
+                    'manifests': manifests, 'sha256': publish.service_images.file_sha256(web_out / 'image.tar')}
+        self.write_web()
+        os.environ[publish.PROJECT_SETTING] = self.project
+
+    def write_web(self):
+        (self.root / publish.WEB_OUT / publish.WEB_RECORD).write_text(json.dumps(self.web))
+
+    BOTH = ('--also', 'migrations', '--also', 'teacher-web')
+
+    def pinned_targets(self):
+        return {k: v['target'] for k, v in self.manifest()['images'].items() if k.startswith('cirrus-')}
+
+    def test_both_are_published_and_pinned_with_the_five(self):
+        with FakeRegistry() as registry:
+            code, output = self.run_main(*self.BOTH, registry=registry.registry)
+            self.assertEqual(code, 0, output)
+            tag = f'git-{self.head[:12]}'
+            fixture = (self.root / publish.FIXTURE).read_text()
+            for name, index in (('migrations', self.record['also']['migrations']['index']),
+                                ('teacher-web', self.web['index'])):
+                self.assertEqual(sha(registry.manifests[(f'nine11-tech/cirrus-{name}', tag)][1]), index)
+                reference = f'{registry.registry}/cirrus-{name}:{tag}@{index}'
+                entry = self.manifest()['images'][f'cirrus-{name}']
+                self.assertEqual((entry['target'], entry['status']), (reference, 'candidate'))
+                self.assertIn(f'image: {reference}', fixture)
+                self.assertNotIn(f'cirrus-{name}:0.0.0-placeholder', fixture)
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = publish.main(['--root', str(self.root), '--verify', '--local-registry', *self.BOTH])
+            self.assertEqual(code, 0, out.getvalue())
+
+    def test_the_five_references_do_not_depend_on_the_opt_in(self):
+        with FakeRegistry() as registry:
+            self.assertEqual(self.run_main(registry=registry.registry)[0], 0)
+            alone = self.pinned_targets()
+        self.assertEqual(alone['cirrus-migrations'], 'TBD')
+        git(self.root, 'checkout', '-q', '--', '.')
+        with FakeRegistry() as registry:
+            self.assertEqual(self.run_main(*self.BOTH, registry=registry.registry)[0], 0)
+            both = self.pinned_targets()
+        port = re.compile(r'127\.0\.0\.1:\d+')
+        for service in publish.SERVICES:
+            self.assertEqual(port.sub('', alone[f'cirrus-{service}']), port.sub('', both[f'cirrus-{service}']))
+
+    def refused(self, *args, needle):
+        with FakeRegistry() as registry:
+            code, output = self.run_main(*args, registry=registry.registry)
+            self.assertEqual(code, 2, output)
+            self.assertIn(needle, output)
+            self.assertEqual(registry.manifests, {})
+        self.assertUnpinned()
+
+    def test_migrations_must_be_in_the_build_record(self):
+        del self.record['also']
+        self.write_record()
+        self.refused('--also', 'migrations', needle='no migrations image')
+
+    def test_a_changed_migrations_archive_is_refused(self):
+        with open(self.root / publish.OUT / 'migrations.tar', 'ab') as handle:
+            handle.write(b'\0' * 512)
+        self.refused('--also', 'migrations', needle='migrations: migrations.tar is not the archive the build recorded')
+
+    def test_teacher_web_needs_the_project_id(self):
+        del os.environ[publish.PROJECT_SETTING]
+        self.refused('--also', 'teacher-web', needle=f'{publish.PROJECT_SETTING} is empty')
+        os.environ[publish.PROJECT_SETTING] = 'not-a-project'
+        self.refused('--also', 'teacher-web', needle='not a Keystone project ID')
+
+    def test_teacher_web_built_for_another_project_is_refused(self):
+        os.environ[publish.PROJECT_SETTING] = uuid.uuid4().hex
+        self.refused('--also', 'teacher-web', needle='built for the Keystone project')
+
+    def test_teacher_web_record_rules(self):
+        for change, needle in (({'commit': '1' * 40}, 'was built from'), ({'clean': False}, 'not clean'),
+                               ({'rebuild': False}, 'no-cache rebuild'), ({'release': False}, 'not a release build'),
+                               ({'platforms': ['linux/amd64']}, 'platforms')):
+            with self.subTest(change=change):
+                self.web = {**json.loads((self.root / publish.WEB_OUT / publish.WEB_RECORD).read_text()), **change}
+                self.write_web()
+                self.refused('--also', 'teacher-web', needle=needle)
+        (self.root / publish.WEB_OUT / publish.WEB_RECORD).unlink()
+        self.refused('--also', 'teacher-web', needle='build.json is missing')
+
+    def relabel(self, path, entry, revision):
+        entry['index'], entry['manifests'] = oci_archive(path, path.stem, revision)
+        entry['sha256'] = publish.service_images.file_sha256(path)
+
+    def test_an_archive_without_the_commits_label_is_refused(self):
+        # Re-archived and re-recorded, so only the label is wrong.
+        for revision, needle in ((None, 'no org.opencontainers.image.revision label'),
+                                 ('f' * 40, f'expected {self.head}')):
+            with self.subTest(revision=revision):
+                self.relabel(self.root / publish.OUT / 'auth.tar', self.record['services']['auth'], revision)
+                self.write_record()
+                self.refused(needle=needle)
+        self.relabel(self.root / publish.OUT / 'auth.tar', self.record['services']['auth'], self.head)
+        self.write_record()
+        self.relabel(self.root / publish.WEB_OUT / 'image.tar', self.web, 'f' * 40)
+        self.write_web()
+        self.refused(*self.BOTH, needle='teacher-web linux/amd64')
+
+    def test_a_changed_teacher_web_archive_is_refused(self):
+        with open(self.root / publish.WEB_OUT / 'image.tar', 'ab') as handle:
+            handle.write(b'\0' * 512)
+        self.refused(*self.BOTH, needle='teacher-web: image.tar is not the archive the build recorded')
 
 
 class UnpublishedTests(unittest.TestCase):
@@ -445,6 +570,29 @@ class MakeTests(unittest.TestCase):
         self.assertIn('--check-source', lines[0])
         self.assertIn('service_images.py --build --rebuild', '\n'.join(lines))
         self.assertTrue(lines[-1].endswith(f'publish_service_images.py --commit "{"a" * 40}"'), lines[-1])
+
+    def dry(self, *args):
+        env = {k: v for k, v in os.environ.items() if k not in ('MAKEFLAGS', 'MFLAGS', 'MAKELEVEL', 'VITE_KEYSTONE_PROJECT_ID')}
+        return subprocess.run(['make', '-s', '-n', 'release-service-images', 'COMMIT=' + 'a' * 40, *args], cwd=ROOT,
+                              env=env, capture_output=True, text=True, check=False)
+
+    def test_the_opt_in(self):
+        project = uuid.uuid4().hex
+        result = self.dry('ALSO=migrations teacher-web', f'VITE_KEYSTONE_PROJECT_ID={project}')
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn('service_images.py --build --rebuild --also migrations', result.stdout)
+        self.assertIn('web_image.py --build --release --rebuild', result.stdout)
+        self.assertIn('--also migrations --also teacher-web', ' '.join(result.stdout.split()))
+        # The project ID goes through the environment, never into a command line.
+        self.assertNotIn(project, result.stdout)
+        plain = self.dry()
+        self.assertNotIn('--also', plain.stdout)
+        self.assertNotIn('web_image.py', plain.stdout)
+        missing = self.dry('ALSO=teacher-web')
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn('needs VITE_KEYSTONE_PROJECT_ID', missing.stderr)
+        unknown = self.dry('ALSO=teacher-web-demo')
+        self.assertIn('may name migrations and teacher-web only', unknown.stderr)
 
 
 if __name__ == '__main__':

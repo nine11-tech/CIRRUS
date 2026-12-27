@@ -4,6 +4,7 @@
 copies of the recipes and of the code they ship, and synthetic image reports; no Docker.
 """
 import importlib.util
+import io
 import json
 from pathlib import Path
 import re
@@ -11,15 +12,17 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('service_images', ROOT / 'scripts/checks/service_images.py')
 images = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(images)
 
+REVISION = '0123456789abcdef0123456789abcdef01234567'
 COPIED = ('infrastructure/versions.toml', 'infrastructure/docker', 'infrastructure/swift', 'infrastructure/kafka',
           'services', 'scripts/checks', 'scripts/kafka', 'contracts', 'tests/contracts/requirements.lock',
-          'tests/kafka/requirements.lock')
+          'tests/kafka/requirements.lock', 'database')
 
 
 class Recipes(unittest.TestCase):
@@ -213,6 +216,149 @@ class Recipes(unittest.TestCase):
             self.rejected(root, 'recognition', f'{name} must never be in an image')
 
 
+class MigrationsRecipe(unittest.TestCase):
+    """The chart's Job image (--also migrations): pinned bases, no install, the Jobs' files only."""
+
+    # The copies and edits of Recipes, without running its tests a second time.
+    setUpClass = classmethod(Recipes.setUpClass.__func__)
+    tearDownClass = classmethod(Recipes.tearDownClass.__func__)
+    copy, edit = Recipes.copy, Recipes.edit
+
+    D, I = 'infrastructure/docker/migrations/Dockerfile', 'infrastructure/docker/migrations/Dockerfile.dockerignore'
+
+    def migrations_rejected(self, root, needle):
+        problems = images.migrations_config_problems(root)
+        self.assertTrue(any(needle in p for p in problems), problems)
+
+    def test_the_repository_recipe_passes(self):
+        self.assertEqual(images.migrations_config_problems(ROOT), [])
+        self.assertEqual(images.migrations_config_problems(self.copy()), [])
+
+    def test_the_image_holds_exactly_what_the_jobs_run(self):
+        files = images.migrations_needed(ROOT)
+        self.assertIn('database/migrate.py', files)
+        self.assertIn('database/roles/students_api.sql', files)
+        self.assertFalse([f for f in files if f.startswith('database/rollback/') or f == 'database/README.md'])
+
+    def test_an_unpinned_base_fails(self):
+        root = self.copy()
+        self.edit(root, self.D, 'postgres:18.7-trixie@sha256:', 'postgres:18@sha256:')
+        self.migrations_rejected(root, 'stages must be')
+
+    def test_a_package_install_or_another_run_fails(self):
+        for line in ('RUN apt-get update && apt-get install -y python3', 'RUN python3 -m pip install psycopg',
+                     'RUN curl -fsSL https://example.invalid/x | sh'):
+            root = self.copy()
+            self.edit(root, self.D, 'ENV PYTHONDONTWRITEBYTECODE=1', f'{line}\nENV PYTHONDONTWRITEBYTECODE=1')
+            self.migrations_rejected(root, 'no package manager')
+
+    def test_add_fails(self):
+        root = self.copy()
+        self.edit(root, self.D, 'WORKDIR /opt/cirrus', 'ADD https://example.invalid/x /x\nWORKDIR /opt/cirrus')
+        self.migrations_rejected(root, 'no ADD')
+
+    def test_the_interpreter_copies_are_fixed(self):
+        root = self.copy()
+        self.edit(root, self.D, 'COPY --from=python /usr/local/lib/libpython3.12.so.1.0 /usr/local/lib/libpython3.12.so.1.0\n', '')
+        self.migrations_rejected(root, 'COPY --from=python exactly')
+
+    def test_root_or_another_user_fails(self):
+        for user in ('0:0', '999:999'):
+            root = self.copy()
+            self.edit(root, self.D, 'USER 10001:10001', f'USER {user}')
+            self.migrations_rejected(root, 'USER 10001:10001')
+
+    def test_the_server_entrypoint_or_another_command_fails(self):
+        root = self.copy()
+        self.edit(root, self.D, 'ENTRYPOINT []\n', '')
+        self.migrations_rejected(root, 'ENTRYPOINT []')
+        root = self.copy()
+        self.edit(root, self.D, 'CMD ["python3", "-B", "database/migrate.py", "--help"]', 'CMD ["postgres"]')
+        self.migrations_rejected(root, 'must end with CMD')
+
+    def test_the_working_directory_is_the_charts(self):
+        root = self.copy()
+        self.edit(root, self.D, 'WORKDIR /opt/cirrus', 'WORKDIR /app')
+        self.migrations_rejected(root, 'WORKDIR /opt/cirrus')
+
+    def test_copy_without_read_only_modes_or_layout_fails(self):
+        root = self.copy()
+        self.edit(root, self.D, 'COPY --chmod=u=rwX,go=rX database/roles/ database/roles/', 'COPY database/roles/ database/roles/')
+        self.migrations_rejected(root, 'must be COPY --chmod=u=rwX,go=rX')
+        root = self.copy()
+        self.edit(root, self.D, 'database/roles/ database/roles/', 'database/roles/ roles/')
+        self.migrations_rejected(root, 'repository layout')
+
+    def test_a_file_left_out_or_extra_fails(self):
+        root = self.copy()
+        self.edit(root, self.I, '!database/roles.py\n', '')
+        self.migrations_rejected(root, 'database/roles.py is run by the Jobs but not sent')
+        root = self.copy()
+        self.edit(root, self.I, '!database/roles/\n', '!database/roles/\n!database/README.md\n')
+        self.migrations_rejected(root, 'database/README.md is sent but the Jobs do not need it')
+
+    def test_a_context_that_is_not_an_allow_list_fails(self):
+        root = self.copy()
+        self.edit(root, self.I, '*\n!database/migrate.py', '!database/migrate.py')
+        self.migrations_rejected(root, 'must start with "*"')
+
+    def test_validate_checks_the_migrations_recipe(self):
+        output = subprocess.run(['python3', '-B', 'scripts/checks/service_images.py', '--config'], cwd=ROOT,
+                                capture_output=True, text=True, check=False).stdout
+        self.assertIn('migrations recipes', output)
+
+
+class MigrationsImage(unittest.TestCase):
+    INFO = {'Config': {'User': '10001:10001', 'Cmd': ['python3', '-B', 'database/migrate.py', '--help'],
+                       'Entrypoint': None, 'WorkingDir': '/opt/cirrus',
+                       'Env': ['PYTHONDONTWRITEBYTECODE=1', 'PYTHONUNBUFFERED=1'],
+                       'Labels': {images.REVISION_LABEL: REVISION}}}
+    FILES = {'database/migrate.py', 'database/roles.py', 'database/roles/students_api.sql'}
+
+    def report(self, **changes):
+        report = {'uid': ['10001'], 'gid': ['10001'], 'tool': ['sh', 'rm', 'cat', 'psql', 'python3'],
+                  'psql': ['psql (PostgreSQL) 18.3 (Debian 18.3-1.pgdg13+1)'], 'python': ['3.12'],
+                  'file': sorted(self.FILES)}
+        report.update(changes)
+        return report
+
+    def test_a_good_image_passes(self):
+        self.assertEqual(images.migrations_image_problems(self.INFO, self.report(), self.FILES), [])
+
+    def test_each_failure_is_named(self):
+        cases = (({'uid': ['0']}, 'runs as uid'), ({'tool': ['sh', 'python3']}, 'missing cat, psql, rm'),
+                 ({'psql': ['psql (PostgreSQL) 17.6']}, 'expected major 18'), ({'python': ['3.13']}, 'python'),
+                 ({'file': ['database/migrate.py', 'database/roles.py']}, 'students_api.sql is missing'),
+                 ({'file': sorted(self.FILES | {'database/README.md'})}, 'README.md is not from the recipe'),
+                 ({'writable': ['/opt/cirrus/database']}, 'writable'))
+        for change, needle in cases:
+            problems = images.migrations_image_problems(self.INFO, self.report(**change), self.FILES)
+            self.assertTrue(any(needle in p for p in problems), (change, problems))
+        for config, needle in (({'User': '0'}, 'image user'), ({'Entrypoint': ['docker-entrypoint.sh']}, 'image command'),
+                               ({'WorkingDir': '/'}, 'working directory'), ({'Env': []}, 'lacks PYTHONUNBUFFERED=1')):
+            info = {'Config': {**self.INFO['Config'], **config}}
+            problems = images.migrations_image_problems(info, self.report(), self.FILES)
+            self.assertTrue(any(needle in p for p in problems), (config, problems))
+
+    def test_the_revision_label(self):
+        self.assertEqual(images.migrations_image_problems(self.INFO, self.report(), self.FILES, REVISION), [])
+        for labels, revision, needle in ((None, None, 'no org.opencontainers.image.revision label'),
+                                         ({images.REVISION_LABEL: 'f' * 40}, REVISION, 'expected')):
+            info = {'Config': {**self.INFO['Config'], 'Labels': labels}}
+            problems = images.migrations_image_problems(info, self.report(), self.FILES, revision)
+            self.assertTrue(any(needle in p for p in problems), (labels, problems))
+
+    def test_the_probe_report_is_parsed(self):
+        self.assertEqual(images.key_values('uid=10001\nfile=a\nfile=b\nnoise\n'),
+                         {'uid': ['10001'], 'file': ['a', 'b']})
+
+    def test_job_env_keeps_no_secret_reference(self):
+        container = {'env': [{'name': 'PGHOST', 'value': 'cirrus-postgres'}, {'name': 'PGPORT', 'value': '5432'},
+                             {'name': 'PGPASSWORD', 'valueFrom': {'secretKeyRef': {'name': 'x', 'key': 'y'}}}]}
+        self.assertEqual(images.plain_env(container, '127.0.0.1'),
+                         ['-e', 'PGHOST=127.0.0.1', '-e', 'PGPORT=5432'])
+
+
 class Context(unittest.TestCase):
     def sent(self, text, paths):
         patterns = images.ignore_patterns(text)
@@ -301,7 +447,7 @@ class ImageChecks(unittest.TestCase):
         base = {'User': '10001:10001', 'Cmd': spec_['cmd'], 'Entrypoint': None, 'WorkingDir': '/opt/cirrus',
                 'Env': ['PATH=/usr/local/bin:/usr/bin:/bin', 'PYTHONDONTWRITEBYTECODE=1', 'PYTHONUNBUFFERED=1'],
                 'ExposedPorts': {f'{spec_["port"]}/tcp': {}} if spec_['port'] else None,
-                'StopSignal': spec_['stopsignal']}
+                'StopSignal': spec_['stopsignal'], 'Labels': {images.REVISION_LABEL: REVISION}}
         return {'Config': {**base, **config}}
 
     def test_stop_signal(self):
@@ -349,12 +495,31 @@ class ImageChecks(unittest.TestCase):
     def test_image_configuration(self):
         for service in images.SERVICES:
             self.assertEqual(images.image_config_problems(self.info(service), service), [], service)
+            self.assertEqual(images.image_config_problems(self.info(service), service, REVISION), [], service)
         bad = [({'User': ''}, 'image user'), ({'User': '0:0'}, 'image user'), ({'Cmd': ['sh']}, 'image command'),
                ({'Entrypoint': ['python3']}, 'image command'), ({'WorkingDir': '/'}, 'working directory'),
                ({'Env': ['PYTHONUNBUFFERED=1']}, 'lacks PYTHONDONTWRITEBYTECODE=1'), ({'ExposedPorts': None}, 'exposes')]
         for change, needle in bad:
             problems = images.image_config_problems(self.info('students', **change), 'students')
             self.assertTrue(any(needle in p for p in problems), (change, problems))
+
+    def test_the_revision_label(self):
+        """scripts/release/release.py refuses an image whose label is missing or names another commit."""
+        other = 'f' * 40
+        bad = [({'Labels': None}, None, 'no org.opencontainers.image.revision label'),
+               ({'Labels': {}}, None, 'no org.opencontainers.image.revision label'),
+               ({'Labels': {'org.opencontainers.image.source': 'x'}}, None, 'no org.opencontainers.image.revision'),
+               ({'Labels': {images.REVISION_LABEL: ''}}, None, 'no org.opencontainers.image.revision label'),
+               ({'Labels': {images.REVISION_LABEL: REVISION[:12]}}, None, 'not a full 40-character commit'),
+               ({'Labels': {images.REVISION_LABEL: REVISION.upper()}}, None, 'not a full 40-character commit'),
+               ({'Labels': {images.REVISION_LABEL: REVISION + '-dirty'}}, None, 'not a full 40-character commit'),
+               ({'Labels': {images.REVISION_LABEL: other}}, REVISION, f'is {other}, expected {REVISION}')]
+        for change, revision, needle in bad:
+            problems = images.image_config_problems(self.info('notifications', **change), 'notifications', revision)
+            self.assertTrue(any(needle in p for p in problems), (change, problems))
+        # Without an expected commit, any full commit is accepted (--image on a published image).
+        self.assertEqual(images.image_config_problems(self.info('notifications', Labels={images.REVISION_LABEL: other}),
+                                                      'notifications'), [])
 
     def test_refusal(self):
         expected = images.SERVICES['students']['refusals'][()]
@@ -396,6 +561,166 @@ class ImageChecks(unittest.TestCase):
         self.assertIn('opencv-python-headless==4.12.0.88', pins)
         self.assertIn('psycopg==3.2.13', pins)
         self.assertEqual(len(pins), len({p.split('==')[0] for p in pins}), 'one version per distribution')
+
+
+class Revision(unittest.TestCase):
+    """--build labels the images with HEAD, and only when HEAD is exactly what the context holds."""
+
+    def repo(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+
+        def git(*args):
+            subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True)
+        git('init', '-q')
+        git('config', 'user.email', 'fixture@example.invalid')
+        git('config', 'user.name', 'fixture')
+        git('config', 'commit.gpgsign', 'false')
+        (root / 'tracked.txt').write_text('a\n', encoding='utf-8')
+        (root / '.gitignore').write_text('.local/\n', encoding='utf-8')
+        git('add', '-A')
+        git('commit', '-q', '-m', 'fixture')
+        head = subprocess.run(['git', '-C', str(root), 'rev-parse', 'HEAD'], check=True, capture_output=True,
+                              text=True).stdout.strip()
+        return root, head
+
+    def test_a_clean_checkout_gives_head(self):
+        root, head = self.repo()
+        (root / '.local/service-images').mkdir(parents=True)  # The build output is ignored.
+        (root / '.local/service-images/auth.tar').write_bytes(b'x')
+        self.assertEqual(images.source_revision(root), head)
+
+    def test_a_changed_file_is_refused(self):
+        root, _ = self.repo()
+        (root / 'tracked.txt').write_text('b\n', encoding='utf-8')
+        with self.assertRaisesRegex(RuntimeError, r'has changes \(tracked.txt\); commit first'):
+            images.source_revision(root)
+
+    def test_an_untracked_file_is_refused(self):
+        root, _ = self.repo()
+        (root / 'services').mkdir()
+        (root / 'services/new.py').write_text('', encoding='utf-8')
+        with self.assertRaisesRegex(RuntimeError, r'services/new.py'):
+            images.source_revision(root)
+
+    def test_a_staged_change_is_refused(self):
+        root, _ = self.repo()
+        (root / 'tracked.txt').write_text('c\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(root), 'add', 'tracked.txt'], check=True)
+        with self.assertRaisesRegex(RuntimeError, 'has changes'):
+            images.source_revision(root)
+
+    def test_not_a_checkout_is_refused(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        with self.assertRaisesRegex(RuntimeError, 'git rev-parse'):
+            images.source_revision(root)
+
+    def test_a_changed_tree_builds_nothing(self):
+        root, _ = self.repo()
+        (root / 'tracked.txt').write_text('d\n', encoding='utf-8')
+        started = []
+        original = images.Builder
+        images.Builder = lambda *args, **_: started.append(args)
+        self.addCleanup(setattr, images, 'Builder', original)
+        original_config = images.config_problems
+        images.config_problems = lambda *_: []  # Only the revision gate is under test here.
+        self.addCleanup(setattr, images, 'config_problems', original_config)
+        with self.assertRaisesRegex(RuntimeError, 'has changes'):
+            images.build(root, ('auth',), ('linux/amd64',))
+        self.assertEqual(started, [])
+
+
+class BuilderOptions(unittest.TestCase):
+    def builder(self, calls):
+        builder = object.__new__(images.Builder)  # No buildkitd: only the buildctl argv is checked.
+        builder.name = 'cirrus-svc-buildkit-test'
+
+        def docker(*args, **_):
+            calls.append(args)
+            return subprocess.CompletedProcess(args, 0, '', '')
+        original = images.docker
+        images.docker = docker
+        self.addCleanup(setattr, images, 'docker', original)
+        return builder
+
+    def test_every_build_carries_the_label_and_the_epoch(self):
+        calls = []
+        self.builder(calls).build('auth', ['linux/amd64', 'linux/arm64'], 'type=oci,dest=/out/auth.tar', REVISION)
+        argv = list(calls[0])
+        self.assertIn(f'label:{images.REVISION_LABEL}={REVISION}', argv)
+        self.assertEqual(argv[argv.index(f'label:{images.REVISION_LABEL}={REVISION}') - 1], '--opt')
+        self.assertIn(f'build-arg:SOURCE_DATE_EPOCH={images.SOURCE_DATE_EPOCH}', argv)
+
+    def test_a_build_without_a_full_commit_is_refused(self):
+        for revision in (None, '', 'HEAD', REVISION[:7], REVISION.upper(), REVISION + '\n'):
+            calls = []
+            with self.assertRaisesRegex(RuntimeError, 'not a full commit'):
+                self.builder(calls).build('auth', ['linux/amd64'], 'type=oci,dest=/out/auth.tar', revision)
+            self.assertEqual(calls, [], revision)
+
+
+class OciLabels(unittest.TestCase):
+    """The label is read from each platform config of the OCI index that would be published."""
+
+    def archive(self, configs, index=True):
+        import hashlib
+        import io
+        import tarfile
+        blobs = {}
+
+        def put(document):
+            data = json.dumps(document).encode()
+            digest = 'sha256:' + hashlib.sha256(data).hexdigest()
+            blobs[digest] = data
+            return digest
+        manifests = []
+        for platform, labels in configs:
+            os_, arch = platform.split('/')
+            config = put({'os': os_, 'architecture': arch, 'config': {'Labels': labels} if labels is not None else {}})
+            manifests.append({'digest': put({'config': {'digest': config}}), 'platform': {'os': os_, 'architecture': arch}})
+        top = put({'manifests': manifests}) if index else manifests[0]['digest']
+        path = Path(tempfile.mkdtemp()) / 'image.tar'
+        self.addCleanup(shutil.rmtree, path.parent)
+        with tarfile.open(path, 'w') as tar:
+            for name, data in [('index.json', json.dumps({'manifests': [{'digest': top}]}).encode())] + \
+                    [(f'blobs/sha256/{d.removeprefix("sha256:")}', b) for d, b in blobs.items()]:
+                info = tarfile.TarInfo(name)
+                info.size = len(data)
+                tar.addfile(info, io.BytesIO(data))
+        return path
+
+    def test_both_platforms_labelled(self):
+        good = {images.REVISION_LABEL: REVISION}
+        labels = images.oci_labels(self.archive([('linux/amd64', good), ('linux/arm64', good)]))
+        self.assertEqual(labels, {'linux/amd64': good, 'linux/arm64': good})
+        for platform, found in labels.items():
+            self.assertEqual(images.revision_problems(found, REVISION), [], platform)
+
+    def test_one_platform_without_the_label_is_found(self):
+        labels = images.oci_labels(self.archive([('linux/amd64', {images.REVISION_LABEL: REVISION}),
+                                                 ('linux/arm64', None)]))
+        self.assertEqual(images.revision_problems(labels['linux/amd64'], REVISION), [])
+        self.assertTrue(images.revision_problems(labels['linux/arm64'], REVISION))
+
+    def test_a_single_platform_tar(self):
+        labels = images.oci_labels(self.archive([('linux/amd64', {images.REVISION_LABEL: REVISION})], index=False))
+        self.assertEqual(list(labels), ['linux/amd64'])
+
+
+class Arguments(unittest.TestCase):
+    def refused(self, *argv):
+        with self.assertRaises(SystemExit) as raised, \
+                unittest.mock.patch('sys.stderr', new_callable=io.StringIO):
+            images.main(list(argv))
+        self.assertEqual(raised.exception.code, 2)
+
+    def test_revision_only_with_image(self):
+        self.refused('--build', '--revision', REVISION)
+        self.refused('--config', '--revision', REVISION)
+
+    def test_revision_must_be_a_full_commit(self):
+        self.refused('--image', 'x', '--service', 'auth', '--revision', REVISION[:12])
 
 
 class Make(unittest.TestCase):

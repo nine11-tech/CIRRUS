@@ -7,7 +7,7 @@ Container build recipes. Each one pins its base images by digest in
 | --- | --- | --- |
 | [teacher-web](teacher-web/README.md) | S03-24 teacher UI: the REST build of `apps/web`, served by nginx | `make web-image`; release: `make web-image-release VITE_KEYSTONE_PROJECT_ID=<id>` |
 | [reproducibility-sample](reproducibility-sample/README.md) | S01-06 sample that proves a rebuild gives the same digest; not a service | `make sample-repro` |
-| [migrations](migrations/README.md) | S03-11 migrations and database-roles Jobs | `docker buildx build -f infrastructure/docker/migrations/Dockerfile .` |
+| [migrations](migrations/README.md) | S03-11 migrations and database-roles Jobs | `make service-images ALSO=migrations` |
 | `auth`, `students`, `attendance`, `notifications`, `recognition` | S03 release images of the five services; see [Service images](#service-images) | `make service-images` |
 
 No deployment is implied by a recipe here.
@@ -68,6 +68,16 @@ What every recipe does, and `scripts/checks/service_images.py --config` enforces
   v1.35.10+k3s1) records the image's `StopSignal` when it creates a container and sends it on
   `StopContainer`, the kubelet's stop, before the grace-period kill.
 
+**The revision label.** Every image carries `org.opencontainers.image.revision`, the full commit
+it was built from. `scripts/release/release.py` (S04-01, #193, not on `dev` yet) refuses
+an image without it, or with another commit. The builder sets the label (`buildctl --opt
+label:...`), not the recipes, so an image built some other way has no label and cannot be
+released. The build context is the working tree, so `make service-images` refuses a checkout with
+any change or untracked file. It labels with `HEAD` and checks the label in every platform
+config of the OCI index and of each loaded image. `--image REF --revision <commit>` checks a
+published image against a commit. The digests therefore change with every commit, even one that
+changes no file in the image; a rebuild of the same commit gives the same digests.
+
 `--image` (and so `make service-images`) then runs each image with no network, a read-only root,
 no capabilities and uid 10001: the init container's copy command, a probe that checks the user,
 the files under `/opt/cirrus`, the installed distributions against the locks, every module's
@@ -110,3 +120,27 @@ CIRRUS_REGISTRY_PASSWORD`), so the values stay out of the command line.
 registry (the pinned `images.registry`, run on port 80 because the pin rule allows no registry
 port in a reference). `--verify` reads every pinned digest back without credentials, which only
 passes once the packages are public.
+
+#### The migrations and teacher-web images (opt-in)
+
+`make k8s-render --release` needs every image of the chart pinned, so the chart's Job image
+(`cirrus-migrations`, also run by `cirrus-database-roles`) and `cirrus-teacher-web` must be
+published too. They are opt-in, `ALSO="migrations teacher-web"` (either or both), so the five
+can be published without them:
+
+- `make service-images ALSO=migrations` also builds the migrations image
+  ([migrations/](migrations/README.md)) with the same BuildKit, rebuilds it without cache, checks
+  it and records it in the same `build.json` (under `also`).
+- The teacher-web image fixes the Keystone project ID in its JavaScript at build time, so it is a
+  build-day input: `VITE_KEYSTONE_PROJECT_ID=<id>` (32 lowercase hex). `make web-image-release`
+  refuses to start without it, rebuilds without cache and, when everything passes, writes
+  `.local/teacher-web/build.json` with the commit, the clean-tree flag and the project ID built in.
+- `make release-service-images COMMIT=<HEAD> ALSO="migrations teacher-web"
+  VITE_KEYSTONE_PROJECT_ID=<id>` runs the source check, both builds and one publish of all seven.
+  The publish refuses (nothing pushed) unless both records name the commit and a clean tree, the
+  archives hash as recorded, and `VITE_KEYSTONE_PROJECT_ID` equals the recorded project ID. The
+  value is not a secret (every browser sees it) but is never committed; it reaches the scripts
+  through the environment.
+
+Including them changes nothing in the five service images: each image is its own build, archive,
+repository and digest.
