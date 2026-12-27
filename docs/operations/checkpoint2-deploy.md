@@ -197,11 +197,11 @@ helm --kube-context <context> install cirrus infrastructure/kubernetes/charts/ci
     --namespace cirrus -f "$PRIVATE/values-release.yaml" --timeout 20m
 ```
 
-Before the acceptance run, restart the broker once and check that the topics survive. This needs
-[#210](https://github.com/nine11-tech/CIRRUS/pull/210) merged into the deployed commit: without
-it Kafka writes its logs to a container-scoped volume, not to its claim, and loses every topic at
-each restart (found by the #58 rehearsal). The log folder is `KAFKA_LOG_DIRS` from #210
-(`/var/lib/kafka/kraft`):
+Before the acceptance run, restart the broker once and check that the topics survive. The chart
+sets `KAFKA_LOG_DIRS` to `/var/lib/kafka/kraft`, on the broker's claim
+([#210](https://github.com/nine11-tech/CIRRUS/pull/210), on dev). Before #210, Kafka wrote its
+logs to a container-scoped volume and lost every topic at each restart (found by the #58
+rehearsal). This step proves the deployed commit keeps them.
 
 The lists hold only the partition folders and `meta.properties`. The checkpoint files are left
 out: Kafka rewrites them at shutdown and start, so they are no evidence either way.
