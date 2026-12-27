@@ -105,6 +105,18 @@ writes its generated configuration under `/opt/kafka`, so its root filesystem st
 No pod mounts a Kubernetes API credential, because no workload calls the API server. Service
 images must define a numeric non-root user. The chart runs them as 10001 (`serviceSecurity`).
 
+**Data stays on the claims.** PostgreSQL and Kafka keep their data on their
+PersistentVolumeClaim, in a folder below the claim's root (a file system root holds
+`lost+found`). An image `VOLUME` matters here: containerd mounts a container-scoped volume at
+that path unless a pod volume is mounted exactly there. PostgreSQL's claim sits exactly on its
+image `VOLUME` `/var/lib/postgresql`, and the data is in `18/docker` below it. Kafka's claim is
+at `/var/lib/kafka` and its logs are in `/var/lib/kafka/kraft`, not in the image's `VOLUME`
+`/var/lib/kafka/data`. The #58 rehearsal showed what goes wrong otherwise: with the logs in that
+`VOLUME`, every broker restart started with no topics. The render check (`DATA_DIRS` in
+`k8s_render.py`) fails if a data folder leaves its claim, sits at the claim's root, or falls under
+a `VOLUME` of the pinned image. When an image digest changes, recheck that image's `VOLUME`s with
+`crictl inspecti`.
+
 **Secrets are referenced, never created.** The chart renders no `Secret`. Credentials reach
 containers through `secretKeyRef` (never optional, never `envFrom`) or as files
 (`credentialFiles`). A plain `env` entry whose name looks like a credential stops the render. The

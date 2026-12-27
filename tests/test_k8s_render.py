@@ -216,6 +216,16 @@ def students():
                         CIRRUS_STUDENTS_BIND_HOST='0.0.0.0', CIRRUS_STUDENTS_PORT='8080')
 
 
+def with_claim(doc, path, name='data'):
+    """A StatefulSet's PersistentVolumeClaim, mounted at `path` in its main container (kafka.yaml, postgres.yaml)."""
+    doc['spec']['volumeClaimTemplates'] = [{'metadata': {'name': name},
+                                            'spec': {'accessModes': ['ReadWriteOnce'],
+                                                     'resources': {'requests': {'storage': '5Gi'}}}}]
+    main = doc['spec']['template']['spec']['containers'][0]
+    main.setdefault('volumeMounts', []).append({'name': name, 'mountPath': path})
+    return doc
+
+
 def kafka_broker():
     """The broker as kafka.yaml renders it (S03-17): TLS only on the network."""
     env = {'KAFKA_LISTENERS': 'TLS://:9092,CONTROLLER://localhost:9093',
@@ -224,13 +234,14 @@ def kafka_broker():
            'KAFKA_INTER_BROKER_LISTENER_NAME': 'TLS', 'KAFKA_SSL_KEYSTORE_TYPE': 'PEM',
            'KAFKA_SSL_KEYSTORE_LOCATION': f'{k8s.CREDENTIAL_FILE_DIR}/kafka_tls_keystore',
            'KAFKA_SSL_TRUSTSTORE_TYPE': 'PEM', 'KAFKA_SSL_TRUSTSTORE_LOCATION': '/etc/kafka/ca/ca.pem',
-           'KAFKA_SSL_ENABLED_PROTOCOLS': 'TLSv1.3,TLSv1.2', 'KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM': 'https'}
+           'KAFKA_SSL_ENABLED_PROTOCOLS': 'TLSv1.3,TLSv1.2', 'KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM': 'https',
+           'KAFKA_LOG_DIRS': '/var/lib/kafka/kraft'}
     doc = workload('cirrus-kafka', KAFKA, 'general', kind='StatefulSet', memory='1Gi', container='kafka',
                    writable=True, env=[{'name': k, 'value': v} for k, v in env.items()])
     doc = with_secret_files(doc, {'KAFKA_TLS_KEYSTORE': 'cirrus-kafka-tls'}, env=False)
     # Only the broker itself writes to its root (WRITABLE_ROOT); the installer does not.
     doc['spec']['template']['spec']['initContainers'][0]['securityContext']['readOnlyRootFilesystem'] = True
-    return mount_kafka_ca(doc, '/etc/kafka/ca', name='ca')
+    return with_claim(mount_kafka_ca(doc, '/etc/kafka/ca', name='ca'), '/var/lib/kafka')
 
 
 def kafka_service():
@@ -273,8 +284,8 @@ def release():
         students(),
         recognition(),
         kafka_service(),
-        workload('cirrus-postgres', POSTGRES, 'general', kind='StatefulSet', memory='512Mi',
-                 container='postgres', env=[superuser]),
+        with_claim(workload('cirrus-postgres', POSTGRES, 'general', kind='StatefulSet', memory='512Mi',
+                            container='postgres', env=[superuser]), '/var/lib/postgresql'),
         kafka_broker(),
         with_keystone_ca(with_kafka_ca(service_with_settings('cirrus-attendance', {
             'CIRRUS_DATABASE_DSN_FILE': 'cirrus-attendance-db',
@@ -1088,6 +1099,58 @@ class RenderCheckTests(unittest.TestCase):
         def burstable(docs):
             container(docs, 'cirrus-recognition')['resources']['requests']['cpu'] = '500m'
         self.assertRejects(self.mutate(burstable), 'requests cpu 500m must equal the ScaledObject budget 1000m')
+
+    def set_env(self, docs, name, setting, value):
+        env = container(docs, name)['env']
+        env[:] = [e for e in env if e['name'] != setting] + ([{'name': setting, 'value': value}] if value else [])
+
+    def data_mount(self, docs, name):
+        return next(m for m in container(docs, name)['volumeMounts'] if m['name'] == 'data')
+
+    def test_kafka_log_dir_under_the_image_volume_fails(self):
+        # The chart before the #58 rehearsal: claim at /var/lib/kafka, logs in the image's VOLUME.
+        self.assertRejects(self.mutate(lambda d: self.set_env(d, 'cirrus-kafka', 'KAFKA_LOG_DIRS', '/var/lib/kafka/data')),
+                           'KAFKA_LOG_DIRS /var/lib/kafka/data is on the image VOLUME /var/lib/kafka/data')
+
+    def test_kafka_claim_mounted_on_the_image_volume_is_on_the_claim(self):
+        def change(docs):
+            self.data_mount(docs, 'cirrus-kafka')['mountPath'] = '/var/lib/kafka/data'
+            self.set_env(docs, 'cirrus-kafka', 'KAFKA_LOG_DIRS', '/var/lib/kafka/data/kraft')
+        self.assertEqual(k8s.check_stateful_data(self.mutate(change)), [])
+
+    def test_kafka_log_dir_at_the_claim_root_fails(self):
+        def change(docs):
+            self.data_mount(docs, 'cirrus-kafka')['mountPath'] = '/var/lib/kafka/data'
+            self.set_env(docs, 'cirrus-kafka', 'KAFKA_LOG_DIRS', '/var/lib/kafka/data')
+        self.assertRejects(self.mutate(change), 'KAFKA_LOG_DIRS /var/lib/kafka/data is the root of volume data')
+
+    def test_kafka_log_dir_on_an_empty_dir_fails(self):
+        def change(docs):
+            container(docs, 'cirrus-kafka')['volumeMounts'].append({'name': 'tmp', 'mountPath': '/tmp'})
+            self.set_env(docs, 'cirrus-kafka', 'KAFKA_LOG_DIRS', '/tmp/kraft')
+        self.assertRejects(self.mutate(change),
+                           'KAFKA_LOG_DIRS /tmp/kraft is on volume tmp, not on the PersistentVolumeClaim')
+
+    def test_every_kafka_log_dir_is_checked(self):
+        self.assertRejects(self.mutate(lambda d: self.set_env(d, 'cirrus-kafka', 'KAFKA_LOG_DIRS',
+                                                              '/var/lib/kafka/kraft,/opt/kafka/logs')),
+                           'KAFKA_LOG_DIRS /opt/kafka/logs is on no volume')
+
+    def test_kafka_without_log_dirs_fails(self):
+        self.assertRejects(self.mutate(lambda d: self.set_env(d, 'cirrus-kafka', 'KAFKA_LOG_DIRS', None)),
+                           'KAFKA_LOG_DIRS is not set')
+
+    def test_kafka_without_a_claim_fails(self):
+        self.assertRejects(self.mutate(lambda d: find(d, 'cirrus-kafka')['spec'].pop('volumeClaimTemplates')),
+                           'KAFKA_LOG_DIRS /var/lib/kafka/kraft is on volume data, not on the PersistentVolumeClaim')
+
+    def test_postgres_default_data_folder_is_on_the_claim(self):
+        self.assertEqual(k8s.check_stateful_data(release()), [])
+
+    def test_postgres_claim_below_its_image_volume_fails(self):
+        self.assertRejects(self.mutate(lambda d: self.data_mount(d, 'cirrus-postgres').update(
+            mountPath='/var/lib/postgresql/data')),
+                           'PGDATA /var/lib/postgresql/18/docker is on the image VOLUME /var/lib/postgresql')
 
     def test_kafka_address_must_be_fully_qualified_and_rendered(self):
         for value in ('cirrus-kafka:9092', 'cirrus-kafka.other.svc.cluster.local:9092',
