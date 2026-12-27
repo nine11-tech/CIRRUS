@@ -10,6 +10,13 @@ if they protected release-chart workloads.
 
 ## Capacity and deployment decisions
 
+On 2026-12-27 the S03-23 branch was merged with `origin/dev` at `64124b5`.
+The focused S03-19 and S03-23 Python tests passed (20 tests) in local WSL;
+`git diff --check origin/dev...HEAD` passed. These do not exercise deployable
+HA workloads. Helm and the Docker WSL integration were unavailable for a new
+lint or render. The earlier isolated PostgreSQL, Kafka and Helm observations
+below remain historical results, not tests of this merged head.
+
 From a trusted checkout with the pinned Helm image available, run:
 
 ```sh
