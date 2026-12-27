@@ -111,6 +111,15 @@ when all five match writes `target`, `current` and `status = "candidate"` into
 fixture and runs `scripts/checks/pins.py`. `make release-service-images COMMIT=<HEAD>` does the
 source check, the build and the publish in one command.
 
+The new `versions.toml` and fixture are computed before the first request, from the recorded
+digests. An entry already pinned to another digest, or a placeholder the fixture does not name,
+is refused with nothing pushed. After the readback both files are written together: each goes to
+a temporary file, and if the second rename fails the first file gets its old text back, so the
+pins are never half written. When `scripts/checks/release_values.py` offers `--pin-images`
+(S03-24, #209), the publish then runs it, so the release values template names the new pins too.
+Without it, the publish prints `make release-values-pin` as the next step. Registry error text is
+redacted before it is shortened, so a credential cut at the limit still does not show.
+
 Credentials come from `CIRRUS_REGISTRY_USER` and `CIRRUS_REGISTRY_PASSWORD` in the environment
 (a GitHub token with `write:packages`), or from `docker login` state; never an argument, never
 printed. Running it in the tool container, pass the names only (`-e CIRRUS_REGISTRY_USER -e

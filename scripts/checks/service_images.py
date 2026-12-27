@@ -736,6 +736,20 @@ def migrations_needed(root):
     return out
 
 
+def git_ignored(root, files):
+    """The files git ignores, or None when root is not a git work tree (a plain copy, as in tests)."""
+    def git(*args, stdin=None):
+        return subprocess.run(['git', '-c', f'safe.directory={root}', '-C', str(root), *args], input=stdin,
+                              capture_output=True, text=True, check=False, timeout=60)
+    inside = git('rev-parse', '--is-inside-work-tree')
+    if inside.returncode or inside.stdout.strip() != 'true':
+        return None
+    result = git('check-ignore', '--stdin', stdin=''.join(f'{f}\n' for f in sorted(files)))
+    if result.returncode not in (0, 1):   # 1: none of them is ignored
+        raise RuntimeError(f'git check-ignore in {root} failed: {result.stderr.strip()[-300:]}')
+    return set(result.stdout.splitlines())
+
+
 def migrations_config_problems(root=ROOT):
     root = Path(root)
     spec = JOBS['migrations']
@@ -801,6 +815,10 @@ def migrations_config_problems(root=ROOT):
     problems += [f'{ignore}: {f} is run by the Jobs but not sent' for f in sorted(want - sent)]
     problems += [f'{ignore}: {f} is sent but the Jobs do not need it' for f in sorted(sent - want)]
     problems += [f'{ignore}: {f} must never be in an image' for f in sorted(sent) if FORBIDDEN.search(f)]
+    # The context is the working tree: a file git ignores there (a local .sql, a dump) would be
+    # sent, yet the clean-tree check before the build does not list it.
+    problems += [f'{f}: ignored by git, but the migrations context would send it into the image; remove it'
+                 for f in sorted(git_ignored(root, sent) or ())]
     return problems
 
 

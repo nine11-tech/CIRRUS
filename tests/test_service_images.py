@@ -243,6 +243,29 @@ class MigrationsRecipe(unittest.TestCase):
         self.assertIn('database/roles/students_api.sql', files)
         self.assertFalse([f for f in files if f.startswith('database/rollback/') or f == 'database/README.md'])
 
+    def test_a_git_ignored_file_in_the_context_fails(self):
+        root = self.copy()
+        (root / '.gitignore').write_text('*.dump.sql\n')
+        subprocess.run(['git', 'init', '-q', str(root)], check=True)
+        self.assertEqual(images.migrations_config_problems(root), [])
+        stray = root / 'database/migrations/0099_local.dump.sql'
+        stray.write_text('-- synthetic local dump\n')
+        tracked = root / 'database/migrations/0098_kept.dump.sql'
+        tracked.write_text('-- synthetic, tracked although the pattern matches\n')
+        subprocess.run(['git', '-C', str(root), 'add', '-f', str(tracked)], check=True)
+        untracked = root / 'database/roles/zz_untracked.sql'
+        untracked.write_text('-- synthetic, untracked but not ignored\n')
+        problems = images.migrations_config_problems(root)
+        ignored = [p for p in problems if 'ignored by git' in p]
+        self.assertEqual(ignored, ['database/migrations/0099_local.dump.sql: ignored by git, but the migrations '
+                                   'context would send it into the image; remove it'])
+        stray.unlink()
+        self.assertFalse([p for p in images.migrations_config_problems(root) if 'ignored by git' in p])
+
+    def test_ignored_files_are_not_checked_outside_a_git_tree(self):
+        root = self.copy()
+        self.assertIsNone(images.git_ignored(root, {'database/migrate.py'}))
+
     def test_an_unpinned_base_fails(self):
         root = self.copy()
         self.edit(root, self.DOCKERFILE, 'postgres:18.7-trixie@sha256:', 'postgres:18@sha256:')

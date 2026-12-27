@@ -26,6 +26,17 @@ infrastructure/versions.toml (target and current = <registry>/cirrus-<service>:<
 status "candidate", placeholder removed) and replace the five placeholders in the render fixture
 (infrastructure/kubernetes/fixtures/values-fixture.yaml), then runs scripts/checks/pins.py.
 
+Both files are computed before the first request, from the recorded index digests: a manifest
+entry already pinned to another digest, or a placeholder the fixture does not name, is refused
+before anything is pushed. After the readback they are written together: each goes to a temporary
+file first, and if the second rename fails the first file is put back, so the pins are never
+half written.
+
+The release values template (S03-24, #209): when scripts/checks/release_values.py offers
+--pin-images, it runs right after the pins, so the template's placeholder images become the new
+pins (otherwise scripts/checks/pins.py refuses the template). Without that script or option,
+the step is printed as the next thing to run; this step does not depend on #209's files.
+
 --also is an opt-in, all or nothing with the five: nothing is pushed unless every image named
 checks out. --also migrations needs the chart's Job image in the same build record
 (`service_images.py --build --rebuild --also migrations`, .local/service-images/migrations.tar).
@@ -365,7 +376,8 @@ class Registry:
         raise AssertionError('unreachable')
 
     def fail(self, what, status, body):
-        return RegistryError(self.redact(f'{what}: HTTP {status} {body[:300].decode("utf-8", "replace")}'))
+        # Redact the whole reply first: cut first, a credential split at the cut would no longer match.
+        return RegistryError(self.redact(f'{what}: HTTP {status} {body.decode("utf-8", "replace")}')[:400])
 
     def has_blob(self, repository, digest):
         status, _, _ = self.request('HEAD', repository, f'blobs/{digest}')
@@ -419,6 +431,13 @@ def split_registry(registry, local):
 
 
 # --- push and read back ----------------------------------------------------------------------
+
+def planned_references(root, registry, record, tag, local, also=(), web=None):
+    """{image: reference} the push will produce: host/namespace/cirrus-<image>:<tag>@<recorded index>."""
+    host, namespace = split_registry(registry, local)
+    return {service: f'{host}/{namespace}/cirrus-{service}:{tag}@{entry["index"]}'
+            for service, (entry, _) in targets(root, record, also, web).items()}
+
 
 def push(root, registry, record, tag, local, also=(), web=None):
     """{image: reference}, after every index is read back with the local digest."""
@@ -485,16 +504,75 @@ def pin_manifest(text, pinned):
     return text, placeholders
 
 
-def pin_files(root, pinned):
+def pinned_texts(root, pinned):
+    """{relative path: (old text, new text)} for versions.toml and the fixture. Raises Refused
+    for an entry pinned to another digest or a placeholder the fixture does not name, so it is
+    called before the push as well as after it."""
     root = Path(root)
-    manifest_text, placeholders = pin_manifest((root / MANIFEST).read_text(encoding='utf-8'), pinned)
-    fixture = root / FIXTURE
-    fixture_text = fixture.read_text(encoding='utf-8')
+    old_manifest = (root / MANIFEST).read_text(encoding='utf-8')
+    manifest_text, placeholders = pin_manifest(old_manifest, pinned)
+    old_fixture = (root / FIXTURE).read_text(encoding='utf-8')
+    fixture_text = old_fixture
     for placeholder, reference in placeholders.items():
+        if placeholder not in fixture_text:
+            raise Refused(f'{FIXTURE}: does not name {placeholder}, the placeholder {MANIFEST} lists')
         fixture_text = fixture_text.replace(placeholder, reference)
-    (root / MANIFEST).write_text(manifest_text, encoding='utf-8')
-    fixture.write_text(fixture_text, encoding='utf-8')
-    print(f'pinned {len(pinned)} images in {MANIFEST}; replaced {len(placeholders)} placeholders in {FIXTURE}')
+    return {MANIFEST: (old_manifest, manifest_text), FIXTURE: (old_fixture, fixture_text)}, len(placeholders)
+
+
+def write_together(root, texts):
+    """Write {relative path: (old, new)} as one change: every new text goes to a temporary file
+    beside its target, then each is renamed into place; if any step fails, the files already
+    replaced get their old text back and the temporary files are removed."""
+    root = Path(root)
+    staged, replaced = [], []
+    try:
+        for rel, (_, new) in texts.items():
+            target = root / rel
+            temporary = target.with_name(f'.{target.name}.pin-{os.getpid()}')
+            temporary.write_text(new, encoding='utf-8')
+            os.chmod(temporary, target.stat().st_mode & 0o777)
+            staged.append((rel, temporary))
+        for rel, temporary in staged:
+            os.replace(temporary, root / rel)
+            replaced.append(rel)
+    except OSError:
+        for rel in replaced:
+            (root / rel).write_text(texts[rel][0], encoding='utf-8')
+        raise
+    finally:
+        for _, temporary in staged:
+            temporary.unlink(missing_ok=True)
+
+
+def pin_files(root, pinned):
+    texts, replaced = pinned_texts(root, pinned)
+    write_together(root, texts)
+    print(f'pinned {len(pinned)} images in {MANIFEST}; replaced {replaced} placeholders in {FIXTURE}')
+
+
+RELEASE_VALUES = 'scripts/checks/release_values.py'
+RELEASE_VALUES_NEXT = (f'NEXT: if this tree has a release values template (S03-24, #209), pin its images to these '
+                       f'digests: make release-values-pin (python3 -B {RELEASE_VALUES} --pin-images), then make pins')
+
+
+def run_release_values(root):
+    """0 when the release values template was pinned or there is nothing to run here; else 1.
+    Runs `release_values.py --pin-images` only when the script exists and offers the option."""
+    script = Path(root) / RELEASE_VALUES
+    if not script.is_file():
+        print(f'{RELEASE_VALUES} is not in this tree; nothing else to pin here.\n{RELEASE_VALUES_NEXT}')
+        return 0
+    command = [sys.executable, '-B', RELEASE_VALUES]
+    offered = subprocess.run([*command, '--help'], cwd=root, capture_output=True, text=True, check=False,
+                             timeout=TIMEOUT)
+    if offered.returncode or '--pin-images' not in offered.stdout:
+        print(f'{RELEASE_VALUES} has no --pin-images here; nothing else was pinned.\n{RELEASE_VALUES_NEXT}')
+        return 0
+    result = subprocess.run([*command, '--pin-images'], cwd=root, capture_output=True, text=True, check=False,
+                            timeout=TIMEOUT)
+    print((result.stdout + result.stderr).strip()[-2000:])
+    return result.returncode
 
 
 def run_pins(root):
@@ -583,10 +661,19 @@ def main(argv=None):
             print(f'PASS: HEAD is {args.commit} and the tree is clean')
             return 0
         shown = f'{OUT}/{RECORD}' + (f' and {WEB_OUT}/{WEB_RECORD}' if web else '')
+        # Everything that can refuse is decided here, before the first request to the registry.
+        planned = planned_references(root, args.registry, record, tag, args.local_registry, also, web)
+        pinned_texts(root, planned)
         print(f'commit {args.commit}: archives match {shown}; publishing {len(SERVICES) + len(also)} images '
               f'to {args.registry} as {tag}')
         pinned = push(root, args.registry, record, tag, args.local_registry, also, web)
+        if pinned != planned:
+            raise RegistryError(f'pushed {pinned}, planned {planned}')
         pin_files(root, pinned)
+        if run_release_values(root):
+            print(f'FAIL: {MANIFEST} and {FIXTURE} are pinned, but {RELEASE_VALUES} --pin-images failed '
+                  f'(above); fix it, then run make release-values-pin and make pins')
+            return 1
         if run_pins(root):
             print('FAIL: make pins does not pass after pinning')
             return 1

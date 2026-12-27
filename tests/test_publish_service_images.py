@@ -258,6 +258,125 @@ class PublishTests(unittest.TestCase):
             with contextlib.redirect_stdout(out):
                 self.assertEqual(publish.main(['--root', str(self.root), '--verify', '--local-registry']), 0, out.getvalue())
 
+    def commit_tree(self, message='edit'):
+        git(self.root, 'add', '-A')
+        git(self.root, 'commit', '-q', '-m', message)
+        self.head = git(self.root, 'rev-parse', 'HEAD')
+        self.record['commit'] = self.head
+        for service in publish.SERVICES:
+            path = self.root / publish.OUT / f'{service}.tar'
+            index, manifests = oci_archive(path, service, self.head)
+            self.record['services'][service].update(sha256=publish.service_images.file_sha256(path), index=index,
+                                                   manifests=manifests)
+        self.write_record()
+
+    def assertNothingPushed(self, registry):
+        self.assertEqual([r for r in registry.requests if r[0] in ('POST', 'PUT')], [])
+
+    # pins: decided before the push, written together after it
+    def test_an_entry_pinned_to_another_digest_is_refused_before_any_push(self):
+        manifest = self.root / publish.MANIFEST
+        other = 'ghcr.io/nine11-tech/cirrus-auth:git-000000000000@sha256:' + 'e' * 64
+        text, _ = publish.pin_manifest(manifest.read_text(), {'auth': other})
+        manifest.write_text(text)
+        self.commit_tree('auth pinned earlier')
+        with FakeRegistry() as registry:
+            code, output = self.run_main(registry=registry.registry)
+            self.assertEqual(code, 2, output)
+            self.assertIn('cirrus-auth is already pinned to', output)
+            self.assertNothingPushed(registry)
+        self.assertEqual(git(self.root, 'status', '--porcelain'), '')
+
+    def test_a_placeholder_missing_from_the_fixture_is_refused_before_any_push(self):
+        fixture = self.root / publish.FIXTURE
+        fixture.write_text(fixture.read_text().replace(placeholder('students'), placeholder('students-renamed')))
+        self.commit_tree('fixture without the students placeholder')
+        with FakeRegistry() as registry:
+            code, output = self.run_main(registry=registry.registry)
+            self.assertEqual(code, 2, output)
+            self.assertIn(f'does not name {placeholder("students")}', output)
+            self.assertNothingPushed(registry)
+
+    def test_a_failed_second_write_restores_the_first_file(self):
+        real, calls = os.replace, []
+
+        def second_fails(source, target):
+            calls.append(Path(target).name)
+            if len(calls) == 2:
+                raise OSError(28, 'No space left on device (synthetic)')
+            return real(source, target)
+
+        before = {rel: (self.root / rel).read_bytes() for rel in (publish.MANIFEST, publish.FIXTURE)}
+        with FakeRegistry() as registry, mock.patch.object(publish.os, 'replace', side_effect=second_fails):
+            code, output = self.run_main(registry=registry.registry)
+        self.assertEqual(code, 1, output)
+        self.assertIn('No space left on device', output)
+        self.assertEqual(calls, ['versions.toml', 'values-fixture.yaml'])
+        for rel, data in before.items():
+            self.assertEqual((self.root / rel).read_bytes(), data, rel)
+        self.assertUnpinned()   # also: no temporary file is left behind
+
+    def test_a_failed_temporary_write_changes_nothing(self):
+        real, calls = Path.write_text, []
+
+        def second_fails(self_path, *args, **kwargs):
+            calls.append(self_path.name)
+            if '.pin-' in self_path.name and len([c for c in calls if '.pin-' in c]) == 2:
+                raise OSError(28, 'No space left on device (synthetic)')
+            return real(self_path, *args, **kwargs)
+
+        with FakeRegistry() as registry, mock.patch.object(Path, 'write_text', second_fails):
+            code, output = self.run_main(registry=registry.registry)
+        self.assertEqual(code, 1, output)
+        self.assertUnpinned()
+
+    # the release values template (#209)
+    def fake_release_values(self, body):
+        script = self.root / publish.RELEASE_VALUES
+        script.parent.mkdir(parents=True, exist_ok=True)
+        script.write_text('import sys\n' + body)
+        self.commit_tree('synthetic release_values.py')
+
+    def test_without_release_values_the_next_step_is_printed(self):
+        with FakeRegistry() as registry:
+            code, output = self.run_main(registry=registry.registry)
+        self.assertEqual(code, 0, output)
+        self.assertIn(f'{publish.RELEASE_VALUES} is not in this tree', output)
+        self.assertIn('NEXT: ', output)
+        self.assertIn('make release-values-pin', output)
+
+    def test_release_values_without_pin_images_prints_the_next_step(self):
+        self.fake_release_values('print("usage: release_values.py [--values FILE] [--self-test]")\n')
+        with FakeRegistry() as registry:
+            code, output = self.run_main(registry=registry.registry)
+        self.assertEqual(code, 0, output)
+        self.assertIn('has no --pin-images here', output)
+        self.assertIn('make release-values-pin', output)
+
+    def test_release_values_pin_images_runs_after_the_pins(self):
+        self.fake_release_values(
+            'if sys.argv[1:] == ["--help"]:\n    print("usage: release_values.py [--pin-images]")\n'
+            'elif sys.argv[1:] == ["--pin-images"]:\n'
+            '    text = open("infrastructure/versions.toml").read()\n'
+            '    print("synthetic pin-images saw", text.count("127.0.0.1:") // 2, "new pins")\n'
+            'else:\n    sys.exit(3)\n')
+        with FakeRegistry() as registry:
+            code, output = self.run_main(registry=registry.registry)
+        self.assertEqual(code, 0, output)
+        self.assertIn(f'synthetic pin-images saw {len(publish.SERVICES)} new pins', output)
+        self.assertNotIn('NEXT: ', output)
+        self.assertLess(output.index('pinned 5 images'), output.index('synthetic pin-images saw'))
+
+    def test_a_failing_release_values_pin_fails_the_publish(self):
+        self.fake_release_values(
+            'if sys.argv[1:] == ["--help"]:\n    print("usage: release_values.py [--pin-images]")\n'
+            'else:\n    print("FAIL: synthetic template problem", file=sys.stderr)\n    sys.exit(1)\n')
+        with FakeRegistry() as registry:
+            code, output = self.run_main(registry=registry.registry)
+        self.assertEqual(code, 1, output)
+        self.assertIn('FAIL: synthetic template problem', output)
+        self.assertIn('--pin-images failed', output)
+
     def test_existing_blobs_are_not_uploaded_again(self):
         with FakeRegistry() as registry:
             self.assertEqual(self.run_main(registry=registry.registry)[0], 0)
@@ -526,6 +645,20 @@ class AlsoTests(PublishTests):
         with open(self.root / publish.WEB_OUT / 'image.tar', 'ab') as handle:
             handle.write(b'\0' * 512)
         self.refused(*self.BOTH, needle='teacher-web: image.tar is not the archive the build recorded')
+
+
+class RedactTests(unittest.TestCase):
+    def test_a_credential_split_at_the_cut_is_still_redacted(self):
+        for login in ((USER, KEY), ('k' * 40, 'synthetic-split-key-' + 'z' * 40)):
+            client = publish.Registry('127.0.0.1:1', plain_http=True, login=login)
+            client.bearer['r'] = 'Bearer issued-bearer-value-' + 'q' * 30
+            for secret in (*login, client.bearer['r'].split(' ', 1)[1]):
+                for offset in range(250, 330, 7):
+                    body = ('x' * offset + secret + ' trailing').encode()
+                    message = str(client.fail('r: put', 400, body))
+                    for size in range(8, len(secret) + 1):
+                        self.assertNotIn(secret[:size], message, (offset, size))
+                    self.assertLessEqual(len(message), 400)
 
 
 class UnpublishedTests(unittest.TestCase):

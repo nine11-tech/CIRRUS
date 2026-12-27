@@ -20,7 +20,9 @@ make service-images ALSO=migrations     # service_images.py --build --rebuild --
 
 `service_images.py --config` (part of `make validate`) checks the recipe: the two pinned bases,
 no package manager or download, the interpreter files, uid 10001, `/opt/cirrus`, `ENTRYPOINT []`,
-and that the context is exactly the Jobs' files. The image check runs each platform with no
+and that the context is exactly the Jobs' files. In a git checkout it also refuses a file git
+ignores in that context (a local `.sql` or dump): the build context is the working tree, and the
+clean-tree check before the build does not list ignored files. The image check runs each platform with no
 network, a read-only root and no capabilities: the credential-file copy, the user, psql 18 and
 Python 3.12, the files under `/opt/cirrus` (none writable), and both `--help` commands. It then
 renders the chart's two Jobs from the fixture and runs their commands, init container included,
