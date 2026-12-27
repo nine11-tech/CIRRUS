@@ -3,7 +3,8 @@
 	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-tls-check gateway-config \
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
 	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check burst-check tls-check observability-check \
-	web-image-config web-image web-image-release kafka-cert-check deploy-objects-check release-values-check
+	web-image-config web-image web-image-release kafka-cert-check deploy-objects-check release-values-check \
+	release-values-pin
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -97,6 +98,10 @@ deploy-objects-check:
 # release-values-check: VALUES=<filled copy, outside the repo>; without VALUES, the template's self-test.
 release-values-check:
 	$(if $(VALUES),python3 -B scripts/checks/release_values.py --values "$(VALUES)",python3 -B scripts/checks/release_values.py --self-test)
+# release-values-pin: on candidate Y, after the publish pins versions.toml, rewrite the template's
+# placeholder images to those pins (scripts/checks/pins.py refuses a placeholder no longer listed).
+release-values-pin:
+	python3 -B scripts/checks/release_values.py --pin-images
 # S03-24: build the teacher-web image (linux/amd64, linux/arm64) with the pinned BuildKit and check it.
 # VITE_KEYSTONE_PROJECT_ID=<id> fixes the Keystone project in the image (browser-visible, not a
 # secret, never committed). web-image may leave it empty; web-image-release stops without it.

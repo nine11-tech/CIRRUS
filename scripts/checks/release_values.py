@@ -13,13 +13,23 @@
    Swift project is its own project (services/attendance/runtime_factory.py attendance_config);
    each Swift storage URL is the account of its Swift project (infrastructure/swift/http_adapter.py);
    the Recognition worker's Swift values are Attendance's, since it reads the photos Attendance
-   stores; and attendance-finalizer runs the attendance image (#205).
+   stores; and attendance-finalizer runs the attendance image (#205). Each Swift project ID is
+   exactly 32 lowercase hex characters, the adapter's own project scope check.
+
+    python3 -B scripts/checks/release_values.py --pin-images   (make release-values-pin)
+
+rewrites the template's placeholder images whose versions.toml entry has since been pinned (the
+publish of #208 sets target and status "candidate" and removes the placeholder): each becomes
+that entry's target, found by the versions.toml key (the image name's last path part). A
+placeholder still listed as a "tbd" placeholder stays. Without this, scripts/checks/pins.py
+refuses the template on candidate Y: its placeholders are no longer in versions.toml.
 
 --self-test (Docker) proves both halves on the committed template: it fails with exactly the
-expected pending keys; filled with synthetic real-looking values (random IDs, TEST-NET-3
-floating IP, made-up digests added to an in-memory copy of versions.toml only) it passes the
-release render; and filled but one value left pending, one image left a placeholder, an image
-not in versions.toml, a Swift project other than Attendance's, or one value emptied, it fails.
+expected pending keys (images only while versions.toml still lists them as placeholders); filled
+with synthetic real-looking values (random IDs, TEST-NET-3 floating IP, made-up digests added to
+an in-memory copy of versions.toml only) it passes the release render; and filled but one value
+left pending, one image left a placeholder, an image not in versions.toml, a Swift project other
+than Attendance's, a project ID that is not lowercase hex, or one value emptied, it fails.
 Exit 0 = PASS, 1 = FAIL.
 """
 import argparse
@@ -27,12 +37,14 @@ from pathlib import Path
 import re
 import secrets
 import sys
+import tomllib
 from urllib.parse import urlsplit
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import k8s_render  # noqa: E402
+import pins  # noqa: E402
 
 TEMPLATE = ROOT / 'infrastructure/kubernetes/values-release.example.yaml'
 CHART_VALUES = f'{k8s_render.CHART}/values.yaml'
@@ -41,6 +53,10 @@ PLACEHOLDER = re.compile(r'[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._+-]*placeholder[A-Z
 KEY = re.compile(r'^(\s*)([A-Za-z0-9_.-]+):(.*)$')
 SWIFT = ('CIRRUS_SWIFT_PROJECT_ID', 'CIRRUS_SWIFT_STORAGE_URL', 'CIRRUS_SWIFT_CONTAINER')
 ATTENDANCE, RECOGNITION = 'services.attendance', 'services.recognition'
+# Exactly the project scope check of infrastructure/swift/http_adapter.py (both providers):
+# re.fullmatch(r"[a-f0-9]{32}", project_id). tests/test_release_values.py runs both on the same IDs.
+SWIFT_PROJECT_ID = re.compile(r'[a-f0-9]{32}')
+IMAGE_LINE = re.compile(r'^([ \t]*image:[ \t]*)(\S+)([ \t]*(?:#.*)?)$', re.M)
 
 
 def scalars(text):
@@ -74,6 +90,11 @@ def consistency(text):
     values = {path: value.strip('"\'') for path, value in scalars(text) if value}
     env = lambda service, name: values.get(f'{service}.env.{name}')  # noqa: E731
     problems = []
+    for service in (ATTENDANCE, RECOGNITION):
+        project = env(service, 'CIRRUS_SWIFT_PROJECT_ID')
+        if project is not None and not SWIFT_PROJECT_ID.fullmatch(project):
+            problems.append(f'{service}.env.CIRRUS_SWIFT_PROJECT_ID must be exactly 32 lowercase hex characters: '
+                            'the Swift adapter refuses any other project scope (infrastructure/swift/http_adapter.py)')
     if env(ATTENDANCE, 'CIRRUS_SWIFT_PROJECT_ID') != env(ATTENDANCE, 'CIRRUS_ATTENDANCE_PROJECT_ID'):
         problems.append(f'{ATTENDANCE}.env.CIRRUS_SWIFT_PROJECT_ID must equal CIRRUS_ATTENDANCE_PROJECT_ID: '
                         'Attendance refuses another Swift project (runtime_factory.py attendance_config)')
@@ -107,25 +128,74 @@ def check(text):
     return [f'{stage}: {p}' for p in problems]
 
 
+def load_manifest(root=ROOT):
+    return tomllib.loads((Path(root) / pins.MANIFEST).read_text(encoding='utf-8'))
+
+
+def image_key(ref):
+    """The versions.toml key of an image reference: its name's last path part (cirrus-auth)."""
+    return ref.split('@', 1)[0].rsplit(':', 1)[0].rsplit('/', 1)[-1]
+
+
+def pin_images(text, manifest):
+    """(text, pinned count, problems): placeholders pinned since in versions.toml become their target."""
+    images, problems, count = manifest.get('images', {}), [], 0
+
+    def one(match):
+        nonlocal count
+        ref = match[2]
+        if not PLACEHOLDER.fullmatch(ref):
+            return match[0]
+        key = image_key(ref)
+        entry = images.get(key)
+        if not isinstance(entry, dict):
+            problems.append(f'{ref}: no [images.{key}] in {pins.MANIFEST}')
+            return match[0]
+        if entry.get('status') == 'tbd':
+            if entry.get('placeholder') != ref:
+                problems.append(f'{ref}: [images.{key}] is still "tbd" with another placeholder')
+            return match[0]
+        target = str(entry.get('target', ''))
+        if (entry.get('status') not in ('candidate', 'approved') or 'placeholder' in entry
+                or not pins.IMAGE_REF.match(target) or image_key(target) != key):
+            problems.append(f'{ref}: [images.{key}] is neither a "tbd" placeholder nor a pinned digest')
+            return match[0]
+        count += 1
+        return match[1] + target + match[3]
+
+    return IMAGE_LINE.sub(one, text), count, problems
+
+
 # --- self-test ----------------------------------------------------------------------------
 
-EXPECTED_PENDING = {
-    'services.auth.image', 'services.auth.env.CIRRUS_KEYSTONE_SERVICE_PROJECT_ID',
-    'services.students.image', 'services.students.env.CIRRUS_STUDENTS_PROJECT_ID',
+EXPECTED_VALUES = {
+    'services.auth.env.CIRRUS_KEYSTONE_SERVICE_PROJECT_ID',
+    'services.students.env.CIRRUS_STUDENTS_PROJECT_ID',
     'services.students.env.CIRRUS_KEYSTONE_SERVICE_PROJECT_ID',
-    'services.attendance.image', 'services.attendance.env.CIRRUS_ATTENDANCE_PROJECT_ID',
+    'services.attendance.env.CIRRUS_ATTENDANCE_PROJECT_ID',
     'services.attendance.env.CIRRUS_SWIFT_PROJECT_ID', 'services.attendance.env.CIRRUS_SWIFT_STORAGE_URL',
     'services.attendance.env.CIRRUS_SWIFT_CONTAINER', 'services.attendance.env.CIRRUS_SWIFT_RETENTION_SECONDS',
     'services.attendance.env.CIRRUS_KEYSTONE_SERVICE_PROJECT_ID',
-    'services.attendance-finalizer.image', 'gateway.floatingIp',
-    'services.notifications.image',
-    'services.recognition.image',
+    'gateway.floatingIp',
     'services.recognition.env.CIRRUS_SWIFT_PROJECT_ID', 'services.recognition.env.CIRRUS_SWIFT_STORAGE_URL',
     'services.recognition.env.CIRRUS_SWIFT_CONTAINER',
-    'services.recognition-api.image', 'services.recognition-api.env.CIRRUS_RECOGNITION_PROJECT_ID',
+    'services.recognition-api.env.CIRRUS_RECOGNITION_PROJECT_ID',
     'services.recognition-api.env.CIRRUS_KEYSTONE_SERVICE_PROJECT_ID',
-    'services.teacher-web.image', 'migrations.image',
 }
+# Image key path -> its versions.toml key: pending while that entry is still a "tbd" placeholder.
+EXPECTED_IMAGES = {
+    'services.auth.image': 'cirrus-auth', 'services.students.image': 'cirrus-students',
+    'services.attendance.image': 'cirrus-attendance', 'services.attendance-finalizer.image': 'cirrus-attendance',
+    'services.notifications.image': 'cirrus-notifications', 'services.recognition.image': 'cirrus-recognition',
+    'services.recognition-api.image': 'cirrus-recognition', 'services.teacher-web.image': 'cirrus-teacher-web',
+    'migrations.image': 'cirrus-migrations',
+}
+
+
+def expected_pending(manifest):
+    images = manifest.get('images', {})
+    return EXPECTED_VALUES | {path for path, key in EXPECTED_IMAGES.items()
+                              if images.get(key, {}).get('status') == 'tbd'}
 
 
 def synthetic_fill(text):
@@ -183,9 +253,10 @@ def self_test():
     problems = []
     template = TEMPLATE.read_text(encoding='utf-8')
     left = {path for path, _ in pending(template)}
-    if left != EXPECTED_PENDING:
-        problems.append(f'the template\'s pending inputs differ: missing {sorted(EXPECTED_PENDING - left)}, '
-                        f'unexpected {sorted(left - EXPECTED_PENDING)}')
+    expected = expected_pending(load_manifest())
+    if left != expected:
+        problems.append(f'the template\'s pending inputs differ: missing {sorted(expected - left)}, '
+                        f'unexpected {sorted(left - expected)}')
     unnamed = [path for path, what in pending(template) if 'placeholder' not in what and 'from @' not in what]
     if unnamed:
         problems.append(f'pending values without a supplier: {unnamed}')
@@ -203,8 +274,9 @@ def self_test():
             problems.append(f'one value left pending was not refused: {found}')
         else:
             print('  one value left pending: refused', flush=True)
-        auth = next(r for r in refs if '/cirrus-auth:' in r)
-        one_image = swap(filled, auth, k8s_render.load_manifest(ROOT)['images']['cirrus-auth']['placeholder'])
+        # The auth image as filled: synthetic before the publish, the pinned digest after it.
+        auth = dict(scalars(filled))['services.auth.image'].strip('"\'')
+        one_image = swap(filled, auth, auth.split('@', 1)[0].rsplit(':', 1)[0] + ':0.0.0-placeholder@sha256:' + '0' * 64)
         found = check(one_image)
         if not any('services.auth.image: still pending' in p for p in found):
             problems.append(f'one placeholder image left was not refused: {found}')
@@ -223,6 +295,14 @@ def self_test():
             problems.append(f'a Swift project other than the Attendance project was not refused: {found}')
         else:
             print('  a Swift project other than Attendance\'s: refused', flush=True)
+        # Every copy of the CIRRUS project ID, so only the adapter's hex rule can refuse it.
+        project = project_of(filled)
+        upper = swap(filled, project, 'A' + project[1:]).replace(project, 'A' + project[1:])
+        found = check(upper)
+        if not any('must be exactly 32 lowercase hex characters' in p for p in found):
+            problems.append(f'a project ID that is not lowercase hex was not refused: {found}')
+        else:
+            print('  a project ID that is not lowercase hex: refused', flush=True)
         # Both copies, so the consistency rule holds and the chart's own check must refuse it.
         empty = filled
         for _ in (ATTENDANCE, RECOGNITION):
@@ -241,7 +321,18 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
     parser.add_argument('--values', type=Path, default=TEMPLATE, help='the release values file (default: the template)')
     parser.add_argument('--self-test', action='store_true')
+    parser.add_argument('--pin-images', action='store_true',
+                        help='rewrite the file\'s placeholder images that versions.toml now pins')
     args = parser.parse_args(argv)
+    if args.pin_images:
+        text, count, problems = pin_images(args.values.read_text(encoding='utf-8'), load_manifest())
+        if problems:
+            print(f'FAIL: {args.values} unchanged:\n  ' + '\n  '.join(problems), file=sys.stderr)
+            return 1
+        args.values.write_text(text, encoding='utf-8')
+        print(f'PASS: pinned {count} images in {args.values}; '
+              f'{len(PLACEHOLDER.findall(text))} placeholders left (still "tbd" in {pins.MANIFEST})')
+        return 0
     if args.self_test:
         problems = self_test()
         print('\n'.join(problems) if problems else 'PASS: the template refuses every pending input and, filled, '

@@ -22,9 +22,11 @@
 # Images and the deployed commit (decision on #61). The five cirrus-* GHCR packages are public,
 # so no pull secret is needed. The images are built from candidate X, a commit on the temporary
 # branch integration/s03-checkpoint-2027-01-03 that includes the reviewed heads of #153 and #179.
-# Candidate Y is X plus a change to infrastructure/versions.toml and docs only, pinning their
-# digests. The chart, the runner checkout and the provenance commitSha all use Y. Every image
-# below stays a placeholder until Y exists; then copy each digest from Y's versions.toml.
+# Candidate Y is X plus the pin change and docs only: the #208 publish pins the digests in
+# infrastructure/versions.toml and the render fixture, then make release-values-pin rewrites the
+# image lines below to the same pins (make pins refuses a placeholder versions.toml no longer
+# lists). The chart, the runner checkout and the provenance commitSha all use Y. Every image
+# below stays a placeholder until Y exists.
 
 # The gateway as the services inside the cluster reach it (#61, option A). The chart builds every
 # service-to-service URL from it: https://<floatingIp>/api/v1/<service> (gatewayEnv), verified

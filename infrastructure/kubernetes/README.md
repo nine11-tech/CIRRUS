@@ -513,8 +513,10 @@ the list from this chart's `values.yaml` and the gateway manifests (`--list`), a
 [values-release.example.yaml](values-release.example.yaml) lists every release value still to
 fill in, and who gives it. `make release-values-check VALUES=<copy>` refuses a copy with any left
 over, or with values the services refuse at start (a Swift project other than the Attendance
-project, a storage URL for another account, Recognition's Swift values differing from
-Attendance's, a finalizer image other than attendance's). The order for January 3 is in the
+project or not 32 lowercase hex characters, a storage URL for another account, Recognition's
+Swift values differing from Attendance's, a finalizer image other than attendance's). Once
+versions.toml pins an image, `make release-values-pin` rewrites the template's placeholder for
+it, so `make pins` still passes. The order for January 3 is in the
 [checkpoint 2 runbook](../../docs/operations/checkpoint2-deploy.md).
 
 **Install and removal order.** Create the Secrets and ConfigMaps the values reference first

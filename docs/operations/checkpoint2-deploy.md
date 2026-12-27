@@ -32,10 +32,16 @@ no image pull Secret is needed.
 
 The images are built from candidate X, a commit on the temporary branch
 `integration/s03-checkpoint-2027-01-03` that includes the reviewed heads of #153 and #179.
-Candidate Y is X plus a change to `infrastructure/versions.toml` and docs only, which pins the
-digests built from X. The chart, the runner checkout (the "clean clone of the deployed commit"
-below) and the provenance `commitSha` all use Y. Until Y exists the image digests stay
-placeholders, and step 4 cannot pass.
+Candidate Y is X plus the pin change and docs only. The pin change is what two tools write, and
+nothing else: the publish of #208 pins the digests built from X in `infrastructure/versions.toml`
+(target, current, status "candidate", placeholder removed) and in the render fixture; then
+`make release-values-pin` rewrites the image lines of
+`infrastructure/kubernetes/values-release.example.yaml` to those same pins. Without that second
+step `make pins` fails on Y: the template would still name placeholders that versions.toml no
+longer lists. Run `make pins` and `make release-values-check` on Y before committing it. The
+chart, the runner checkout (the "clean clone of the deployed commit" below) and the provenance
+`commitSha` all use Y. Until Y exists the image digests stay placeholders, and step 4 cannot
+pass.
 
 ## 1. Kafka CA and broker keystore
 
@@ -109,7 +115,9 @@ make release-values-check VALUES="$PRIVATE/values-release.yaml"
 The check names every input that is still pending and fails. `gateway.floatingIp` is one of
 them: the chart (#205) builds every service-to-service URL from it, so no URL is filled in by
 hand. With nothing pending, it refuses values the services would refuse at start:
-- the Swift project of Attendance and of Recognition must be the CIRRUS project;
+- the Swift project of Attendance and of Recognition must be the CIRRUS project, exactly 32
+  lowercase hex characters (the Swift adapter's own check; a Keystone project ID is that form,
+  never a UUID with dashes);
 - each Swift storage URL must be `.../v1/AUTH_<that project>`;
 - Recognition's Swift values must equal Attendance's;
 - the finalizer image must equal the attendance image.
