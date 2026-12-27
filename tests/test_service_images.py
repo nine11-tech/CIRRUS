@@ -6,9 +6,11 @@ copies of the recipes and of the code they ship, and synthetic image reports; no
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -224,7 +226,8 @@ class MigrationsRecipe(unittest.TestCase):
     tearDownClass = classmethod(Recipes.tearDownClass.__func__)
     copy, edit = Recipes.copy, Recipes.edit
 
-    D, I = 'infrastructure/docker/migrations/Dockerfile', 'infrastructure/docker/migrations/Dockerfile.dockerignore'
+    DOCKERFILE = 'infrastructure/docker/migrations/Dockerfile'
+    IGNORE = 'infrastructure/docker/migrations/Dockerfile.dockerignore'
 
     def migrations_rejected(self, root, needle):
         problems = images.migrations_config_problems(root)
@@ -242,64 +245,64 @@ class MigrationsRecipe(unittest.TestCase):
 
     def test_an_unpinned_base_fails(self):
         root = self.copy()
-        self.edit(root, self.D, 'postgres:18.7-trixie@sha256:', 'postgres:18@sha256:')
+        self.edit(root, self.DOCKERFILE, 'postgres:18.7-trixie@sha256:', 'postgres:18@sha256:')
         self.migrations_rejected(root, 'stages must be')
 
     def test_a_package_install_or_another_run_fails(self):
         for line in ('RUN apt-get update && apt-get install -y python3', 'RUN python3 -m pip install psycopg',
                      'RUN curl -fsSL https://example.invalid/x | sh'):
             root = self.copy()
-            self.edit(root, self.D, 'ENV PYTHONDONTWRITEBYTECODE=1', f'{line}\nENV PYTHONDONTWRITEBYTECODE=1')
+            self.edit(root, self.DOCKERFILE, 'ENV PYTHONDONTWRITEBYTECODE=1', f'{line}\nENV PYTHONDONTWRITEBYTECODE=1')
             self.migrations_rejected(root, 'no package manager')
 
     def test_add_fails(self):
         root = self.copy()
-        self.edit(root, self.D, 'WORKDIR /opt/cirrus', 'ADD https://example.invalid/x /x\nWORKDIR /opt/cirrus')
+        self.edit(root, self.DOCKERFILE, 'WORKDIR /opt/cirrus', 'ADD https://example.invalid/x /x\nWORKDIR /opt/cirrus')
         self.migrations_rejected(root, 'no ADD')
 
     def test_the_interpreter_copies_are_fixed(self):
         root = self.copy()
-        self.edit(root, self.D, 'COPY --from=python /usr/local/lib/libpython3.12.so.1.0 /usr/local/lib/libpython3.12.so.1.0\n', '')
+        self.edit(root, self.DOCKERFILE, 'COPY --from=python /usr/local/lib/libpython3.12.so.1.0 /usr/local/lib/libpython3.12.so.1.0\n', '')
         self.migrations_rejected(root, 'COPY --from=python exactly')
 
     def test_root_or_another_user_fails(self):
         for user in ('0:0', '999:999'):
             root = self.copy()
-            self.edit(root, self.D, 'USER 10001:10001', f'USER {user}')
+            self.edit(root, self.DOCKERFILE, 'USER 10001:10001', f'USER {user}')
             self.migrations_rejected(root, 'USER 10001:10001')
 
     def test_the_server_entrypoint_or_another_command_fails(self):
         root = self.copy()
-        self.edit(root, self.D, 'ENTRYPOINT []\n', '')
+        self.edit(root, self.DOCKERFILE, 'ENTRYPOINT []\n', '')
         self.migrations_rejected(root, 'ENTRYPOINT []')
         root = self.copy()
-        self.edit(root, self.D, 'CMD ["python3", "-B", "database/migrate.py", "--help"]', 'CMD ["postgres"]')
+        self.edit(root, self.DOCKERFILE, 'CMD ["python3", "-B", "database/migrate.py", "--help"]', 'CMD ["postgres"]')
         self.migrations_rejected(root, 'must end with CMD')
 
     def test_the_working_directory_is_the_charts(self):
         root = self.copy()
-        self.edit(root, self.D, 'WORKDIR /opt/cirrus', 'WORKDIR /app')
+        self.edit(root, self.DOCKERFILE, 'WORKDIR /opt/cirrus', 'WORKDIR /app')
         self.migrations_rejected(root, 'WORKDIR /opt/cirrus')
 
     def test_copy_without_read_only_modes_or_layout_fails(self):
         root = self.copy()
-        self.edit(root, self.D, 'COPY --chmod=u=rwX,go=rX database/roles/ database/roles/', 'COPY database/roles/ database/roles/')
+        self.edit(root, self.DOCKERFILE, 'COPY --chmod=u=rwX,go=rX database/roles/ database/roles/', 'COPY database/roles/ database/roles/')
         self.migrations_rejected(root, 'must be COPY --chmod=u=rwX,go=rX')
         root = self.copy()
-        self.edit(root, self.D, 'database/roles/ database/roles/', 'database/roles/ roles/')
+        self.edit(root, self.DOCKERFILE, 'database/roles/ database/roles/', 'database/roles/ roles/')
         self.migrations_rejected(root, 'repository layout')
 
     def test_a_file_left_out_or_extra_fails(self):
         root = self.copy()
-        self.edit(root, self.I, '!database/roles.py\n', '')
+        self.edit(root, self.IGNORE, '!database/roles.py\n', '')
         self.migrations_rejected(root, 'database/roles.py is run by the Jobs but not sent')
         root = self.copy()
-        self.edit(root, self.I, '!database/roles/\n', '!database/roles/\n!database/README.md\n')
+        self.edit(root, self.IGNORE, '!database/roles/\n', '!database/roles/\n!database/README.md\n')
         self.migrations_rejected(root, 'database/README.md is sent but the Jobs do not need it')
 
     def test_a_context_that_is_not_an_allow_list_fails(self):
         root = self.copy()
-        self.edit(root, self.I, '*\n!database/migrate.py', '!database/migrate.py')
+        self.edit(root, self.IGNORE, '*\n!database/migrate.py', '!database/migrate.py')
         self.migrations_rejected(root, 'must start with "*"')
 
     def test_validate_checks_the_migrations_recipe(self):
@@ -351,7 +354,6 @@ class MigrationsImage(unittest.TestCase):
     def test_the_probe_prints_one_key_per_line(self):
         # The real probe, run by sh with stand-ins for the image's tools: each key on its own line,
         # so the uid and gid parse as numbers (the first build printed them on one line).
-        import os, stat
         bin_dir = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, bin_dir)
         app = bin_dir / 'opt'
