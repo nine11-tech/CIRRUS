@@ -35,28 +35,33 @@ any layer.
 The images are built from candidate X, a commit on the temporary branch
 `integration/s03-checkpoint-2027-01-03` that includes the reviewed heads of #153 and #179.
 Candidate Y is X plus the pin change and docs only, confirmed by @nine11-tech on #61 (decision
-4). The only files Y may change are `infrastructure/versions.toml`,
-`infrastructure/kubernetes/charts/cirrus/values-fixture.yaml`,
-`infrastructure/kubernetes/values-release.example.yaml`, and evidence and runbook documentation.
-The pin change is what two tools write, and nothing else: the publish of #208 pins the digests
-built from X in `infrastructure/versions.toml` (target, current, status "candidate",
-placeholder removed) and in the render fixture; then `make release-values-pin` rewrites the
-image lines of
+4). The only files Y may change are the three the pin step writes, `infrastructure/versions.toml`,
+`infrastructure/kubernetes/fixtures/values-fixture.yaml` (the render fixture) and
+`infrastructure/kubernetes/values-release.example.yaml`, plus evidence and runbook documentation
+(`docs/evidence/`, `docs/operations/*.md`). The pin change is what two tools write, and nothing
+else: the publish of #208 pins the digests built from X in `infrastructure/versions.toml`
+(target, current, status "candidate", placeholder removed) and in the render fixture; then
+`make release-values-pin` rewrites the image lines of
 `infrastructure/kubernetes/values-release.example.yaml` to those same pins. Without that second
 step `make pins` fails on Y: the template would still name placeholders that versions.toml no
-longer lists. Run `make pins` and `make release-values-check` on Y before committing it. Then
-review the X-to-Y diff and reject Y if it changes any other file, source code above all:
+longer lists.
+
+Before committing Y, run `make pins` in its clone. Once Y is committed, and before any image is
+deployed from it, review the X-to-Y diff. The check refuses Y unless it descends from X and
+changes only those files, and it lists every other file Y changes:
 
 ```bash
 git diff --stat <X> <Y>
-git diff --name-only <X> <Y> | grep -v -x -E 'infrastructure/versions\.toml|infrastructure/kubernetes/charts/cirrus/values-fixture\.yaml|infrastructure/kubernetes/values-release\.example\.yaml|docs/.*\.md'
+python3 -B scripts/checks/release_values.py --y-diff <X> <Y>
 ```
 
-The second command must print nothing; any file it prints is reviewed, and an unrelated source
-change sends Y back. The
-chart, the runner checkout (the "clean clone of the deployed commit" below) and the provenance
-`commitSha` all use Y. Until Y exists the image digests stay placeholders, and step 4 cannot
-pass.
+Any file it refuses is reviewed, and an unrelated source change sends Y back. The values check
+of Y is step 4, `make release-values-check VALUES="$PRIVATE/values-release.yaml"` on the filled
+private copy. Run on the committed template (`make release-values-check` without `VALUES`) it
+only runs the self-test: the template keeps its `PENDING(...)` inputs, so it is never itself
+the release values. The chart, the runner checkout (the "clean clone of the deployed commit"
+below) and the provenance `commitSha` all use Y. Until Y exists the image digests stay
+placeholders, and step 4 cannot pass.
 
 ## 1. Kafka CA and broker keystore
 
@@ -118,12 +123,14 @@ python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --gateway-ip <f
     --valid-until 2027-01-09T23:59:59Z
 ```
 
-When it passes, create the namespace if needed and apply:
+When it passes, create the namespace if needed and apply, with the same floating IP: `--apply`
+checks the folder again before it creates anything, and refuses to run without `--gateway-ip`,
+so the gateway pair it applies is the one verified for that address.
 
 ```bash
 kubectl --context <context> create namespace cirrus
-python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --apply --context <context> \
-    --valid-until 2027-01-09T23:59:59Z
+python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --gateway-ip <floating IP> \
+    --apply --context <context> --valid-until 2027-01-09T23:59:59Z
 ```
 
 Keystone runs on DevStack, outside the cluster, so the gateway reaches it through an

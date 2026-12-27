@@ -1,7 +1,8 @@
 """S03-24 (#61): check a private input folder, then create every Secret and ConfigMap the release needs.
 
-    python3 -B scripts/kubernetes/deploy_objects.py INPUT --valid-until TIME [--namespace cirrus]   (dry run)
-    python3 -B scripts/kubernetes/deploy_objects.py INPUT --valid-until TIME --apply --context CONTEXT [--kubectl PATH]
+    python3 -B scripts/kubernetes/deploy_objects.py INPUT --valid-until TIME [--gateway-ip IP] [--namespace cirrus]   (dry run)
+    python3 -B scripts/kubernetes/deploy_objects.py INPUT --valid-until TIME --gateway-ip IP --apply --context CONTEXT
+        [--kubectl PATH]
     python3 -B scripts/kubernetes/deploy_objects.py --list
 
 The objects come from the chart, never from a list kept here (objects()):
@@ -22,7 +23,8 @@ symlink; every file is a regular file, mode 0600, owned by the operator, one lin
 bytes (the services' limit for private files). A missing or extra file stops the run. Each file is
 then checked with the parsers the services use where they can run here:
   dsn                one line: a whole PostgreSQL DSN (host, dbname, user and password set; no
-                     service, servicefile or passfile: the Students and Notifications rules) for
+                     service, servicefile or passfile: the Students and Notifications rules; no hostaddr,
+                     which libpq connects to instead of host) for
                      the login database/roles.py sets from this Secret (databaseRoles.logins), on
                      cirrus-postgres and the chart's database, with a 16-128 character password of
                      letters, digits, _ and - (roles.py LOGIN_KEY_SHAPE). With psycopg installed,
@@ -35,7 +37,8 @@ then checked with the parsers the services use where they can run here:
   keystore.pem       an unencrypted PKCS#8 key, then the broker certificate: the key matches it,
                      and it verifies against cirrus-kafka-ca for each name of kafka-cert.sh
   tls.crt, tls.key   the gateway pair: the key matches, and it verifies against cirrus-gateway-ca
-                     (--gateway-ip also checks the address)
+                     (--gateway-ip also checks the address; --apply requires it, with no opt-out:
+                     the gateway certificate is IP-only)
   ca.pem, ca.crt     PEM CA certificates only (one or more), each CA:TRUE
 Every certificate in keystore.pem, tls.crt and the CA files must still be valid at --valid-until,
 the end of the run window (ISO 8601 with an offset, e.g. 2027-01-16T00:00:00Z): openssl x509
@@ -49,7 +52,8 @@ with its keys but empty values (kubeconform-valid; make deploy-objects-check val
 last-applied-configuration annotation holds a copy of the values). Values pass only through kubectl's own file
 reads and that pipe: kubectl gets paths (--from-file=KEY=PATH, --cert, --key), never a literal;
 nothing here prints a value, and kubectl's error text is shown only with every input value
-removed. --apply needs --context, so the cluster is named, not taken from whatever is current.
+removed. --apply needs --context, so the cluster is named, not taken from whatever is current,
+and --gateway-ip, so the applied gateway pair is checked for the floating IP.
 Needs Python 3.12+, OpenSSL 3 and, for --apply, kubectl. Exit 0 = done, 1 = a check failed,
 2 = bad usage.
 """
@@ -57,6 +61,7 @@ import argparse
 import ast
 import base64
 from datetime import datetime, timezone
+import ipaddress
 import json
 import os
 from pathlib import Path
@@ -283,6 +288,9 @@ def check_dsn(path, login, database, namespace):
     given = sorted({k for k in (*forbidden, *notifications_postgres.FORBIDDEN_KEYS) if k in fields})
     if given:
         raise Problem(f'{path}: the DSN must not set {", ".join(given)}: nothing may complete it')
+    if 'hostaddr' in fields:
+        raise Problem(f'{path}: the DSN must not set hostaddr: libpq connects to it instead of host, '
+                      f'so the destination would not be {POSTGRES_SERVICE}')
     if user != login:
         raise Problem(f'{path}: the DSN user must be {login}, the role database/roles.py sets from this Secret')
     if not roles.LOGIN_KEY_SHAPE.fullmatch(password):
@@ -561,7 +569,8 @@ def main(argv=None):
     mode.add_argument('--apply', action='store_true', help='check, then create or update the objects')
     parser.add_argument('--context', help='kubectl context, required with --apply')
     parser.add_argument('--kubectl', default='kubectl')
-    parser.add_argument('--gateway-ip', help='also check the gateway certificate for this address')
+    parser.add_argument('--gateway-ip', help='also check the gateway certificate for this address '
+                        '(the floating IP); required with --apply')
     parser.add_argument('--valid-until', metavar='TIME',
                         help='the end of the run window (ISO 8601 with an offset); required with INPUT')
     args = parser.parse_args(argv)
@@ -574,6 +583,13 @@ def main(argv=None):
         parser.error('INPUT is required')
     if args.apply and not args.context:
         parser.error('--apply needs --context')
+    if args.apply and not args.gateway_ip:
+        parser.error('--apply needs --gateway-ip: the floating IP the gateway certificate must verify for')
+    if args.gateway_ip is not None:
+        try:
+            ipaddress.ip_address(args.gateway_ip)
+        except ValueError:
+            parser.error('--gateway-ip must be a literal IPv4 or IPv6 address')
     if not args.valid_until:
         parser.error('--valid-until is required: the end of the run window, for example 2027-01-16T00:00:00Z')
     try:

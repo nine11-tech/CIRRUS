@@ -32,6 +32,14 @@ that entry's target, found by the versions.toml key (the image name's last path 
 placeholder still listed as a "tbd" placeholder stays. Without this, scripts/checks/pins.py
 refuses the template on candidate Y: its placeholders are no longer in versions.toml.
 
+    python3 -B scripts/checks/release_values.py --y-diff <X> <Y>
+
+checks the X-to-Y diff of candidate Y (decision 4 on #61): Y must descend from X, and change only
+the three files the pin step writes (Y_PIN_FILES: infrastructure/versions.toml and the render
+fixture, written by the #208 publish, and the template, written by --pin-images) and evidence or
+runbook docs (docs/evidence/, docs/operations/*.md). Any other file it lists is refused, and Y is
+sent back.
+
 --self-test (Docker) proves both halves on the committed template: it fails with exactly the
 expected pending keys (images only while versions.toml still lists them as placeholders); filled
 with synthetic real-looking values (random IDs, TEST-NET-3 floating IP, made-up digests added to
@@ -45,6 +53,7 @@ import argparse
 from pathlib import Path
 import re
 import secrets
+import subprocess
 import sys
 import tomllib
 from urllib.parse import urlsplit
@@ -68,6 +77,12 @@ SWIFT_PROJECT_ID = re.compile(r'[a-f0-9]{32}')
 SERVICE_PROJECTS = tuple(f'services.{service}.env.CIRRUS_KEYSTONE_SERVICE_PROJECT_ID'
                          for service in ('auth', 'students', 'attendance', 'recognition-api'))
 IMAGE_LINE = re.compile(r'^([ \t]*image:[ \t]*)(\S+)([ \t]*(?:#.*)?)$', re.M)
+# The files candidate Y may change besides docs: what the #208 publish writes (its MANIFEST and
+# FIXTURE) and what --pin-images writes (the template).
+Y_PIN_FILES = (pins.MANIFEST, 'infrastructure/kubernetes/fixtures/values-fixture.yaml',
+               str(TEMPLATE.relative_to(ROOT)))
+Y_DOCS = re.compile(r'docs/evidence/.+|docs/operations/[^/]+\.md')
+REVISION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/@{}^~-]*')
 
 
 def scalars(text):
@@ -360,13 +375,47 @@ def self_test():
     return problems
 
 
+def y_unrelated(paths):
+    """The paths of an X-to-Y diff that candidate Y may not change."""
+    return [path for path in paths if path not in Y_PIN_FILES and not Y_DOCS.fullmatch(path)]
+
+
+def y_diff(x, y, root=ROOT):
+    """(changed paths, problems) of the X-to-Y diff in the clone at root."""
+    for revision in (x, y):
+        if not REVISION.fullmatch(revision):
+            return [], [f'{revision!r} is not a commit name']
+    git = ['git', '-C', str(root)]
+    for revision in (x, y):
+        if subprocess.run([*git, 'rev-parse', '--verify', '--quiet', f'{revision}^{{commit}}'],
+                          capture_output=True).returncode:
+            return [], [f'{revision} is not a commit in {root}']
+    if subprocess.run([*git, 'merge-base', '--is-ancestor', x, y], capture_output=True).returncode:
+        return [], [f'{y} does not descend from {x}: Y must be X plus the pin change']
+    out = subprocess.run([*git, 'diff', '--no-renames', '--name-only', '-z', x, y, '--'],
+                         capture_output=True, check=True).stdout
+    paths = [path for path in out.decode('utf-8', 'surrogateescape').split('\0') if path]
+    return paths, [f'{path}: not a pin file or evidence/runbook doc; Y may not change it'
+                   for path in y_unrelated(paths)]
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
     parser.add_argument('--values', type=Path, default=TEMPLATE, help='the release values file (default: the template)')
     parser.add_argument('--self-test', action='store_true')
     parser.add_argument('--pin-images', action='store_true',
                         help='rewrite the file\'s placeholder images that versions.toml now pins')
+    parser.add_argument('--y-diff', nargs=2, metavar=('X', 'Y'),
+                        help='check that candidate Y changes only the pin files and docs since X')
     args = parser.parse_args(argv)
+    if args.y_diff:
+        paths, problems = y_diff(*args.y_diff)
+        if problems:
+            print('FAIL: candidate Y is refused:\n  ' + '\n  '.join(problems), file=sys.stderr)
+            return 1
+        print(f'PASS: {args.y_diff[1]} changes {len(paths)} files since {args.y_diff[0]}, '
+              'only pin files and evidence/runbook docs')
+        return 0
     if args.pin_images:
         text, count, problems = pin_images(args.values.read_text(encoding='utf-8'), load_manifest())
         if problems:

@@ -25,9 +25,9 @@
 # from candidate X, a commit on the temporary branch integration/s03-checkpoint-2027-01-03 that
 # includes the reviewed heads of #153 and #179. Candidate Y is X plus the pin change and docs only
 # (confirmed, decision 4 on #61): Y may change only infrastructure/versions.toml,
-# charts/cirrus/values-fixture.yaml, this file, and evidence and runbook docs; the X-to-Y diff is
-# reviewed and any unrelated source change is rejected. The #208 publish pins the digests in
-# infrastructure/versions.toml and the render fixture, then make release-values-pin rewrites the
+# infrastructure/kubernetes/fixtures/values-fixture.yaml, this file, and evidence and runbook
+# docs; release_values.py --y-diff <X> <Y> refuses any other change. The #208 publish pins the
+# digests in infrastructure/versions.toml and the render fixture, then make release-values-pin rewrites the
 # image lines below to the same pins (make pins refuses a placeholder versions.toml no longer
 # lists). The chart, the runner checkout and the provenance commitSha all use Y. Every image
 # below stays a placeholder until Y exists.

@@ -508,7 +508,9 @@ log, bad inputs); it runs with the other PostgreSQL tests.
 
 **Release inputs (#61).** [deploy_objects.py](../../scripts/kubernetes/deploy_objects.py) checks
 a private folder holding one file per key and creates every Secret and ConfigMap below; it
-refuses a certificate that ends before the end of the run window (`--valid-until`). It takes
+refuses a certificate that ends before the end of the run window (`--valid-until`), a DSN that
+sets `hostaddr`, and an `--apply` without `--gateway-ip` (the floating IP the gateway pair must
+verify for). It takes
 the list from this chart's `values.yaml` and the gateway manifests (`--list`), and
 `make deploy-objects-check` compares it with what the rendered chart mounts.
 [values-release.example.yaml](values-release.example.yaml) lists every release value still to

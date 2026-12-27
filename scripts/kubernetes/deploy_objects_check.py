@@ -183,7 +183,7 @@ def k3s_apply(inputs, work):
                 text = dsn.read_text()
                 dsn.write_text(re.sub(r'password=\S+', 'password=' + secrets.token_urlsafe(24), text))
             result = run([sys.executable, '-B', str(HERE / 'deploy_objects.py'), str(inputs), '--valid-until', VALID_UNTIL,
-                          '--apply',
+                          '--gateway-ip', synthetic_inputs.GATEWAY_IP, '--apply',
                           '--context', 'default', '--kubectl', str(wrapper)])
             output = (result.stdout + result.stderr)
             ok = result.returncode == 0

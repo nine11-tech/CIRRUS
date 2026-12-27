@@ -1,6 +1,7 @@
 """S03-24 release values template, offline: the pending scan and the synthetic fill. The release
 render of the filled template is release_values.py --self-test (Docker), run by make k8s-render.
 """
+import ast
 import contextlib
 import copy
 import io
@@ -8,10 +9,12 @@ from pathlib import Path
 import re
 import secrets
 import shutil
+import subprocess
 import sys
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts/checks'))
@@ -416,6 +419,132 @@ class AfterThePublish(unittest.TestCase):
             release_values.load_manifest = original
         self.assertIn('pinned 7 images', out.getvalue())
         self.assertNotIn('cirrus-auth:0.0.0-placeholder', values.read_text(encoding='utf-8'))
+
+
+@unittest.skipUnless(shutil.which('git'), 'git is not installed')
+class YDiff(unittest.TestCase):
+    """Decision 4 on #61: Y is X plus the pin files and docs; review finding on #209 (wrong fixture path)."""
+
+    UNRELATED = 'services/students/students/http.py'
+
+    def git(self, *args):
+        return subprocess.run(['git', '-C', str(self.root), '-c', 'user.name=synthetic',
+                               '-c', 'user.email=synthetic@example.invalid', '-c', 'commit.gpgsign=false', *args],
+                              check=True, capture_output=True, text=True).stdout.strip()
+
+    def commit(self, message):
+        self.git('add', '-A')
+        self.git('commit', '-q', '--allow-empty', '-m', message)
+        return self.git('rev-parse', 'HEAD')
+
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root)
+        self.git('init', '-q', '-b', 'x')
+        # X: the real pin files as dev has them (unpublished), and one source file.
+        for rel in release_values.Y_PIN_FILES:
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            text = (ROOT / rel).read_text(encoding='utf-8')
+            text = unpublished_manifest(text) if rel == 'infrastructure/versions.toml' else unpublished_images(text)
+            (self.root / rel).write_text(text, encoding='utf-8')
+        (self.root / self.UNRELATED).parent.mkdir(parents=True)
+        (self.root / self.UNRELATED).write_text('"""synthetic"""\n', encoding='utf-8')
+        self.x = self.commit('X')
+
+    def y_from_the_pin_step(self):
+        """What the #208 publish and release-values-pin write on Y, through this repository's own tools."""
+        manifest = self.root / 'infrastructure/versions.toml'
+        fixture = self.root / AfterThePublish.FIXTURE
+        template = self.root / 'infrastructure/kubernetes/values-release.example.yaml'
+        manifest_text, fixture_text = publish(manifest.read_text(encoding='utf-8'),
+                                              fixture.read_text(encoding='utf-8'), PUBLISHED)
+        manifest.write_text(manifest_text, encoding='utf-8')
+        fixture.write_text(fixture_text, encoding='utf-8')
+        text, count, problems = release_values.pin_images(template.read_text(encoding='utf-8'),
+                                                          tomllib.loads(manifest_text))
+        self.assertEqual((count, problems), (7, []))
+        template.write_text(text, encoding='utf-8')
+
+    def test_the_allowed_files_are_the_pin_paths(self):
+        self.assertEqual(release_values.Y_PIN_FILES, (
+            'infrastructure/versions.toml', 'infrastructure/kubernetes/fixtures/values-fixture.yaml',
+            'infrastructure/kubernetes/values-release.example.yaml'))
+        self.assertIn(AfterThePublish.FIXTURE, release_values.Y_PIN_FILES)
+        for rel in release_values.Y_PIN_FILES:
+            self.assertTrue((ROOT / rel).is_file(), rel)
+        publisher = ROOT / 'scripts/build/publish_service_images.py'  # #208; on this branch after the dev merge
+        if publisher.is_file():
+            tree = ast.parse(publisher.read_text(encoding='utf-8'))
+            found = {node.targets[0].id: node.value.value for node in tree.body
+                     if isinstance(node, ast.Assign) and len(node.targets) == 1
+                     and getattr(node.targets[0], 'id', None) in ('MANIFEST', 'FIXTURE')}
+            self.assertEqual(set(found.values()) | {'infrastructure/kubernetes/values-release.example.yaml'},
+                             set(release_values.Y_PIN_FILES))
+
+    def test_the_docs_name_the_real_fixture(self):
+        for doc in ('docs/operations/checkpoint2-deploy.md', 'infrastructure/kubernetes/values-release.example.yaml'):
+            text = (ROOT / doc).read_text(encoding='utf-8')
+            with self.subTest(doc=doc):
+                self.assertNotIn('charts/cirrus/values-fixture.yaml', text)
+                self.assertIn('infrastructure/kubernetes/fixtures/values-fixture.yaml', text)
+                self.assertIn('--y-diff', text)
+
+    def test_y_from_the_pin_step_and_docs_passes(self):
+        self.y_from_the_pin_step()
+        for rel in ('docs/operations/checkpoint2-deploy.md', 'docs/evidence/sprint-3/S03-24-y.json'):
+            (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+            (self.root / rel).write_text('synthetic\n', encoding='utf-8')
+        y = self.commit('Y')
+        paths, problems = release_values.y_diff(self.x, y, self.root)
+        self.assertEqual(problems, [])
+        self.assertEqual(set(paths), {*release_values.Y_PIN_FILES, 'docs/operations/checkpoint2-deploy.md',
+                                      'docs/evidence/sprint-3/S03-24-y.json'})
+
+    def test_an_unrelated_change_is_refused(self):
+        for rel in (self.UNRELATED, 'infrastructure/kubernetes/charts/cirrus/values-fixture.yaml',
+                    'infrastructure/kubernetes/charts/cirrus/values.yaml', 'docs/architecture/notes.md',
+                    'docs/operations/sub/notes.md', 'docs/operations/run.md.sh', 'Makefile'):
+            with self.subTest(rel=rel):
+                self.git('checkout', '-q', '-B', 'y', self.x)
+                self.y_from_the_pin_step()
+                (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+                with open(self.root / rel, 'a', encoding='utf-8') as file:
+                    file.write('# changed\n')
+                y = self.commit('Y with an unrelated change')
+                paths, problems = release_values.y_diff(self.x, y, self.root)
+                self.assertEqual(problems, [f'{rel}: not a pin file or evidence/runbook doc; Y may not change it'])
+                self.assertIn(rel, paths)
+
+    def test_a_deleted_or_renamed_source_file_is_refused(self):
+        (self.root / 'docs/operations').mkdir(parents=True)
+        self.git('mv', self.UNRELATED, 'docs/operations/moved.md')
+        y = self.commit('Y renames a source file into docs')
+        _, problems = release_values.y_diff(self.x, y, self.root)
+        self.assertEqual(problems, [f'{self.UNRELATED}: not a pin file or evidence/runbook doc; Y may not change it'])
+
+    def test_y_must_descend_from_x(self):
+        self.git('checkout', '-q', '--orphan', 'other')
+        other = self.commit('not from X')
+        for x, y, reason in ((self.x, other, 'does not descend from'), ('-p', other, 'is not a commit name'),
+                             (self.x, 'f' * 40, 'is not a commit in'), (self.x, 'x..y', 'is not a commit in')):
+            with self.subTest(x=x, y=y):
+                paths, problems = release_values.y_diff(x, y, self.root)
+                self.assertEqual(paths, [])
+                self.assertEqual(len(problems), 1)
+                self.assertIn(reason, problems[0])
+
+    def test_the_command(self):
+        self.y_from_the_pin_step()
+        good = self.commit('Y')
+        (self.root / self.UNRELATED).write_text('"""changed"""\n', encoding='utf-8')
+        bad = self.commit('Y with source')
+        for y, status, text in ((good, 0, 'PASS:'), (bad, 1, f'{self.UNRELATED}: not a pin file')):
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err), \
+                    mock.patch.object(release_values, 'y_diff',
+                                      lambda x, y, root=self.root, real=release_values.y_diff: real(x, y, root)):
+                self.assertEqual(release_values.main(['--y-diff', self.x, y]), status)
+            self.assertIn(text, out.getvalue() + err.getvalue())
 
 
 if __name__ == '__main__':

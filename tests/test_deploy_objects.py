@@ -204,6 +204,22 @@ class Validation(Inputs, unittest.TestCase):
         self.dsn(f'postgresql://students_api:{"b" * 24}@cirrus-postgres/cirrus?passfile=/x')
         self.assertRefused('must not set passfile')
 
+    def test_dsn_hostaddr_is_refused(self):
+        # libpq connects to hostaddr, not host: a right host with any hostaddr would reach elsewhere.
+        filler = 'h' * 24
+        for text in (f'host=cirrus-postgres hostaddr=198.51.100.7 port=5432 dbname=cirrus user=students_api password={filler}',
+                     f'hostaddr=198.51.100.7 host=cirrus-postgres dbname=cirrus user=students_api password={filler}',
+                     f"host=cirrus-postgres hostaddr='' dbname=cirrus user=students_api password={filler}",
+                     f'postgresql://students_api:{"h" * 24}@cirrus-postgres:5432/cirrus?hostaddr=198.51.100.7',
+                     f'postgres://students_api:{"h" * 24}@cirrus-postgres/cirrus?connect_timeout=5&hostaddr=10.0.0.1'):
+            with self.subTest(text=text.split(filler)[0]):
+                self.dsn(text)
+                found = self.assertRefused('must not set hostaddr')
+                self.assertFalse(any(filler in p or '198.51.100.7' in p or '10.0.0.1' in p for p in found),
+                                 'a problem quotes the DSN')
+        self.dsn(f'host=cirrus-postgres port=5432 dbname=cirrus user=students_api password={filler}')
+        self.assertEqual(self.problems(), [])
+
     def test_the_psycopg_parser_agrees_when_installed(self):
         try:
             import psycopg  # noqa: F401
@@ -364,6 +380,7 @@ class Apply(Inputs, unittest.TestCase):
         (self.bin / 'kubectl').chmod(0o755)
         self.log, self.stdin = self.bin / 'argv.log', self.bin / 'stdin.log'
         self.window, self.no_window = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat(), False
+        self.no_gateway = False
 
     def main(self, *args, env=None):
         out, err = io.StringIO(), io.StringIO()
@@ -371,7 +388,9 @@ class Apply(Inputs, unittest.TestCase):
         with mock.patch.dict(os.environ, environment), contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
             try:
                 status = objects_module.main([str(self.root), *args] + (
-                    [] if '--valid-until' in args or self.no_window else ['--valid-until', self.window]))
+                    [] if '--valid-until' in args or self.no_window else ['--valid-until', self.window]) + (
+                    ['--gateway-ip', synthetic_inputs.GATEWAY_IP]
+                    if '--apply' in args and '--gateway-ip' not in args and not self.no_gateway else []))
             except SystemExit as exit_:
                 status = exit_.code
         return status, out.getvalue(), err.getvalue()
@@ -410,6 +429,32 @@ class Apply(Inputs, unittest.TestCase):
         status, _, err = self.main('--apply', '--kubectl', str(self.bin / 'kubectl'))
         self.assertEqual(status, 2)
         self.assertIn('--apply needs --context', err)
+
+    def test_apply_needs_the_gateway_ip(self):
+        kubectl = ('--kubectl', str(self.bin / 'kubectl'))
+        self.no_gateway = True
+        status, _, err = self.main('--apply', '--context', 'x', *kubectl)
+        self.assertEqual(status, 2)
+        self.assertIn('--apply needs --gateway-ip', err)
+        for bad in ('', 'gateway.example', '203.0.113.300', '203.0.113.10/32'):
+            with self.subTest(bad=bad):
+                status, _, err = self.main('--apply', '--context', 'x', *kubectl, '--gateway-ip', bad)
+                self.assertEqual(status, 2)
+                self.assertIn('literal IPv4 or IPv6' if bad else '--apply needs --gateway-ip', err)
+        status, _, err = self.main('--gateway-ip', 'gateway.example')
+        self.assertEqual(status, 2, 'the dry run checks the address too')
+        self.assertFalse(self.log.exists(), 'kubectl ran without a valid gateway IP')
+
+    def test_apply_refuses_a_gateway_pair_for_another_ip(self):
+        status, _, err = self.main('--apply', '--context', 'x', '--kubectl', str(self.bin / 'kubectl'),
+                                   '--gateway-ip', '203.0.113.11')
+        self.assertEqual(status, 1)
+        self.assertIn('nothing was created', err)
+        self.assertIn('does not verify', err)
+        self.assertFalse(self.log.exists(), 'kubectl ran although the gateway pair is for another IP')
+        status, _, err = self.main('--apply', '--context', 'x', '--kubectl', str(self.bin / 'kubectl'),
+                                   '--gateway-ip', synthetic_inputs.GATEWAY_IP)
+        self.assertEqual(status, 0, err)
 
     def test_apply_passes_paths_never_values(self):
         status, out, err = self.main('--apply', '--context', 'cirrus-devstack', '--kubectl', str(self.bin / 'kubectl'))
