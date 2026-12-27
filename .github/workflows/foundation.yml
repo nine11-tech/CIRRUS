@@ -64,6 +64,8 @@ jobs:
           chmod -R a+rX "$GITHUB_WORKSPACE"
           runuser -u postgres -- env PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH" python3 -c 'import cv2, numpy'
           runuser -u postgres -- env PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH" make test-postgresql
+      - name: Isolated Attendance replication and promotion
+        run: runuser -u postgres -- env PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH" make ha-attendance
       - run: make observability-check
   ci-fixtures:
     runs-on: ubuntu-24.04

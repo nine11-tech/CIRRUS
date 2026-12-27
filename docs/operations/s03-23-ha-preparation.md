@@ -10,12 +10,7 @@ if they protected release-chart workloads.
 
 ## Capacity and deployment decisions
 
-On 2026-12-27 the S03-23 branch was merged with `origin/dev` at `64124b5`.
-The focused S03-19 and S03-23 Python tests passed (20 tests) in local WSL;
-`git diff --check origin/dev...HEAD` passed. These do not exercise deployable
-HA workloads. Helm and the Docker WSL integration were unavailable for a new
-lint or render. The earlier isolated PostgreSQL, Kafka and Helm observations
-below remain historical results, not tests of this merged head.
+See [S03-23 evidence](../evidence/sprint-3/S03-23.md) for dated observations.
 
 From a trusted checkout with the pinned Helm image available, run:
 
@@ -30,17 +25,17 @@ init-container peaks, reservations, other remaining workloads and node overhead
 in the actual rehearsal render and host before deciding whether it fits. It is
 also not a measurement of working-set memory or proof of deployability.
 
-The existing command models a different, simultaneous scenario: it renders the release fixture and uses the release placement checker
-to model PostgreSQL 2 x 512 MiB and Kafka 3 x 768 MiB, with CPU requests of
-100m and 250m per pod. The current resource-only scenario includes release
-Jobs, init-container peaks, reservations, recognition scale cap and the 1 GiB
-node reserve. On the current dev fixture it reports **5,952 MiB**, exceeding
-the general worker's **5,120 MiB** allowance by **832 MiB**. The proposed
-Attendance finalizer in #205 adds 128 MiB if its current chart values are used;
-that is a separate unrendered estimate, not included in the 5,952 MiB. Re-run
-with the actual candidate values after integration. These are configured
-limits, not measured memory or proof that Kafka's proposed 384m heap fits. This
-simultaneous-stack result must not be used to reject the approved isolated rehearsal.
+The command reads the HA overlay, renders the supplied release values, and reports
+both the full stack and the HA window. It counts remaining Jobs, init-container
+peaks, reservations and the 1 GiB node reserve. Pause the recognition ScaledObject
+before scaling applications down. Add each application needed during the window
+with `--require-workload NAME`; the direct synthetic database and Kafka checks
+need no application Deployment. Compare the render with the actual host inventory.
+Ismail's #205 planning estimate is 3,328 MiB for data, 640 MiB for Jobs and
+512 MiB reservation: **4,480 of 5,120 MiB**, leaving 640 MiB. It is not yet
+verified against the final deployed render or measured memory. The full stack
+estimate with #205 is 6,080 MiB. January 4 is proposed, not confirmed; do not
+interrupt the January 3 #61 x1/x1 integration deployment.
 
 The HA implementation still needs reviewed, digest-pinned workload wiring:
 dedicated persistent volumes and stable identities; PostgreSQL streaming
@@ -60,7 +55,7 @@ Run as a non-root Linux user with local PostgreSQL 18 tools; no existing DSN,
 server, data directory or shared deployment is used:
 
 ```sh
-python3 -m scripts.checks.s03_23_attendance_rehearsal
+make ha-attendance
 make ha-kafka
 ```
 
@@ -74,22 +69,6 @@ Compose project and topic, writes with `acks=all`, stops the elected leader,
 writes while it is down, checks exact records and offsets, restores ISR and
 verifies cleanup. These are local synthetic rehearsals, not tests of the release
 chart, real Kafka TLS or the designated cluster.
-
-On 2026-12-26 an isolated Ubuntu WSL x86-64 run with PostgreSQL 18.7
-completed the Attendance rehearsal. The fixture commit LSN was `0/3026440`;
-the standby replay LSN before primary stop was `0/302ACF8`. The ordered
-session/roster comparison passed after promotion in 0.259 s from primary stop.
-The runner reported successful cleanup. This is one synthetic run, not a
-latency target or a guarantee about unreplayed commits.
-
-The same day the isolated three-broker Kafka Compose rehearsal exited 0.
-Broker 1 led the synthetic partition and was stopped; broker 2 became leader
-with ISR 2,3. A third fixture was acknowledged while broker 1 was down. All
-three records were consumed at offsets 0, 1 and 2, then rechecked after ISR
-returned to 1,2,3. Measured election was 7.285 s, stop through verified
-consumption 20.156 s, and restart to ISR restoration 17.240 s. The runner
-reported successful cleanup of its unique project. These timings do not
-measure release-chart TLS, the designated host or application job completion.
 
 ## Real-host evidence and recovery plan
 

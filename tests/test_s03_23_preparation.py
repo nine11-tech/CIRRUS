@@ -49,6 +49,34 @@ class BudgetTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'no memory limit'):
             s03_23_budget.assess(self.docs, self.placement, {'general': (8192, 2)}, None)
 
+    def test_window_keeps_jobs_and_selected_applications(self):
+        app = workload('cirrus-app', 'Deployment', '512Mi', '100m')
+        docs = self.docs + [app]
+        placement = {**self.placement, 'cirrus-app': 'general'}
+        window = s03_23_budget.window_docs(s03_23_budget.proposed_docs(docs))
+        totals = s03_23_budget.pool_totals(window, {'general': (6144, 2)}, None)
+        self.assertEqual(totals['general'][0], 3712)
+        kept = s03_23_budget.window_docs(s03_23_budget.proposed_docs(docs), ['cirrus-app'])
+        self.assertEqual(s03_23_budget.pool_totals(kept, {'general': (6144, 2)}, None)['general'][0], 4224)
+        with self.assertRaisesRegex(ValueError, 'not rendered'):
+            s03_23_budget.assess(docs, placement, {'general': (8192, 2)}, None,
+                                 window=True, required=['missing'])
+
+    def test_proposal_reads_versioned_overlay(self):
+        proposal = s03_23_budget.proposal()
+        self.assertEqual(proposal['cirrus-kafka'][0], 3)
+        self.assertEqual(proposal['cirrus-kafka'][1]['limits']['memory'], '768Mi')
+
+    def test_reviewers_window_estimate_includes_jobs_and_reservation(self):
+        docs = self.docs + [workload('cirrus-migrations', 'Job', '128Mi', '100m'),
+                            workload('cirrus-database-roles', 'Job', '128Mi', '100m'),
+                            {'kind': 'ConfigMap', 'metadata': {'name': 'cirrus-capacity-reservations'},
+                             'data': {'observability': 'pool=general memory=512Mi cpu=100m'}}]
+        window = s03_23_budget.window_docs(s03_23_budget.proposed_docs(docs))
+        memory, _ = s03_23_budget.pool_totals(window, {'general': (6144, 2)}, None)['general']
+        self.assertEqual(memory, 4480)
+        self.assertEqual(6144 - 1024 - memory, 640)
+
 
 class RecoveryComparisonTests(unittest.TestCase):
     def test_exact_synthetic_rows_and_session_required(self):

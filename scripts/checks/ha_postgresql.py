@@ -175,9 +175,14 @@ def rehearse(*, attendance_fixture=False):
             # standby is absent; wait for replay before making a recovery claim.
             ctl(standby, "stop", "-m", "immediate", "-w")
             sql(primary_port, "INSERT INTO ha_fixture VALUES ('fixture-003','while-standby-down')")
+            if attendance_fixture:
+                sql(primary_port, "INSERT INTO attendance.sessions (session_id,snapshot_id,created_by,correlation_id) VALUES ('s03-23-down','s03-23-roster','synthetic-teacher','synthetic-down')")
+                down_lsn = sql(primary_port, "SELECT pg_current_wal_lsn()")
             ctl(standby, "start", "-w")
             expected += "\nfixture-003|while-standby-down"
             wait_for(lambda: sql(standby_port, "SELECT * FROM ha_fixture ORDER BY id") == expected, "standby failed to catch up after interruption")
+            if attendance_fixture:
+                wait_for(lambda: sql(standby_port, "SELECT count(*) FROM attendance.sessions WHERE session_id='s03-23-down' AND snapshot_id='s03-23-roster' AND created_by='synthetic-teacher' AND correlation_id='synthetic-down'") == '1', "standby failed to replay Attendance write")
             replay_lsn = sql(standby_port, "SELECT pg_last_wal_replay_lsn()")
             start = time.monotonic()
             ctl(primary, "stop", "-m", "immediate", "-w")
@@ -189,8 +194,14 @@ def rehearse(*, attendance_fixture=False):
             result = {"status": "PASS", "postgres_version": sql(standby_port, "SHOW server_version"), "recovered": recovered.splitlines(), "row_count": 3, "first_commit_lsn": committed_lsn, "standby_replay_lsn_before_failure": replay_lsn, "recovery_seconds": elapsed, "mode": "asynchronous; manual promotion; verified fixture only"}
             if attendance_fixture:
                 verify_attendance_snapshot(attendance_before, sql(standby_port, ATTENDANCE_QUERY))
+                if sql(standby_port, "SELECT count(*) FROM attendance.sessions WHERE session_id='s03-23-down' AND snapshot_id='s03-23-roster' AND created_by='synthetic-teacher' AND correlation_id='synthetic-down'") != '1':
+                    raise AssertionError('Attendance outage write missing after promotion')
+                sql(standby_port, "INSERT INTO attendance.sessions (session_id,snapshot_id,created_by,correlation_id) VALUES ('s03-23-promoted','s03-23-roster','synthetic-teacher','synthetic-promoted')")
+                if sql(standby_port, "SELECT count(*) FROM attendance.sessions WHERE session_id='s03-23-promoted' AND snapshot_id='s03-23-roster' AND created_by='synthetic-teacher' AND correlation_id='synthetic-promoted'") != '1':
+                    raise AssertionError('Attendance write after promotion did not persist')
                 result['attendance_fixture'] = 'six ordered synthetic rows and session match after promotion'
                 result['attendance_commit_lsn'] = attendance_lsn
+                result['attendance_standby_down_commit_lsn'] = down_lsn
                 result['attendance_recovery_seconds'] = round(time.monotonic() - start, 3)
             return result
         finally:
