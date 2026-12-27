@@ -19,10 +19,14 @@
 # (services/attendance/runtime_factory.py, infrastructure/swift/http_adapter.py), Recognition reads
 # the photos Attendance stores, and the finalizer runs the attendance image.
 
-# Images and the deployed commit (decision on #61). The five cirrus-* GHCR packages are public,
-# so no pull secret is needed. The images are built from candidate X, a commit on the temporary
-# branch integration/s03-checkpoint-2027-01-03 that includes the reviewed heads of #153 and #179.
-# Candidate Y is X plus the pin change and docs only: the #208 publish pins the digests in
+# Images and the deployed commit (decisions on #61). Seven cirrus-* GHCR packages are public, the
+# five services plus cirrus-migrations and cirrus-teacher-web, with project images only and no
+# credentials or private data in any layer, so no pull secret is needed. The images are built
+# from candidate X, a commit on the temporary branch integration/s03-checkpoint-2027-01-03 that
+# includes the reviewed heads of #153 and #179. Candidate Y is X plus the pin change and docs only
+# (confirmed, decision 4 on #61): Y may change only infrastructure/versions.toml,
+# charts/cirrus/values-fixture.yaml, this file, and evidence and runbook docs; the X-to-Y diff is
+# reviewed and any unrelated source change is rejected. The #208 publish pins the digests in
 # infrastructure/versions.toml and the render fixture, then make release-values-pin rewrites the
 # image lines below to the same pins (make pins refuses a placeholder versions.toml no longer
 # lists). The chart, the runner checkout and the provenance commitSha all use Y. Every image

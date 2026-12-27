@@ -25,20 +25,35 @@ cluster or real values yet.
 
 The similarity threshold is decided: `0.5`, set in the template by @nine11-tech's decision on #61.
 It is uncalibrated and only sets which candidate similarities Recognition reports. It never
-determines attendance: the teacher enters P/A. The five `cirrus-*` GHCR packages are public, so
-no image pull Secret is needed.
+determines attendance: the teacher enters P/A. Seven `cirrus-*` GHCR packages are public, so no
+image pull Secret is needed: the five services plus `cirrus-migrations` and `cirrus-teacher-web`
+(decision 2 on #61). They hold the project images only, with no credentials or private data in
+any layer.
 
 ## The deployed commit
 
 The images are built from candidate X, a commit on the temporary branch
 `integration/s03-checkpoint-2027-01-03` that includes the reviewed heads of #153 and #179.
-Candidate Y is X plus the pin change and docs only. The pin change is what two tools write, and
-nothing else: the publish of #208 pins the digests built from X in `infrastructure/versions.toml`
-(target, current, status "candidate", placeholder removed) and in the render fixture; then
-`make release-values-pin` rewrites the image lines of
+Candidate Y is X plus the pin change and docs only, confirmed by @nine11-tech on #61 (decision
+4). The only files Y may change are `infrastructure/versions.toml`,
+`infrastructure/kubernetes/charts/cirrus/values-fixture.yaml`,
+`infrastructure/kubernetes/values-release.example.yaml`, and evidence and runbook documentation.
+The pin change is what two tools write, and nothing else: the publish of #208 pins the digests
+built from X in `infrastructure/versions.toml` (target, current, status "candidate",
+placeholder removed) and in the render fixture; then `make release-values-pin` rewrites the
+image lines of
 `infrastructure/kubernetes/values-release.example.yaml` to those same pins. Without that second
 step `make pins` fails on Y: the template would still name placeholders that versions.toml no
-longer lists. Run `make pins` and `make release-values-check` on Y before committing it. The
+longer lists. Run `make pins` and `make release-values-check` on Y before committing it. Then
+review the X-to-Y diff and reject Y if it changes any other file, source code above all:
+
+```bash
+git diff --stat <X> <Y>
+git diff --name-only <X> <Y> | grep -v -x -E 'infrastructure/versions\.toml|infrastructure/kubernetes/charts/cirrus/values-fixture\.yaml|infrastructure/kubernetes/values-release\.example\.yaml|docs/.*\.md'
+```
+
+The second command must print nothing; any file it prints is reviewed, and an unrelated source
+change sends Y back. The
 chart, the runner checkout (the "clean clone of the deployed commit" below) and the provenance
 `commitSha` all use Y. Until Y exists the image digests stay placeholders, and step 4 cannot
 pass.
@@ -92,14 +107,15 @@ file per key, mode 0600, folders mode 0700. The DSNs (`dsn`) are one line each f
 Write the PostgreSQL superuser `password` with `printf '%s'` (no newline). Copy in the step 1
 and 2 files and the gateway pair (`tls.crt`, `tls.key`) from `gateway-cert.sh`. Then check
 it, which creates nothing and prints no value. `--valid-until` is the end of the run window in
-UTC: every certificate in the folder must still be valid then. The proposed end is
-`2027-01-05T23:59:59Z` (the January 3 checkpoint, the January 4 sign-off and one day of slack),
-pending @nine11-tech's confirmation on #61; use the confirmed value if it differs. Certificates
-issued on January 2 for 14 days end on January 16, well after it.
+UTC: every certificate in the folder must still be valid then. The end is
+`2027-01-09T23:59:59Z`, confirmed by @nine11-tech on #61 (decision 5,
+[comment](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8130821510)): it covers
+the January 3 checkpoint and the second run in #158. Certificates issued on January 2 for 14
+days end on January 16, after it.
 
 ```bash
 python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --gateway-ip <floating IP> \
-    --valid-until 2027-01-05T23:59:59Z
+    --valid-until 2027-01-09T23:59:59Z
 ```
 
 When it passes, create the namespace if needed and apply:
@@ -107,7 +123,7 @@ When it passes, create the namespace if needed and apply:
 ```bash
 kubectl --context <context> create namespace cirrus
 python3 -B scripts/kubernetes/deploy_objects.py "$PRIVATE/input" --apply --context <context> \
-    --valid-until 2027-01-05T23:59:59Z
+    --valid-until 2027-01-09T23:59:59Z
 ```
 
 Keystone runs on DevStack, outside the cluster, so the gateway reaches it through an
@@ -180,16 +196,28 @@ it Kafka writes its logs to a container-scoped volume, not to its claim, and los
 each restart (found by the #58 rehearsal). The log folder is `KAFKA_LOG_DIRS` from #210
 (`/var/lib/kafka/kraft`):
 
+The lists hold only the partition folders and `meta.properties`. The checkpoint files are left
+out: Kafka rewrites them at shutdown and start, so they are no evidence either way.
+
 ```bash
-kubectl --context <context> -n cirrus exec cirrus-kafka-0 -- sh -c 'ls /var/lib/kafka/kraft' > "$PRIVATE/kafka-before.txt"
+LIST='cd /var/lib/kafka/kraft && for f in *; do if [ -d "$f" ] || [ "$f" = meta.properties ]; then echo "$f"; fi; done'
+kubectl --context <context> -n cirrus exec cirrus-kafka-0 -- sh -c "$LIST" > "$PRIVATE/kafka-before.txt"
 kubectl --context <context> -n cirrus delete pod cirrus-kafka-0
 kubectl --context <context> -n cirrus wait --for=condition=Ready pod/cirrus-kafka-0 --timeout=10m
-kubectl --context <context> -n cirrus exec cirrus-kafka-0 -- sh -c 'ls /var/lib/kafka/kraft' > "$PRIVATE/kafka-after.txt"
+kubectl --context <context> -n cirrus exec cirrus-kafka-0 -- sh -c "$LIST" > "$PRIVATE/kafka-after.txt"
 diff "$PRIVATE/kafka-before.txt" "$PRIVATE/kafka-after.txt" && echo "topics survived the restart"
 ```
 
 Both lists must hold `meta.properties` and one folder per topic partition of the catalogue, and
 the diff must be empty. If not, stop: the run does not start.
+
+The client path (decisions 1 and 3 on #61): there is no client VM. The existing runner is the
+browser, roster-import and burst client, and HTTPS 443 to the gateway is allowed only from the
+runner's exact observed `/32` for the run window. If the runner cannot reach the gateway
+floating IP, the run stays blocked; the rule is never widened. For the pod-to-floating-IP path,
+@khalidfaqir adds exactly one TCP 443 source rule for the `/32` observed from the approved
+general-pool pod, then at once runs the CA- and IP-verified HTTPS probe. If the probe fails the
+rule is removed, and no broader pod or subnet access is kept.
 
 Then follow [#158](https://github.com/nine11-tech/CIRRUS/pull/158) for the acceptance run. If
 the deployed commit, the pod-to-floating-IP path, the gateway certificate, the teacher login or
