@@ -805,7 +805,7 @@ def migrations_config_problems(root=ROOT):
 
 
 MIGRATIONS_PROBE = r'''set -u
-echo "uid=$(id -u) gid=$(id -g)"
+echo "uid=$(id -u)"; echo "gid=$(id -g)"
 for tool in sh rm cat psql python3; do command -v "$tool" >/dev/null && echo "tool=$tool"; done
 echo "psql=$(psql --version)"
 echo "python=$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])')"

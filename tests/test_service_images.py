@@ -348,6 +348,27 @@ class MigrationsImage(unittest.TestCase):
             problems = images.migrations_image_problems(info, self.report(), self.FILES, revision)
             self.assertTrue(any(needle in p for p in problems), (labels, problems))
 
+    def test_the_probe_prints_one_key_per_line(self):
+        # The real probe, run by sh with stand-ins for the image's tools: each key on its own line,
+        # so the uid and gid parse as numbers (the first build printed them on one line).
+        import os, stat
+        bin_dir = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, bin_dir)
+        app = bin_dir / 'opt'
+        (app / 'database').mkdir(parents=True)
+        (app / 'database' / 'migrate.py').write_text('')
+        for name, out in (('id', 'echo 10001'), ('psql', 'echo "psql (PostgreSQL) 18.7"'), ('python3', 'echo 3.12')):
+            tool = bin_dir / name
+            tool.write_text(f'#!/bin/sh\n{out}\n')
+            tool.chmod(tool.stat().st_mode | stat.S_IXUSR)
+        probe = images.MIGRATIONS_PROBE.replace('/opt/cirrus', str(app))
+        result = subprocess.run(['sh', '-c', probe], capture_output=True, text=True, check=False,
+                                env={'PATH': f'{bin_dir}:{os.environ.get("PATH", "/usr/bin:/bin")}'})
+        report = images.key_values(result.stdout)
+        self.assertEqual((report.get('uid'), report.get('gid')), (['10001'], ['10001']), result.stdout)
+        self.assertEqual(report.get('file'), ['database/migrate.py'])
+        self.assertEqual(report.get('python'), ['3.12'])
+
     def test_the_probe_report_is_parsed(self):
         self.assertEqual(images.key_values('uid=10001\nfile=a\nfile=b\nnoise\n'),
                          {'uid': ['10001'], 'file': ['a', 'b']})
