@@ -5,6 +5,7 @@ each test builds five synthetic OCI archives in a throwaway git checkout. Nothin
 """
 import base64
 import contextlib
+import email.message
 import hashlib
 import http.server
 import importlib.util
@@ -22,6 +23,7 @@ import threading
 import tomllib
 import unittest
 from unittest import mock
+import urllib.error
 import urllib.parse
 import uuid
 
@@ -99,9 +101,10 @@ def oci_archive(path, service, revision):
 class FakeRegistry:
     """Blobs and manifests in memory. auth=True demands a bearer from /token for USER:KEY."""
 
-    def __init__(self, auth=False, serve_other_bytes=False):
+    def __init__(self, auth=False, serve_other_bytes=False, realm=None):
         self.blobs, self.manifests, self.uploads = {}, {}, {}
         self.auth, self.serve_other_bytes, self.requests = auth, serve_other_bytes, []
+        self.realm = realm
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -128,7 +131,7 @@ class FakeRegistry:
                         return self.reply(401, b'{"errors":[{"code":"DENIED"}]}')
                     return self.reply(200, json.dumps({'token': 'issued-bearer-value'}).encode())
                 if fake.auth and self.headers.get('Authorization') != 'Bearer issued-bearer-value':
-                    realm = f'http://{self.headers["Host"]}/token'
+                    realm = fake.realm or f'http://{self.headers["Host"]}/token'
                     return self.reply(401, b'{}', {'WWW-Authenticate': f'Bearer realm="{realm}",service="fake"'})
                 parts = url.path.split('/')
                 if parts[:2] != ['', 'v2']:
@@ -521,7 +524,7 @@ class PublishTests(unittest.TestCase):
             publish.main(['--help'])
         options = set(re.findall(r'--[a-z-]+', out.getvalue()))
         self.assertEqual(options, {'--help', '--commit', '--registry', '--tag', '--local-registry',
-                                   '--check-source', '--verify', '--also', '--root'})
+                                   '--check-source', '--verify', '--also', '--token-url', '--root'})
 
 
 class AlsoTests(PublishTests):
@@ -645,6 +648,197 @@ class AlsoTests(PublishTests):
         with open(self.root / publish.WEB_OUT / 'image.tar', 'ab') as handle:
             handle.write(b'\0' * 512)
         self.refused(*self.BOTH, needle='teacher-web: image.tar is not the archive the build recorded')
+
+
+class Scripted:
+    """Stands in for the registry client's opener: records every request instead of sending it,
+    and answers from `answer(method, url)` -> (status, headers, body). Nothing touches the network."""
+
+    def __init__(self, answer):
+        self.answer, self.sent = answer, []
+
+    def open(self, request, timeout=None):
+        self.sent.append((request.get_method(), request.full_url, request.get_header('Authorization'),
+                          request.data))
+        status, headers, body = self.answer(request.get_method(), request.full_url)
+        message = email.message.Message()
+        for name, value in headers.items():
+            message[name] = value
+        if status >= 300:
+            raise urllib.error.HTTPError(request.full_url, status, 'scripted', message, io.BytesIO(body))
+        response = mock.MagicMock()
+        response.__enter__.return_value = response
+        response.status, response.headers = status, message
+        response.read.return_value = body
+        return response
+
+
+def url_origin(url):
+    """(scheme, host, port), written here independently of the script under test."""
+    parts = urllib.parse.urlsplit(url)
+    return parts.scheme, (parts.hostname or '').lower(), parts.port or {'https': 443, 'http': 80}.get(parts.scheme)
+
+
+class TrustedOriginTests(unittest.TestCase):
+    """Credentials and blobs go only to the registry's own origin (review of #208 at 4e535a8)."""
+    HOST, REPOSITORY = 'ghcr.io', 'nine11-tech/cirrus-auth'
+    BLOB = b'synthetic blob bytes'
+    BEARER = 'issued-bearer-value-synthetic'
+
+    def client(self, answer, token_urls=(), host=HOST, plain_http=False):
+        extra = {'token_urls': token_urls} if token_urls else {}
+        client = publish.Registry(host, plain_http=plain_http, login=(USER, KEY), **extra)
+        client.opener = Scripted(answer)
+        return client
+
+    def registry(self, location=None, realm=None):
+        """A registry that wants a bearer from `realm` (default its own /token) and answers uploads
+        with `location` (default its own upload URL)."""
+        base = f'https://{self.HOST}'
+        realm = realm or f'{base}/token'
+        location = location or f'/v2/{self.REPOSITORY}/blobs/uploads/synthetic-upload'
+
+        def answer(method, url):
+            if url.startswith(realm + '?'):
+                return 200, {}, json.dumps({'token': self.BEARER}).encode()
+            return {
+                'HEAD': (404, {}, b''),
+                'POST': (202, {'Location': location}, b''),
+                'PUT': (201, {}, b''),
+            }[method]
+
+        def challenged(method, url):
+            client = holder[0]
+            if not url.startswith(realm + '?') and self.REPOSITORY not in client.bearer:
+                return 401, {'WWW-Authenticate': f'Bearer realm="{realm}",service="{self.HOST}"'}, b'{}'
+            return answer(method, url)
+
+        holder = []
+        return holder, challenged
+
+    def push(self, location=None, realm=None, token_urls=()):
+        holder, answer = self.registry(location, realm)
+        client = self.client(answer, token_urls)
+        holder.append(client)
+        try:
+            client.push_blob(self.REPOSITORY, sha(self.BLOB), self.BLOB)
+            return client, None
+        except publish.RegistryError as error:
+            return client, error
+
+    def assertNothingLeft(self, client, allowed=(), *, blob_sent=False):
+        """Every request went to https://ghcr.io or an allowed URL; the blob only when blob_sent."""
+        for method, url, authorization, data in client.opener.sent:
+            if not (url_origin(url) == ('https', self.HOST, 443) or any(url.startswith(a) for a in allowed)):
+                self.fail(f'{method} {url} left the trusted origin (Authorization {authorization!r})')
+            if data == self.BLOB and not blob_sent:
+                self.fail(f'the blob was sent: {method} {url}')
+        sent_blob = any(data == self.BLOB for *_, data in client.opener.sent)
+        self.assertEqual(sent_blob, blob_sent)
+
+    def test_the_trusted_path_still_works(self):
+        client, error = self.push()
+        self.assertIsNone(error)
+        realm_calls = [s for s in client.opener.sent if '/token?' in s[1]]
+        self.assertEqual(len(realm_calls), 1)
+        self.assertTrue(realm_calls[0][1].startswith('https://ghcr.io/token?'))
+        self.assertTrue(realm_calls[0][2].startswith('Basic '))
+        put = [s for s in client.opener.sent if s[0] == 'PUT']
+        self.assertEqual(len(put), 1)
+        self.assertTrue(put[0][1].startswith('https://ghcr.io/v2/nine11-tech/cirrus-auth/blobs/uploads/'))
+        self.assertEqual(put[0][2], 'Bearer ' + self.BEARER)
+        self.assertNothingLeft(client, blob_sent=True)
+
+    def test_a_same_host_http_location_is_refused(self):
+        for location in (f'http://{self.HOST}/v2/{self.REPOSITORY}/blobs/uploads/u',
+                         f'HTTP://{self.HOST}/v2/{self.REPOSITORY}/blobs/uploads/u',
+                         f'http://{self.HOST}:443/v2/{self.REPOSITORY}/blobs/uploads/u'):
+            client, error = self.push(location=location)
+            self.assertIsNotNone(error, location)
+            self.assertIn('not on the registry\'s origin', str(error))
+            self.assertFalse([s for s in client.opener.sent if s[0] == 'PUT'], location)
+            self.assertNothingLeft(client)
+
+    def test_another_host_port_or_user_in_the_location_is_refused(self):
+        for location in ('https://uploads.example.invalid/v2/x/blobs/uploads/u',
+                         f'https://{self.HOST}.example.invalid/v2/x/blobs/uploads/u',
+                         f'https://{self.HOST}:8443/v2/x/blobs/uploads/u',
+                         f'https://someone@{self.HOST}/v2/x/blobs/uploads/u',
+                         '//uploads.example.invalid/v2/x/blobs/uploads/u'):
+            client, error = self.push(location=location)
+            self.assertIsNotNone(error, location)
+            self.assertFalse([s for s in client.opener.sent if s[0] == 'PUT'], location)
+            self.assertNothingLeft(client)
+
+    def test_a_relative_and_a_same_origin_absolute_location_are_accepted(self):
+        for location in (f'/v2/{self.REPOSITORY}/blobs/uploads/u?state=1',
+                         f'https://GHCR.io:443/v2/{self.REPOSITORY}/blobs/uploads/u'):
+            client, error = self.push(location=location)
+            self.assertIsNone(error, location)
+            self.assertNothingLeft(client, blob_sent=True)
+
+    def test_a_foreign_bearer_realm_gets_no_credentials(self):
+        for realm in ('https://tokens.example.invalid/token', f'https://{self.HOST}.example.invalid/token',
+                      f'https://{self.HOST}:8443/token', f'https://someone@{self.HOST}/token',
+                      f'https://{self.HOST}/token?extra=1'):
+            client, error = self.push(realm=realm)
+            self.assertIsNotNone(error, realm)
+            self.assertIn('refusing to send credentials', str(error))
+            self.assertEqual([s[0] for s in client.opener.sent], ['HEAD'], realm)
+            self.assertNothingLeft(client)
+            self.assertNotIn(KEY, str(error))
+
+    def test_an_http_realm_gets_no_credentials(self):
+        for realm in (f'http://{self.HOST}/token', 'http://tokens.example.invalid/token'):
+            client, error = self.push(realm=realm)
+            self.assertIsNotNone(error, realm)
+            self.assertEqual([s[0] for s in client.opener.sent], ['HEAD'], realm)
+            self.assertNothingLeft(client)
+
+    def test_a_token_url_named_explicitly_is_trusted_exactly(self):
+        realm = 'https://tokens.example.invalid/token'
+        client, error = self.push(realm=realm, token_urls=(realm,))
+        self.assertIsNone(error)
+        self.assertNothingLeft(client, allowed=(realm + '?',), blob_sent=True)
+        client, error = self.push(realm=realm + '2', token_urls=(realm,))
+        self.assertIsNotNone(error)
+        self.assertNothingLeft(client)
+
+    def test_token_url_option_rules(self):
+        self.assertEqual(publish.token_url_problems('https://tokens.example.invalid/token', False), [])
+        self.assertEqual(publish.token_url_problems('http://127.0.0.1:5000/token', True), [])
+        for url, local in (('http://tokens.example.invalid/token', False), ('http://127.0.0.1:5000/token', False),
+                           ('http://tokens.example.invalid/token', True), ('https://u@tokens.example.invalid/t', False),
+                           ('ftp://tokens.example.invalid/t', False), ('tokens.example.invalid/t', False)):
+            self.assertTrue(publish.token_url_problems(url, local), url)
+
+    def test_no_request_outside_the_origin_even_with_an_explicit_url(self):
+        client = self.client(lambda method, url: (200, {}, b''))
+        with self.assertRaises(publish.RegistryError):
+            client.request('PUT', self.REPOSITORY, '', data=self.BLOB, url='http://ghcr.io/v2/x')
+        self.assertEqual(client.opener.sent, [])
+
+    def test_the_loopback_test_mode_still_works(self):
+        """Plain HTTP to 127.0.0.1 with --local-registry, bearer realm on the same origin (FakeRegistry)."""
+        with FakeRegistry(auth=True) as registry:
+            host = registry.registry.split('/')[0]
+            client = publish.Registry(host, plain_http=True, login=(USER, KEY))
+            self.assertTrue(client.push_blob('nine11-tech/cirrus-auth', sha(self.BLOB), self.BLOB))
+            self.assertEqual(registry.blobs[('nine11-tech/cirrus-auth', sha(self.BLOB))], self.BLOB)
+        # ... but plain HTTP is never chosen for a registry without --local-registry.
+        self.assertEqual(publish.Registry(self.HOST).base, 'https://ghcr.io')
+        with self.assertRaises(publish.Refused):
+            publish.split_registry('ghcr.io/nine11-tech', True)
+
+    def test_a_foreign_realm_refuses_the_whole_publish_before_any_blob(self):
+        """End to end with the in-process registry: its challenge names a realm on another origin."""
+        with FakeRegistry(auth=True, realm='http://127.0.0.2:9/token') as registry:
+            client = publish.Registry(registry.registry.split('/')[0], plain_http=True, login=(USER, KEY))
+            with self.assertRaises(publish.RegistryError) as raised:
+                client.push_blob('nine11-tech/cirrus-auth', sha(self.BLOB), self.BLOB)
+            self.assertIn('refusing to send credentials', str(raised.exception))
+            self.assertEqual([r[0] for r in registry.requests], ['HEAD'])
+            self.assertEqual(registry.blobs, {})
 
 
 class RedactTests(unittest.TestCase):

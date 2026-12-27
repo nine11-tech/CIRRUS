@@ -46,6 +46,13 @@ environment equal to the project ID that record says is built in (the value is f
 image; publishing one built for another project is refused). Including either changes nothing in
 the five service images: each is its own build, archive and repository.
 
+Trusted origins: the Authorization header, the credentials and every blob go only to the
+registry's own origin (https://<host>, the same scheme, host and port), and plain HTTP only with
+--local-registry to a loopback host. An upload Location elsewhere (another host, http:// on an
+HTTPS registry, a user name in the URL) is refused before anything is sent to it. A bearer
+challenge's token realm must be on the registry's origin (ghcr.io's is https://ghcr.io/token), or
+named exactly with --token-url; any other realm is refused before the credentials leave.
+
 Credentials: CIRRUS_REGISTRY_USER and CIRRUS_REGISTRY_PASSWORD from the environment, else the
 `docker login` state for the registry host ($DOCKER_CONFIG/config.json or ~/.docker/config.json:
 an "auths" entry or a credential helper). Never an argument; never printed. --local-registry
@@ -311,14 +318,51 @@ class RegistryError(Exception):
     pass
 
 
-class Registry:
-    """Just enough of the OCI distribution API to push and read manifests and blobs."""
+DEFAULT_PORTS = {'https': 443, 'http': 80}
 
-    def __init__(self, host, plain_http=False, login=None):
+
+def origin(url):
+    """(scheme, host, port) of a URL, or None when it has a user name, no host or another scheme."""
+    parts = urllib.parse.urlsplit(url)
+    scheme = parts.scheme.lower()
+    try:
+        port = parts.port
+    except ValueError:
+        return None
+    if scheme not in DEFAULT_PORTS or not parts.hostname or '@' in parts.netloc:
+        return None
+    return scheme, parts.hostname.lower(), port or DEFAULT_PORTS[scheme]
+
+
+def token_url_problems(url, local):
+    """--token-url: an exact HTTPS URL (plain HTTP only to a loopback host with --local-registry)."""
+    found = origin(url)
+    if not found:
+        return [f'--token-url "{url}" is not an http(s) URL with a host and no user name']
+    if found[0] != 'https' and not (local and found[1] in ('localhost', '127.0.0.1', '::1')):
+        return [f'--token-url "{url}" must be HTTPS (plain HTTP only to a loopback host with --local-registry)']
+    return []
+
+
+class Registry:
+    """Just enough of the OCI distribution API to push and read manifests and blobs.
+
+    Every request it sends, with or without credentials, goes to the registry's own origin; a
+    token realm on another origin is used only when named exactly in token_urls."""
+
+    def __init__(self, host, plain_http=False, login=None, token_urls=()):
         self.host, self.login = host, login
         self.base = f'{"http" if plain_http else "https"}://{host}'
+        self.origin = origin(self.base)
+        if not self.origin:
+            raise RegistryError(f'registry host "{host}" is not a host[:port]')
+        self.token_urls = tuple(token_urls)
         self.opener = urllib.request.build_opener(NoRedirect)
         self.bearer = {}
+
+    def trusted_realm(self, realm):
+        """True for a token endpoint on the registry's origin, or one named exactly in token_urls."""
+        return bool(realm) and (origin(realm) == self.origin or realm in self.token_urls)
 
     def redact(self, text):
         for value in self.login or ():
@@ -338,10 +382,13 @@ class Registry:
         if scheme.lower() != 'bearer':
             raise RegistryError(f'{self.host}: unsupported authentication "{scheme}"')
         fields = dict(re.findall(r'(\w+)="([^"]*)"', params))
-        if not fields.get('realm', '').startswith('https://') and not self.base.startswith('http://'):
-            raise RegistryError(f'{self.host}: token realm must be HTTPS')
+        realm = fields.get('realm', '')
+        # Checked before anything is sent: the Basic credentials go to this URL.
+        if '?' in realm or '#' in realm or not self.trusted_realm(realm):
+            raise RegistryError(f'{self.host}: token realm "{realm}" is not the registry\'s own origin '
+                                f'({self.base}) nor a --token-url; refusing to send credentials to it')
         query = {'service': fields.get('service', ''), 'scope': f'repository:{repository}:pull,push'}
-        request = urllib.request.Request(fields['realm'] + '?' + urllib.parse.urlencode(query))
+        request = urllib.request.Request(realm + '?' + urllib.parse.urlencode(query))
         if self.login:
             request.add_header('Authorization', 'Basic ' + base64.b64encode(':'.join(self.login).encode()).decode())
         try:
@@ -356,8 +403,12 @@ class Registry:
 
     def request(self, method, repository, path, data=None, headers=None, url=None):
         """(status, headers, body). Retries once after a 401 challenge."""
+        target = url or f'{self.base}/v2/{repository}/{path}'
+        if origin(target) != self.origin:
+            # Never reached through push_blob, which checks first; a guard for any other caller.
+            raise RegistryError(f'{self.host}: refusing to send to {target}, not the registry\'s origin {self.base}')
         for attempt in range(2):
-            request = urllib.request.Request(url or f'{self.base}/v2/{repository}/{path}', data=data, method=method)
+            request = urllib.request.Request(target, data=data, method=method)
             for name, value in (headers or {}).items():
                 request.add_header(name, value)
             if repository in self.bearer:
@@ -391,8 +442,11 @@ class Registry:
         if status != 202 or not headers.get('Location'):
             raise self.fail(f'{repository}: start upload of {digest}', status, body)
         location = urllib.parse.urljoin(self.base + '/', headers['Location'])
-        if urllib.parse.urlsplit(location).netloc != urllib.parse.urlsplit(self.base).netloc:
-            raise RegistryError(f'{repository}: upload location is on another host')
+        if origin(location) != self.origin:
+            # Same scheme, host and port: an http:// Location on an HTTPS registry is refused too,
+            # since the blob and the Authorization header would follow it.
+            raise RegistryError(f'{repository}: upload location {location} is not on the registry\'s origin '
+                                f'{self.base}; nothing sent to it')
         location += ('&' if '?' in location else '?') + urllib.parse.urlencode({'digest': digest})
         status, _, body = self.request('PUT', repository, '', data=data, url=location,
                                        headers={'Content-Type': 'application/octet-stream',
@@ -439,10 +493,10 @@ def planned_references(root, registry, record, tag, local, also=(), web=None):
             for service, (entry, _) in targets(root, record, also, web).items()}
 
 
-def push(root, registry, record, tag, local, also=(), web=None):
+def push(root, registry, record, tag, local, also=(), web=None, token_urls=()):
     """{image: reference}, after every index is read back with the local digest."""
     host, namespace = split_registry(registry, local)
-    client = Registry(host, plain_http=local, login=credentials(host))
+    client = Registry(host, plain_http=local, login=credentials(host), token_urls=token_urls)
     pinned = {}
     for service, (_, path) in targets(root, record, also, web).items():
         repository = f'{namespace}/cirrus-{service}'
@@ -625,6 +679,9 @@ def main(argv=None):
     parser.add_argument('--verify', action='store_true', help='read the pinned digests back without credentials')
     parser.add_argument('--also', action='append', choices=ALSO, default=[],
                         help='also publish (or --verify) this image; repeat for both')
+    parser.add_argument('--token-url', action='append', default=[],
+                        help='trust this exact token endpoint when it is not on the registry\'s origin '
+                             '(not needed for ghcr.io: https://ghcr.io/token is its own origin)')
     parser.add_argument('--root', type=Path, default=ROOT)
     args = parser.parse_args(argv)
     root = args.root.resolve()
@@ -643,7 +700,8 @@ def main(argv=None):
         if not TAG.fullmatch(tag) or 'latest' in tag.lower():
             raise Refused(f'--tag "{tag}" is not a valid, non-floating tag')
         split_registry(args.registry, args.local_registry)
-        problems = source_problems(root, args.commit)
+        problems = [p for url in args.token_url for p in token_url_problems(url, args.local_registry)]
+        problems += source_problems(root, args.commit)
         project_id = os.environ.get(PROJECT_SETTING, '')
         if 'teacher-web' in also:
             problems += web_image.project_id_problems(project_id, release=True)
@@ -666,7 +724,7 @@ def main(argv=None):
         pinned_texts(root, planned)
         print(f'commit {args.commit}: archives match {shown}; publishing {len(SERVICES) + len(also)} images '
               f'to {args.registry} as {tag}')
-        pinned = push(root, args.registry, record, tag, args.local_registry, also, web)
+        pinned = push(root, args.registry, record, tag, args.local_registry, also, web, tuple(args.token_url))
         if pinned != planned:
             raise RegistryError(f'pushed {pinned}, planned {planned}')
         pin_files(root, pinned)

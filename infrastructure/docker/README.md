@@ -122,7 +122,13 @@ redacted before it is shortened, so a credential cut at the limit still does not
 
 Credentials come from `CIRRUS_REGISTRY_USER` and `CIRRUS_REGISTRY_PASSWORD` in the environment
 (a GitHub token with `write:packages`), or from `docker login` state; never an argument, never
-printed. Running it in the tool container, pass the names only (`-e CIRRUS_REGISTRY_USER -e
+printed. They, the Authorization header and every blob go only to the registry's own origin
+(`https://ghcr.io`: the same scheme, host and port). An upload `Location` anywhere else (another
+host or port, `http://` on the HTTPS registry, a user name in the URL) is refused before
+anything is sent to it. A bearer challenge's token realm must be on that origin too (GHCR's is
+`https://ghcr.io/token`), or named exactly with `--token-url`; any other realm is refused
+before the credentials leave. Plain HTTP is used only with `--local-registry`, to a loopback
+host. Running it in the tool container, pass the names only (`-e CIRRUS_REGISTRY_USER -e
 CIRRUS_REGISTRY_PASSWORD`), so the values stay out of the command line.
 
 `--local-registry --registry localhost/nine11-tech` is the dry run: plain HTTP to a loopback
