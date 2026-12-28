@@ -3,7 +3,7 @@
   "title": "CIRRUS release values (S03-11)",
   "type": "object",
   "required": ["pools", "services", "postgres", "kafka", "serviceSecurity", "credentialFileInstaller",
-               "kafkaTopics", "migrations", "databaseRoles", "reservations"],
+               "kafkaTopics", "migrations", "databaseRoles", "reservations", "gateway"],
   "definitions": {
     "image": {
       "type": "string",
@@ -72,6 +72,12 @@
       }
     },
     "imagePullPolicy": {"type": "string", "enum": ["IfNotPresent", "Always"]},
+    "gateway": {
+      "type": "object",
+      "required": ["floatingIp"],
+      "additionalProperties": false,
+      "properties": {"floatingIp": {"type": "string", "maxLength": 45}}
+    },
     "serviceSecurity": {
       "type": "object",
       "required": ["runAsUser", "runAsGroup", "fsGroup"],
@@ -103,6 +109,8 @@
           "args": {"type": "array", "items": {"type": "string"}},
           "env": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]}},
           "secretEnv": {"type": "object", "additionalProperties": {"$ref": "#/definitions/keyReference"}},
+          "gatewayEnv": {"type": "object", "propertyNames": {"pattern": "^[A-Z][A-Z0-9_]{0,63}$"},
+                         "additionalProperties": {"type": "string", "pattern": "^/api/v1/[a-z][a-z0-9-]*$"}},
           "credentialFiles": {"type": "object", "propertyNames": {"$ref": "#/definitions/fileEnvName"},
                           "additionalProperties": {"$ref": "#/definitions/keyReference"}},
           "configFiles": {"type": "object", "propertyNames": {"$ref": "#/definitions/fileEnvName"},

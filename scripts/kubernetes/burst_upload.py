@@ -3,11 +3,14 @@
     python3 -B scripts/kubernetes/burst_upload.py synthesize --out-dir .local/s03-24/photos \
         --count 36 [--width 640 --height 480]
 
-    python3 -B scripts/kubernetes/burst_upload.py upload --base-url https://HOST \
+    python3 -B scripts/kubernetes/burst_upload.py upload --base-url 'https://<floating IP>' \
         --sessions S1,S2 --photos 36 --rate 60 --photo-dir .local/s03-24/photos \
         --auth-file .local/s03-24/teacher.token --uploads .local/s03-24/uploads.json \
         --deadline 2027-01-03T19:10:00Z [--ca-file CA.pem] [--run-id ID] [--retries 2] \
         [--retry-wait 2] [--request-timeout 30]
+
+--base-url is the gateway by its floating IP: the gateway CA is IP-only (S03-17), so a host name
+fails verification. Pass that CA as --ca-file.
 
 `synthesize` writes faceless PNGs (diagonal stripes from a SHA-256 of the file name; no person).
 `upload` only sends files that are byte-for-byte what `synthesize` makes for that name, so no

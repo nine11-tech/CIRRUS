@@ -3,9 +3,15 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import re
+import shutil
+import tempfile
+import tracemalloc
 import unittest
+from unittest import mock
+import urllib.request
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('rehearsal', ROOT / 'scripts/checks/model_fill_rehearsal.py')
@@ -38,6 +44,60 @@ class FillJobTests(unittest.TestCase):
             rehearsal.fill_job(doubled)
         with self.assertRaisesRegex(ValueError, 'readOnlyRootFilesystem'):
             rehearsal.fill_job(README.replace('readOnlyRootFilesystem: true, ', ''))
+
+
+class ImageTests(unittest.TestCase):
+    def test_the_working_directory_is_the_recognition_images(self):
+        dockerfile = (ROOT / 'infrastructure/docker/recognition/Dockerfile').read_text(encoding='utf-8')
+        self.assertIn(f'WORKDIR {rehearsal.WORKDIR}\n', dockerfile)
+        self.assertEqual(rehearsal.WORKDIR, '/opt/cirrus')
+
+
+class ShimTests(unittest.TestCase):
+    """The shim streams: a corrupt download of the largest pinned file stays far below the Job's
+    128 MiB (it used to hold three copies of the file at once)."""
+
+    def setUp(self):
+        self.folder = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.folder)
+        (self.folder / 'upstream').mkdir()
+        self.size = max(m['size_bytes'] for m in LOCK['models'] if m['id'] in LOCK['selected'])
+        self.data = rehearsal.synthetic_bytes(b'shim', self.size)
+        (self.folder / 'upstream' / 'model.onnx').write_bytes(self.data)
+        (self.folder / 'served.json').write_text(json.dumps({'https://example.invalid/model.onnx': 'model.onnx'}))
+        self.namespace = {'__file__': str(self.folder / 'sitecustomize.py'), '__name__': 'sitecustomize'}
+        original = urllib.request.urlopen
+        self.addCleanup(setattr, urllib.request, 'urlopen', original)
+        exec(compile(rehearsal.SHIM, 'sitecustomize.py', 'exec'), self.namespace)
+
+    def read(self, **env):
+        with mock.patch.dict(os.environ, env):
+            tracemalloc.start()
+            try:
+                out = hashlib.sha256()
+                with self.namespace['_urlopen']('https://example.invalid/model.onnx', timeout=60) as response:
+                    for chunk in iter(lambda: response.read(1024 * 1024), b''):  # as feasibility.download reads
+                        out.update(chunk)
+                peak = tracemalloc.get_traced_memory()[1]
+            finally:
+                tracemalloc.stop()
+        return out.hexdigest(), peak
+
+    def test_a_plain_download_streams_the_file(self):
+        digest, peak = self.read()
+        self.assertEqual(digest, hashlib.sha256(self.data).hexdigest())
+        self.assertLess(peak, 8 * 1024 * 1024)
+
+    def test_a_corrupt_download_flips_one_byte_and_streams(self):
+        digest, peak = self.read(REHEARSAL_CORRUPT='model.onnx')
+        self.assertEqual(digest, hashlib.sha256(bytes([self.data[0] ^ 1]) + self.data[1:]).hexdigest())
+        self.assertLess(peak, 8 * 1024 * 1024, f'{peak} bytes for a {self.size}-byte file')
+
+    def test_refusals(self):
+        with mock.patch.dict(os.environ, {'REHEARSAL_SERVE': 'none'}), self.assertRaisesRegex(OSError, 'refused'):
+            self.namespace['_urlopen']('https://example.invalid/model.onnx')
+        with self.assertRaisesRegex(OSError, 'unexpected URL'):
+            self.namespace['_urlopen']('https://example.invalid/other')
 
 
 class SyntheticLockTests(unittest.TestCase):
