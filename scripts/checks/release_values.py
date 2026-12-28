@@ -37,8 +37,10 @@ refuses the template on candidate Y: its placeholders are no longer in versions.
 checks the X-to-Y diff of candidate Y (decision 4 on #61): Y must descend from X, and change only
 the three files the pin step writes (Y_PIN_FILES: infrastructure/versions.toml and the render
 fixture, written by the #208 publish, and the template, written by --pin-images) and evidence or
-runbook docs (docs/evidence/, docs/operations/*.md). Any other file it lists is refused, and Y is
-sent back.
+runbook docs. Evidence is a file in an evidence format, .md, .json or .jsonl (what docs/evidence/
+holds), under docs/evidence/, with no dot file or ".." in its path; a runbook doc is
+docs/operations/*.md. Every file Y adds or changes must be a regular file (mode 100644): no
+symlink, executable bit or submodule. Any other file it lists is refused, and Y is sent back.
 
 --self-test (Docker) proves both halves on the committed template: it fails with exactly the
 expected pending keys (images only while versions.toml still lists them as placeholders); filled
@@ -81,7 +83,11 @@ IMAGE_LINE = re.compile(r'^([ \t]*image:[ \t]*)(\S+)([ \t]*(?:#.*)?)$', re.M)
 # FIXTURE) and what --pin-images writes (the template).
 Y_PIN_FILES = (pins.MANIFEST, 'infrastructure/kubernetes/fixtures/values-fixture.yaml',
                str(TEMPLATE.relative_to(ROOT)))
-Y_DOCS = re.compile(r'docs/evidence/.+|docs/operations/[^/]+\.md')
+# Evidence: the formats docs/evidence/ holds (review on #209: not any file below it). Each path
+# part starts with a letter or digit, so no dot file and no "..".
+Y_DOCS = re.compile(r'docs/evidence/(?:[A-Za-z0-9][A-Za-z0-9._-]*/)*[A-Za-z0-9][A-Za-z0-9._-]*\.(?:md|json|jsonl)'
+                    r'|docs/operations/[^/]+\.md')
+Y_MODES = ('100644', '000000')  # a regular file, or the file deleted
 REVISION = re.compile(r'[A-Za-z0-9][A-Za-z0-9._/@{}^~-]*')
 
 
@@ -392,11 +398,17 @@ def y_diff(x, y, root=ROOT):
             return [], [f'{revision} is not a commit in {root}']
     if subprocess.run([*git, 'merge-base', '--is-ancestor', x, y], capture_output=True).returncode:
         return [], [f'{y} does not descend from {x}: Y must be X plus the pin change']
-    out = subprocess.run([*git, 'diff', '--no-renames', '--name-only', '-z', x, y, '--'],
+    out = subprocess.run([*git, 'diff', '--no-renames', '--raw', '-z', '--no-abbrev', x, y, '--'],
                          capture_output=True, check=True).stdout
-    paths = [path for path in out.decode('utf-8', 'surrogateescape').split('\0') if path]
-    return paths, [f'{path}: not a pin file or evidence/runbook doc; Y may not change it'
-                   for path in y_unrelated(paths)]
+    fields = out.decode('utf-8', 'surrogateescape').split('\0')
+    # --raw -z: ":<old mode> <new mode> <old sha> <new sha> <status>" NUL "<path>" NUL, per file.
+    changes = [(fields[i].split()[1], fields[i + 1]) for i in range(0, len(fields) - 1, 2)]
+    paths = [path for _, path in changes]
+    problems = [f'{path}: not a pin file or evidence/runbook doc; Y may not change it'
+                for path in y_unrelated(paths)]
+    problems += [f'{path}: mode {mode}, not a regular file (100644); Y may change only regular files'
+                 for mode, path in changes if mode not in Y_MODES]
+    return paths, problems
 
 
 def main(argv=None):

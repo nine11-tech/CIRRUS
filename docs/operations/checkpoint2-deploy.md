@@ -38,7 +38,9 @@ Candidate Y is X plus the pin change and docs only, confirmed by @nine11-tech on
 4). The only files Y may change are the three the pin step writes, `infrastructure/versions.toml`,
 `infrastructure/kubernetes/fixtures/values-fixture.yaml` (the render fixture) and
 `infrastructure/kubernetes/values-release.example.yaml`, plus evidence and runbook documentation
-(`docs/evidence/`, `docs/operations/*.md`). The pin change is what two tools write, and nothing
+(`.md`, `.json` or `.jsonl` files under `docs/evidence/`, with no dot file or `..` in the path,
+and `docs/operations/*.md`). Every file Y adds or changes must be a regular file: no symlink and
+no executable bit. The pin change is what two tools write, and nothing
 else: the publish of #208 pins the digests built from X in `infrastructure/versions.toml`
 (target, current, status "candidate", placeholder removed) and in the render fixture; then
 `make release-values-pin` rewrites the image lines of

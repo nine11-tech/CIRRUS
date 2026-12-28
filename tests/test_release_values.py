@@ -5,6 +5,7 @@ import ast
 import contextlib
 import copy
 import io
+import os
 from pathlib import Path
 import re
 import secrets
@@ -521,6 +522,58 @@ class YDiff(unittest.TestCase):
         y = self.commit('Y renames a source file into docs')
         _, problems = release_values.y_diff(self.x, y, self.root)
         self.assertEqual(problems, [f'{self.UNRELATED}: not a pin file or evidence/runbook doc; Y may not change it'])
+
+    def y_adds(self, rel, text='synthetic\n'):
+        self.git('checkout', '-q', '-B', 'y', self.x)
+        (self.root / rel).parent.mkdir(parents=True, exist_ok=True)
+        (self.root / rel).write_text(text, encoding='utf-8')
+        return release_values.y_diff(self.x, self.commit(f'Y adds {rel}'), self.root)
+
+    def test_evidence_is_only_the_evidence_formats(self):
+        # Review on #209 (@khalidfaqir): any file below docs/evidence/ used to pass, code included.
+        self.assertEqual(release_values.y_unrelated(['docs/evidence/new-runtime.py']), ['docs/evidence/new-runtime.py'])
+        for rel in ('docs/evidence/new-runtime.py', 'docs/evidence/sprint-3/run.sh',
+                    'docs/evidence/sprint-3/S03-24/deep/tool.py', 'docs/evidence/sprint-3/report.MD',
+                    'docs/evidence/sprint-3/report.Json', 'docs/evidence/sprint-3/report.md.py',
+                    'docs/evidence/sprint-3/report.jsonl.sh', 'docs/evidence/sprint-3/report',
+                    'docs/evidence/sprint-3/report.yaml', 'docs/evidence/.hidden.md',
+                    'docs/evidence/sprint-3/.x.json', 'docs/evidence/report.md/x.py'):
+            with self.subTest(rel=rel):
+                paths, problems = self.y_adds(rel)
+                self.assertEqual(paths, [rel])
+                self.assertEqual(problems, [f'{rel}: not a pin file or evidence/runbook doc; Y may not change it'])
+        for rel in ('docs/evidence/../services/x.md', 'docs/evidence/sprint-3/../../../Makefile.md',
+                    'docs/evidence/sprint-3/./x.md', 'docs/evidence/sprint-3//x.md', 'docs/evidence/x.md/',
+                    'docs/evidence/-x.md', 'docs/evidence/x .md', 'docs/evidence/.git/config.json'):
+            with self.subTest(rel=rel):
+                self.assertEqual(release_values.y_unrelated([rel]), [rel])
+
+    def test_evidence_in_the_evidence_formats_passes(self):
+        for rel in ('docs/evidence/sprint-3/S03-24-y.md', 'docs/evidence/sprint-3/S03-24-y.json',
+                    'docs/evidence/sprint-3/S03-24-y.jsonl', 'docs/evidence/sprint-4/S04-18/run_1.v2.jsonl',
+                    'docs/evidence/README.md'):
+            with self.subTest(rel=rel):
+                self.assertEqual(self.y_adds(rel), ([rel], []))
+
+    def test_only_regular_files(self):
+        cases = {
+            'symlink': lambda: os.symlink('S03-24-y.md', self.root / 'docs/evidence/sprint-3/link.md'),
+            'executable evidence': lambda: (self.root / 'docs/evidence/sprint-3/S03-24-y.md').chmod(0o755),
+            'executable pin file': lambda: (self.root / 'infrastructure/versions.toml').chmod(0o755),
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.git('checkout', '-q', '-B', 'y', self.x)
+                (self.root / 'docs/evidence/sprint-3').mkdir(parents=True, exist_ok=True)
+                (self.root / 'docs/evidence/sprint-3/S03-24-y.md').write_text('synthetic\n', encoding='utf-8')
+                change()
+                paths, problems = release_values.y_diff(self.x, self.commit(name), self.root)
+                self.assertEqual(len(problems), 1, problems)
+                self.assertRegex(problems[0], r': mode 1(20000|00755), not a regular file \(100644\)')
+        self.git('checkout', '-q', '-B', 'y', self.x)
+        (self.root / 'infrastructure/versions.toml').unlink()
+        self.assertEqual(release_values.y_diff(self.x, self.commit('a deletion'), self.root)[1], [],
+                         'a deleted file has mode 000000')
 
     def test_y_must_descend_from_x(self):
         self.git('checkout', '-q', '--orphan', 'other')
