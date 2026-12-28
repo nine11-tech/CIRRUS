@@ -60,6 +60,7 @@ REFUSED = {
     'host lookalike ghcr.io.evil': f'ghcr.io.evil/nine11-tech/cirrus-auth{TAG}@{DIGEST}',
     'host lookalike evil-ghcr.io': f'evil-ghcr.io/nine11-tech/cirrus-auth{TAG}@{DIGEST}',
     'host lookalike ghcr.io.': f'ghcr.io./nine11-tech/cirrus-auth{TAG}@{DIGEST}',
+    'dot lookalike ghcr-io': f'ghcr-io/nine11-tech/cirrus-auth{TAG}@{DIGEST}',
     'host with a port': f'ghcr.io:443/nine11-tech/cirrus-auth@{DIGEST}',
     'user name before the host': f'user@ghcr.io/nine11-tech/cirrus-auth{TAG}@{DIGEST}',
     'leading space': f' ghcr.io/nine11-tech/cirrus-auth@{DIGEST}',
