@@ -32,8 +32,9 @@ before scaling applications down. Add each application needed during the window
 with `--require-workload NAME`; the direct synthetic database and Kafka checks
 need no application Deployment. Compare the render with the actual host inventory.
 Ismail's #205 planning estimate is 3,328 MiB for data, 640 MiB for Jobs and
-512 MiB reservation: **4,480 of 5,120 MiB**, leaving 640 MiB. It is not yet
-verified against the final deployed render or measured memory. The full stack
+512 MiB reservation: **4,480 of 5,120 MiB**, leaving 640 MiB. A 2026-12-28 native Helm render of the release fixture confirmed this
+resource-only estimate; the final deployed HA render and measured memory are
+still unverified. The full stack
 estimate with #205 is 6,080 MiB. January 4 is proposed, not confirmed; do not
 interrupt the January 3 #61 x1/x1 integration deployment.
 
@@ -48,6 +49,14 @@ topics must be reconciled to RF=3 and minISR=2, with `acks=all` checked for the
 actual producers. A changed default does not migrate existing topics. Confirm
 certificate SANs, storage behavior, secret access and images on target CPUs.
 Neither render nor a PDB proves data replication, fencing or fault tolerance.
+
+R3 owns this runbook, Attendance/PostgreSQL checks and evidence; R5 owns the
+opt-in HA chart wiring and R2 coordinates the window with the authorized
+operator (Khalid). Keep the January 3 #61 x1/x1 profile
+unchanged. The January 4-or-later #60 window requires saved #61 evidence,
+reviewed HA wiring, measured host headroom and operator confirmation, backups,
+fencing and restoration readiness. Record and resolve these gates before any
+failure injection.
 
 ## Isolated preparation
 
@@ -68,7 +77,10 @@ data only after confirmed shutdown. The isolated Kafka runner creates a unique
 Compose project and topic, writes with `acks=all`, stops the elected leader,
 writes while it is down, checks exact records and offsets, restores ISR and
 verifies cleanup. These are local synthetic rehearsals, not tests of the release
-chart, real Kafka TLS or the designated cluster.
+chart, real Kafka TLS or the designated cluster. The post-#210 manual Compose
+rehearsal reported by R5 is recorded in the evidence page; an exact
+`make ha-kafka` rerun remains outstanding. Do not reuse pre-#210 timings as
+volume-backed results.
 
 ## Real-host evidence and recovery plan
 
