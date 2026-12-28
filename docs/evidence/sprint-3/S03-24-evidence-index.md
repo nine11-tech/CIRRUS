@@ -1,6 +1,6 @@
 # S03-24 · Checkpoint 2 evidence index
 
-**Draft · No live acceptance recorded.** 3 January 2027, 20:00–23:00 Africa/Casablanca.
+**Preparation · No live acceptance recorded.** 3 January 2027, 20:00–23:00 Africa/Casablanca.
 Khalid (R2) leads integration on the designated PC. Abderrahman (R1) coordinates
 acceptance. Anass (R4) owns [#61](https://github.com/nine11-tech/CIRRUS/issues/61).
 Use the [roadmap](../../../roadmap.html#s03-24) and [approved host budget](../../sprints/S01-18-integration-coordination.md).
@@ -97,18 +97,53 @@ for the ordered live procedure; this index records R3's evidence boundaries.
    Keystone policy, provisioning and authorization remain unverified. Only after
    deployment and verification, an authorized operator may use the merged #202's documented
    `scripts.kubernetes.import_demo_roster` helper with a protected admin token,
-   synthetic mode, the real gateway CA, `--read-token-file` and explicit `--apply`.
+   `CIRRUS_DATA_MODE=synthetic`, the real gateway CA and `--read-token-file`.
+   Mutation requires **both** `--apply` and `--admin-token-file`; without both,
+   the helper refuses the operation. The base URL must be exactly
+   `https://<floating-IP>/api/v1/students` (no query, user info or alternate path),
+   and the gateway certificate must cover that IP in its SAN.
    Run it, the browser and the burst client from Khalid's existing approved runner,
-   not a new client VM (the proposed 2 GiB allocation would leave 12.7% free,
-   below the 15% physical-memory reserve). Before the run, R2 must confirm the
+   not a new client VM. Run the roster helper on Linux (or inside Linux WSL/container
+   on the same runner): `services.auth.keystone.private_bytes` uses `os.O_PATH`.
+   Both token files must be absolute normalized paths with no symlink in any
+   component, regular files owned by the executing user, mode `0400` or `0600`,
+   exactly one hard link and at most 16 KiB. Use private Linux filesystem paths,
+   not shared mounts that cannot enforce these permissions. The proposed 2 GiB
+   client VM allocation would leave 12.7% free,
+   below the 15% physical-memory reserve. Before the run, R2 must confirm the
    runner's exact observed source /32 and CA- and IP-verified HTTPS reachability
    to the allocated gateway floating IP. Allow TCP 443 only from that runner /32
    for the approved run window; if the path fails, the run remains no-go, without
-   widening the rule. First run the helper in read-only mode; a 404 on an empty
-   deployment is expected.
-   The helper verifies the exact ordered current roster and stops
-   on denial or conflict. Do not bypass authorization or write another service's
-   database. Following the [Auth roster administrator instructions](../../../services/auth/README.md),
+   widening the rule. First run the helper in read-only mode:
+
+   ```sh
+   CIRRUS_DATA_MODE=synthetic python3 -B -m scripts.kubernetes.import_demo_roster \
+     --base-url "$STUDENTS_HTTPS_BASE_URL" --ca-file "$GATEWAY_CA_FILE" \
+     --read-token-file "$ROSTER_READ_TOKEN_FILE"
+   ```
+
+   An exact existing roster is verified with exit 0 and needs no write. On a
+   fresh deployment, HTTP 404 is the expected **nonzero** result (exit 1), with
+   the exact diagnostic `Roster check refused: current roster read returned HTTP 404; no import performed`.
+   This is not a successful preflight and must not be treated as one by an
+   automated gate. Only after the operator verifies that it is the expected
+   empty deployment, scoped authorization and CA/IP checks pass, and the
+   intended fixture is approved, run:
+
+   ```sh
+   CIRRUS_DATA_MODE=synthetic python3 -B -m scripts.kubernetes.import_demo_roster \
+     --base-url "$STUDENTS_HTTPS_BASE_URL" --ca-file "$GATEWAY_CA_FILE" \
+     --read-token-file "$ROSTER_READ_TOKEN_FILE" \
+     --apply --admin-token-file "$ROSTER_ADMIN_TOKEN_FILE"
+   ```
+
+   The helper verifies the exact ordered current roster and stops on denial or
+   conflict. Any unexpected nonzero exit or diagnostic is no-go. A partial `--apply` (for
+   example after module creation but before enrollment completes) is not
+   resumable: a retry can encounter an existing module and refuse. Stop, record
+   the sanitized failure and coordinate an authorized clean synthetic Students
+   deployment/restore before retrying; do not delete or overwrite live data or
+   bypass authorization by writing another service's database. Following the [Auth roster administrator instructions](../../../services/auth/README.md),
    delete the temporary bearer file, remove the user from the group, delete the
    temporary `cirrus-admin` user and verify revocation. No real roster load is reported here.
 3. Record the actual login and grants without credentials. Compare
@@ -152,9 +187,13 @@ for the ordered live procedure; this index records R3's evidence boundaries.
    Missing, duplicated, failed or DLQ outcomes must be reported rather than
    inferred away from a zero lag. No burst or live integration result is claimed.
 
-PRs #202, #204 and #205 are merged, not verified as deployed; #208 and #209
-remain release preparation dependencies. The host plan, real gateway and real Keystone observations remain
-dependencies. Store sanitized captures in the controlled untracked evidence directory
+PRs #202, #204, #205, #208 and #209 are merged, not verified as deployed.
+Candidate X `4615b4d9f3f5ed326e1953814b56e1bfdbd98e04` was announced on
+[#61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8165791221)
+from dev `69c4380` plus #179; #153 is included. Do not push to X. Candidate Y,
+published image digests, real gateway and Keystone observations remain
+outstanding; the final integrated SHA and live evidence belong in the shared
+run record. Store sanitized captures in the controlled untracked evidence directory
 described in [release acceptance](../../operations/release-acceptance.md);
 never record credentials, tokens, images, embeddings or raw database dumps.
 
