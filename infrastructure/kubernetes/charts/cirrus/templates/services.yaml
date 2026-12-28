@@ -3,6 +3,11 @@
 {{- if $svc.enabled }}
 {{- $component := printf "cirrus-%s" $name }}
 {{- $ctx := dict "root" $ "component" $component }}
+{{- /* S03-23 (#60): with ha.enabled every Kafka client bootstraps from all brokers. */ -}}
+{{- $plainEnv := $svc.env }}
+{{- if and (include "cirrus.ha" $) (hasKey ($svc.env | default dict) "KAFKA_BOOTSTRAP_SERVERS") }}
+{{- $plainEnv = merge (dict "KAFKA_BOOTSTRAP_SERVERS" (include "cirrus.kafkaHaBootstrap" $)) $svc.env }}
+{{- end }}
 {{- if and $svc.autoscaling $svc.autoscaling.enabled }}
 {{- fail (printf "%s: autoscaling is reserved for S03-13 (KEDA) and has no template yet" $component) }}
 {{- end }}
@@ -127,7 +132,7 @@ spec:
               containerPort: {{ $svc.port }}
           {{- end }}
           env:
-            {{- include "cirrus.env" (dict "component" $component "env" $svc.env "secretEnv" $svc.secretEnv) | trim | nindent 12 }}
+            {{- include "cirrus.env" (dict "component" $component "env" $plainEnv "secretEnv" $svc.secretEnv) | trim | nindent 12 }}
             {{- range $env, $path := $svc.gatewayEnv }}
             - name: {{ $env }}
               value: {{ printf "https://%s%s" $gatewayHost $path | quote }}

@@ -1,6 +1,6 @@
 """S03-11: lint, render and check the Kubernetes release chart. Python 3.12+, standard library.
 
-    python3 scripts/checks/k8s_render.py [--values FILE] [--release] [--self-test]
+    python3 scripts/checks/k8s_render.py [--values FILE] [--release] [--ha] [--self-test]
 
 Runs the helm pinned in infrastructure/versions.toml in a container (no network, read-only
 mount): `helm lint --strict` and `helm template` with the fixture values, then the helper chart
@@ -50,10 +50,17 @@ The manifests are then checked:
   placement  each workload is on the pool of the VM the architecture plan gives it, and each
              pool's limits fit its VM, counting the capacity reservations; every plan
              component on a worker is rendered or reserved
+  ha         S03-23, the opt-in HA tier (--ha renders it): every broker its own node ID, name, claim
+             and log dir; TLS on every listener; quorum-aware readiness; replication factor and
+             min.insync.replicas from ha-data; one PDB that keeps min.insync.replicas; preferred
+             anti-affinity; every client bootstraps from all brokers; the topic Job reconciles.
+             PostgreSQL: two members, one seed, TLS-only pg_hba, a verified replication link, a
+             writer Service on a label no template sets, one PDB, Jobs that verify the writer
 
 --self-test renders bad copies of the fixture (one override each) and passes only if every
-copy is rejected by the expected stage: helm (schema or template) or this check. It then runs
-the release values self-test (release_values.py).
+copy is rejected by the expected stage: helm (schema or template) or this check. It does the same
+for the HA overlay (HA_ACCEPTED must pass, HA_MUTATIONS must fail) and checks that with ha off the
+render does not depend on ha.* values. It then runs the release values self-test (release_values.py).
 Exit 0 = PASS, 1 = FAIL.
 """
 import argparse
@@ -74,6 +81,11 @@ ROOT = Path(__file__).resolve().parents[2]
 CHART = 'infrastructure/kubernetes/charts/cirrus'
 FIXTURES = 'infrastructure/kubernetes/fixtures'
 VALUES = f'{FIXTURES}/values-fixture.yaml'
+# S03-23 (#60): the opt-in HA overlay, applied on top of VALUES. JSON, so this check reads it
+# without a YAML library and helm reads it as YAML.
+HA_VALUES = f'{FIXTURES}/values-ha.yaml'
+# The S03-19 HA settings (JSON): replicationFactor and minInsyncReplicas the HA chart must use.
+HA_DATA = 'infrastructure/kubernetes/ha-data/values.yaml'
 CONVERTER = 'scripts/checks/k8s_yaml2json'
 MANIFEST = 'infrastructure/versions.toml'
 PLAN = 'infrastructure/architecture/single-host-plan.json'
@@ -93,6 +105,7 @@ CHART_PLACEMENT = {
     'cirrus-migrations': 'general',       # release Job, next to PostgreSQL
     'cirrus-database-roles': 'general',   # release Job, next to PostgreSQL
     'cirrus-attendance-finalizer': 'general',  # Attendance's outbox dispatcher, next to it
+    'cirrus-postgres-standby': 'general',  # S03-23 HA only: PostgreSQL's second member
 }
 ROLES_JOB = 'cirrus-database-roles'
 # The database role each service logs in as, and the setting naming its DSN file.
@@ -127,6 +140,7 @@ DATA_DIRS = {
     ('cirrus-kafka', 'kafka'): ('KAFKA_LOG_DIRS', None,
                                 ('/etc/kafka/secrets', '/mnt/shared/config', '/var/lib/kafka/data')),
     ('cirrus-postgres', 'postgres'): ('PGDATA', '/var/lib/postgresql/18/docker', ('/var/lib/postgresql',)),
+    ('cirrus-postgres-standby', 'postgres'): ('PGDATA', '/var/lib/postgresql/18/docker', ('/var/lib/postgresql',)),
 }
 # credentialFiles: where a service reads its credential copies (see values.yaml).
 CREDENTIAL_FILE_DIR = '/run/cirrus/secrets'
@@ -843,6 +857,10 @@ def check_topics(root, docs):
     if not jobs or not maps:
         return [f'{TOPICS_JOB}: the topic Job and its ConfigMap must be rendered']
     lines, replication, config = expected_topics(root)
+    if kafka_ha_brokers(docs):
+        # S03-23: the HA chart's topics take the HA replication factor and min.insync.replicas.
+        replication, min_isr = ha_settings(root)
+        config = {**config, 'min.insync.replicas': str(min_isr)}
     problems = []
     found = [line for line in (maps[0].get('data') or {}).get('topics.txt', '').splitlines() if line.strip()]
     if found != lines:
@@ -1006,9 +1024,14 @@ def check_autoscaling_handoff(docs, scaled):
         if not variable:
             continue
         value = env.get(variable)
+        # S03-23: a broker pod's own name (<pod>.<service>.<ns>...) counts too, for a pod the
+        # StatefulSet that the Service governs runs.
+        pods = {f'{d["metadata"]["name"]}-{i}.{(d.get("spec") or {}).get("serviceName")}'
+                for d in docs if d.get('kind') == 'StatefulSet' for i in range(replicas(d))}
         for address in (value or '').split(',') or ['']:
-            match = re.fullmatch(r'([a-z0-9-]+)\.' + NAMESPACE + r'\.svc\.cluster\.local:([0-9]+)', address)
-            if not match or int(match[2]) not in services.get(match[1], set()):
+            match = re.fullmatch(r'((?:[a-z0-9-]+\.)?([a-z0-9-]+))\.' + NAMESPACE + r'\.svc\.cluster\.local:([0-9]+)',
+                                 address)
+            if not match or ('.' in match[1] and match[1] not in pods) or int(match[3]) not in services.get(match[2], set()):
                 problems.append(f'{where}: env {variable}={value} must be <service>.{NAMESPACE}.svc.cluster.local:<port> '
                                 'of a rendered Service; KEDA resolves it from its own namespace')
                 break
@@ -1086,7 +1109,8 @@ def check_kafka_tls(root, docs):
             where = f'{name}/{container.get("name")}'
             if name == TOPICS_JOB:
                 script = ' '.join(container.get('args') or [])
-                runs, secured = script.count('"$bin" '), script.count('--command-config /tmp/client.properties')
+                runs = len(re.findall(r'"\$(?:bin|cfg)" ', script))
+                secured = script.count('--command-config /tmp/client.properties')
                 location = re.search(r'ssl\.truststore\.location=(\S+)', script)
                 if not runs or runs != secured or 'security.protocol=SSL' not in script:
                     problems.append(f'{where}: every kafka-topics.sh run must use --command-config with '
@@ -1120,13 +1144,17 @@ def within(path, folder):
 
 def check_stateful_data(docs):
     """S03-11: each StatefulSet's data folder is on its PersistentVolumeClaim, below the claim's
-    root, and not shadowed by a VOLUME its image declares (DATA_DIRS)."""
+    root, and not shadowed by a VOLUME its image declares (DATA_DIRS). S03-23: the claim is one of
+    the StatefulSet's volumeClaimTemplates, so each replica (each HA broker or member) has its own;
+    a pod volume naming one existing claim would be shared by every replica."""
     problems = []
     for doc, name, spec in workloads(docs):
         if doc.get('kind') != 'StatefulSet':
             continue
         claims = {(t.get('metadata') or {}).get('name')
                   for t in (doc.get('spec') or {}).get('volumeClaimTemplates') or []}
+        shared = {v.get('name'): (v.get('persistentVolumeClaim') or {}).get('claimName')
+                  for v in spec.get('volumes') or [] if 'persistentVolumeClaim' in v}
         for container in spec.get('containers') or []:
             rule = DATA_DIRS.get((name, container.get('name')))
             if not rule:
@@ -1150,12 +1178,296 @@ def check_stateful_data(docs):
                                     'PersistentVolumeClaim')
                     continue
                 path, what, on_claim = max(layers, key=lambda layer: len(layer[0].rstrip('/')))
-                if not on_claim:
+                volume = next((v for p, v in mounts if p == path), None)
+                if not on_claim and volume in shared:
+                    problems.append(f'{where}: {setting} {folder} is on the claim {shared[volume]}, which every '
+                                    'replica shares; each replica needs its own (volumeClaimTemplates)')
+                elif not on_claim:
                     problems.append(f'{where}: {setting} {folder} is on {what}, not on the PersistentVolumeClaim, '
                                     'so it is lost at every restart')
                 elif folder.rstrip('/') == path.rstrip('/'):
                     problems.append(f'{where}: {setting} {folder} is the root of {what}; use a folder below it '
                                     '(a file system root holds lost+found)')
+    return problems
+
+
+# --- S03-23 (#60): the opt-in HA data tier ------------------------------------------------
+
+POD_INDEX = "metadata.labels['apps.kubernetes.io/pod-index']"
+POSTGRES_MEMBERS = ('cirrus-postgres', 'cirrus-postgres-standby')
+POSTGRES_WRITER = 'cirrus-postgres'
+POSTGRES_ROLE_LABEL = 'cirrus.nine11.tech/postgres-role'
+POSTGRES_JOBS = ('cirrus-migrations', ROLES_JOB)
+
+
+def ha_settings(root):
+    """(replicationFactor, minInsyncReplicas) of the S03-19 HA overlay (HA_DATA)."""
+    kafka = json.loads((Path(root) / HA_DATA).read_text(encoding='utf-8'))['kafka']
+    return int(kafka['replicationFactor']), int(kafka['minInsyncReplicas'])
+
+
+def statefulset(docs, name):
+    return next((d for d in docs if d.get('kind') == 'StatefulSet' and d['metadata']['name'] == name), None)
+
+
+def replicas(doc):
+    return (doc.get('spec') or {}).get('replicas', 1)
+
+
+def template_labels(doc):
+    return ((((doc.get('spec') or {}).get('template') or {}).get('metadata') or {}).get('labels') or {})
+
+
+def selects(selector, labels):
+    """A matchLabels selector (or a Service's plain selector) selects these labels."""
+    return bool(selector) and all(labels.get(k) == v for k, v in selector.items())
+
+
+def pdb_selector(doc):
+    return ((doc.get('spec') or {}).get('selector') or {}).get('matchLabels') or {}
+
+
+def kafka_ha_brokers(docs):
+    """The broker StatefulSet when it runs more than one broker (the HA chart), else None."""
+    doc = statefulset(docs, KAFKA)
+    return doc if doc and replicas(doc) > 1 else None
+
+
+def broker_addresses(doc):
+    """The TLS address of every broker pod of the StatefulSet: <pod>.<service>.<ns>.svc.cluster.local:9092."""
+    service = (doc.get('spec') or {}).get('serviceName')
+    return {f'{KAFKA}-{i}.{service}.{NAMESPACE}.svc.cluster.local:9092' for i in range(replicas(doc))}
+
+
+def eviction_budget(name, pdbs, labels, others, members, floor):
+    """Problems unless exactly one PDB selects these pods, none of `others`, and keeps `floor` of
+    `members` pods through voluntary evictions without blocking all of them."""
+    matching = [d for d in pdbs if selects(pdb_selector(d), labels)]
+    if len(matching) != 1:
+        return [f'{name}: {len(matching)} PodDisruptionBudgets select its pods; exactly one must']
+    pdb, problems = matching[0], []
+    selector = pdb_selector(pdb)
+    for other, other_labels in others:
+        if selects(selector, other_labels):
+            problems.append(f'PodDisruptionBudget {pdb["metadata"]["name"]}: also selects {other}')
+    spec = pdb.get('spec') or {}
+    if isinstance(spec.get('maxUnavailable'), int):
+        kept = members - spec['maxUnavailable']
+        blocked = spec['maxUnavailable'] < 1
+    elif isinstance(spec.get('minAvailable'), int):
+        kept = spec['minAvailable']
+        blocked = spec['minAvailable'] >= members
+    else:
+        return problems + [f'PodDisruptionBudget {pdb["metadata"]["name"]}: needs a whole-number '
+                           'maxUnavailable or minAvailable']
+    if blocked:
+        problems.append(f'PodDisruptionBudget {pdb["metadata"]["name"]}: prevents every voluntary eviction '
+                        f'of the {members} pods')
+    if kept < floor:
+        problems.append(f'PodDisruptionBudget {pdb["metadata"]["name"]}: keeps {kept} of {members} pods, '
+                        f'below {floor}')
+    return problems
+
+
+def anti_affinity(name, spec, labels):
+    affinity = (spec.get('affinity') or {}).get('podAntiAffinity') or {}
+    problems = []
+    if affinity.get('requiredDuringSchedulingIgnoredDuringExecution'):
+        problems.append(f'{name}: required pod anti-affinity leaves replicas Pending on the one general VM; '
+                        'use preferred')
+    preferred = [t.get('podAffinityTerm') or {} for t in affinity.get('preferredDuringSchedulingIgnoredDuringExecution') or []]
+    if not any(t.get('topologyKey') == 'kubernetes.io/hostname'
+               and selects((t.get('labelSelector') or {}).get('matchLabels'), labels) for t in preferred):
+        problems.append(f'{name}: needs preferred pod anti-affinity on kubernetes.io/hostname for its own pods')
+    return problems
+
+
+def check_ha_kafka(root, docs):
+    """S03-23: with more than one broker, each has its own node ID, claim and name; every listener
+    is TLS (the controller too); readiness waits for the quorum; replication follows HA_DATA; one
+    PDB keeps minInsyncReplicas; anti-affinity is preferred; every client and the topic Job
+    bootstrap from all brokers, and the Job reconciles min.insync.replicas and checks the RF."""
+    doc = kafka_ha_brokers(docs)
+    if not doc:
+        return []
+    replication, min_isr = ha_settings(root)
+    spec, pod = doc.get('spec') or {}, pod_spec(doc)
+    count, labels = replicas(doc), template_labels(doc)
+    problems = []
+    if count < replication:
+        problems.append(f'{KAFKA}: {count} brokers, fewer than the replication factor {replication}')
+    if spec.get('podManagementPolicy') != 'Parallel':
+        problems.append(f'{KAFKA}: podManagementPolicy must be Parallel; a broker is ready only with the quorum, '
+                        'so an ordered start never gets past the first')
+    broker = (pod.get('containers') or [{}])[0]
+    entries = broker.get('env') or []
+    env = {e.get('name'): e.get('value') for e in entries}
+    source = {e.get('name'): ((e.get('valueFrom') or {}).get('fieldRef') or {}).get('fieldPath') for e in entries}
+    order = [e.get('name') for e in entries]
+    if source.get('KAFKA_NODE_ID') != POD_INDEX:
+        problems.append(f'{KAFKA}: KAFKA_NODE_ID must come from {POD_INDEX}, one node ID per broker')
+    advertised = env.get('KAFKA_ADVERTISED_LISTENERS') or ''
+    service = spec.get('serviceName')
+    own = f'$(POD_NAME).{service}.{NAMESPACE}.svc.cluster.local:'
+    if (source.get('POD_NAME') != 'metadata.name' or own not in advertised
+            or 'KAFKA_ADVERTISED_LISTENERS' not in order or order.index('POD_NAME') > order.index('KAFKA_ADVERTISED_LISTENERS')):
+        problems.append(f'{KAFKA}: each broker must advertise its own pod name ({own}...), from POD_NAME '
+                        '(metadata.name) set before it')
+    protocols = dict(item.split(':', 1) for item in (env.get('KAFKA_LISTENER_SECURITY_PROTOCOL_MAP') or '').split(',')
+                     if ':' in item)
+    for listener, protocol in sorted(protocols.items()):
+        if protocol != 'SSL':
+            problems.append(f'{KAFKA}: listener {listener} is {protocol}; with several brokers every listener, '
+                            'the controller too, must be TLS (no plaintext listener)')
+    ports = {name: port for name, _, port in listeners(env.get('KAFKA_LISTENERS'))}
+    for listener in ports:
+        if listener not in protocols:
+            problems.append(f'{KAFKA}: listener {listener} has no security protocol (plaintext by default)')
+    controller = (env.get('KAFKA_CONTROLLER_LISTENER_NAMES') or '').split(',')[0]
+    voters = sorted((env.get('KAFKA_CONTROLLER_QUORUM_VOTERS') or '').split(','))
+    expected = sorted(f'{i}@{KAFKA}-{i}.{service}.{NAMESPACE}.svc.cluster.local:{ports.get(controller)}'
+                      for i in range(count))
+    if voters != expected:
+        problems.append(f'{KAFKA}: KAFKA_CONTROLLER_QUORUM_VOTERS {voters} must be every broker {expected}')
+    for setting, wanted in (('KAFKA_DEFAULT_REPLICATION_FACTOR', replication),
+                            ('KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR', replication),
+                            ('KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR', replication),
+                            ('KAFKA_MIN_INSYNC_REPLICAS', min_isr), ('KAFKA_TRANSACTION_STATE_LOG_MIN_ISR', min_isr)):
+        if env.get(setting) != str(wanted):
+            problems.append(f'{KAFKA}: {setting} is {env.get(setting)}, must be {wanted} ({HA_DATA})')
+    probe = ' '.join((((broker.get('readinessProbe') or {}).get('exec') or {}).get('command')) or [])
+    if 'kafka-metadata-quorum.sh' not in probe or 'LeaderId' not in probe or '--command-config' not in probe:
+        problems.append(f'{KAFKA}: readiness must be quorum-aware: kafka-metadata-quorum.sh over TLS, ready only '
+                        'with an elected LeaderId')
+    problems += anti_affinity(KAFKA, pod, labels)
+    governing = next((d for d in docs if d.get('kind') == 'Service' and d['metadata']['name'] == service), None)
+    if not governing or (governing.get('spec') or {}).get('clusterIP') != 'None' \
+            or (governing.get('spec') or {}).get('publishNotReadyAddresses') is not True:
+        problems.append(f'{KAFKA}: Service {service} must be headless and publishNotReadyAddresses, or the '
+                        'controllers cannot find each other before the quorum exists')
+    pdbs = [d for d in docs if d.get('kind') == 'PodDisruptionBudget']
+    others = [(n, template_labels(d)) for d, n, _ in workloads(docs) if n != KAFKA]
+    problems += eviction_budget(KAFKA, pdbs, labels, others, count, min_isr)
+    addresses = broker_addresses(doc)
+    for workload, name, wspec in workloads(docs):
+        for item in wspec.get('containers') or []:
+            values = {e.get('name'): e.get('value') for e in item.get('env') or []}
+            for setting in (*KAFKA_BOOTSTRAP_SETTINGS, 'BOOTSTRAP') if name == TOPICS_JOB else KAFKA_BOOTSTRAP_SETTINGS:
+                if values.get(setting) and set(values[setting].split(',')) != addresses:
+                    problems.append(f'{name}/{item.get("name")}: {setting}={values[setting]} must list every broker '
+                                    f'{sorted(addresses)}')
+            if name == TOPICS_JOB:
+                script = ' '.join(item.get('args') or [])
+                if ('--alter --entity-type topics' not in script
+                        or f'min.insync.replicas={min_isr}' not in script or 'ReplicationFactor' not in script):
+                    problems.append(f'{name}: must reconcile existing topics: alter min.insync.replicas={min_isr} '
+                                    'and require the replication factor')
+    return problems
+
+
+def conf_settings(args):
+    """{name: value} of the -c name=value server arguments."""
+    found = {}
+    for flag, value in zip(args, args[1:]):
+        if flag == '-c' and '=' in value:
+            key, _, setting = value.partition('=')
+            found[key] = setting
+    return found
+
+
+def conninfo(value):
+    return dict(item.split('=', 1) for item in (value or '').split() if '=' in item)
+
+
+def config_map_text(docs, spec, container, path):
+    """The text of the ConfigMap key mounted at `path`, or None."""
+    source = mounted_from(spec, container, path)
+    if not source or source[0] != 'ConfigMap':
+        return None
+    doc = next((d for d in docs if d.get('kind') == 'ConfigMap' and d['metadata']['name'] == source[1]), None)
+    return ((doc or {}).get('data') or {}).get(source[2])
+
+
+def check_ha_postgres(docs):
+    """S03-23: two members, each its own claim; TLS only on the network; the standby verifies the
+    writer as the replication login, with no password in its settings; the writer Service selects
+    a label no template sets (so only an operator moves it: no automated failover); one seed;
+    readiness is role-aware; one PDB; the release Jobs verify the writer."""
+    members = {name: statefulset(docs, name) for name in POSTGRES_MEMBERS}
+    if not members['cirrus-postgres-standby']:
+        return []
+    problems = []
+    missing = [name for name, doc in members.items() if not doc]
+    if missing:
+        return [f'{name}: the HA PostgreSQL member is not rendered' for name in missing]
+    seeds, fenced, cas = [], 0, set()
+    for name, doc in members.items():
+        spec, labels = pod_spec(doc), template_labels(doc)
+        if replicas(doc) > 1:
+            problems.append(f'{name}: one pod per member; a second replica would be an unmanaged copy')
+        fenced += replicas(doc) == 0
+        if POSTGRES_ROLE_LABEL in labels:
+            problems.append(f'{name}: the pod template sets {POSTGRES_ROLE_LABEL}; only an operator may (runbook), '
+                            'or a restarted pod becomes a second writer behind the Service')
+        if not any(i.get('name') == 'clone-standby' for i in spec.get('initContainers') or []):
+            seeds.append(name)
+        server = next((c for c in spec.get('containers') or [] if c.get('name') == 'postgres'), {})
+        settings = conf_settings(server.get('args') or [])
+        if settings.get('ssl') != 'on':
+            problems.append(f'{name}: ssl must be on')
+        for key in ('ssl_cert_file', 'ssl_key_file'):
+            if not credential_file_path(settings.get(key)):
+                problems.append(f'{name}: {key} must be in {CREDENTIAL_FILE_DIR}, copied from a Secret')
+        hba = config_map_text(docs, spec, server, settings.get('hba_file') or '')
+        if hba is None:
+            problems.append(f'{name}: hba_file must be a key of a mounted ConfigMap')
+        else:
+            for line in hba.splitlines():
+                fields = line.split('#', 1)[0].split()
+                if fields and (fields[0] not in ('local', 'hostssl') or (fields[0] == 'hostssl' and 'trust' in fields)):
+                    problems.append(f'{name}: pg_hba line {" ".join(fields)!r}: only hostssl with a password method '
+                                    'may reach the network (no plaintext)')
+        info = conninfo(settings.get('primary_conninfo'))
+        ca = mounted_from(spec, server, info.get('sslrootcert') or '')
+        if (info.get('host') != POSTGRES_WRITER or info.get('sslmode') != 'verify-full' or not ca
+                or ca[0] != 'ConfigMap' or not credential_file_path(info.get('passfile')) or 'password' in info):
+            problems.append(f'{name}: primary_conninfo must reach {POSTGRES_WRITER} with sslmode=verify-full, a '
+                            f'mounted CA ConfigMap and a passfile in {CREDENTIAL_FILE_DIR}, and no password')
+        elif ca:
+            cas.add(ca)
+        probe = ' '.join((((server.get('readinessProbe') or {}).get('exec') or {}).get('command')) or [])
+        if 'standby.signal' not in probe or 'pg_is_in_recovery' not in probe:
+            problems.append(f'{name}: readiness must be role-aware (standby streaming, writer out of recovery)')
+    if len(seeds) != 1:
+        problems.append(f'PostgreSQL HA: {len(seeds)} members run initdb on an empty claim ({seeds}); exactly one '
+                        'seeds, or two clusters would exist')
+    if fenced > 1:
+        problems.append('PostgreSQL HA: both members are fenced (replicas 0)')
+    writer = next((d for d in docs if d.get('kind') == 'Service' and d['metadata']['name'] == POSTGRES_WRITER), None)
+    selector = ((writer or {}).get('spec') or {}).get('selector') or {}
+    group = [template_labels(doc) for doc in members.values()]
+    if selector.get(POSTGRES_ROLE_LABEL) != 'primary' or not all(
+            selects({k: v for k, v in selector.items() if k != POSTGRES_ROLE_LABEL}, labels) for labels in group):
+        problems.append(f'Service {POSTGRES_WRITER}: must select both members only with {POSTGRES_ROLE_LABEL}=primary')
+    pdbs = [d for d in docs if d.get('kind') == 'PodDisruptionBudget']
+    matching = [d for d in pdbs if all(selects(pdb_selector(d), labels) for labels in group)]
+    if not matching:
+        problems.append('PostgreSQL HA: no PodDisruptionBudget selects both members')
+    else:
+        others = [(n, template_labels(d)) for d, n, _ in workloads(docs) if n not in POSTGRES_MEMBERS]
+        problems += eviction_budget('PostgreSQL HA', pdbs, group[0], others, len(group), 1)
+    for _, name, spec in workloads(docs):
+        if name not in POSTGRES_JOBS:
+            continue
+        for item in spec.get('containers') or []:
+            env = {e.get('name'): e.get('value') for e in item.get('env') or []}
+            ca = mounted_from(spec, item, env.get('PGSSLROOTCERT') or '')
+            if env.get('PGHOST') != POSTGRES_WRITER or env.get('PGSSLMODE') != 'verify-full' or not ca \
+                    or (cas and ca not in cas):
+                problems.append(f'{name}/{item.get("name")}: must reach {POSTGRES_WRITER} with PGSSLMODE=verify-full '
+                                'and PGSSLROOTCERT from the CA the standby uses')
+    if len(cas) > 1:
+        problems.append(f'PostgreSQL HA: the members verify the writer against different CAs {sorted(cas)}')
     return problems
 
 
@@ -1224,7 +1536,8 @@ def check_manifests(root, docs, release=False):
             + check_health_probes(docs) + check_gateway(docs) + check_split(docs)
             + check_model_cache(docs) + check_keystone_ca(docs) + check_teacher_web(docs)
             + check_topics(root, docs) + check_roles(root, docs) + check_kafka_tls(root, docs)
-            + check_stateful_data(docs) + check_autoscaling_handoff(docs, scaled)
+            + check_stateful_data(docs) + check_ha_kafka(root, docs) + check_ha_postgres(docs)
+            + check_autoscaling_handoff(docs, scaled)
             + check_security(docs) + check_secrets(docs) + check_placement(docs, placement, pools, scaled))
 
 
@@ -1709,6 +2022,94 @@ MUTATIONS = (
 )
 
 
+def deep_merge(base, change):
+    """A copy of base with change merged in, as helm merges values (None deletes a key in helm)."""
+    merged = dict(base)
+    for key, value in change.items():
+        merged[key] = deep_merge(merged[key], value) if isinstance(value, dict) and isinstance(merged.get(key), dict) \
+            else value
+    return merged
+
+
+def ha_overlay(root, change=None):
+    """The HA fixture overlay (HA_VALUES) with an optional change merged in."""
+    overlay = json.loads((Path(root) / HA_VALUES).read_text(encoding='utf-8'))
+    overlay.pop('_comment', None)
+    return deep_merge(overlay, change or {})
+
+
+# S03-23: valid HA values that must pass, and bad copies of the HA overlay, as MUTATIONS.
+HA_ACCEPTED = (
+    ('HA overlay as committed', {}),
+    ('HA with the standby fenced', {'ha': {'postgres': {'fenced': ['cirrus-postgres-standby']}}}),
+    ('HA after a promotion: the standby seeds, the old writer fenced',
+     {'ha': {'postgres': {'seed': 'cirrus-postgres-standby', 'fenced': ['cirrus-postgres']}}}),
+)
+HA_MUTATIONS = (
+    ('HA replication factor below ha-data', 'check', 'KAFKA_DEFAULT_REPLICATION_FACTOR is 2, must be 3',
+     {'ha': {'kafka': {'replicationFactor': 2}}}),
+    ('HA topics at the old replication factor', 'check', 'cirrus-kafka-topics: replication factor must be 3',
+     {'ha': {'kafka': {'replicationFactor': 2}}}),
+    ('HA min.insync.replicas 1', 'check', 'KAFKA_MIN_INSYNC_REPLICAS is 1, must be 2',
+     {'ha': {'kafka': {'minInsyncReplicas': 1}}}),
+    ('HA topics without min.insync.replicas 2', 'check', 'cirrus-kafka-topics: topic config',
+     {'ha': {'kafka': {'minInsyncReplicas': 1}}}),
+    ('HA Kafka PDB below min.insync.replicas', 'check', 'keeps 1 of 3 pods, below 2',
+     {'ha': {'kafka': {'maxUnavailable': 2}}}),
+    ('HA Kafka PDB that leaves no broker', 'helm', 'maxUnavailable must leave at least one broker',
+     {'ha': {'kafka': {'maxUnavailable': 3}}}),
+    ('HA min.insync.replicas above the replication factor', 'helm', 'minInsyncReplicas exceeds replicationFactor',
+     {'ha': {'kafka': {'minInsyncReplicas': 4}}}),
+    ('HA with two brokers', 'helm', '/ha/kafka/replicas', {'ha': {'kafka': {'replicas': 2}}}),
+    ('HA without the broker keystore', 'helm', 'keystoreRef', {'kafka': {'tls': {'keystoreRef': None}}}),
+    ('HA PostgreSQL PDB that blocks every eviction', 'helm', 'minAvailable prevents every voluntary eviction',
+     {'ha': {'postgres': {'minAvailable': 2}}}),
+    ('HA seed member fenced', 'helm', 'the seed member cannot be fenced',
+     {'ha': {'postgres': {'fenced': ['cirrus-postgres']}}}),
+    ('HA both members fenced', 'helm', '/ha/postgres/fenced',
+     {'ha': {'postgres': {'fenced': ['cirrus-postgres', 'cirrus-postgres-standby']}}}),
+    ('HA PostgreSQL without its CA', 'helm', '/ha/postgres/tls', {'ha': {'postgres': {'tls': {'ca': None}}}}),
+    ('HA replication login not a role name', 'helm', '/ha/postgres/replicationUser',
+     {'ha': {'postgres': {'replicationUser': 'Cirrus Replication'}}}),
+    ('HA window with the applications back', 'check', 'pool general: memory limits',
+     {'services': {'attendance': {'replicas': 3}}}),
+)
+# ha.* is not read while ha.enabled is false: these values, all valid, must change nothing.
+HA_OFF_VALUES = {'ha': {'enabled': False,
+                        'kafka': {'replicationFactor': 2, 'minInsyncReplicas': 1, 'maxUnavailable': 2,
+                                  'heapOpts': '-Xmx1m', 'probeHeapOpts': '-Xmx1m'},
+                        'postgres': {'seed': 'cirrus-postgres-standby', 'fenced': ['cirrus-postgres'],
+                                     'replicationUser': 'other', 'minAvailable': 1, 'walKeepSize': '1MB'}}}
+
+
+def ha_self_test(root):
+    """S03-23: the HA overlay passes, every bad copy of it is refused, and with ha off the
+    render is byte for byte the same whatever ha.* holds."""
+    problems = []
+    for label, change in HA_ACCEPTED:
+        stage, found = render_and_check(root, override=ha_overlay(root, change))
+        if found:
+            problems.append(f'{label} fails ({stage}): ' + '; '.join(found)[:2000])
+        else:
+            print(f'  accepted as expected: {label}')
+    for label, expected, reason, change in HA_MUTATIONS:
+        stage, found = render_and_check(root, override=ha_overlay(root, change))
+        if not found:
+            problems.append(f'bad copy "{label}" was accepted')
+        elif stage != expected or not any(reason in problem for problem in found):
+            problems.append(f'bad copy "{label}" was rejected by {stage} without "{reason}" '
+                            f'(expected {expected}): {found[0][:500]}')
+        else:
+            print(f'  rejected as expected ({stage}): {label}')
+    plain, off = helm(root), helm(root, override=HA_OFF_VALUES)
+    if plain[0] or off[0] or plain[1] != off[1]:
+        problems.append('with ha.enabled false the render depends on ha.* values '
+                        f'(exit {plain[0]}/{off[0]}, identical {plain[1] == off[1]})')
+    else:
+        print('  ha off: the render is identical whatever ha.* holds')
+    return problems
+
+
 def self_test(root):
     problems = []
     stage, found = render_and_check(root)
@@ -1723,6 +2124,7 @@ def self_test(root):
                             f'(expected {expected}): {found[0][:500]}')
         else:
             print(f'  rejected as expected ({stage}): {label}')
+    problems += ha_self_test(root)
     import release_values  # noqa: E402  (S03-24: the release values template, filled and not)
     problems += release_values.self_test()
     return problems
@@ -1734,10 +2136,12 @@ def main(argv=None):
     parser.add_argument('--values', default=VALUES, help='values file, relative to the root')
     parser.add_argument('--release', action='store_true', help='reject placeholder images')
     parser.add_argument('--self-test', action='store_true', help='also prove each bad copy is rejected')
+    parser.add_argument('--ha', action='store_true', help=f'render with the S03-23 HA overlay ({HA_VALUES}) on top')
     args = parser.parse_args(argv)
     root = args.root.resolve()
     problems = check_fixture_files(root)
-    _, found = render_and_check(root, args.values, release=args.release)
+    _, found = render_and_check(root, args.values, override=ha_overlay(root) if args.ha else None,
+                                release=args.release)
     problems += found
     if args.self_test:
         problems += self_test(root)

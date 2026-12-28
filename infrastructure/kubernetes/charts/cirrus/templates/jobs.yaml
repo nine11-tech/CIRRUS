@@ -8,6 +8,18 @@ startup checks until the topics, the schema and their login exist.
 {{- if .Values.kafkaTopics.enabled }}
 {{- $component := "cirrus-kafka-topics" }}
 {{- $ctx := dict "root" $ "component" $component }}
+{{- /* S03-23 (#60): with ha.enabled, every broker as bootstrap, the HA replication factor and
+min.insync.replicas, and an existing topic reconciled (min.insync.replicas altered, replication
+factor and config verified). */ -}}
+{{- $haOn := include "cirrus.ha" $ }}
+{{- $replication := .Values.kafkaTopics.replicationFactor }}
+{{- $topicConfig := .Values.kafkaTopics.config }}
+{{- $bootstrap := .Values.kafkaTopics.bootstrap }}
+{{- if $haOn }}
+{{- $replication = .Values.ha.kafka.replicationFactor }}
+{{- $topicConfig = merge (dict "min.insync.replicas" (toString .Values.ha.kafka.minInsyncReplicas)) .Values.kafkaTopics.config }}
+{{- $bootstrap = include "cirrus.kafkaHaBootstrap" $ }}
+{{- end }}
 ---
 # The S02-11 catalogue (infrastructure/kafka/topics.json), one "name partitions" line per
 # topic. make k8s-render checks it against that file, so the two cannot drift apart.
@@ -61,6 +73,9 @@ spec:
             - |
               set -eu
               bin=/opt/kafka/bin/kafka-topics.sh
+              {{- if $haOn }}
+              cfg=/opt/kafka/bin/kafka-configs.sh
+              {{- end }}
               # S03-17: TLS only, verified against the broker CA, host name checked.
               printf '%s\n' security.protocol=SSL ssl.truststore.type=PEM \
                 ssl.truststore.location=/etc/cirrus/kafka-ca/ca.pem \
@@ -69,8 +84,8 @@ spec:
                 [ -n "$name" ] || continue
                 "$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties \
                   --create --if-not-exists --topic "$name" \
-                  --partitions "$partitions" --replication-factor {{ .Values.kafkaTopics.replicationFactor }}
-                  {{- range $key, $value := .Values.kafkaTopics.config }} --config {{ printf "%s=%s" $key (toString $value) | quote }}{{ end }}
+                  --partitions "$partitions" --replication-factor {{ $replication }}
+                  {{- range $key, $value := $topicConfig }} --config {{ printf "%s=%s" $key (toString $value) | quote }}{{ end }}
                 found=$("$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties \
                   --describe --topic "$name" | grep -c 'Partition: ')
                 if [ "$found" != "$partitions" ]; then
@@ -78,10 +93,32 @@ spec:
                   exit 1
                 fi
                 echo "topic $name partitions=$found"
+                {{- if $haOn }}
+                # HA: --if-not-exists leaves an older topic as it was. Alter its min.insync.replicas,
+                # then require the replication factor and the config; a topic with fewer replicas
+                # fails the Job (reassigning partitions is a runbook step, not done here).
+                "$cfg" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties \
+                  --alter --entity-type topics --entity-name "$name" \
+                  --add-config {{ printf "min.insync.replicas=%d" (int .Values.ha.kafka.minInsyncReplicas) | quote }}
+                summary=$("$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties \
+                  --describe --topic "$name" | grep -m 1 'PartitionCount:')
+                rf=$(printf '%s\n' "$summary" | sed -n 's/.*ReplicationFactor: *\([0-9]*\).*/\1/p')
+                if [ "$rf" != {{ $replication | quote }} ]; then
+                  echo "topic $name has replication factor $rf, expected {{ $replication }}" >&2
+                  exit 1
+                fi
+                {{- range $key, $value := $topicConfig }}
+                case "$summary" in *{{ printf "%s=%s" $key (toString $value) | quote }}*) ;; *)
+                  echo "topic $name lacks {{ printf "%s=%s" $key (toString $value) }}" >&2
+                  exit 1 ;;
+                esac
+                {{- end }}
+                echo "topic $name replication-factor=$rf"
+                {{- end }}
               done < /etc/cirrus/topics/topics.txt
           env:
             - name: BOOTSTRAP
-              value: {{ .Values.kafkaTopics.bootstrap | quote }}
+              value: {{ $bootstrap | quote }}
             # The Kafka scripts write their log directory; keep it on the in-memory /tmp.
             - name: LOG_DIR
               value: /tmp/kafka-logs
@@ -159,6 +196,13 @@ spec:
               value: {{ .Values.postgres.user | quote }}
             - name: PGCONNECT_TIMEOUT
               value: "10"
+            {{- if include "cirrus.ha" $ }}
+            # S03-23 HA: cirrus-postgres takes TLS only; verify it against the PostgreSQL CA.
+            - name: PGSSLMODE
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /etc/cirrus/postgres-ca/ca.pem
+            {{- end }}
             - name: HOME
               value: /tmp
             - name: PGPASSWORD
@@ -172,10 +216,23 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if include "cirrus.ha" $ }}
+            - name: postgres-ca
+              mountPath: /etc/cirrus/postgres-ca
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
+        {{- if include "cirrus.ha" $ }}
+        - name: postgres-ca
+          configMap:
+            name: {{ required "ha.postgres: tls.ca.configMap is required" .Values.ha.postgres.tls.ca.configMap }}
+            items:
+              - key: {{ required "ha.postgres: tls.ca.key is required" .Values.ha.postgres.tls.ca.key }}
+                path: ca.pem
+        {{- end }}
 {{- end }}
 {{- if .Values.databaseRoles.enabled }}
 {{- $component := "cirrus-database-roles" }}
@@ -250,6 +307,13 @@ spec:
               value: {{ .Values.postgres.user | quote }}
             - name: PGCONNECT_TIMEOUT
               value: "10"
+            {{- if include "cirrus.ha" $ }}
+            # S03-23 HA: cirrus-postgres takes TLS only; verify it against the PostgreSQL CA.
+            - name: PGSSLMODE
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /etc/cirrus/postgres-ca/ca.pem
+            {{- end }}
             - name: HOME
               value: /tmp
             - name: PGPASSWORD
@@ -263,6 +327,11 @@ spec:
           volumeMounts:
             - name: tmp
               mountPath: /tmp
+            {{- if include "cirrus.ha" $ }}
+            - name: postgres-ca
+              mountPath: /etc/cirrus/postgres-ca
+              readOnly: true
+            {{- end }}
             - name: secret-files
               mountPath: {{ include "cirrus.credentialFileDir" $ }}
               readOnly: true
@@ -270,6 +339,14 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
+        {{- if include "cirrus.ha" $ }}
+        - name: postgres-ca
+          configMap:
+            name: {{ required "ha.postgres: tls.ca.configMap is required" .Values.ha.postgres.tls.ca.configMap }}
+            items:
+              - key: {{ required "ha.postgres: tls.ca.key is required" .Values.ha.postgres.tls.ca.key }}
+                path: ca.pem
+        {{- end }}
         - name: secret-files
           emptyDir:
             medium: Memory

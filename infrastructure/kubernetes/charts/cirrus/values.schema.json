@@ -60,6 +60,61 @@
     }
   },
   "properties": {
+    "ha": {
+      "description": "S03-23 (#60): opt-in HA data tier; off by default.",
+      "type": "object",
+      "required": ["enabled", "kafka", "postgres"],
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {"type": "boolean"},
+        "kafka": {
+          "type": "object",
+          "required": ["replicas", "replicationFactor", "minInsyncReplicas", "maxUnavailable", "heapOpts",
+                       "probeHeapOpts", "resources"],
+          "additionalProperties": false,
+          "properties": {
+            "replicas": {"type": "integer", "minimum": 3, "maximum": 3},
+            "replicationFactor": {"type": "integer", "minimum": 2},
+            "minInsyncReplicas": {"type": "integer", "minimum": 1},
+            "maxUnavailable": {"type": "integer", "minimum": 1},
+            "heapOpts": {"type": "string", "minLength": 1},
+            "probeHeapOpts": {"type": "string", "minLength": 1},
+            "resources": {"$ref": "#/definitions/resources"}
+          }
+        },
+        "postgres": {
+          "type": "object",
+          "required": ["seed", "fenced", "replicationUser", "replicationPasswordRef", "tls", "maxWalSenders",
+                       "walKeepSize", "minAvailable", "resources"],
+          "additionalProperties": false,
+          "properties": {
+            "seed": {"type": "string", "enum": ["cirrus-postgres", "cirrus-postgres-standby"]},
+            "fenced": {
+              "type": "array",
+              "maxItems": 1,
+              "uniqueItems": true,
+              "items": {"type": "string", "enum": ["cirrus-postgres", "cirrus-postgres-standby"]}
+            },
+            "replicationUser": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,62}$"},
+            "replicationPasswordRef": {"$ref": "#/definitions/keyReference"},
+            "tls": {
+              "type": "object",
+              "required": ["keyRef", "certRef", "ca"],
+              "additionalProperties": false,
+              "properties": {
+                "keyRef": {"$ref": "#/definitions/keyReference"},
+                "certRef": {"$ref": "#/definitions/keyReference"},
+                "ca": {"$ref": "#/definitions/configReference"}
+              }
+            },
+            "maxWalSenders": {"type": "integer", "minimum": 2},
+            "walKeepSize": {"type": "string", "pattern": "^[0-9]+(kB|MB|GB)$"},
+            "minAvailable": {"type": "integer", "minimum": 1},
+            "resources": {"$ref": "#/definitions/resources"}
+          }
+        }
+      }
+    },
     "pools": {
       "type": "object",
       "additionalProperties": {

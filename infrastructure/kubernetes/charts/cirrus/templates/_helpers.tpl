@@ -89,3 +89,17 @@ set -eu; umask 0377{{ range $env, $ref := . }}; rm -f /run/cirrus/secrets/{{ low
       key: {{ required (printf "%s: secretEnv %s needs the Secret key" $component $name) $ref.key }}
 {{- end }}
 {{- end -}}
+
+{{/* S03-23 (#60): "true" when the opt-in HA data tier is on (ha.enabled), else empty. */}}
+{{- define "cirrus.ha" -}}
+{{- if ($.Values.ha | default dict).enabled -}}true{{- end -}}
+{{- end -}}
+
+{{/* HA: the comma-separated TLS bootstrap list of every broker pod, <pod>.cirrus-kafka.<ns>...:9092. */}}
+{{- define "cirrus.kafkaHaBootstrap" -}}
+{{- $brokers := list -}}
+{{- range $i := until (int $.Values.ha.kafka.replicas) -}}
+{{- $brokers = append $brokers (printf "cirrus-kafka-%d.cirrus-kafka.%s.svc.cluster.local:9092" $i $.Release.Namespace) -}}
+{{- end -}}
+{{- join "," $brokers -}}
+{{- end -}}

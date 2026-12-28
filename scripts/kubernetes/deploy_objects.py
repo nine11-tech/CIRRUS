@@ -9,6 +9,8 @@ The objects come from the chart, never from a list kept here (objects()):
   - every {name, key} and {configMap, key} reference in charts/cirrus/values.yaml: the services'
     credentialFiles and configFiles, the PostgreSQL superuser Secret, the roles Job's logins and
     Kafka's keystore and CA;
+    the top-level ha: block (S03-23's opt-in HA tier, off in the #61 release) is skipped: its
+    objects are the operator's for the HA rehearsal (infrastructure/kubernetes/README.md);
   - the gateway's TLSStore Secret (gateway/tlsstore.yaml, a kubernetes.io/tls Secret) and the
     ConfigMaps its Keystone transport reads (gateway/middlewares.yaml).
 tests/test_deploy_objects.py checks this list against the README's Secret table, and
@@ -112,11 +114,18 @@ def _strip_comment(line):
     return line.split(' #', 1)[0].rstrip() if not line.lstrip().startswith('#') else ''
 
 
+def without_ha(text):
+    """values.yaml without its top-level ha: block. S03-23's opt-in HA tier (off in the #61
+    release) reads its own Secrets and ConfigMaps only when ha.enabled is true; this kit creates
+    the release's objects, so it neither requires nor creates those."""
+    return re.sub(r'(?m)^ha:\n(?:(?:[ #].*)?\n)*', '', text)
+
+
 def values_references(text):
     """{(kind, name): {keys}} for every {name, key} (Secret) and {configMap, key} (ConfigMap)
     mapping in values.yaml, in flow or block style."""
     found = {}
-    lines = [_strip_comment(line) for line in text.splitlines()]
+    lines = [_strip_comment(line) for line in without_ha(text).splitlines()]
     for number, line in enumerate(lines):
         for field, name, key in FLOW.findall(line):
             found.setdefault(('ConfigMap' if field == 'configMap' else 'Secret', name), set()).add(key)

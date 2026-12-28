@@ -34,6 +34,8 @@ on the designated host.
 | `charts/cirrus/values.schema.json` | Shapes Helm enforces before rendering (digest pattern, requests and limits, Secret refs) |
 | `charts/cirrus/templates/` | `services.yaml` (one Deployment, Service and ServiceAccount per service), `postgres.yaml`, `kafka.yaml`, `jobs.yaml` (topic, migration and database-role hooks), `reservations.yaml` (capacity held for planned workloads), shared rules in `_helpers.tpl` |
 | `fixtures/values-fixture.yaml` | The values the render check uses: placeholder service images only |
+| `charts/cirrus/templates/kafka-ha.yaml`, `postgres-ha.yaml` | The opt-in HA data tier (S03-23, #60), rendered only with `ha.enabled: true`; see [HA data tier](#ha-data-tier-s03-23-opt-in) |
+| `fixtures/values-ha.yaml` | The HA overlay the render check applies on top of the fixture (JSON, valid YAML) |
 | [scripts/checks/k8s_render.py](../../scripts/checks/k8s_render.py) | The render check, with [tests](../../tests/test_k8s_render.py) |
 
 ## Why it is built this way
@@ -568,6 +570,73 @@ until the chart renders them, so a value cannot silently do nothing. S03-13's Sc
 in [autoscaling/](autoscaling/) as a standalone manifest; it targets the chart's
 `cirrus-recognition` Deployment but is not rendered by the chart yet.
 
+## HA data tier (S03-23, opt-in)
+
+**Off by default, and render- and unit-tested only.** Nothing here has failed over on a real host:
+real-host acceptance is #60's window (January 4 or later, on @khalidfaqir's host, with the #60 runbook
+that #206 prepares, `docs/operations/s03-23-ha-preparation.md`, not on dev yet). With
+`ha.enabled: false` (the default, and the January 3 #61 x1 release) `kafka-ha.yaml` and
+`postgres-ha.yaml` render nothing and every other manifest is byte for byte what the chart rendered
+before; `scripts/checks/ha_render_diff.py --baseline <commit>` compares the fixture and release
+renders with a commit's, and `make k8s-render` checks that `ha.*` changes nothing while off.
+
+With `ha.enabled: true` (see `ha:` in `values.yaml`):
+
+- **Kafka.** `cirrus-kafka` runs three KRaft brokers (broker and controller in one process), started
+  together (`podManagementPolicy: Parallel`). Each broker's node ID is its pod index, it advertises
+  its own pod name, and it keeps its log dir at `/var/lib/kafka/kraft` on its own claim
+  (`data-cirrus-kafka-N`), never under the image's `VOLUME /var/lib/kafka/data` (#210). Every
+  listener is TLS, the controller listener too, with the `kafka.tls` keystore: issue it with
+  `CIRRUS_KAFKA_BROKERS=3 scripts/tls/kafka-cert.sh issue ...` so it names all three pods. A broker
+  is ready only when it answers over verified TLS under its own name and
+  `kafka-metadata-quorum.sh describe --status` shows an elected leader. The headless Service
+  publishes brokers before they are ready, so the controllers find each other. A
+  PodDisruptionBudget allows `maxUnavailable: 1` (two of three kept, the `ha-data` `kafkaMinAvailable`);
+  pod anti-affinity is preferred, never required, because the general pool is one VM. The default
+  replication factor, `min.insync.replicas` and the internal topics follow `ha-data` (3 and 2).
+  Every Kafka client, the topic Job and the recognition worker (KEDA) bootstrap from all three pod
+  names. The topic Job creates missing topics with RF=3 and `min.insync.replicas=2`, alters
+  `min.insync.replicas` on existing ones, and fails on a topic with another replication factor or
+  config: reassigning partitions is not done by the Job.
+- **PostgreSQL.** Two members, each its own StatefulSet and claim: `cirrus-postgres` and
+  `cirrus-postgres-standby`. The seed member (`ha.postgres.seed`) runs initdb on an empty claim and
+  creates the replication login from the Secret `ha.postgres.replicationPasswordRef`; the other
+  member clones the writer with `pg_basebackup` and starts as a standby. The network takes TLS only
+  (`pg_hba` has `hostssl` lines only), with the server key and certificate from
+  `ha.postgres.tls` (a Secret, copied in memory); the standby and the release Jobs verify the writer
+  (`sslmode=verify-full`) against the CA ConfigMap. Replication is asynchronous: a write the
+  standby has not replayed is lost if the writer fails. Readiness is role-aware: a standby while it
+  is in recovery and streaming, the writer while it accepts writes. A PodDisruptionBudget keeps one
+  member; it does not protect the writer in particular.
+- **The writer and failover are manual.** The Service `cirrus-postgres`, which every DSN Secret and
+  the release Jobs name, selects only a pod labelled `cirrus.nine11.tech/postgres-role=primary`.
+  No template sets that label, and nothing in the chart promotes, fences or moves it, so a
+  restarted pod is never a second writer behind the Service. The operator's hooks, in the
+  runbook's order:
+  1. after install: `kubectl -n cirrus label pod cirrus-postgres-0 cirrus.nine11.tech/postgres-role=primary`
+     (the standby's clone and the Jobs wait until then);
+  2. fence the old writer: `ha.postgres.fenced: [<member>]` and `helm upgrade` renders it with 0
+     replicas, and keeps it stopped across later upgrades; confirm it is stopped;
+  3. promote the standby (`pg_ctl promote` or `SELECT pg_promote()` in it), then move the label to
+     it and remove it from the old pod if that pod still exists;
+  4. before the old member returns: set `ha.postgres.seed` to the promoted member, empty the old
+     member's claim, and remove it from `fenced`; it then clones the writer as a standby.
+- **Objects the HA tier adds** (`scripts/kubernetes/deploy_objects.py` creates the #61 release's
+  objects and skips `ha:`, so these are the operator's for the rehearsal): the Secret
+  `cirrus-postgres-replication` (key `password`, the replication login's), the Secret
+  `cirrus-postgres-tls` (`tls.key`, `tls.crt`) and the ConfigMap `cirrus-postgres-ca` (`ca.pem`), plus
+  `cirrus-kafka-tls` reissued with `CIRRUS_KAFKA_BROKERS=3`.
+- **Not covered here:** a PostgreSQL certificate script (the Secret and ConfigMap are the operator's,
+  naming `cirrus-postgres` and `cirrus-postgres.<namespace>.svc.cluster.local`); the services'
+  DSNs verifying the server (they negotiate TLS because `pg_hba` requires it, but verify it only if
+  the DSN Secret sets `sslmode=verify-full` and a root certificate, and the services refuse libpq
+  variables); measured memory, including the readiness probe's second JVM in each broker; storage
+  on `local-path` (each claim is `kafka.storage` / `postgres.storage` size); and any test on k3s.
+- **Budget.** `fixtures/values-ha.yaml` is the #206 window: the general-pool applications at 0
+  replicas, the finalizer at its one. Data 3,328 MiB, Jobs 640 MiB and the 512 MiB reservation
+  plus the finalizer's 128 MiB: 4,608 of the 5,120 MiB the check allows on cirrus-general. These
+  are limits, not measurements; with the applications back the check refuses the render.
+
 ## What the render check proves
 
 [k8s_render.py](../../scripts/checks/k8s_render.py) parses the rendered manifests without a
@@ -700,15 +769,16 @@ example privileged containers, hostPath, a rendered Secret, `envFrom`, a plainte
   ([infrastructure/docker/teacher-web](../docker/teacher-web/README.md)). The release build,
   `make web-image-release VITE_KEYSTONE_PROJECT_ID=<id>`, needs the deployment's Keystone
   project ID and fixes it in the image. Its digest is pinned with the other release images.
-- NetworkPolicies and PodDisruptionBudgets.
-- TLS for PostgreSQL and the services' HTTP in the chart: only Kafka is done.
+- NetworkPolicies, and PodDisruptionBudgets outside the opt-in HA tier.
+- TLS for PostgreSQL in the x1 release and for the services' HTTP: only Kafka is done, and
+  PostgreSQL only in the opt-in HA tier.
 - KEDA reading the lag over TLS has not been run. The live check now uses a TLS broker,
   the TriggerAuthentication and the CA ConfigMap, but it needs the KEDA release download.
   The TriggerAuthentication is not validated against a schema, because only KEDA's ScaledObject
   schema is vendored.
 - Rotating the Kafka certificate. `kafka-cert.sh` issues it by hand (S03-22); cert-manager, as
-  `scripts/tls/README.md` describes, is not set up. With more than one broker, the controller
-  listener must also move to TLS.
+  `scripts/tls/README.md` describes, is not set up. The opt-in HA tier moves the controller
+  listener to TLS and needs the keystore issued with `CIRRUS_KAFKA_BROKERS=3`.
 - Validation of the chart against the Kubernetes API schemas. kubeconform is pinned in
   `versions.toml` (S03-13 uses it for the ScaledObject), but the chart check needs a pinned
   Kubernetes schema bundle, because it runs without network access.

@@ -16,6 +16,12 @@
 # The KRaft controller listener is plaintext on the pod's loopback (localhost:9093), so it
 # needs no name. No IP address is named: clients never connect to the broker by IP.
 #
+# S03-23 (#60), the opt-in HA chart (ha.enabled): set CIRRUS_KAFKA_BROKERS=3 (1 to 3, default 1)
+# for one keystore that every broker presents, also naming cirrus-kafka-1 and cirrus-kafka-2
+# (cirrus-kafka-N.cirrus-kafka.NAMESPACE.svc.cluster.local). There the controller listener is TLS
+# on the pod names too, and the clients bootstrap from all of them. Unset, the output is the x1
+# chart's three names, as before.
+#
 # The CA is DNS-only. Its nameConstraints (RFC 5280, critical) permit two DNS subtrees,
 # cirrus-kafka and cirrus-kafka.NAMESPACE.svc.cluster.local, and exclude every IPv4 and IPv6
 # address. A DNS constraint is a subtree, not one name: adding labels on the left stays inside
@@ -96,9 +102,19 @@ namespace() {  # namespace [VALUE]: a Kubernetes namespace name (RFC 1123 label)
     printf '%s' "$value"
 }
 
+brokers() {  # brokers: CIRRUS_KAFKA_BROKERS, a whole number 1..3, default 1
+    value="${CIRRUS_KAFKA_BROKERS:-1}"
+    case "$value" in 1|2|3) printf '%s' "$value" ;; *) fail "CIRRUS_KAFKA_BROKERS must be 1, 2 or 3, got '$value'" ;; esac
+}
+
 names() {  # names NAMESPACE: the broker's DNS names, one per line
-    printf '%s\n' cirrus-kafka "cirrus-kafka.$1.svc.cluster.local" \
-        "cirrus-kafka-0.cirrus-kafka.$1.svc.cluster.local"
+    count="$(brokers)"
+    printf '%s\n' cirrus-kafka "cirrus-kafka.$1.svc.cluster.local"
+    index=0
+    while [ "$index" -lt "$count" ]; do
+        printf '%s\n' "cirrus-kafka-$index.cirrus-kafka.$1.svc.cluster.local"
+        index=$((index + 1))
+    done
 }
 
 constraints() {  # constraints NAMESPACE: the CA's nameConstraints value
@@ -172,6 +188,7 @@ issue() {  # issue CA_DIR OUT_DIR NAMESPACE
 openssl version | grep -q '^OpenSSL 3' || { echo "OpenSSL 3 is required" >&2; exit 1; }
 [ $# -ge 1 ] || usage
 command="$1"; shift
+brokers >/dev/null  # refuse a bad CIRRUS_KAFKA_BROKERS before anything is written
 case "$command" in
     names) [ $# -le 1 ] || usage; ns="$(namespace "${1:-}")"; names "$ns" ;;
     ca) [ $# -ge 1 ] && [ $# -le 2 ] || usage; ns="$(namespace "${2:-}")"; make_ca "$1" "$ns" ;;

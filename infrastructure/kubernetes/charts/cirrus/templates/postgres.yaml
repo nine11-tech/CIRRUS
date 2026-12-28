@@ -1,6 +1,6 @@
 {{- /* S03-11 PostgreSQL: one instance on the general VM with a local persistent volume. */ -}}
 {{- with .Values.postgres }}
-{{- if .enabled }}
+{{- if and .enabled (not (include "cirrus.ha" $)) }}
 {{- $component := "cirrus-postgres" }}
 {{- $ctx := dict "root" $ "component" $component }}
 ---

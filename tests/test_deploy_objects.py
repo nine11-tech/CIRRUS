@@ -63,6 +63,25 @@ class ObjectsFromTheChart(unittest.TestCase):
         for name, keys in configmaps.items():
             self.assertIn(f'`{name}`', readme)
 
+    def test_the_opt_in_ha_objects_are_not_release_objects(self):
+        """S03-23 (#60): ha.* references are for the HA rehearsal only; the #61 release kit does not
+        require them, and a block after ha: is still read."""
+        names = {name for _, name in objects_module.objects()}
+        for name in ('cirrus-postgres-replication', 'cirrus-postgres-tls', 'cirrus-postgres-ca'):
+            self.assertNotIn(name, names)
+            self.assertIn(name, VALUES.read_text(encoding='utf-8'))
+        # The x1 release list is the same with the ha: block as with it cut off by hand (it is the
+        # last top-level block of values.yaml), and that block does reference objects of its own.
+        values = VALUES.read_text(encoding='utf-8')
+        self.assertTrue(values.endswith('\n') and '\nha:\n' in values)
+        before, block = values.split('\nha:\n', 1)
+        self.assertNotRegex(block, r'(?m)^[a-z]', 'ha: must stay the last top-level block for this test')
+        self.assertEqual(objects_module.objects(values), objects_module.objects(before + '\n'))
+        self.assertTrue(objects_module.values_references('x:\n' + block))
+        text = ('ha:\n  enabled: false\n  # c\n  postgres:\n    ref: {name: cirrus-ha-only, key: k}\n\n'
+                'kafka:\n  ca: {configMap: cirrus-after, key: ca.pem}\n')
+        self.assertEqual(objects_module.values_references(text), {('ConfigMap', 'cirrus-after'): {'ca.pem'}})
+
     def test_the_checklist_objects_of_issue_61_are_listed(self):
         """The objects @ChAoUiv04sh's checklist names on #61 for Attendance (those on dev)."""
         wanted = objects_module.objects()
