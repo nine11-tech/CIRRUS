@@ -1,5 +1,6 @@
 """Fast, offline checks for the S03-19 rehearsal boundaries and values."""
 
+import importlib.util
 import json
 from pathlib import Path
 import unittest
@@ -66,6 +67,54 @@ class HAConfigurationTests(unittest.TestCase):
             self.assertIn(f"  kafka{node}-data:\n", compose)
         self.assertNotIn("    ports:", compose)
         self.assertIn("@sha256:", compose)
+
+    def compose_text(self):
+        return (ROOT / "infrastructure/compose/ha-kafka.yaml").read_text()
+
+    def test_compose_brokers_log_on_their_named_volumes(self):
+        self.assertEqual(ha_kafka.check_storage(self.compose_text()), [])
+
+    def test_compose_without_a_log_dir_fails(self):
+        # The file before #210: no KAFKA_LOG_DIRS, so the image logs to /tmp in the container layer.
+        text = self.compose_text().replace("    KAFKA_LOG_DIRS: /var/lib/kafka/data/kraft\n", "")
+        problems = ha_kafka.check_storage(text)
+        self.assertEqual(len(problems), 3, problems)
+        self.assertIn("kafka1: log dir /tmp/kafka-logs is on no volume", problems[0])
+
+    def test_compose_log_dir_at_the_volume_root_fails(self):
+        text = self.compose_text().replace("KAFKA_LOG_DIRS: /var/lib/kafka/data/kraft", "KAFKA_LOG_DIRS: /var/lib/kafka/data")
+        self.assertIn("is the root of volume kafka1-data", ha_kafka.check_storage(text)[0])
+
+    def test_compose_log_dir_under_an_unmounted_image_volume_fails(self):
+        # The chart's old layout in Compose: the volume one level up, the logs in the image VOLUME.
+        text = self.compose_text().replace(":/var/lib/kafka/data]", ":/var/lib/kafka]")
+        self.assertIn("is on the image VOLUME /var/lib/kafka/data, not on its named volume",
+                      ha_kafka.check_storage(text)[0])
+
+    def test_compose_log_dir_on_a_bind_mount_fails(self):
+        text = self.compose_text().replace("[kafka2-data:/var/lib/kafka/data]", "[./kafka2:/var/lib/kafka/data]")
+        self.assertEqual(ha_kafka.check_storage(text),
+                         ["kafka2: log dir /var/lib/kafka/data/kraft is on volume ./kafka2, not on its named volume"])
+
+    def test_a_service_log_dir_overrides_the_shared_one(self):
+        text = self.compose_text().replace("      KAFKA_NODE_ID: 3\n",
+                                           "      KAFKA_NODE_ID: 3\n      KAFKA_LOG_DIRS: /tmp/kraft\n")
+        self.assertEqual(ha_kafka.check_storage(text), ["kafka3: log dir /tmp/kraft is on no volume, so the named volume stays empty"])
+
+    def test_image_facts_match_the_render_check(self):
+        spec = importlib.util.spec_from_file_location("k8s_render", ROOT / "scripts/checks/k8s_render.py")
+        k8s = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(k8s)
+        self.assertEqual(ha_kafka.IMAGE_VOLUMES, k8s.DATA_DIRS[("cirrus-kafka", "kafka")][2])
+
+    def test_rehearsal_refuses_a_bad_file_before_starting(self):
+        with tempfile.TemporaryDirectory() as folder:
+            bad = Path(folder) / "ha-kafka.yaml"
+            bad.write_text(self.compose_text().replace("    KAFKA_LOG_DIRS: /var/lib/kafka/data/kraft\n", ""))
+            with patch.object(ha_kafka, "FILE", str(bad)), patch.object(ha_kafka, "compose") as compose:
+                with self.assertRaisesRegex(RuntimeError, "not be on the brokers' volumes"):
+                    ha_kafka.rehearse()
+            compose.assert_not_called()
 
 
 class HALifecycleTests(unittest.TestCase):

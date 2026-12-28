@@ -121,6 +121,10 @@ The client is `confluent-kafka` 2.16.1, hash-locked in
 replication factor 3 and minimum ISR 2, checks leader and ISR state, publishes
 two deterministic messages with `acks=all` and idempotence, stops the current
 leader, verifies exact consumption, then restarts that broker and waits for ISR
-restoration. Only that unique project's volumes are removed. See
+restoration. Only that unique project's volumes are removed. Each broker logs
+to `/var/lib/kafka/data/kraft` on its named volume. Without `KAFKA_LOG_DIRS` a
+broker configured from the environment writes to `/tmp/kafka-logs` in its
+container layer, and the volume stays empty. The runner refuses such a file
+before it starts (`check_storage`). See
 [`S03-19.md`](../../docs/evidence/sprint-3/S03-19.md) for actual results and
 blockers. Multiple local brokers do not provide physical-host fault tolerance.
