@@ -4,7 +4,7 @@
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
 	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check burst-check tls-check observability-check \
 	web-image-config web-image web-image-release service-images-config service-images publish-service-images \
-	release-service-images
+	release-service-images kafka-cert-check deploy-objects-check release-values-check release-values-pin
 setup:
 	bash scripts/bootstrap/setup.sh
 preflight:
@@ -90,6 +90,22 @@ tls-check:
 	python3 -B scripts/tls/tls_check.py
 k8s-render:
 	python3 -B scripts/checks/k8s_render.py --self-test
+# S03-24 (#61) deploy kit, all offline with synthetic inputs (docs/operations/checkpoint2-deploy.md).
+# kafka-cert-check: kafka-cert.sh's keystore on the pinned broker as the chart runs it. PROBE_IMAGE
+# names a local image with confluent-kafka; without it the probe installs it from the hashed lock.
+kafka-cert-check:
+	python3 -B scripts/tls/kafka_cert_check.py $(if $(PROBE_IMAGE),--probe-image "$(PROBE_IMAGE)")
+# deploy-objects-check: deploy_objects.py against the rendered chart and kubeconform; K3S=1 also
+# applies to a local pinned k3s (a privileged container).
+deploy-objects-check:
+	python3 -B scripts/kubernetes/deploy_objects_check.py $(if $(K3S),--k3s)
+# release-values-check: VALUES=<filled copy, outside the repo>; without VALUES, the template's self-test.
+release-values-check:
+	$(if $(VALUES),python3 -B scripts/checks/release_values.py --values "$(VALUES)",python3 -B scripts/checks/release_values.py --self-test)
+# release-values-pin: on candidate Y, after the publish pins versions.toml, rewrite the template's
+# placeholder images to those pins (scripts/checks/pins.py refuses a placeholder no longer listed).
+release-values-pin:
+	python3 -B scripts/checks/release_values.py --pin-images
 # S03-24: build the teacher-web image (linux/amd64, linux/arm64) with the pinned BuildKit and check it.
 # VITE_KEYSTONE_PROJECT_ID=<id> fixes the Keystone project in the image (browser-visible, not a
 # secret, never committed). web-image may leave it empty; web-image-release stops without it.

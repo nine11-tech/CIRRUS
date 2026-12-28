@@ -52,7 +52,8 @@ The manifests are then checked:
              component on a worker is rendered or reserved
 
 --self-test renders bad copies of the fixture (one override each) and passes only if every
-copy is rejected by the expected stage: helm (schema or template) or this check.
+copy is rejected by the expected stage: helm (schema or template) or this check. It then runs
+the release values self-test (release_values.py).
 Exit 0 = PASS, 1 = FAIL.
 """
 import argparse
@@ -1239,7 +1240,9 @@ def helm(root, values=VALUES, override=None):
                '--entrypoint', 'sh', image, '-c', HELM_SCRIPT, 'helm',
                CHART, values, CONVERTER, NAMESPACE, kube_version(manifest)]
     try:
-        result = subprocess.run(command, input=json.dumps(override or {}), capture_output=True,
+        # override: a dict (sent as JSON) or a values file's own YAML text, piped in as is.
+        text = override if isinstance(override, str) else json.dumps(override or {})
+        result = subprocess.run(command, input=text, capture_output=True,
                                 text=True, check=False, timeout=TIMEOUT)
     except FileNotFoundError:
         return 127, '', 'docker is not installed'
@@ -1720,6 +1723,8 @@ def self_test(root):
                             f'(expected {expected}): {found[0][:500]}')
         else:
             print(f'  rejected as expected ({stage}): {label}')
+    import release_values  # noqa: E402  (S03-24: the release values template, filled and not)
+    problems += release_values.self_test()
     return problems
 
 
