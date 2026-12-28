@@ -68,7 +68,7 @@ The image fixes that project at build time, so each deployment's project needs i
 | Build | Command | `VITE_KEYSTONE_PROJECT_ID` |
 | --- | --- | --- |
 | Local or test | `make web-image [VITE_KEYSTONE_PROJECT_ID=<id>]` | optional; when empty the sign-in form asks for it. The local images are tagged `cirrus-teacher-web:local-<arch>` |
-| Release | `make web-image-release VITE_KEYSTONE_PROJECT_ID=<id>` | required; the images are tagged `cirrus-teacher-web:release-<arch>` |
+| Release | `make web-image-release VITE_KEYSTONE_PROJECT_ID=<id>` | required; the images are tagged `cirrus-teacher-web:release-<arch>`. It also rebuilds without cache and, when everything passes, writes `.local/teacher-web/build.json` (commit, clean tree, the project ID, the archive's SHA-256 and digests) |
 
 - The value must be the shape Keystone gives project IDs: 32 lowercase hex digits
   (`openstack project show -f value -c id <project>`). A release build stops before anything
@@ -81,6 +81,9 @@ The image fixes that project at build time, so each deployment's project needs i
 - The DevStack project ID is supplied at release time by whoever provisions the project. It
   is not a secret, but every browser can see it, and it belongs to one deployment. Do not
   commit it.
+- Publishing (`make release-service-images ... ALSO=teacher-web VITE_KEYSTONE_PROJECT_ID=<id>`,
+  see [the images README](../README.md), "Publishing") pushes only the archive that record
+  vouches for, and only when the given project ID is the one recorded.
 
 ## No mocks, no demo
 

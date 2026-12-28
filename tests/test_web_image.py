@@ -30,6 +30,7 @@ INDEX = ('<!doctype html><html><head>'
          '<body><div id="root"></div></body></html>')
 REST_JS = 'const t=`${e.keystoneBase}/auth/tokens`;fetch(t,{method:"POST"});'
 # What the demo entry brings in: MSW's worker registration and its log prefix.
+REVISION = '0123456789abcdef0123456789abcdef01234567'
 DEMO_JS = 'navigator.serviceWorker.register("/mockServiceWorker.js");console.warn("[MSW] Mocking enabled.");'
 
 
@@ -237,7 +238,7 @@ class ProjectId(unittest.TestCase):
         reached = []
 
         class Builder:
-            def __init__(self, root, project_id=''):
+            def __init__(self, root, project_id='', revision=None):
                 reached.append(project_id)
 
             def __enter__(self):
@@ -245,9 +246,11 @@ class ProjectId(unittest.TestCase):
 
             def __exit__(self, *_):
                 return False
-        patcher = mock.patch.object(web, 'Builder', Builder)
-        patcher.start()
-        self.addCleanup(patcher.stop)
+        # A clean checkout, whatever state the tree running the tests is in.
+        for patcher in (mock.patch.object(web, 'Builder', Builder),
+                        mock.patch.object(web, 'source_state', lambda *_: (REVISION, True))):
+            patcher.start()
+            self.addCleanup(patcher.stop)
         return reached
 
     def test_release_build_stops_before_building(self):
@@ -310,6 +313,94 @@ class ProjectId(unittest.TestCase):
         self.assertEqual(web.dist_problems(dist), [])
         problems = web.dist_problems(Dist.make(self), self.project)
         self.assertTrue(any('no JavaScript contains the project ID' in p for p in problems), problems)
+
+    def recorded_build(self, failing=False, rebuild=True, release=True, state=('f' * 40, True)):
+        """web.build with Docker, BuildKit and the image check replaced: the record logic only."""
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root)
+        out = root / web.OUT
+        out.mkdir(parents=True)
+        (out / web.RECORD).write_text('{"stale": true}')
+        configs = {p: (f'sha256:{"b" * 63}{i}', f'sha256:{"c" * 63}{i}') for i, p in enumerate(web.PLATFORMS)}
+        built = self.built = []
+
+        class Builder:
+            def __init__(self, root_, project_id='', revision=None):
+                self.out, self.image = out, 'buildkit'
+                built.append(revision)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_):
+                return False
+
+            def build(self, platforms, output, no_cache=False):
+                (out / output.split('dest=/out/')[1].split(',')[0]).write_bytes(b'synthetic archive')
+
+        def docker(*args, **_):
+            # `image inspect` of the loaded tag gives that platform's config digest; the rest succeed.
+            loaded = [c for p, (_, c) in configs.items() if args[:2] == ('image', 'inspect') and args[-1].endswith(p[6:])]
+            return mock.Mock(returncode=0, stdout=loaded[0] if loaded else '')
+        patches = (mock.patch.object(web, 'Builder', Builder), mock.patch.object(web, 'docker', docker),
+                   mock.patch.object(web, 'config_problems', lambda *_: []),
+                   mock.patch.object(web, 'oci_digests', lambda *_: ('sha256:' + 'a' * 64, configs)),
+                   mock.patch.object(web, 'oci_labels', lambda *_: {p: {web.REVISION_LABEL: state[0]} for p in configs}),
+                   mock.patch.object(web, 'check_image', lambda *_: ['synthetic failure'] if failing else []),
+                   mock.patch.object(web, 'source_state', lambda *_: state))
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        with redirect_stdout(io.StringIO()):
+            problems = web.build(root, rebuild=rebuild, project_id=self.project if release else '', release=release)
+        record = out / web.RECORD
+        return problems, json.loads(record.read_text()) if record.exists() else None
+
+    def test_a_passing_release_build_records_the_project_id(self):
+        problems, record = self.recorded_build()
+        self.assertEqual(problems, [])
+        self.assertEqual(record['project_id'], self.project)
+        self.assertEqual((record['commit'], record['clean'], record['release'], record['rebuild']), ('f' * 40, True, True, True))
+        self.assertEqual(record['sha256'], 'sha256:' + hashlib.sha256(b'synthetic archive').hexdigest())
+        self.assertEqual(record['index'], 'sha256:' + 'a' * 64)
+        self.assertEqual((record['revision'], self.built), ('f' * 40, ['f' * 40]))
+        self.assertEqual(set(record['manifests']), set(web.PLATFORMS))
+
+    def test_no_record_without_a_full_passing_rebuild(self):
+        # The stale record is removed first, so a publish never trusts an earlier build.
+        self.assertEqual(self.recorded_build(failing=True)[1], None)
+        self.assertEqual(self.recorded_build(rebuild=False)[1], None)
+        problems, record = self.recorded_build(release=False)
+        self.assertEqual((problems, record['release'], record['project_id']), ([], False, ''))
+
+    def test_the_revision_label(self):
+        # A release is labelled with the clean checkout's HEAD and refused on a changed tree before
+        # anything is built; a local build of a changed tree is built unlabelled, with no record.
+        problems, record = self.recorded_build(state=('f' * 40, False))
+        self.assertTrue(problems and 'needs a clean checkout' in problems[0], problems)
+        self.assertEqual((record, self.built), (None, []))
+        problems, record = self.recorded_build(release=False, state=('f' * 40, False))
+        self.assertEqual((problems, record, self.built), ([], None, [None]))
+        info = {'Config': {'User': web.USER, 'ExposedPorts': {f'{web.PORT}/tcp': {}}, 'Entrypoint': web.ENTRYPOINT}}
+        self.assertTrue(any('no org.opencontainers.image.revision' in p for p in web.image_config_problems(info, REVISION)))
+        info['Config']['Labels'] = {web.REVISION_LABEL: REVISION}
+        self.assertEqual(web.image_config_problems(info, REVISION), [])
+        self.assertTrue(web.image_config_problems(info, 'f' * 40))
+        self.assertEqual(web.image_config_problems({'Config': {**info['Config'], 'Labels': None}}), [])
+
+    def test_the_label_option(self):
+        calls = []
+
+        def docker(*args, **_):
+            calls.append(args)
+            return mock.Mock(returncode=0, stdout='', stderr='')
+        with mock.patch.object(web, 'docker', docker), mock.patch.object(web, 'pinned', lambda *_: 'buildkit'):
+            web.Builder(ROOT, '', REVISION).build(['linux/amd64'], 'type=oci,dest=/out/x.tar')
+            self.assertIn(f'label:{web.REVISION_LABEL}={REVISION}', calls[-1])
+            web.Builder(ROOT).build(['linux/amd64'], 'type=oci,dest=/out/x.tar')
+            self.assertFalse(any('label:' in a for a in calls[-1]))
+            with self.assertRaises(RuntimeError):
+                web.Builder(ROOT, '', REVISION[:12]).build(['linux/amd64'], 'type=oci,dest=/out/x.tar')
 
     @unittest.skipUnless(shutil.which('make'), 'make is not installed')
     def test_make_targets(self):

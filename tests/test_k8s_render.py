@@ -11,6 +11,7 @@ import shutil
 import tempfile
 import tomllib
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('k8s_render', ROOT / 'scripts/checks/k8s_render.py')
@@ -20,7 +21,19 @@ spec.loader.exec_module(k8s)
 MANIFEST = tomllib.loads((ROOT / k8s.MANIFEST).read_text(encoding='utf-8'))
 POSTGRES = MANIFEST['images']['postgres']['target']
 KAFKA = MANIFEST['images']['kafka']['target']
-PLACEHOLDER = MANIFEST['images']['cirrus-auth']['placeholder']
+# The workloads built here use each CIRRUS image's placeholder. The checks run against
+# versions.toml with every CIRRUS image read as "tbd" with that placeholder, so these tests do not
+# change when an image is published and pinned (status "candidate", placeholder removed).
+PLACEHOLDER = 'ghcr.io/nine11-tech/cirrus-auth:0.0.0-placeholder@sha256:' + '0' * 64
+LOAD_MANIFEST = k8s.load_manifest
+
+
+def unpublished_manifest(root):
+    manifest = LOAD_MANIFEST(root)
+    for key, entry in manifest['images'].items():
+        if key.startswith('cirrus-') and entry.get('status') != 'tbd':
+            entry.update(status='tbd', target='TBD', placeholder=PLACEHOLDER.replace('auth', key.removeprefix('cirrus-')))
+    return manifest
 # Kept in a constant so the secret scan does not read the key as a credential assignment.
 API_MOUNT = 'automountServiceAccountToken'
 
@@ -366,7 +379,8 @@ def pod(docs, name):
 
 class RenderCheckTests(unittest.TestCase):
     def problems(self, docs, release=False):
-        return k8s.check_manifests(ROOT, docs, release)
+        with mock.patch.object(k8s, 'load_manifest', unpublished_manifest):
+            return k8s.check_manifests(ROOT, docs, release)
 
     def assertRejects(self, docs, fragment, release=False):
         problems = self.problems(docs, release)

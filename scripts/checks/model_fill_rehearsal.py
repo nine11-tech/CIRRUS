@@ -1,6 +1,6 @@
 """Rehearse the chart README's model fill Job in local Linux containers. Python 3.12+, stdlib.
 
-    python3 scripts/checks/model_fill_rehearsal.py --image <recognition image with /app>
+    python3 scripts/checks/model_fill_rehearsal.py --image <local recognition image>
 
 No cluster, no network, no model weights. The Job's command, user, group, memory limit, mount
 path and read-only root come from the README manifest (infrastructure/kubernetes/README.md),
@@ -32,14 +32,38 @@ ROOT = Path(__file__).resolve().parents[2]
 README = 'infrastructure/kubernetes/README.md'
 EXPERIMENTS = 'services/recognition/experiments'
 MODEL_CACHE = '/var/cache/cirrus-models'  # values.yaml CIRRUS_RECOGNITION_MODEL_CACHE
-WORKDIR = '/app'                           # the image's working directory
+WORKDIR = '/opt/cirrus'                    # the image's working directory (infrastructure/docker/recognition)
 TIMEOUT = 600
 
 SHIM = r'''"""Rehearsal only: serve synthetic upstream files for the pinned URLs, refuse the rest."""
-import io, json, os, urllib.request
+import json, os, urllib.request
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _lock = json.load(open(os.path.join(_HERE, 'served.json')))
+
+
+class _Served:
+    """The file, streamed in the reader's chunks (never whole in memory: the Job has 128 MiB);
+    with REHEARSAL_CORRUPT naming it, its first byte is flipped."""
+
+    def __init__(self, path, corrupt):
+        self._file, self._corrupt = open(path, 'rb'), corrupt
+
+    def read(self, size=-1):
+        chunk = self._file.read(size)
+        if self._corrupt and chunk:
+            chunk, self._corrupt = bytes([chunk[0] ^ 1]) + chunk[1:], False
+        return chunk
+
+    def close(self):
+        self._file.close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_):
+        self.close()
+        return False
 
 
 def _urlopen(url, timeout=None):
@@ -47,10 +71,7 @@ def _urlopen(url, timeout=None):
         raise OSError('rehearsal: download refused')
     if url not in _lock:
         raise OSError(f'rehearsal: unexpected URL {url}')
-    data = open(os.path.join(_HERE, 'upstream', _lock[url]), 'rb').read()
-    if os.environ.get('REHEARSAL_CORRUPT') == _lock[url]:
-        data = bytes([data[0] ^ 1]) + data[1:]
-    return io.BytesIO(data)
+    return _Served(os.path.join(_HERE, 'upstream', _lock[url]), os.environ.get('REHEARSAL_CORRUPT') == _lock[url])
 
 
 urllib.request.urlopen = _urlopen
@@ -219,7 +240,7 @@ def run(root, image):
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__.split('\n', 1)[0])
     parser.add_argument('--image', required=True,
-                        help='a local recognition image with the repository in /app (never pulled here)')
+                        help=f'a local recognition image with the repository in {WORKDIR} (never pulled here)')
     parser.add_argument('--root', type=Path, default=ROOT)
     args = parser.parse_args(argv)
     if docker('image', 'inspect', args.image, check=False).returncode:
