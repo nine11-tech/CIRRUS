@@ -98,8 +98,14 @@ for the ordered live procedure; this index records R3's evidence boundaries.
    deployment and verification, an authorized operator may use the merged #202's documented
    `scripts.kubernetes.import_demo_roster` helper with a protected admin token,
    synthetic mode, the real gateway CA, `--read-token-file` and explicit `--apply`.
-   Run it from the demo client VM in the demo project, subject to the host capacity
-   go/no-go. First run its read-only mode; a 404 on an empty deployment is expected.
+   Run it, the browser and the burst client from Khalid's existing approved runner,
+   not a new client VM (the proposed 2 GiB allocation would leave 12.7% free,
+   below the 15% physical-memory reserve). Before the run, R2 must confirm the
+   runner's exact observed source /32 and CA- and IP-verified HTTPS reachability
+   to the allocated gateway floating IP. Allow TCP 443 only from that runner /32
+   for the approved run window; if the path fails, the run remains no-go, without
+   widening the rule. First run the helper in read-only mode; a 404 on an empty
+   deployment is expected.
    The helper verifies the exact ordered current roster and stops
    on denial or conflict. Do not bypass authorization or write another service's
    database. Following the [Auth roster administrator instructions](../../../services/auth/README.md),
@@ -123,10 +129,11 @@ for the ordered live procedure; this index records R3's evidence boundaries.
    and IP identity, against the actual allocated address. Record TLS success,
    endpoint and HTTP status; an authenticated API call may be needed to establish
    routing. Also record wrong-CA and wrong-IP rejection. Do not disable
-   certificate or hostname verification. The approved gateway 443 rule admits
-   `172.24.4.167/32`; one extra /32 for the source actually observed from a
-   general-pool pod is approved under #57's scope. R2 must capture that source
-   and verify CA-checked HTTPS; pod reachability remains unverified.
+   certificate or hostname verification. Under the [owner decision on #61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8130821510),
+   the runner's observed /32 is separate from the one approved general-pool pod
+   source /32. R2 observes the pod source, adds exactly that TCP 443 /32 rule,
+   immediately runs the CA- and IP-verified HTTPS probe, and removes the rule if
+   it fails. Do not allow a wider subnet. Both paths remain unverified.
 5. The runner uses the teacher account to enter the predefined P/A decisions in
    the [January 3 review plan](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098226295)
    (local [exact copy](s03-24-review-plan.json), SHA-256
@@ -145,8 +152,8 @@ for the ordered live procedure; this index records R3's evidence boundaries.
    Missing, duplicated, failed or DLQ outcomes must be reported rather than
    inferred away from a zero lag. No burst or live integration result is claimed.
 
-PRs #202 and #204 are merged, not verified as deployed; #205 is the separate
-chart handoff. The host plan, real gateway and real Keystone observations remain
+PRs #202, #204 and #205 are merged, not verified as deployed; #208 and #209
+remain release preparation dependencies. The host plan, real gateway and real Keystone observations remain
 dependencies. Store sanitized captures in the controlled untracked evidence directory
 described in [release acceptance](../../operations/release-acceptance.md);
 never record credentials, tokens, images, embeddings or raw database dumps.
