@@ -364,7 +364,8 @@ def self_test():
         # A CIRRUS image pinned somewhere other than ghcr.io/nine11-tech (release_registry.py):
         # refused, unless the local dry run's opt-in names exactly that loopback registry.
         local_ref = auth.replace(release_registry.RELEASE_REGISTRY + '/', LOCAL_DRY_RUN + '/', 1)
-        restore_local = with_synthetic_images({local_ref})
+        # Every synthetic pin plus the local one: the patch replaces the synthetic keys it adds.
+        restore_local = with_synthetic_images(refs | {local_ref})
         try:
             local = swap(filled, auth, local_ref)
             found = check(local)
