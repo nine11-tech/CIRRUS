@@ -46,12 +46,16 @@ symlink, executable bit or submodule. Any other file it lists is refused, and Y 
 expected pending keys (images only while versions.toml still lists them as placeholders); filled
 with synthetic real-looking values (random IDs, TEST-NET-3 floating IP, made-up digests added to
 an in-memory copy of versions.toml only) it passes the release render; and filled but one value
-left pending, one image left a placeholder, an image not in versions.toml, a Swift project other
+left pending, one image left a placeholder, an image not in versions.toml, a CIRRUS image pinned
+on localhost instead of ghcr.io/nine11-tech (scripts/checks/release_registry.py; it passes only
+with that dry run's CIRRUS_LOCAL_RELEASE_REGISTRY opt-in), a Swift project other
 than Attendance's, a project ID that is not lowercase hex, a Students project other than
 Attendance's, the Students image for Auth, or one value emptied, it fails.
 Exit 0 = PASS, 1 = FAIL.
 """
 import argparse
+import contextlib
+import os
 from pathlib import Path
 import re
 import secrets
@@ -65,6 +69,7 @@ ROOT = HERE.parents[1]
 sys.path.insert(0, str(HERE))
 import k8s_render  # noqa: E402
 import pins  # noqa: E402
+import release_registry  # noqa: E402
 
 TEMPLATE = ROOT / 'infrastructure/kubernetes/values-release.example.yaml'
 CHART_VALUES = f'{k8s_render.CHART}/values.yaml'
@@ -300,6 +305,23 @@ def swap(text, old, new):
     return text.replace(old, new, 1)
 
 
+LOCAL_DRY_RUN = 'localhost/nine11-tech'
+
+
+@contextlib.contextmanager
+def mock_environ(name, value):
+    """os.environ[name] = value inside the block only."""
+    before = os.environ.get(name)
+    os.environ[name] = value
+    try:
+        yield
+    finally:
+        if before is None:
+            os.environ.pop(name, None)
+        else:
+            os.environ[name] = before
+
+
 def self_test():
     problems = []
     template = TEMPLATE.read_text(encoding='utf-8')
@@ -339,6 +361,25 @@ def self_test():
             problems.append(f'an image not pinned in versions.toml was not refused: {found}')
         else:
             print('  an image not in versions.toml: refused', flush=True)
+        # A CIRRUS image pinned somewhere other than ghcr.io/nine11-tech (release_registry.py):
+        # refused, unless the local dry run's opt-in names exactly that loopback registry.
+        local_ref = auth.replace(release_registry.RELEASE_REGISTRY + '/', LOCAL_DRY_RUN + '/', 1)
+        restore_local = with_synthetic_images({local_ref})
+        try:
+            local = swap(filled, auth, local_ref)
+            found = check(local)
+            if not any('release image' in p and local_ref in p for p in found):
+                problems.append(f'a release image outside ghcr.io/nine11-tech was not refused: {found}')
+            else:
+                print('  a release image on localhost: refused', flush=True)
+            with mock_environ(release_registry.OPT_IN, LOCAL_DRY_RUN):
+                found = check(local)
+            if found:
+                problems.append(f'the local dry run opt-in did not accept its registry: {found}')
+            else:
+                print(f'  the same with {release_registry.OPT_IN}={LOCAL_DRY_RUN}: passes', flush=True)
+        finally:
+            restore_local()
         other = swap(filled, f'CIRRUS_SWIFT_PROJECT_ID: "{project_of(filled)}"',
                      f'CIRRUS_SWIFT_PROJECT_ID: "{secrets.token_hex(16)}"')
         found = check(other)
