@@ -193,6 +193,30 @@ usual runtime selection.
   differs, check that you compared the new download and used the mixed sample
   and all fixture decisions in official-roster order.
 
+## Acceptance report contract (v1)
+
+Run `npm run test:acceptance` from `apps/web` for the positive fixture and
+`npm run test:acceptance -- --flip-pa` for the negative check. Read the new
+JSON report at `.local/acceptance/report.json` from the repository root or
+at the supplied `--report` path.
+
+For a failed `--flip-pa` run (`fault == "flip_pa"`), detection requires all
+three conditions:
+
+- `result.reason == "csv_mismatch"`
+- `csv.exactMatch == false`
+- `csv.downloadedSha256` is a valid SHA-256 digest different from `csv.expectedSha256`.
+
+Exit code 1 alone proves nothing about detection. A browser startup failure
+can also exit 1 with `fixture_check_failed` and a null comparison.
+
+Failed runs keep available Playwright traces and screenshots under
+`.local/acceptance/playwright-*/results/`, even with a custom report path.
+The runner prints the directory on failure and removes its own scratch
+directory on success. Keep diagnostics local.
+
+Ismail's pinned hosted web job (#155) will cover these checks after the freeze.
+
 ## Classroom photo mock
 
 On the session roster, select **Choose a classroom photo** to upload a synthetic
