@@ -16,6 +16,10 @@ x-kafka: &kafka
     KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 3
     KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 2
     KAFKA_HEAP_OPTS: -Xms128m -Xmx384m
+    # On each broker's named volume (mounted at /var/lib/kafka/data, where it replaces the image
+    # VOLUME), one folder below its root, as in the chart. Unset, the broker logs to
+    # /tmp/kafka-logs in the container layer and the volume stays empty (#210).
+    KAFKA_LOG_DIRS: /var/lib/kafka/data/kraft
   mem_limit: 768m
   security_opt: [no-new-privileges:true]
 services:
