@@ -473,14 +473,37 @@ class YDiff(unittest.TestCase):
         self.assertIn(AfterThePublish.FIXTURE, release_values.Y_PIN_FILES)
         for rel in release_values.Y_PIN_FILES:
             self.assertTrue((ROOT / rel).is_file(), rel)
-        publisher = ROOT / 'scripts/build/publish_service_images.py'  # #208; on this branch after the dev merge
-        if publisher.is_file():
-            tree = ast.parse(publisher.read_text(encoding='utf-8'))
-            found = {node.targets[0].id: node.value.value for node in tree.body
-                     if isinstance(node, ast.Assign) and len(node.targets) == 1
-                     and getattr(node.targets[0], 'id', None) in ('MANIFEST', 'FIXTURE')}
-            self.assertEqual(set(found.values()) | {'infrastructure/kubernetes/values-release.example.yaml'},
-                             set(release_values.Y_PIN_FILES))
+        publisher = ROOT / 'scripts/build/publish_service_images.py'  # #208, on dev since 29c17ee
+        tree = ast.parse(publisher.read_text(encoding='utf-8'))
+        found = {node.targets[0].id: node.value.value for node in tree.body
+                 if isinstance(node, ast.Assign) and len(node.targets) == 1
+                 and getattr(node.targets[0], 'id', None) in ('MANIFEST', 'FIXTURE', 'RELEASE_VALUES')}
+        self.assertEqual(found['RELEASE_VALUES'], 'scripts/checks/release_values.py')
+        self.assertEqual({found['MANIFEST'], found['FIXTURE'], str(release_values.TEMPLATE.relative_to(ROOT))},
+                         set(release_values.Y_PIN_FILES))
+
+    def test_the_publishers_own_pin_step_passes_the_y_check(self):
+        """#208's pin_files on the five services, then release_values --pin-images, as one Y: the files
+        the publisher really writes are exactly the allowed pin files."""
+        sys.path.insert(0, str(ROOT / 'scripts/build'))
+        try:
+            import publish_service_images as publisher
+        finally:
+            sys.path.remove(str(ROOT / 'scripts/build'))
+        pinned = {service: f'ghcr.io/nine11-tech/cirrus-{service}:0.1.0-y@sha256:' + secrets.token_hex(32)
+                  for service in publisher.SERVICES}
+        with contextlib.redirect_stdout(io.StringIO()):
+            publisher.pin_files(self.root, pinned)
+        template = self.root / 'infrastructure/kubernetes/values-release.example.yaml'
+        text, count, problems = release_values.pin_images(template.read_text(encoding='utf-8'),
+                                                          release_values.load_manifest(self.root))
+        self.assertEqual((count, problems), (7, []))
+        template.write_text(text, encoding='utf-8')
+        paths, problems = release_values.y_diff(self.x, self.commit('Y from the publisher'), self.root)
+        self.assertEqual(problems, [])
+        self.assertEqual(sorted(paths), sorted(release_values.Y_PIN_FILES))
+        self.assertEqual(sorted(paths), sorted((publisher.MANIFEST, publisher.FIXTURE,
+                                                str(release_values.TEMPLATE.relative_to(ROOT)))))
 
     def test_the_docs_name_the_real_fixture(self):
         for doc in ('docs/operations/checkpoint2-deploy.md', 'infrastructure/kubernetes/values-release.example.yaml'):
