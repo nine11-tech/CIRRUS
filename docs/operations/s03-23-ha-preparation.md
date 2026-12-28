@@ -78,9 +78,13 @@ Compose project and topic, writes with `acks=all`, stops the elected leader,
 writes while it is down, checks exact records and offsets, restores ISR and
 verifies cleanup. These are local synthetic rehearsals, not tests of the release
 chart, real Kafka TLS or the designated cluster. The post-#210 manual Compose
-rehearsal reported by R5 is recorded in the evidence page; an exact
-`make ha-kafka` rerun remains outstanding. Do not reuse pre-#210 timings as
-volume-backed results.
+rehearsal reported by R5 is recorded in the evidence page; the exact
+`make ha-kafka` and `make ha-attendance` runs later passed on `cea1aa1` as
+[reported by R3](https://github.com/nine11-tech/CIRRUS/pull/206#issuecomment-8165175732).
+Attendance recovery was 0.310 s; Kafka election, recovery through consumption
+and ISR restoration were 14.704 s, 33.571 s and 40.352 s. The evidence page
+separates those exact local runs, R5's manual rehearsal and the earlier
+pre-#210 timings. None is a deployed-cluster result.
 
 ## Real-host evidence and recovery plan
 
