@@ -1,6 +1,7 @@
 # S03-11 migrations image: database/migrate.py and database/roles.py with the psql client.
-# Built from the repository root:
-#   docker buildx build --platform linux/amd64,linux/arm64 -f infrastructure/docker/migrations/Dockerfile .
+# Built and checked from the repository root, reproducibly, with the pinned BuildKit
+# (Dockerfile.dockerignore sends only what the two Jobs run):
+#   python3 -B scripts/checks/service_images.py --build --rebuild --also migrations
 #
 # No package installs: the base is the pinned PostgreSQL image (psql 18, the server's version),
 # and the Python 3.12 interpreter is copied from the pinned python image. Both are Debian
@@ -18,14 +19,15 @@ RUN ln -s python3.12 /usr/local/bin/python3 \
               /usr/local/lib/python3.12/idlelib /usr/local/lib/python3.12/tkinter \
               /usr/local/lib/python3.12/test
 
-# Only what the two Jobs run. migrate.py and roles.py find their SQL next to themselves.
-COPY database/migrate.py database/roles.py /opt/cirrus/database/
-COPY database/migrations /opt/cirrus/database/migrations
-COPY database/roles /opt/cirrus/database/roles
-
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
+# Only what the two Jobs run, root-owned and read-only to the Jobs' user. migrate.py and roles.py
+# find their SQL next to themselves. (database/rollback/ is not here: the chart runs apply only.)
 WORKDIR /opt/cirrus
+COPY --chmod=u=rwX,go=rX database/migrate.py database/roles.py database/
+COPY --chmod=u=rwX,go=rX database/migrations/ database/migrations/
+COPY --chmod=u=rwX,go=rX database/roles/ database/roles/
+# The chart's Job user (serviceSecurity in charts/cirrus/values.yaml).
 USER 10001:10001
 # Not the PostgreSQL server entrypoint: this image runs one-shot commands.
 ENTRYPOINT []

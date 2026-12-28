@@ -35,9 +35,15 @@ leave it empty: the sign-in form then asks for it. A release build (--release, m
 web-image-release) stops before anything is built when it is empty or not the shape Keystone
 gives project IDs (32 lowercase hex digits). Whenever a value is given, it must have that
 shape and the built JavaScript must contain it. Downloads: the base images, npm and the npm packages of the lockfile.
+
+A passing --build --release --rebuild writes .local/teacher-web/build.json: the commit, whether the
+tree was clean before and after, the project ID built in, the archive's SHA-256 and the index
+digest. scripts/build/publish_service_images.py --also teacher-web publishes only an archive that
+record vouches for, and only when its VITE_KEYSTONE_PROJECT_ID is the recorded one.
 Exit 0 = PASS, 1 = FAIL, 2 = usage or Docker problem.
 """
 import argparse
+import hashlib
 import http.client
 import json
 import os
@@ -59,6 +65,7 @@ NGINX = f'{RECIPE}/nginx.conf'
 HEADERS = f'{RECIPE}/security-headers.conf'
 MANIFEST = 'infrastructure/versions.toml'
 OUT = '.local/teacher-web'
+RECORD = 'build.json'
 PLATFORMS = ('linux/amd64', 'linux/arm64')
 # Fixed build time (2026-11-22T00:00:00Z), as in scripts/build/reproducible-sample.sh.
 SOURCE_DATE_EPOCH = '1795305600'
@@ -334,13 +341,88 @@ def docker(*args, check=True, timeout=TIMEOUT, **kwargs):
     return result
 
 
+# The OCI revision label: the commit the image was built from (scripts/release/release.py checks it).
+REVISION_LABEL = 'org.opencontainers.image.revision'
+COMMIT = re.compile(r'[0-9a-f]{40}')
+
+
+def revision_problems(labels, revision=None):
+    """The revision label of one image config: a full commit, and `revision` when it is given."""
+    found = (labels or {}).get(REVISION_LABEL)
+    if not found:
+        return [f'no {REVISION_LABEL} label (scripts/release/release.py refuses an image without it)']
+    if not COMMIT.fullmatch(found):
+        return [f'{REVISION_LABEL} is {found!r}, not a full 40-character commit']
+    if revision is not None and found != revision:
+        return [f'{REVISION_LABEL} is {found}, expected {revision}']
+    return []
+
+
+def oci_labels(archive):
+    """{platform: config labels} of every platform image in a buildctl OCI tar."""
+    with tarfile.open(archive) as tar:
+        def blob(digest):
+            return json.load(tar.extractfile(f'blobs/sha256/{digest.removeprefix("sha256:")}'))
+        top = json.load(tar.extractfile('index.json'))['manifests'][0]['digest']
+        document = blob(top)
+        entries = document['manifests'] if 'manifests' in document else [{'digest': top}]
+        out = {}
+        for entry in entries:
+            config = blob(blob(entry['digest'])['config']['digest'])
+            out[f'{config.get("os")}/{config.get("architecture")}'] = (config.get('config') or {}).get('Labels') or {}
+        return out
+
+
+def source_revision(root):
+    """HEAD of the checkout the build context comes from. The context is the working tree, not a
+    commit, so any change or untracked file means HEAD does not name what would be built."""
+    def git(*args):
+        # -c safe.directory: the checkout may belong to another uid inside the CI container.
+        result = subprocess.run(['git', '-c', f'safe.directory={root}', '-C', str(root), *args],
+                                capture_output=True, text=True, check=False, timeout=60)
+        if result.returncode:
+            raise RuntimeError(f'git {args[0]} in {root} failed: {result.stderr.strip()[-500:]}')
+        return result.stdout
+    commit = git('rev-parse', '--verify', 'HEAD^{commit}').strip()
+    if not COMMIT.fullmatch(commit):
+        raise RuntimeError(f'HEAD of {root} is {commit!r}, not a full commit')
+    changed = git('status', '--porcelain', '--untracked-files=all', '--ignore-submodules=none').splitlines()
+    if changed:
+        listed = ', '.join(line[3:] for line in changed[:5]) + (' ...' if len(changed) > 5 else '')
+        raise RuntimeError(f'the tree in {root} has changes ({listed}); commit first, so the '
+                           f'{REVISION_LABEL} label names exactly what is built')
+    return commit
+
+
+def source_state(root):
+    """(commit, clean) of the checkout: HEAD and whether `git status` lists anything. Build
+    outputs live in .local/, which git ignores, so building does not make the tree dirty."""
+    def git(*args):
+        # -c safe.directory: the checkout may belong to another uid inside the CI container.
+        result = subprocess.run(['git', '-c', f'safe.directory={root}', '-C', str(root), *args],
+                                capture_output=True, text=True, check=False, timeout=60)
+        if result.returncode:
+            raise RuntimeError(f'git {" ".join(args)} failed: {result.stderr.strip()[-300:]}')
+        return result.stdout
+    return git('rev-parse', 'HEAD').strip(), not git('status', '--porcelain', '--untracked-files=all').strip()
+
+
+def file_sha256(path):
+    digest = hashlib.sha256()
+    with open(path, 'rb') as handle:
+        for chunk in iter(lambda: handle.read(1 << 20), b''):
+            digest.update(chunk)
+    return 'sha256:' + digest.hexdigest()
+
+
 def pinned(name, root=ROOT):
     return tomllib.loads((Path(root) / MANIFEST).read_text(encoding='utf-8'))['images'][name]['target']
 
 
-def image_config_problems(info):
+def image_config_problems(info, revision=None):
+    """revision: the commit the label must name; None for an unlabelled local build of a changed tree."""
     config = info.get('Config') or {}
-    problems = []
+    problems = [f'image {p}' for p in revision_problems(config.get('Labels'), revision)] if revision else []
     if config.get('User') != USER:
         problems.append(f'image user is {config.get("User")!r}, expected {USER!r}')
     if f'{PORT}/tcp' not in (config.get('ExposedPorts') or {}):
@@ -368,11 +450,11 @@ def extract_dist(ref, platform, into):
     return Path(into) / PurePosixPath(HTML_ROOT).name, owned
 
 
-def check_image(ref, platform, root=ROOT, project_id=''):
+def check_image(ref, platform, root=ROOT, project_id='', revision=None):
     info = json.loads(docker('image', 'inspect', ref, text=True).stdout)[0]
     arch = f'{info.get("Os")}/{info.get("Architecture")}'
     problems = [] if arch == platform else [f'{ref}: platform {arch}, expected {platform}']
-    problems += [f'{ref}: {p}' for p in image_config_problems(info)]
+    problems += [f'{ref}: {p}' for p in image_config_problems(info, revision)]
     with tempfile.TemporaryDirectory() as temp:
         folder, owned = extract_dist(ref, platform, temp)
         problems += [f'{ref} dist: {p}' for p in dist_problems(folder, project_id)]
@@ -421,8 +503,8 @@ def oci_digests(archive):
 class Builder:
     """A throwaway buildkitd from the pinned BuildKit image, driven with its own buildctl."""
 
-    def __init__(self, root, project_id=''):
-        self.project_id = project_id
+    def __init__(self, root, project_id='', revision=None):
+        self.project_id, self.revision = project_id, revision
         self.root, self.out = Path(root).resolve(), Path(root).resolve() / OUT
         self.name = f'cirrus-web-buildkit-{uuid.uuid4().hex[:10]}'
         self.image = pinned('buildkit', root)
@@ -447,6 +529,10 @@ class Builder:
                 '--opt', f'build-arg:SOURCE_DATE_EPOCH={SOURCE_DATE_EPOCH}', '--output', output]
         if self.project_id:
             args += ['--opt', f'build-arg:{PROJECT_SETTING}={self.project_id}']
+        if self.revision:
+            if not COMMIT.fullmatch(self.revision):
+                raise RuntimeError(f'revision {self.revision!r} is not a full commit')
+            args += ['--opt', f'label:{REVISION_LABEL}={self.revision}']
         result = docker(*args, *(['--no-cache'] if no_cache else []), check=False, text=True)
         if result.returncode:
             raise RuntimeError(f'buildctl build failed:\n{result.stderr[-6000:]}')
@@ -458,12 +544,28 @@ def build(root=ROOT, rebuild=False, project_id='', release=False):
     if problems:
         return problems
     kind = 'release' if release else 'local'
-    with Builder(root, project_id) as builder:
+    (root / OUT / RECORD).unlink(missing_ok=True)
+    try:
+        start = source_state(root)
+    except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+        # Not a git checkout: the image is built and checked, but no record vouches for it.
+        print(f'no build record: {error}')
+        start = None
+    if release and not (start and start[1]):
+        # The release image carries the revision label, which must name exactly what is built.
+        return [f'a release build needs a clean checkout (git status lists nothing): it is labelled '
+                f'{REVISION_LABEL} = HEAD' + ('' if start else ' and this is not a git checkout')]
+    revision = start[0] if start and start[1] else None
+    with Builder(root, project_id, revision) as builder:
         print(f'buildkit={builder.image}\nplatforms={",".join(PLATFORMS)}\nSOURCE_DATE_EPOCH={SOURCE_DATE_EPOCH}'
-              f'\nbuild={kind}\n{PROJECT_SETTING}={project_id or "(empty: the sign-in form asks for it)"}')
+              f'\nbuild={kind}\n{PROJECT_SETTING}={project_id or "(empty: the sign-in form asks for it)"}'
+              f'\n{REVISION_LABEL}={revision or "(none: the tree has changes, a local build only)"}')
         builder.build(PLATFORMS, 'type=oci,dest=/out/image.tar,rewrite-timestamp=true')
         index, manifests = oci_digests(builder.out / 'image.tar')
         print(f'index digest: {index}')
+        if revision:
+            for platform, labels in sorted(oci_labels(builder.out / 'image.tar').items()):
+                problems += [f'{platform} (OCI index): {p}' for p in revision_problems(labels, revision)]
         for platform in PLATFORMS:
             if platform not in manifests:
                 problems.append(f'{platform}: not in the image index')
@@ -477,13 +579,22 @@ def build(root=ROOT, rebuild=False, project_id='', release=False):
             print(f'{platform}: manifest {manifest} config {config} loaded as {tag}')
             if loaded != config:
                 problems.append(f'{platform}: loaded image {loaded} is not the indexed one ({config})')
-            problems += check_image(tag, platform, root, project_id)
+            problems += check_image(tag, platform, root, project_id, revision)
         if rebuild:
             builder.build(PLATFORMS, 'type=oci,dest=/out/rebuild.tar,rewrite-timestamp=true', no_cache=True)
             again, _ = oci_digests(builder.out / 'rebuild.tar')
             print(f'rebuild index digest: {again}')
             if again != index:
                 problems.append(f'rebuild without cache gave {again}, first build {index}')
+        if not problems and rebuild and revision:
+            end = source_state(root)
+            record = {'commit': start[0], 'clean': start[1] and end[1] and start[0] == end[0],
+                      'platforms': list(PLATFORMS), 'rebuild': True, 'release': release, 'buildkit': builder.image,
+                      'source_date_epoch': SOURCE_DATE_EPOCH, 'project_id': project_id, 'revision': revision,
+                      'archive': 'image.tar', 'sha256': file_sha256(builder.out / 'image.tar'), 'index': index,
+                      'manifests': {p: m for p, (m, _) in manifests.items()}}
+            (builder.out / RECORD).write_text(json.dumps(record, indent=2, sort_keys=True) + '\n', encoding='utf-8')
+            print(f'record {OUT}/{RECORD}: commit {record["commit"]}, clean {record["clean"]}, {kind}')
     return problems
 
 
