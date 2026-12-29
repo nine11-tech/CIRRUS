@@ -1,0 +1,9 @@
+# Build context of the migrations image: only what its two Jobs run (scripts/checks/service_images.py
+# --config checks that these are exactly the files the image needs).
+*
+!database/migrate.py
+!database/roles.py
+!database/migrations/
+!database/roles/
+**/__pycache__
+**/*.py[co]

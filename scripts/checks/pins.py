@@ -45,7 +45,9 @@ KUBERNETES = 'infrastructure/kubernetes'
 # never be pulled by mistake. Only render fixtures may use it.
 PLACEHOLDER_REF = re.compile(r'^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._+-]*placeholder[A-Za-z0-9._+-]*'
                              r'@sha256:0{64}$')
-PLACEHOLDER_DIRS = ('infrastructure/kubernetes/fixtures/',)
+# The release values template (S03-24) names the placeholders as the images still to fill in;
+# scripts/checks/release_values.py refuses it until each is a pinned digest.
+PLACEHOLDER_DIRS = ('infrastructure/kubernetes/fixtures/', 'infrastructure/kubernetes/values-release.example.yaml')
 
 
 def yaml_values(key, text, rel):
