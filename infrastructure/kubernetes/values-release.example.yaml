@@ -41,13 +41,13 @@ gateway:
 services:
   auth:
     # Published digest from #208 (@oubellaismail).
-    image: ghcr.io/nine11-tech/cirrus-auth:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: ghcr.io/nine11-tech/cirrus-auth:git-4615b4d9f3f5@sha256:95c7dda27b30868efd323600abb794f451ef434c297e31138ebfbe7927618f5e
     env:
       # Project of the Keystone validation credential (from @khalidfaqir, private).
       CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
   students:
     # Published digest from #208 (@oubellaismail).
-    image: ghcr.io/nine11-tech/cirrus-students:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: ghcr.io/nine11-tech/cirrus-students:git-4615b4d9f3f5@sha256:38e4ad5fb556a093fba0143961f82d08fe45b970343b71783f71ac4b1d9e1d38
     env:
       # The CIRRUS project the roster belongs to; a module of cirrus-module-scopes must be on it
       # (from @khalidfaqir, private).
@@ -55,7 +55,7 @@ services:
       CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
   attendance:
     # Published digest from #208 (@oubellaismail).
-    image: ghcr.io/nine11-tech/cirrus-attendance:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: ghcr.io/nine11-tech/cirrus-attendance:git-4615b4d9f3f5@sha256:41e88b19294c6e13e0395c0007e0b77e388809bd1e8a8068492463d5de2c0bb0
     env:
       # From @khalidfaqir (Keystone and Swift values, sent privately). The photos live in the
       # CIRRUS project's own Swift account: Attendance refuses a Swift project other than its own.
@@ -72,13 +72,13 @@ services:
   attendance-finalizer:
     # The attendance image from #208 (@oubellaismail), the same digest as services.attendance.
     # It has no other input: its settings are fixed by the chart (#205).
-    image: ghcr.io/nine11-tech/cirrus-attendance:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: ghcr.io/nine11-tech/cirrus-attendance:git-4615b4d9f3f5@sha256:41e88b19294c6e13e0395c0007e0b77e388809bd1e8a8068492463d5de2c0bb0
   notifications:
     # Published digest from #208 (@oubellaismail).
-    image: ghcr.io/nine11-tech/cirrus-notifications:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: ghcr.io/nine11-tech/cirrus-notifications:git-4615b4d9f3f5@sha256:02284bb51668ade3955eb76f0d03892af9f4b48c3c314431b5f541f636e75146
   recognition:
     # Published digest from #208 (@oubellaismail); the read API below runs the same image.
-    image: ghcr.io/nine11-tech/cirrus-recognition:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: ghcr.io/nine11-tech/cirrus-recognition:git-4615b4d9f3f5@sha256:ea8d8f85fe72245c5b32546bb3c03d2cade262901068daf47281727b88beb8b1
     env:
       # Decided by @nine11-tech on #61: 0.5, uncalibrated. It only sets which candidate
       # similarities Recognition reports; it never determines attendance. The teacher enters P/A.
@@ -89,7 +89,7 @@ services:
       CIRRUS_SWIFT_CONTAINER: "PENDING(Swift container for photos; from @khalidfaqir)"
   recognition-api:
     # The recognition image from #208 (@oubellaismail), the same digest as services.recognition.
-    image: ghcr.io/nine11-tech/cirrus-recognition:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: ghcr.io/nine11-tech/cirrus-recognition:git-4615b4d9f3f5@sha256:ea8d8f85fe72245c5b32546bb3c03d2cade262901068daf47281727b88beb8b1
     env:
       CIRRUS_RECOGNITION_PROJECT_ID: "PENDING(CIRRUS project ID; from @khalidfaqir)"
       # CIRRUS_ATTENDANCE_BASE_URL is not set here: the chart builds it from gateway.floatingIp.
@@ -98,8 +98,8 @@ services:
   teacher-web:
     # make web-image-release VITE_KEYSTONE_PROJECT_ID=<CIRRUS project ID>, published digest
     # (@oubellaismail).
-    image: ghcr.io/nine11-tech/cirrus-teacher-web:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    image: ghcr.io/nine11-tech/cirrus-teacher-web:git-4615b4d9f3f5@sha256:6a78d0c3702022e4ae65416ac1c41fed6771807f1ff240bbd95c521ea265186a
 
 migrations:
   # Built from infrastructure/docker/migrations, published digest (@oubellaismail).
-  image: ghcr.io/nine11-tech/cirrus-migrations:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  image: ghcr.io/nine11-tech/cirrus-migrations:git-4615b4d9f3f5@sha256:5d84db153c16c77f63be09d44170a7d33389c08c33473e7403dec7101db344d0

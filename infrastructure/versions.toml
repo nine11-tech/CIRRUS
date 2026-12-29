@@ -238,67 +238,60 @@ status = "candidate"
 # `make k8s-render --release` rejects it.
 
 [images.cirrus-auth]
-current = "built locally from infrastructure/docker/auth, not published"
-target = "TBD"
-placeholder = "ghcr.io/nine11-tech/cirrus-auth:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+current = "ghcr.io/nine11-tech/cirrus-auth:git-4615b4d9f3f5@sha256:95c7dda27b30868efd323600abb794f451ef434c297e31138ebfbe7927618f5e"
+target = "ghcr.io/nine11-tech/cirrus-auth:git-4615b4d9f3f5@sha256:95c7dda27b30868efd323600abb794f451ef434c297e31138ebfbe7927618f5e"
 note = "Built and checked by make service-images (scripts/checks/service_images.py). The published digest is pinned with the other release images."
 evidence = "S03-11"
 owner = "R5"
-status = "tbd"
+status = "candidate"
 
 [images.cirrus-students]
-current = "built locally from infrastructure/docker/students, not published"
-target = "TBD"
-placeholder = "ghcr.io/nine11-tech/cirrus-students:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+current = "ghcr.io/nine11-tech/cirrus-students:git-4615b4d9f3f5@sha256:38e4ad5fb556a093fba0143961f82d08fe45b970343b71783f71ac4b1d9e1d38"
+target = "ghcr.io/nine11-tech/cirrus-students:git-4615b4d9f3f5@sha256:38e4ad5fb556a093fba0143961f82d08fe45b970343b71783f71ac4b1d9e1d38"
 note = "Built and checked by make service-images (scripts/checks/service_images.py). The published digest is pinned with the other release images."
 evidence = "S03-11"
 owner = "R5"
-status = "tbd"
+status = "candidate"
 
 [images.cirrus-attendance]
-current = "built locally from infrastructure/docker/attendance, not published"
-target = "TBD"
-placeholder = "ghcr.io/nine11-tech/cirrus-attendance:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+current = "ghcr.io/nine11-tech/cirrus-attendance:git-4615b4d9f3f5@sha256:41e88b19294c6e13e0395c0007e0b77e388809bd1e8a8068492463d5de2c0bb0"
+target = "ghcr.io/nine11-tech/cirrus-attendance:git-4615b4d9f3f5@sha256:41e88b19294c6e13e0395c0007e0b77e388809bd1e8a8068492463d5de2c0bb0"
 note = "Built and checked by make service-images (scripts/checks/service_images.py). The published digest is pinned with the other release images."
 evidence = "S03-11"
 owner = "R5"
-status = "tbd"
+status = "candidate"
 
 [images.cirrus-notifications]
-current = "built locally from infrastructure/docker/notifications, not published"
-target = "TBD"
-placeholder = "ghcr.io/nine11-tech/cirrus-notifications:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+current = "ghcr.io/nine11-tech/cirrus-notifications:git-4615b4d9f3f5@sha256:02284bb51668ade3955eb76f0d03892af9f4b48c3c314431b5f541f636e75146"
+target = "ghcr.io/nine11-tech/cirrus-notifications:git-4615b4d9f3f5@sha256:02284bb51668ade3955eb76f0d03892af9f4b48c3c314431b5f541f636e75146"
 note = "Built and checked by make service-images (scripts/checks/service_images.py). The published digest is pinned with the other release images."
 evidence = "S03-11"
 owner = "R5"
-status = "tbd"
+status = "candidate"
 
 [images.cirrus-recognition]
-current = "built locally from infrastructure/docker/recognition, not published"
-target = "TBD"
-placeholder = "ghcr.io/nine11-tech/cirrus-recognition:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+current = "ghcr.io/nine11-tech/cirrus-recognition:git-4615b4d9f3f5@sha256:ea8d8f85fe72245c5b32546bb3c03d2cade262901068daf47281727b88beb8b1"
+target = "ghcr.io/nine11-tech/cirrus-recognition:git-4615b4d9f3f5@sha256:ea8d8f85fe72245c5b32546bb3c03d2cade262901068daf47281727b88beb8b1"
 note = "One image for the worker and the read API (the chart sets the read API's command). Built and checked by make service-images (scripts/checks/service_images.py). The published digest is pinned with the other release images."
 evidence = "S03-11"
 owner = "R5"
-status = "tbd"
+status = "candidate"
 
 [images.cirrus-migrations]
-current = "not built"
-target = "TBD"
-placeholder = "ghcr.io/nine11-tech/cirrus-migrations:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+current = "ghcr.io/nine11-tech/cirrus-migrations:git-4615b4d9f3f5@sha256:5d84db153c16c77f63be09d44170a7d33389c08c33473e7403dec7101db344d0"
+target = "ghcr.io/nine11-tech/cirrus-migrations:git-4615b4d9f3f5@sha256:5d84db153c16c77f63be09d44170a7d33389c08c33473e7403dec7101db344d0"
 note = "Built from infrastructure/docker/migrations/Dockerfile (pinned postgres and python images, no package installs)."
 evidence = "S03-11"
 owner = "R5"
-status = "tbd"
+status = "candidate"
 
 [images.cirrus-teacher-web]
-current = "built locally from infrastructure/docker/teacher-web, not published"
-target = "TBD"
-placeholder = "ghcr.io/nine11-tech/cirrus-teacher-web:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000"
+current = "ghcr.io/nine11-tech/cirrus-teacher-web:git-4615b4d9f3f5@sha256:6a78d0c3702022e4ae65416ac1c41fed6771807f1ff240bbd95c521ea265186a"
+target = "ghcr.io/nine11-tech/cirrus-teacher-web:git-4615b4d9f3f5@sha256:6a78d0c3702022e4ae65416ac1c41fed6771807f1ff240bbd95c521ea265186a"
 note = "The REST build of apps/web (S03-24), built by make web-image. The published digest is pinned with the other release images."
 evidence = "S03-24, #61"
 owner = "R5"
-status = "tbd"
+status = "candidate"
 
 [images.traefik]
 current = "traefik:v3.7.15@sha256:0f6150202bc1fed72a7bd2107460eaa510e5b8a905f3fdb5b84f2c8619c33368"
