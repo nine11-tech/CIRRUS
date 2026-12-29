@@ -5,10 +5,12 @@ Callers must obtain pod and node objects from the live cluster and bind the
 observation to a verified deployed commit before using it for acceptance.
 """
 
+import argparse
 import json
 import posixpath
 import re
 import subprocess
+import sys
 
 IMAGE_ID = re.compile(r"[^\s@]+@(sha256:[a-f0-9]{64})\Z")
 PLATFORMS = {"amd64", "arm64"}
@@ -315,3 +317,23 @@ def observe_workload(workload, pods, nodes, container_name):
         raise ObservationError(f"{workload}: replicas disagree on reference, digest or platform")
     _, reference, image, digest, platform = min(identities)
     return {"workload": workload, "reference": reference, "image": image, "digest": digest, "platform": platform}
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Observe a cluster for diagnostics, not acceptance provenance.")
+    parser.add_argument("--context", required=True, help="Explicit kubectl context to inspect")
+    args = parser.parse_args(argv)
+    try:
+        observed = collect_diagnostics(KubectlReader(args.context))
+    except ObservationError:
+        print("FAIL: cluster observation incomplete or unstable; no diagnostic emitted", file=sys.stderr)
+        return 1
+    result = {"kind": "cirrus.runtime-observation-diagnostic", "acceptanceEvidence": False,
+              "limitations": ["current model files are not proof of bytes loaded by the running process",
+                              "deployed commit is not established"], **observed}
+    print(json.dumps(result, sort_keys=True))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -13,6 +13,15 @@ current recognition model files in the running pod's read-only mount, while
 checking that pod identities, mount specifications and file hashes remain
 stable during the observation.
 
+The optional command below emits a diagnostic JSON object to stdout only after
+all observations succeed. It executes a small read-only hash program in each
+recognition pod and therefore requires the appropriate `kubectl exec` access.
+It does not write a report file. Do not feed its output to the acceptance runner.
+
+```sh
+python3 -B scripts/checks/runtime_provenance_observations.py --context <explicit-context>
+```
+
 The file hashes are **only current on-disk observations**. They do not prove
 which bytes an already-running process loaded. The helpers also do not prove
 which Git commit was deployed. They deliberately do not emit the runner's

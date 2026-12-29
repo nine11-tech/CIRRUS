@@ -1,7 +1,9 @@
 """Unit checks for the incomplete S04-10 runtime observation helpers."""
 
 from copy import deepcopy
+import contextlib
 import hashlib
+import io
 from pathlib import Path
 import subprocess
 import sys
@@ -280,6 +282,32 @@ class ModelFileObservations(unittest.TestCase):
 
             with mock.patch("subprocess.run", side_effect=fake_kubectl), self.assertRaises(ObservationError):
                 KubectlReader("lab").model_file_hashes("cirrus", "worker-a", folder)
+
+
+class DiagnosticCommand(unittest.TestCase):
+    def test_output_is_explicitly_not_acceptance_and_omits_unknown_fields(self):
+        from scripts.checks import runtime_provenance_observations as module
+
+        observed = {"images": [], "current_model_file_hashes_not_loaded_evidence": {}}
+        output = io.StringIO()
+        with mock.patch.object(module, "collect_diagnostics", return_value=observed), contextlib.redirect_stdout(output):
+            self.assertEqual(module.main(["--context", "lab"]), 0)
+        import json
+        result = json.loads(output.getvalue())
+        self.assertEqual(result["kind"], "cirrus.runtime-observation-diagnostic")
+        self.assertIs(result["acceptanceEvidence"], False)
+        self.assertNotIn("models", result)
+        self.assertNotIn("commitSha", result)
+
+    def test_failure_emits_no_partial_result_or_sensitive_error(self):
+        from scripts.checks import runtime_provenance_observations as module
+
+        output, errors = io.StringIO(), io.StringIO()
+        with mock.patch.object(module, "collect_diagnostics", side_effect=ObservationError("sensitive")), \
+             contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+            self.assertEqual(module.main(["--context", "lab"]), 1)
+        self.assertEqual(output.getvalue(), "")
+        self.assertNotIn("sensitive", errors.getvalue())
 
 
 if __name__ == "__main__":
