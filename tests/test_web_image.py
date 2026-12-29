@@ -165,6 +165,12 @@ class Image(unittest.TestCase):
                        'Entrypoint': ['nginx', '-g', 'daemon off;'], 'Cmd': None,
                        'Env': ['PATH=/usr/bin', 'NGINX_VERSION=1.30.6']}}
 
+    def test_loaded_image_id_accepts_both_docker_stores_and_rejects_foreign_content(self):
+        manifest, config = 'sha256:' + 'a' * 64, 'sha256:' + 'b' * 64
+        self.assertTrue(web.loaded_image_matches(config, manifest, config))
+        self.assertTrue(web.loaded_image_matches(manifest, manifest, config))
+        self.assertFalse(web.loaded_image_matches('sha256:' + 'c' * 64, manifest, config))
+
     def problems(self, **config):
         return web.image_config_problems({'Config': {**self.GOOD['Config'], **config}})
 

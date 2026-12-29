@@ -450,6 +450,11 @@ def extract_dist(ref, platform, into):
     return Path(into) / PurePosixPath(HTML_ROOT).name, owned
 
 
+def loaded_image_matches(loaded, manifest, config):
+    """Docker inspect reports a config ID on classic storage or a manifest ID on containerd storage."""
+    return loaded in (config, manifest)
+
+
 def check_image(ref, platform, root=ROOT, project_id='', revision=None):
     info = json.loads(docker('image', 'inspect', ref, text=True).stdout)[0]
     arch = f'{info.get("Os")}/{info.get("Architecture")}'
@@ -577,8 +582,8 @@ def build(root=ROOT, rebuild=False, project_id='', release=False):
             loaded = docker('image', 'inspect', '--format', '{{.Id}}', tag, text=True).stdout.strip()
             manifest, config = manifests[platform]
             print(f'{platform}: manifest {manifest} config {config} loaded as {tag}')
-            if loaded != config:
-                problems.append(f'{platform}: loaded image {loaded} is not the indexed one ({config})')
+            if not loaded_image_matches(loaded, manifest, config):
+                problems.append(f'{platform}: loaded image {loaded} is not the indexed one ({manifest} or {config})')
             problems += check_image(tag, platform, root, project_id, revision)
         if rebuild:
             builder.build(PLATFORMS, 'type=oci,dest=/out/rebuild.tar,rewrite-timestamp=true', no_cache=True)
