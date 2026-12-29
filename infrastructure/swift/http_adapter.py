@@ -282,7 +282,8 @@ class KeystoneApplicationCredentialProvider(_Provider):
         except (ValueError, KeyError, TypeError, AttributeError):
             valid = False
         if not valid:
-            raise SwiftTransportError("Keystone token scope is invalid")
+            self.token = None
+            raise ServiceAuthenticationRequired("Keystone token scope is invalid")
         self.token = headers["X-Subject-Token"]
 
 

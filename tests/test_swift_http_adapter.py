@@ -255,13 +255,15 @@ class SwiftAdapterTests(unittest.TestCase):
         payload = json.loads(opener.requests[0][0].data)
         self.assertEqual(set(payload["auth"]), {"identity"})
         self.assertEqual(provider.storage_url, STORAGE)
-        for claim, replacement in (("project", {"id": "b" * 32}), ("roles", [])):
+        for claim, replacement in (("project", {"id": "b" * 32}), ("roles", []),
+                                   ("methods", ["password"])):
             invalid = {"token": {**response_document["token"], claim: replacement}}
             provider.opener = Opener(Response(201, {"X-Subject-Token": "synthetic-token"},
                                               json.dumps(invalid).encode()))
-            with self.assertRaises(SwiftTransportError):
+            provider.token = "previous-synthetic-token"
+            with self.assertRaises(ServiceAuthenticationRequired):
                 provider.authenticate()
-        self.assertEqual(provider.token, "synthetic-token")
+            self.assertIsNone(provider.token)
 
     def test_endpoint_rejects_http_and_redirects_are_not_followed(self):
         with tempfile.TemporaryDirectory() as folder:
