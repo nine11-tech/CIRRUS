@@ -101,10 +101,14 @@ def oci_archive(path, service, revision):
 class FakeRegistry:
     """Blobs and manifests in memory. auth=True demands a bearer from /token for USER:KEY."""
 
-    def __init__(self, auth=False, serve_other_bytes=False, realm=None):
+    def __init__(self, auth=False, serve_other_bytes=False, realm=None, anonymous_pull=False, manifest_status=None):
         self.blobs, self.manifests, self.uploads = {}, {}, {}
         self.auth, self.serve_other_bytes, self.requests = auth, serve_other_bytes, []
         self.realm = realm
+        # Like GHCR for a public package: anonymous_pull issues a token without credentials for a
+        # pull-only scope and answers 403 to an anonymous scope that asks for push.
+        self.anonymous_pull, self.manifest_status, self.token_scopes = anonymous_pull, manifest_status, []
+        self.token_status = None
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -126,6 +130,14 @@ class FakeRegistry:
                 data = self.rfile.read(length) if length else b''
                 fake.requests.append((self.command, url.path, self.headers.get('Authorization')))
                 if url.path == '/token':
+                    scope = urllib.parse.parse_qs(url.query).get('scope', [''])[0]
+                    fake.token_scopes.append((scope, bool(self.headers.get('Authorization'))))
+                    if fake.token_status:
+                        return self.reply(fake.token_status, b'{"errors":[{"code":"DENIED"}]}')
+                    if fake.anonymous_pull and not self.headers.get('Authorization'):
+                        if scope.split(':')[-1] != 'pull':
+                            return self.reply(403, b'{"errors":[{"code":"DENIED"}]}')
+                        return self.reply(200, json.dumps({'token': 'issued-bearer-value'}).encode())
                     expected = 'Basic ' + base64.b64encode(f'{USER}:{KEY}'.encode()).decode()
                     if self.headers.get('Authorization') != expected:
                         return self.reply(401, b'{"errors":[{"code":"DENIED"}]}')
@@ -152,6 +164,8 @@ class FakeRegistry:
                     return self.reply(200 if (repository, digest) in fake.blobs else 404)
                 if '/manifests/' in url.path:
                     repository, _, reference = url.path[len('/v2/'):].partition('/manifests/')
+                    if fake.manifest_status and self.command == 'GET':
+                        return self.reply(fake.manifest_status, b'{"errors":[{"code":"DENIED"}]}')
                     if self.command == 'PUT':
                         document = json.loads(data)
                         children = [d['digest'] for d in document.get('manifests', [])]
@@ -438,6 +452,88 @@ class PublishTests(unittest.TestCase):
             code, output = self.run_main(registry=registry.registry)
             self.assertEqual(registry.requests, [])
         self.assertEqual(code, 2, output)
+
+    # token scopes (#61): --verify asks only for pull; publishing asks for pull,push
+    def published_then_public(self, registry):
+        """Publish to `registry` without auth, then make it act like GHCR for a public package."""
+        git(self.root, 'checkout', '-q', '--', '.')   # a subtest publishes again from the unpinned tree
+        code, output = self.run_main(registry=registry.registry)
+        self.assertEqual(code, 0, output)
+        registry.auth, registry.anonymous_pull = True, True
+        registry.token_scopes.clear()
+
+    def run_verify(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = publish.main(['--root', str(self.root), '--verify', '--local-registry'])
+        return code, out.getvalue()
+
+    def test_verify_asks_for_a_pull_only_scope_and_passes_anonymously(self):
+        with FakeRegistry() as registry:
+            self.published_then_public(registry)
+            code, output = self.run_verify()
+            self.assertEqual(code, 0, output)
+            self.assertIn('PASS: the 5 pinned images read back', output)
+            self.assertEqual(sorted(registry.token_scopes),
+                             sorted((f'repository:nine11-tech/cirrus-{s}:pull', False) for s in publish.SERVICES))
+            self.assertTrue(all(auth in (None, 'Bearer issued-bearer-value') for *_, auth in registry.requests))
+
+    def test_verify_with_credentials_still_asks_only_for_pull(self):
+        with FakeRegistry() as registry:
+            self.published_then_public(registry)
+            registry.anonymous_pull = False
+            out = io.StringIO()
+            with mock.patch.dict(os.environ, {publish.ENV_USER: USER, publish.ENV_KEY: KEY}), \
+                    contextlib.redirect_stdout(out):
+                problems = publish.verify(self.root, True, anonymous=False)
+            self.assertEqual(problems, [], out.getvalue())
+            self.assertEqual(sorted(registry.token_scopes),
+                             sorted((f'repository:nine11-tech/cirrus-{s}:pull', True) for s in publish.SERVICES))
+
+    def test_publish_still_asks_for_pull_and_push(self):
+        with FakeRegistry(auth=True) as registry, \
+                mock.patch.dict(os.environ, {publish.ENV_USER: USER, publish.ENV_KEY: KEY}):
+            code, output = self.run_main(registry=registry.registry)
+            self.assertEqual(code, 0, output)
+            scopes = {scope for scope, _ in registry.token_scopes}
+            self.assertEqual(scopes, {f'repository:nine11-tech/cirrus-{s}:pull,push' for s in publish.SERVICES})
+            self.assertTrue(all(sent for _, sent in registry.token_scopes))
+
+    def test_a_push_scope_without_credentials_is_refused_like_ghcr(self):
+        """The fake is a real check: an anonymous pull,push token request gets 403, as on GHCR."""
+        with FakeRegistry() as registry:
+            self.published_then_public(registry)
+            client = publish.Registry(registry.registry.split('/')[0], plain_http=True, push=True)
+            with self.assertRaises(publish.RegistryError) as raised:
+                client.manifest_digest('nine11-tech/cirrus-auth', 'sha256:' + '0' * 64)
+            self.assertIn('refused (403) an anonymous pull,push token', str(raised.exception))
+
+    def test_verify_fails_closed_when_the_token_is_refused(self):
+        # 401: no anonymous tokens at all; 403: a private package refuses even a pull-only scope
+        for status in (401, 403):
+            with self.subTest(status=status), FakeRegistry() as registry:
+                self.published_then_public(registry)
+                registry.anonymous_pull = False
+                registry.token_status = None if status == 401 else 403
+                code, output = self.run_verify()
+                self.assertEqual(code, 1, output)
+                self.assertNotIn('PASS', output)
+                for service in publish.SERVICES:
+                    self.assertIn(f'FAIL: cirrus-{service}: 127.0.0.1:', output)
+                self.assertIn(f'the token service refused ({status}) an anonymous pull token '
+                              f'for nine11-tech/cirrus-auth; is the package public?', output)
+
+    def test_verify_fails_closed_when_the_manifest_read_is_refused(self):
+        for status in (401, 403):
+            with self.subTest(status=status), FakeRegistry() as registry:
+                self.published_then_public(registry)
+                registry.manifest_status = status
+                code, output = self.run_verify()
+                self.assertEqual(code, 1, output)
+                self.assertNotIn('PASS', output)
+                for service in publish.SERVICES:
+                    self.assertIn(f'FAIL: cirrus-{service}: nine11-tech/cirrus-{service}: read back sha256:', output)
+                self.assertIn(f'HTTP {status}', output)
 
     # refusals before any network use
     def assertRefused(self, fragment, *args, commit=None):
