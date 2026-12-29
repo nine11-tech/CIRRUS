@@ -183,10 +183,11 @@ class RecognitionWorkerTests(unittest.TestCase):
                                          max_photo_bytes=1024)
             worker = self.worker(adapter, lambda image: "completed", make_id=ids())
             broker, (key, value) = Broker(), self.record()
-            with self.subTest(claim=claim), self.assertRaises(ServiceAuthenticationRequired):
-                process_message(worker, broker, Message(key, value))
-            self.assertEqual((broker.published, broker.committed, worker.jobs), ([], [], {}))
-            self.assertEqual(len(opener.requests), 1)
+            with self.subTest(claim=claim):
+                with self.assertRaises(ServiceAuthenticationRequired):
+                    process_message(worker, broker, Message(key, value))
+                self.assertEqual((broker.published, broker.committed, worker.jobs), ([], [], {}))
+                self.assertEqual(len(opener.requests), 1)
 
     def test_storage_failure_is_retried_with_backoff_then_recognized(self):
         adapter = FlakyAdapter(failures=2)

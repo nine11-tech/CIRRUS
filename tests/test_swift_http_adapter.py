@@ -256,6 +256,7 @@ class SwiftAdapterTests(unittest.TestCase):
         self.assertEqual(set(payload["auth"]), {"identity"})
         self.assertEqual(provider.storage_url, STORAGE)
         for claim, replacement in (("project", {"id": "b" * 32}), ("roles", []),
+                                   ("roles", [{"name": "cirrus-swift-reader"}, {"name": "admin"}]),
                                    ("methods", ["password"])):
             invalid = {"token": {**response_document["token"], claim: replacement}}
             provider.opener = Opener(Response(201, {"X-Subject-Token": "synthetic-token"},
@@ -264,6 +265,16 @@ class SwiftAdapterTests(unittest.TestCase):
             with self.assertRaises(ServiceAuthenticationRequired):
                 provider.authenticate()
             self.assertIsNone(provider.token)
+
+        missing_methods = {**response_document["token"]}
+        missing_methods.pop("methods")
+        for body in (json.dumps({"token": missing_methods}).encode(), b"not-json", b"[" * 10000):
+            with self.subTest(size=len(body)):
+                provider.opener = Opener(Response(201, {"X-Subject-Token": "synthetic-token"}, body))
+                provider.token = "previous-synthetic-token"
+                with self.assertRaises(ServiceAuthenticationRequired):
+                    provider.authenticate()
+                self.assertIsNone(provider.token)
 
     def test_endpoint_rejects_http_and_redirects_are_not_followed(self):
         with tempfile.TemporaryDirectory() as folder:
