@@ -48,6 +48,16 @@ else: the publish of #208 pins the digests built from X in `infrastructure/versi
 step `make pins` fails on Y: the template would still name placeholders that versions.toml no
 longer lists.
 
+Release images come only from GHCR: `make pins`, and step 4's check through
+`k8s_render.py --release`, refuse any pinned `cirrus-*` image that is not exactly
+`ghcr.io/nine11-tech/cirrus-<name>[:tag]@sha256:<64 hex>`
+([scripts/checks/release_registry.py](../../scripts/checks/release_registry.py)). So a Y pinned
+from the publish dry run's local registry fails. Never set `CIRRUS_LOCAL_RELEASE_REGISTRY`, the
+dry run's opt-in ([infrastructure/kubernetes/README.md](../../infrastructure/kubernetes/README.md#why-it-is-built-this-way)),
+while you build or check X or Y. `make pins` prints a `NOTE:` line whenever it is set. On a tree
+without this check, confirm by hand that every pinned `cirrus-*` image in
+`infrastructure/versions.toml` and in the filled values starts with `ghcr.io/nine11-tech/`.
+
 Before committing Y, run `make pins` in its clone. Once Y is committed, and before any image is
 deployed from it, review the X-to-Y diff. The check refuses Y unless it descends from X and
 changes only those files, and it lists every other file Y changes:
@@ -255,7 +265,8 @@ Offline, with synthetic inputs and the pinned images:
   `K3S=1`, `--apply` creates and then updates every object on a local, empty, pinned k3s, the
   stored values equal the inputs, and no kubectl argv holds a value.
 - `make release-values-check`: the template refuses every pending input. Filled with
-  synthetic values, it passes the release render.
+  synthetic values, it passes the release render. With a CIRRUS image moved to
+  `localhost/nine11-tech` it fails, and it passes only with the dry run's opt-in.
 - `make test`: every validation rule of `deploy_objects.py` and `service_scopes.py` has a
   failing case (tests/test_deploy_objects.py). The service map is read by the Students,
   Attendance and Recognition validators themselves.

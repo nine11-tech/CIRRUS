@@ -8,7 +8,8 @@ scripts/checks/k8s_yaml2json turns the rendered YAML into JSON, so no YAML libra
 The manifests are then checked:
 
   images     every container image is name:tag@sha256:<digest> and listed in versions.toml
-             (a "tbd" placeholder is accepted, except with --release)
+             (a "tbd" placeholder is accepted, except with --release); with --release, every
+             CIRRUS image is ghcr.io/nine11-tech/cirrus-<name> (release_registry.py)
   resources  every container has CPU and memory requests and limits
   security   non-root, no privilege escalation, all capabilities dropped, read-only root
              filesystem (Kafka is the one reviewed exception), seccomp RuntimeDefault, no host
@@ -69,6 +70,7 @@ import urllib.parse
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import web_image  # noqa: E402
+import release_registry  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
 CHART = 'infrastructure/kubernetes/charts/cirrus'
@@ -486,6 +488,9 @@ def check_images(docs, pinned, placeholders, release=False):
                     problems.append(f'{where}: image "{ref}" is a placeholder; a release needs the built image')
             elif ref not in pinned:
                 problems.append(f'{where}: image "{ref}" is not listed in {MANIFEST}')
+            elif release:
+                # A release runs CIRRUS images only from ghcr.io/nine11-tech (release_registry.py).
+                problems += [f'{where}: {p}' for p in release_registry.problems(ref)]
     return problems
 
 
