@@ -1,0 +1,6 @@
+{
+  "$comment": "S03-13 synthetic consumer-group lag of recognition on photo.stored, one sample per 15 s HPA sync: idle, a lag just under the threshold, a burst of about 120 class photos (six sessions uploading at once), draining, then an idle tail long enough for scale-down. Not a measured trace.",
+  "interval_seconds": 15,
+  "lag": [0, 0, 0, 4, 9, 25, 60, 95, 120, 118, 100, 82, 61, 44, 28, 15, 7, 2, 0,
+          0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+}

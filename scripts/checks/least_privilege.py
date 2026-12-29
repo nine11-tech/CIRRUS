@@ -1,11 +1,8 @@
 """Validate redacted Keystone/Swift traces in fixture or captured-record mode."""
 import argparse
 import json
-import os
 import re
-import stat
 from pathlib import Path
-from urllib.parse import urlsplit
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -29,7 +26,7 @@ def reader_access_rules(project_id):
     return [
         {"service": "object-store", "method": method,
          "path": f"/v1/AUTH_{project_id}/{container}/**"}
-        for container in ("cirrus-photos", "cirrus-references")
+        for container in ("cirrus-photos",)
         for method in ("GET", "HEAD")
     ]
 
@@ -41,7 +38,7 @@ def validate_access_rules(rules, project_id):
                    for rule in rules)
             or any(rule not in expected for rule in rules)
             or any(rules.count(rule) != 1 for rule in expected)):
-        raise PolicyError("reader access rules must allow only GET/HEAD on the two project containers")
+        raise PolicyError("reader access rules must allow only GET/HEAD on the project photo container")
     return True
 
 
@@ -49,54 +46,6 @@ class PolicyError(ValueError):
     """A safe-to-display policy fixture error."""
 
 
-def load_service_credential(path):
-    """Read a private runtime file; never include its values in exceptions.
-
-    The caller must keep the returned mapping private. This validates credential
-    handling, not Keystone authentication or Swift authorization.
-    """
-    flags = os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK
-    try:
-        fd = os.open(path, flags)
-    except (OSError, TypeError, ValueError):
-        raise PolicyError("cannot open protected application credential file") from None
-    try:
-        info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.geteuid()
-                or stat.S_IMODE(info.st_mode) != 0o600 or info.st_nlink != 1):
-            raise PolicyError("credential file must be owned by this account, regular, single-link and mode 0600")
-        if info.st_size > 16384:
-            raise PolicyError("credential file exceeds the size limit")
-        with os.fdopen(fd, "rb", closefd=False) as stream:
-            raw = stream.read(16385)
-        if len(raw) > 16384:
-            raise PolicyError("credential file exceeds the size limit")
-        try:
-            credential = json.loads(raw)
-        except (ValueError, UnicodeError):
-            raise PolicyError("credential file must contain valid JSON") from None
-    finally:
-        os.close(fd)
-    fields = {"auth_type", "auth_url", "application_credential_id", "application_credential_secret"}
-    if not isinstance(credential, dict) or set(credential) != fields:
-        raise PolicyError("credential file must contain only the application credential fields")
-    if credential["auth_type"] != AUTH_TYPE:
-        raise PolicyError("service credentials must use v3applicationcredential")
-    for key in ("auth_url", "application_credential_id", "application_credential_secret"):
-        value = credential[key]
-        if not isinstance(value, str) or not value.strip() or any(ord(c) < 32 for c in value):
-            raise PolicyError("application credential fields must be nonempty strings without control characters")
-    try:
-        endpoint = urlsplit(credential["auth_url"])
-        valid = (endpoint.scheme == "https" and endpoint.hostname and endpoint.port != 0
-                 and not endpoint.username and not endpoint.password
-                 and not endpoint.query and not endpoint.fragment
-                 and endpoint.path.rstrip("/").endswith("/v3"))
-    except ValueError:
-        valid = False
-    if not valid:
-        raise PolicyError("Keystone auth URL must be an HTTPS v3 endpoint without embedded credentials")
-    return credential
 
 
 def validate_trace(document, *, live=False):
@@ -130,7 +79,10 @@ def validate_trace(document, *, live=False):
         raise PolicyError("trace must contain exactly four required request cases")
     by_case = {}
     for item in requests:
-        if not isinstance(item, dict) or set(item) != TRACE_FIELDS:
+        expected_fields = TRACE_FIELDS
+        if live and isinstance(item, dict) and item.get("case") in {"write_denied", "cross_project_denied"}:
+            expected_fields = TRACE_FIELDS | {"same_token_control_status"}
+        if not isinstance(item, dict) or set(item) != expected_fields:
             raise PolicyError("request trace contains missing or unsupported fields; tokens and headers are forbidden")
         case = item["case"]
         if not isinstance(case, str) or isinstance(item["status"], bool) or not isinstance(item["status"], int):
@@ -149,16 +101,21 @@ def validate_trace(document, *, live=False):
         raise PolicyError("scoped reader must GET an object in its project successfully")
 
     write = by_case["write_denied"]
-    if not _request(write, "PUT", "object.write", authenticated=True, status={403},
+    if live and (type(write["same_token_control_status"]) is not int or write["same_token_control_status"] != 200):
+        raise PolicyError("write denial requires a same-token successful read control")
+    if not _request(write, "PUT", "object.write", authenticated=True, status={401, 403} if live else {403},
                     scope_project=project_id, target_project=project_id, auth_type=AUTH_TYPE):
         raise PolicyError("reader credential must be denied object writes")
 
     cross_project = by_case["cross_project_denied"]
+    if live and (type(cross_project["same_token_control_status"]) is not int
+                 or cross_project["same_token_control_status"] != 200):
+        raise PolicyError("cross-project denial requires a same-token successful read control")
     target = cross_project["target_project_id"]
     valid_target = (isinstance(target, str) and target != project_id
                     and (bool(re.fullmatch(r"[0-9a-f]{32}", target)) if live
                          else target.startswith("synthetic-project-")))
-    if not valid_target or not _request(cross_project, "GET", "object.read", authenticated=True, status={403, 404},
+    if not valid_target or not _request(cross_project, "GET", "object.read", authenticated=True, status={401, 403} if live else {403},
                     scope_project=project_id, target_project=target, auth_type=AUTH_TYPE):
         raise PolicyError("reader credential must be denied outside its project")
 

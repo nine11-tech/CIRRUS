@@ -1,0 +1,49 @@
+{
+  "schema_version": 1,
+  "observed_at": 1800000000.06,
+  "operations": [
+    [
+      "attendance",
+      "attendance.finalize",
+      "success",
+      1
+    ],
+    [
+      "attendance",
+      "attendance.reconcile",
+      "success",
+      1
+    ],
+    [
+      "attendance",
+      "attendance.review",
+      "success",
+      1
+    ],
+    [
+      "attendance",
+      "kafka.publish",
+      "success",
+      1
+    ],
+    [
+      "attendance",
+      "photo.store",
+      "success",
+      1
+    ],
+    [
+      "recognition",
+      "kafka.publish",
+      "success",
+      1
+    ],
+    [
+      "recognition",
+      "recognition.process",
+      "success",
+      1
+    ]
+  ],
+  "errors": []
+}

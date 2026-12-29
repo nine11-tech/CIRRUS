@@ -1,0 +1,597 @@
+# S03-11 default release values. infrastructure/kubernetes/README.md explains each choice.
+#
+# Rules this chart enforces (schema, templates and `make k8s-render`):
+#   - every image is one reference name:tag@sha256:<digest> listed in infrastructure/versions.toml;
+#     service images have no default and must be set per environment;
+#   - every container has CPU and memory requests and limits;
+#   - containers run non-root, without privilege escalation, with all capabilities dropped;
+#   - credentials come only from Secrets that already exist in the namespace, through
+#     secretKeyRef. The chart never creates a Secret and values never hold a credential.
+#
+# Resource names are fixed (cirrus-<component>): one release per namespace.
+
+# Node pools from apps/web/architecture/deployment.drawio and
+# infrastructure/architecture/single-host-plan.json. Each worker is labelled when it joins
+# k3s (--node-label cirrus.nine11.tech/pool=<pool>); cirrus-control runs no application pod.
+pools:
+  general:
+    nodeSelector:
+      cirrus.nine11.tech/pool: general
+    tolerations: []
+  recognition:
+    nodeSelector:
+      cirrus.nine11.tech/pool: recognition
+    # Matches an optional taint that keeps other pods off the inference VM.
+    tolerations:
+      - key: cirrus.nine11.tech/pool
+        operator: Equal
+        value: recognition
+        effect: NoSchedule
+
+imagePullPolicy: IfNotPresent
+
+# The S03-18 gateway, as the services inside the cluster reach it (#61, option A).
+#   floatingIp  the Neutron floating IP of cirrus-general, a literal IPv4 or IPv6 address.
+#               Required, no default: it does not exist until the deploy. The gateway
+#               certificate is IP-only (S03-17), so no host name can stand in for it. The chart
+#               builds each service's gatewayEnv URL from it (https://<floatingIp><path>, IPv6
+#               in brackets), and the render fails if it is missing or not an address.
+gateway:
+  floatingIp: ""
+
+# Pod identity for the service images (a numeric, non-root user the images must define).
+serviceSecurity:
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+
+# Application services. Per service:
+#   image        required per environment, no default (see fixtures/ for the render fixture)
+#   pool         general | recognition, as placed in the deployment diagram
+#   port         the HTTP port, if the service listens (no port: no Service, no containerPort)
+#   command      optional container command, for a second entry point in the same image
+#   env          plain settings only; a name that looks like a credential is rejected, and an
+#                empty value is rejected so every deployment input must be set
+#   secretEnv    ENV_NAME -> {name, key} of an existing Secret, rendered as secretKeyRef
+#   credentialFiles  ENV_NAME -> {name, key} of an existing Secret, for services that read a
+#                credential file (owner-only, mode 0400/0600, single link, no symlink). An init
+#                container running as the service user copies the key into an in-memory
+#                emptyDir with mode 0400; the service mounts that read-only and ENV_NAME holds
+#                the path. The Secret volume itself is mounted only in the init container.
+#   configFiles  ENV_NAME -> {configMap, key} of an existing ConfigMap, mounted read-only
+#                (non-secret files such as a CA bundle); ENV_NAME holds the path. A file the
+#                code reads as private (owner-only, no symlink) cannot come from here: the
+#                render check refuses a ConfigMap for each of them (PRIVATE_FILES)
+#   modelCache   recognition only: {claimName} of an existing PersistentVolumeClaim with the
+#                pinned model files, mounted read-only at CIRRUS_RECOGNITION_MODEL_CACHE
+#   autoscaling  reserved for S03-13 (KEDA); must stay disabled until that template lands
+#   ingress      reserved for S03-18 (gateway); must stay disabled until that template lands
+services:
+  auth:
+    # The Auth API (services/auth/__main__.py): GET /api/v1/auth/me and access checks, with
+    # identities from Keystone only (auth_validator). It gives services no rights, so it reads
+    # no service map. The synthetic demo (--synthetic, CIRRUS_AUTH_MODE=fake) is refused here.
+    enabled: true
+    pool: general
+    replicas: 1
+    port: 8080
+    command: ["python3", "-B", "-m", "services.auth"]
+    args: []
+    env:
+      # An IPv4 address or a host name only, never IPv6 (services/startup.py bind_address).
+      CIRRUS_AUTH_BIND_HOST: 0.0.0.0
+      CIRRUS_AUTH_PORT: "8080"
+      # Project of the Keystone validation credential (services/auth/keystone.py).
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: ""
+    credentialFiles:
+      # The Keystone validator's private files, the same Secrets as attendance's.
+      CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE:
+        name: cirrus-keystone-validation
+        key: credential.json
+      CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE:
+        name: cirrus-module-scopes
+        key: module-scopes.json
+    configFiles:
+      # The same Keystone CA, key ca.crt (see attendance).
+      CIRRUS_KEYSTONE_CA_FILE:
+        configMap: cirrus-keystone-ca
+        key: ca.crt
+    # /healthz answers without Keystone or a database (services/auth/README.md). Readiness
+    # only: a Keystone outage must not restart the process.
+    probes:
+      readinessProbe:
+        httpGet: {path: /healthz, port: http}
+        periodSeconds: 10
+        timeoutSeconds: 7
+        failureThreshold: 3
+    resources:
+      requests: {cpu: 50m, memory: 96Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+    autoscaling: {enabled: false}
+    ingress: {enabled: false}
+
+  students:
+    # The Students API (services/students/__main__.py), identities from Keystone only
+    # (students_validator). Every setting is required; the DSN comes only from its file, and
+    # the service refuses any libpq variable (PGHOST, PGPASSWORD, ...) in its environment.
+    enabled: true
+    pool: general
+    replicas: 1
+    port: 8080
+    command: ["python3", "-B", "-m", "services.students"]
+    args: []
+    env:
+      # An IPv4 address or a host name only, never IPv6 (services/startup.py bind_address).
+      CIRRUS_STUDENTS_BIND_HOST: 0.0.0.0
+      CIRRUS_STUDENTS_PORT: "8080"
+      # Deployment inputs, no default: set them per environment.
+      # The CIRRUS project this deployment's database belongs to; a module of the scopes
+      # file must belong to it.
+      CIRRUS_STUDENTS_PROJECT_ID: ""
+      # Project of the Keystone validation credential (services/auth/keystone.py).
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: ""
+    credentialFiles:
+      # One line: the PostgreSQL DSN of the students_api role (database/roles/students_api.sql),
+      # the login the database roles Job sets from the same Secret.
+      CIRRUS_STUDENTS_DSN_FILE:
+        name: cirrus-students-db
+        key: dsn
+      # The Keystone validator's private files, the same Secrets as attendance's.
+      CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE:
+        name: cirrus-keystone-validation
+        key: credential.json
+      CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE:
+        name: cirrus-module-scopes
+        key: module-scopes.json
+      # Required here: Attendance's service user needs students.roster.read in it.
+      CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE:
+        name: cirrus-service-identities
+        key: service-identities.json
+    configFiles:
+      # The same Keystone CA, key ca.crt (see attendance).
+      CIRRUS_KEYSTONE_CA_FILE:
+        configMap: cirrus-keystone-ca
+        key: ca.crt
+    # /healthz runs SELECT 1 with the DSN's 5 s connect_timeout (services/students/store.py),
+    # so the probe waits longer than that. Readiness only: a database outage must not restart
+    # the process (services/students/README.md).
+    probes:
+      readinessProbe:
+        httpGet: {path: /healthz, port: http}
+        periodSeconds: 10
+        timeoutSeconds: 7
+        failureThreshold: 3
+    resources:
+      requests: {cpu: 50m, memory: 128Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+    autoscaling: {enabled: false}
+    ingress: {enabled: false}
+
+  attendance:
+    # The Attendance HTTP API (S03-24): sessions, review, finalization requests, P/A export and
+    # the photo upload, with its photo.stored dispatcher (services/attendance/runtime_factory.py
+    # attendance_config, run by services/attendance/__main__.py runtime_main --mode http).
+    # Settings below are the names that factory reads; scripts/checks/k8s_render.py keeps them
+    # in step. The finalizer is a separate workload (attendance-finalizer) with its own login.
+    enabled: true
+    pool: general
+    replicas: 1
+    port: 8080
+    command: ["python3", "-B", "-m", "services.attendance"]
+    # --bind and --port are arguments, not settings: the factory reads neither. --port must be
+    # `port` above (the render check compares them); the gateway routes to the Service by its
+    # port name, http.
+    args: ["--factory", "services.attendance.runtime_factory:attendance_config", "--mode", "http",
+           "--bind", "0.0.0.0", "--port", "8080"]
+    env:
+      KAFKA_BOOTSTRAP_SERVERS: cirrus-kafka:9092
+      # The #148 handoff value; the service refuses any other.
+      CIRRUS_MAX_PHOTO_BYTES: "10485760"
+      CIRRUS_UPLOAD_CONCURRENCY: "1"
+      # Deployment inputs, no default: set them per environment.
+      CIRRUS_ATTENDANCE_PROJECT_ID: ""
+      CIRRUS_SWIFT_PROJECT_ID: ""
+      CIRRUS_SWIFT_STORAGE_URL: ""
+      CIRRUS_SWIFT_CONTAINER: ""
+      CIRRUS_SWIFT_RETENTION_SECONDS: ""
+      # Project of the Keystone validation credential (services/auth/keystone.py).
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: ""
+    # Students and Recognition through the gateway (#61, option A): each setting is
+    # https://<gateway.floatingIp><path>, built by the chart from the one gateway.floatingIp
+    # input. The gateway CA is IP-only (S03-17), so the address is the IP, never a host name.
+    gatewayEnv:
+      CIRRUS_STUDENTS_BASE_URL: /api/v1/students
+      CIRRUS_RECOGNITION_BASE_URL: /api/v1/recognition
+    credentialFiles:
+      # One line: the PostgreSQL DSN of the attendance_api role (database/roles/attendance_api.sql),
+      # the login the database roles Job sets from the same Secret. Never the finalizer's.
+      CIRRUS_DATABASE_DSN_FILE:
+        name: cirrus-attendance-db
+        key: dsn
+      # The attendance-service user's own Keystone application credential. Attendance gets its
+      # Students roster and Recognition result bearers with it and renews them before expiry
+      # (services/auth/service_token.py). Never the validation or the Swift credential.
+      CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE:
+        name: cirrus-attendance-keystone
+        key: credential.json
+      # Keystone application credential with the uploader role (S03-06).
+      CIRRUS_SWIFT_CREDENTIAL_FILE:
+        name: cirrus-attendance-swift
+        key: credential.json
+      # The Keystone validator's private files (services/auth/README.md#keystone-integration).
+      # The code refuses a symlink, so each one is a copy, never a ConfigMap.
+      # Validation credential, role `service` on CIRRUS_KEYSTONE_SERVICE_PROJECT_ID.
+      CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE:
+        name: cirrus-keystone-validation
+        key: credential.json
+      # Module to project and role.
+      CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE:
+        name: cirrus-module-scopes
+        key: module-scopes.json
+      # Keystone user ID of each calling service and its rights (here: Recognition's).
+      CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE:
+        name: cirrus-service-identities
+        key: service-identities.json
+    configFiles:
+      CIRRUS_SWIFT_CA_FILE:
+        configMap: cirrus-swift-ca
+        key: ca.pem
+      # CA bundle for Keystone; not secret, read by the TLS context. Key ca.crt: the gateway
+      # (Traefik) reads the same ConfigMap and only its tls.ca or ca.crt key.
+      CIRRUS_KEYSTONE_CA_FILE:
+        configMap: cirrus-keystone-ca
+        key: ca.crt
+      # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
+      CIRRUS_KAFKA_CA_FILE:
+        configMap: cirrus-kafka-ca
+        key: ca.pem
+      # The gateway CA (S03-17, scripts/tls/gateway-cert.sh writes it as ca.pem): Attendance
+      # verifies Students and Recognition at https://<floating IP> against it, and only it.
+      # The same ConfigMap as recognition-api's CIRRUS_ATTENDANCE_CA_FILE.
+      CIRRUS_ATTENDANCE_DEPENDENCY_CA_FILE:
+        configMap: cirrus-gateway-ca
+        key: ca.pem
+    # /healthz runs SELECT 1 with the DSN's 5 s connect_timeout (services/attendance/runtime_store.py),
+    # so the probe waits longer than that. Readiness only: a database outage must not restart
+    # the process.
+    probes:
+      readinessProbe:
+        httpGet: {path: /healthz, port: http}
+        periodSeconds: 10
+        timeoutSeconds: 7
+        failureThreshold: 3
+    resources:
+      requests: {cpu: 100m, memory: 128Mi}
+      limits: {cpu: 500m, memory: 384Mi}
+    autoscaling: {enabled: false}
+    ingress: {enabled: false}
+
+  attendance-finalizer:
+    # The Attendance finalization dispatcher (S03-24): publishes attendance.generated from the
+    # finalization outbox (services/attendance/runtime_factory.py finalizer_config, run with
+    # --mode outbox). Same image as attendance. No HTTP, so no port and no Service. It gets
+    # exactly its three settings: its own login, the broker and the broker CA. The render check
+    # refuses any other setting or mount here (Keystone, Swift, the HTTP DSN, PG*).
+    enabled: true
+    pool: general
+    # One dispatcher (#202).
+    replicas: 1
+    command: ["python3", "-B", "-m", "services.attendance"]
+    args: ["--factory", "services.attendance.runtime_factory:finalizer_config", "--mode", "outbox"]
+    env:
+      KAFKA_BOOTSTRAP_SERVERS: cirrus-kafka:9092
+    credentialFiles:
+      # One line: the PostgreSQL DSN of the attendance_finalizer role
+      # (database/roles/attendance_finalizer.sql), the login the roles Job sets from this Secret.
+      CIRRUS_ATTENDANCE_FINALIZER_DSN_FILE:
+        name: cirrus-attendance-finalizer-db
+        key: dsn
+    configFiles:
+      # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
+      CIRRUS_KAFKA_CA_FILE:
+        configMap: cirrus-kafka-ca
+        key: ca.pem
+    probes: {}
+    # A single-threaded loop: one transaction per event, then a 1 s sleep when idle.
+    resources:
+      requests: {cpu: 25m, memory: 64Mi}
+      limits: {cpu: 250m, memory: 128Mi}
+    autoscaling: {enabled: false}
+    ingress: {enabled: false}
+
+  notifications:
+    # The two consumer groups (services/notifications/notifications/__main__.py, --from-environment).
+    # It serves no HTTP API yet (S02-04), so it has no port and no Service.
+    enabled: true
+    pool: general
+    replicas: 1
+    command: ["python3", "-B", "-m", "services.notifications.notifications", "--from-environment"]
+    args: []
+    env:
+      KAFKA_BOOTSTRAP_SERVERS: cirrus-kafka:9092
+    credentialFiles:
+      # PostgreSQL DSN for the notifications_worker role (database/roles/notifications_worker.sql).
+      CIRRUS_NOTIFICATIONS_DSN_FILE:
+        name: cirrus-notifications-db
+        key: dsn
+    configFiles:
+      # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
+      CIRRUS_KAFKA_CA_FILE:
+        configMap: cirrus-kafka-ca
+        key: ca.pem
+    probes: {}
+    resources:
+      requests: {cpu: 50m, memory: 96Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+    autoscaling: {enabled: false}
+    ingress: {enabled: false}
+
+  recognition:
+    # The S02-19 Kafka consumer (services/recognition/consumer.py and runtime.py). It does not
+    # listen on a port, so it has no Service.
+    enabled: true
+    pool: recognition
+    replicas: 1
+    args: []
+    env:
+      # Fully qualified: the S03-13 ScaledObject reads this variable (bootstrapServersFromEnv)
+      # and the KEDA operator resolves it from its own namespace.
+      KAFKA_BOOTSTRAP_SERVERS: cirrus-kafka.cirrus.svc.cluster.local:9092
+      CIRRUS_MAX_PHOTO_BYTES: "10485760"
+      # The pinned model files, mounted read-only here from modelCache.claimName. The worker
+      # checks each file's SHA-256 and size against the image's models.lock.json at startup
+      # and stops on any difference.
+      CIRRUS_RECOGNITION_MODEL_CACHE: /var/cache/cirrus-models
+      # Deployment inputs, no default: set them per environment.
+      CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD: ""
+      CIRRUS_SWIFT_PROJECT_ID: ""
+      CIRRUS_SWIFT_STORAGE_URL: ""
+      CIRRUS_SWIFT_CONTAINER: ""
+      # Persist each terminal result before announcing it, so the read API below can serve
+      # it (docs/decisions/0007-recognition-read-model.md). Needs CIRRUS_RECOGNITION_DSN_FILE,
+      # the recognition-writer role.
+      CIRRUS_RECOGNITION_PERSIST_RESULTS: "1"
+    credentialFiles:
+      # Keystone application credential with the reader role (S03-06).
+      CIRRUS_SWIFT_CREDENTIAL_FILE:
+        name: cirrus-recognition-swift
+        key: credential.json
+      # PostgreSQL DSN for the insert-only recognition writer role (the chart does not create it).
+      CIRRUS_RECOGNITION_DSN_FILE:
+        name: cirrus-recognition-writer-db
+        key: dsn
+    configFiles:
+      CIRRUS_SWIFT_CA_FILE:
+        configMap: cirrus-swift-ca
+        key: ca.pem
+      # Kafka over TLS only (S03-17): the CA that signed the broker certificate (kafka.tls.ca).
+      CIRRUS_KAFKA_CA_FILE:
+        configMap: cirrus-kafka-ca
+        key: ca.pem
+    probes: {}
+    # An existing PersistentVolumeClaim that holds the four pinned files of
+    # services/recognition/experiments/models.lock.json (the selected detector and recognizer
+    # and their licenses). The chart does not create or fill it; see the chart README.
+    # It is mounted read-only in every worker replica.
+    modelCache:
+      claimName: cirrus-recognition-models
+    # Requests equal limits and match the S03-13 ScaledObject's per-pod budget
+    # (autoscaling.cirrus/pod-cpu-millicores, pod-memory-mib), which sets maxReplicaCount.
+    resources:
+      requests: {cpu: 1000m, memory: 1536Mi}
+      limits: {cpu: 1000m, memory: 1536Mi}
+    autoscaling: {enabled: false}
+    ingress: {enabled: false}
+
+  recognition-api:
+    # The Recognition read API (services/recognition/__main__.py): GET /jobs, /jobs/{id} and
+    # /results/{id}, routed by the S03-18 gateway (cirrus-api-recognition). Same image as the
+    # worker, another entry point. It runs on cirrus-general: the recognition guest is
+    # reserved for worker replicas (S03-13 budget), and this API needs no model.
+    enabled: true
+    pool: general
+    replicas: 1
+    port: 8080
+    command: ["python3", "-B", "-m", "services.recognition"]
+    args: []
+    env:
+      CIRRUS_RECOGNITION_BIND_HOST: 0.0.0.0
+      CIRRUS_RECOGNITION_PORT: "8080"
+      # Deployment inputs, no default: set them per environment.
+      CIRRUS_RECOGNITION_PROJECT_ID: ""
+      # Trusted local factory for the Recognition Keystone validator (module:function).
+      CIRRUS_RECOGNITION_AUTH_FACTORY: ""
+      # Project of the Keystone validation credential (services/auth/keystone.py).
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: ""
+    # The API reads the session and photo binding from Attendance over verified HTTPS only
+    # (docs/decisions/0007-recognition-read-model.md). In the cluster Attendance serves plain
+    # HTTP, so this is the gateway with the Attendance path (the API refuses to start without
+    # it: services/recognition/bindings.py), built like attendance's gatewayEnv from the one
+    # gateway.floatingIp, so the two can never name different addresses (#61, option A).
+    gatewayEnv:
+      CIRRUS_ATTENDANCE_BASE_URL: /api/v1/attendance
+    credentialFiles:
+      # PostgreSQL DSN for the recognition reader role (SELECT only).
+      CIRRUS_RECOGNITION_DSN_FILE:
+        name: cirrus-recognition-reader-db
+        key: dsn
+      # The recognition-service user's own Keystone application credential (role `worker`).
+      # The API gets its Attendance bearer with it and renews it before expiry
+      # (services/auth/service_token.py). It replaces the test-only
+      # CIRRUS_RECOGNITION_ATTENDANCE_TOKEN_FILE: the API refuses to start with both, and the
+      # render check refuses that variable here.
+      CIRRUS_KEYSTONE_SERVICE_CREDENTIAL_FILE:
+        name: cirrus-recognition-keystone
+        key: credential.json
+      # The Keystone validator's private files, the same Secrets as attendance's.
+      CIRRUS_KEYSTONE_VALIDATION_CREDENTIAL_FILE:
+        name: cirrus-keystone-validation
+        key: credential.json
+      CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE:
+        name: cirrus-module-scopes
+        key: module-scopes.json
+      # Here it grants Attendance's service user recognition.read.
+      CIRRUS_KEYSTONE_SERVICE_IDENTITIES_FILE:
+        name: cirrus-service-identities
+        key: service-identities.json
+    configFiles:
+      CIRRUS_ATTENDANCE_CA_FILE:
+        configMap: cirrus-gateway-ca
+        key: ca.pem
+      # The same Keystone CA, key ca.crt (see attendance).
+      CIRRUS_KEYSTONE_CA_FILE:
+        configMap: cirrus-keystone-ca
+        key: ca.crt
+    probes:
+      readinessProbe:
+        httpGet: {path: /healthz, port: http}
+        periodSeconds: 5
+        failureThreshold: 3
+    resources:
+      requests: {cpu: 50m, memory: 96Mi}
+      limits: {cpu: 500m, memory: 256Mi}
+    autoscaling: {enabled: false}
+    ingress: {enabled: false}
+
+  teacher-web:
+    # The teacher UI (S03-24): the REST build of apps/web served by nginx
+    # (infrastructure/docker/teacher-web, make web-image). Static files only: no settings, no
+    # credential, no API; the browser calls /api/v1 and /identity/v3 on the same gateway, which
+    # routes / to this Service (gateway/ingressroutes.yaml, cirrus-teacher-web).
+    enabled: true
+    pool: general
+    replicas: 1
+    port: 8080
+    args: []
+    env: {}
+    probes:
+      readinessProbe:
+        httpGet: {path: /healthz, port: http}
+        periodSeconds: 5
+        failureThreshold: 3
+    # nginx with one worker serving a few hundred KiB; the limit leaves room for keep-alive
+    # connections from a classroom.
+    resources:
+      requests: {cpu: 25m, memory: 32Mi}
+      limits: {cpu: 250m, memory: 64Mi}
+    autoscaling: {enabled: false}
+    ingress: {enabled: false}
+
+# The init container that installs credentialFiles: copies a few small files, then exits.
+credentialFileInstaller:
+  resources:
+    requests: {cpu: 10m, memory: 16Mi}
+    limits: {cpu: 100m, memory: 32Mi}
+
+postgres:
+  enabled: true
+  image: postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
+  pool: general
+  database: cirrus
+  user: cirrus
+  # Existing Secret holding the bootstrap superuser credential.
+  superuserPasswordRef:
+    name: cirrus-postgres
+    key: password
+  # Official image user (postgres).
+  uid: 999
+  storage:
+    # k3s ships the local-path provisioner: a local PV on the general VM root disk.
+    storageClassName: local-path
+    size: 5Gi
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: "1", memory: 512Mi}
+
+# Release Jobs (templates/jobs.yaml): Helm post-install/post-upgrade hooks, retried until the
+# broker or the database answers.
+#
+# Kafka topics from the S02-11 catalogue, created with the pinned Kafka image's kafka-topics.sh.
+# make k8s-render requires this list to equal infrastructure/kafka/topics.json (topics, their
+# DLQs with dlq_partitions, replication_factor and config).
+kafkaTopics:
+  enabled: true
+  bootstrap: cirrus-kafka:9092
+  replicationFactor: 1
+  config:
+    cleanup.policy: delete
+    min.insync.replicas: "1"
+    retention.ms: "604800000"
+  topics:
+    - {name: photo.stored, partitions: 6}
+    - {name: photo.stored.recognition.dlq, partitions: 1}
+    - {name: recognition.completed, partitions: 3}
+    - {name: recognition.completed.attendance.dlq, partitions: 1}
+    - {name: attendance.generated, partitions: 3}
+    - {name: attendance.generated.notifications-dispatch.dlq, partitions: 1}
+    - {name: notification.requested, partitions: 3}
+    - {name: notification.requested.notifications-delivery.dlq, partitions: 1}
+  heapOpts: -Xms64m -Xmx192m
+  backoffLimit: 10
+  activeDeadlineSeconds: 900
+  # Measured locally: one run against the pinned broker under a 384 MiB container limit.
+  resources:
+    requests: {cpu: 100m, memory: 256Mi}
+    limits: {cpu: 500m, memory: 384Mi}
+
+# database/migrate.py apply. The image is a release input with no default (versions.toml
+# images.cirrus-migrations): Python 3, the psql client and the repository's database/ folder.
+migrations:
+  enabled: true
+  workingDir: /opt/cirrus
+  backoffLimit: 10
+  activeDeadlineSeconds: 900
+  resources:
+    requests: {cpu: 50m, memory: 64Mi}
+    limits: {cpu: 500m, memory: 128Mi}
+
+# database/roles.py apply, after the migrations: one login role per database/roles/<role>.sql.
+# Each login is the DSN Secret its service reads; the role's password is the DSN's password.
+# make k8s-render requires these roles to equal database/roles/ and each Secret to be the one
+# its service mounts. Same image, working directory and resources as the migrations.
+databaseRoles:
+  enabled: true
+  backoffLimit: 10
+  activeDeadlineSeconds: 900
+  logins:
+    attendance_api: {name: cirrus-attendance-db, key: dsn}
+    # The attendance-finalizer workload's own login; never mounted in attendance.
+    attendance_finalizer: {name: cirrus-attendance-finalizer-db, key: dsn}
+    notifications_worker: {name: cirrus-notifications-db, key: dsn}
+    recognition_worker: {name: cirrus-recognition-writer-db, key: dsn}
+    recognition_api: {name: cirrus-recognition-reader-db, key: dsn}
+    students_api: {name: cirrus-students-db, key: dsn}
+
+# Capacity held on a pool for planned workloads the chart does not render yet, counted by the
+# placement budget so the services cannot spend it. Planning figures, not measurements:
+#   observability  a metrics backend; S03-14 telemetry is in-process today (loopback /metrics)
+# teacher-web is rendered now (services.teacher-web), so it holds no reservation.
+reservations:
+  observability: {pool: general, cpu: 100m, memory: 512Mi}
+
+kafka:
+  enabled: true
+  image: apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7
+  pool: general
+  # Fixed, non-secret KRaft cluster ID (16 bytes, base64url) so a fresh volume formats the same way.
+  clusterId: Q0lSUlVTLVMwMy0xMS1rOA
+  heapOpts: -Xms256m -Xmx512m
+  # Official image user (appuser).
+  uid: 1000
+  # TLS only (S03-17). The broker has no plaintext listener on the network: clients connect to
+  # 9092 over TLS 1.2+ and verify the broker against `ca`; the KRaft controller listener is bound
+  # to the pod's loopback. Both objects must already exist in the namespace (the chart creates
+  # neither). The certificate must name cirrus-kafka, cirrus-kafka.<namespace>.svc.cluster.local
+  # and cirrus-kafka-0.cirrus-kafka.<namespace>.svc.cluster.local (infrastructure/kubernetes/README.md).
+  tls:
+    # Secret: the broker's PEM private key (unencrypted) followed by its certificate chain.
+    keystoreRef: {name: cirrus-kafka-tls, key: keystore.pem}
+    # ConfigMap: the PEM CA bundle. The services, the topics Job and the S03-13 ScaledObject
+    # verify the broker against it, and the broker uses it as its own truststore.
+    ca: {configMap: cirrus-kafka-ca, key: ca.pem}
+  storage:
+    storageClassName: local-path
+    size: 5Gi
+  resources:
+    requests: {cpu: 250m, memory: 768Mi}
+    limits: {cpu: "1", memory: 1Gi}

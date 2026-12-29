@@ -1,0 +1,14 @@
+# S03-17 gateway certificate check: one TLS route on websecure to the sample backend.
+# Like every route in ../ingress.yaml and ../ingressroutes.yaml it has `tls` with no
+# certificate of its own, so Traefik serves the default TLSStore's certificate (store.toml),
+# or, without that store, its own self-signed default.
+
+[http.routers.all]
+  entryPoints = ["websecure"]
+  rule = "PathPrefix(`/`)"
+  service = "backend"
+  [http.routers.all.tls]
+
+[http.services.backend.loadBalancer]
+  [[http.services.backend.loadBalancer.servers]]
+    url = "http://backend:8080"

@@ -8,6 +8,10 @@ The measured runtime is Linux with CPython 3.12.
 On macOS or Windows, run the installation and inference commands inside a Linux
 VM or container. The hashed lock supplies Linux x86_64 and aarch64 wheels.
 
+In the k3s release the worker reads the same verified files from a read-only
+PersistentVolumeClaim; the chart README section
+[The recognition model](../../infrastructure/kubernetes/README.md) shows how to fill it.
+
 `CPUBaseline.infer` accepts an in-memory BGR uint8 image up to 4096 by 4096 pixels.
 YuNet detects boxes and five landmarks, then SFace aligns each detected face and
 extracts a normalized 128-element embedding. An empty detection set produces

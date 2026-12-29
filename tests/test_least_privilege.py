@@ -1,14 +1,11 @@
 import importlib.util
 import json
-import os
 import tempfile
 import subprocess
 import sys
 from copy import deepcopy
 from pathlib import Path
 import unittest
-from unittest.mock import patch
-from types import SimpleNamespace
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +50,8 @@ class LeastPrivilegeTests(unittest.TestCase):
         for item in trace["requests"]:
             item["scope_project_id"] = None if item["case"] == "anonymous_denied" else project
             item["target_project_id"] = "c" * 32 if item["case"] == "cross_project_denied" else project
+            if item["case"] in ("write_denied", "cross_project_denied"):
+                item["same_token_control_status"] = 200
         self.assertFalse(policy.validate_trace(trace, live=True)["synthetic_only"])
         with self.assertRaises(policy.PolicyError):
             policy.validate_trace(trace)
@@ -72,6 +71,30 @@ class LeastPrivilegeTests(unittest.TestCase):
         with self.assertRaisesRegex(policy.PolicyError, "object writes"):
             policy.validate_trace(self.trace)
 
+    def test_live_denials_require_same_token_success_and_reject_not_found(self):
+        trace = deepcopy(self.trace)
+        project = "a" * 32
+        trace["expected_project_id"] = project
+        trace["profile"]["application_credential_id"] = "b" * 32
+        for item in trace["requests"]:
+            item["scope_project_id"] = None if item["case"] == "anonymous_denied" else project
+            item["target_project_id"] = "c" * 32 if item["case"] == "cross_project_denied" else project
+            if item["case"] in ("write_denied", "cross_project_denied"):
+                item["same_token_control_status"] = 200
+        for case in ("write_denied", "cross_project_denied"):
+            for status in (401, 403):
+                candidate = deepcopy(trace)
+                next(item for item in candidate["requests"] if item["case"] == case)["status"] = status
+                policy.validate_trace(candidate, live=True)
+            for control in (None, 401, True):
+                candidate = deepcopy(trace)
+                next(item for item in candidate["requests"] if item["case"] == case)["same_token_control_status"] = control
+                with self.subTest(case=case, control=control), self.assertRaisesRegex(policy.PolicyError, "same-token"):
+                    policy.validate_trace(candidate, live=True)
+        next(item for item in trace["requests"] if item["case"] == "cross_project_denied")["status"] = 404
+        with self.assertRaisesRegex(policy.PolicyError, "outside its project"):
+            policy.validate_trace(trace, live=True)
+
     def test_live_project_regex_cannot_hide_behind_scope_mismatch(self):
         trace = deepcopy(self.trace)
         trace["profile"]["application_credential_id"] = "b" * 32
@@ -89,6 +112,8 @@ class LeastPrivilegeTests(unittest.TestCase):
         for item in self.trace["requests"]:
             item["scope_project_id"] = None if item["case"] == "anonymous_denied" else project
             item["target_project_id"] = "synthetic-project-other" if item is cross else project
+            if item["case"] in ("write_denied", "cross_project_denied"):
+                item["same_token_control_status"] = 200
         with self.assertRaisesRegex(policy.PolicyError, "outside its project"):
             policy.validate_trace(self.trace, live=True)
 
@@ -99,6 +124,8 @@ class LeastPrivilegeTests(unittest.TestCase):
         for item in self.trace["requests"]:
             item["scope_project_id"] = None if item["case"] == "anonymous_denied" else project
             item["target_project_id"] = "c" * 32 if item["case"] == "cross_project_denied" else project
+            if item["case"] in ("write_denied", "cross_project_denied"):
+                item["same_token_control_status"] = 200
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "capture.json"
             path.write_text(json.dumps(self.trace))
@@ -174,12 +201,17 @@ class LeastPrivilegeTests(unittest.TestCase):
 
     def test_reader_access_rules_are_confined_to_service_project_and_containers(self):
         rules = policy.reader_access_rules("synthetic-project-cirrus")
+        self.assertEqual(len(rules), 2)
+        self.assertEqual({rule["method"] for rule in rules}, {"GET", "HEAD"})
+        self.assertTrue(all(rule["path"] == "/v1/AUTH_synthetic-project-cirrus/cirrus-photos/**"
+                            for rule in rules))
         self.assertTrue(policy.validate_access_rules(rules, "synthetic-project-cirrus"))
         for field, value in (
             ("method", "PUT"), ("method", "DELETE"), ("service", "compute"),
             ("path", "/v1/**"),
             ("path", "/v1/AUTH_other/cirrus-photos/**"),
             ("path", "/v1/AUTH_synthetic-project-cirrus/unapproved/**"),
+            ("path", "/v1/AUTH_synthetic-project-cirrus/cirrus-references/**"),
         ):
             changed = deepcopy(rules)
             changed[0][field] = value
@@ -193,86 +225,6 @@ class LeastPrivilegeTests(unittest.TestCase):
                 policy.reader_access_rules(project_id)
 
 
-class CredentialFileTests(unittest.TestCase):
-    def setUp(self):
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.path = Path(self.temporary.name) / "credential.json"
-        self.values = {
-            "auth_type": "v3applicationcredential",
-            "auth_url": "https://identity.example.invalid/v3",
-            "application_credential_id": "fixture-id",
-            "application_credential_secret": "fixture-value-only",
-        }
-        self.path.write_text(json.dumps(self.values), encoding="utf-8")
-        self.path.chmod(0o600)
-
-    def rewrite(self):
-        self.path.write_text(json.dumps(self.values), encoding="utf-8")
-
-    def test_private_application_credential_is_accepted(self):
-        self.assertEqual(policy.load_service_credential(self.path), self.values)
-
-    def test_owner_and_stat_size_guards_independently(self):
-        info = self.path.stat()
-        for change in ({"st_uid": info.st_uid + 1}, {"st_size": 16385}):
-            fields = {key: getattr(info, key) for key in ("st_mode", "st_uid", "st_nlink", "st_size")}
-            fields.update(change)
-            with patch.object(policy.os, "fstat", return_value=SimpleNamespace(**fields)):
-                with self.assertRaises(policy.PolicyError):
-                    policy.load_service_credential(self.path)
-
-    def test_permissions_symlink_hardlink_and_directory_are_rejected(self):
-        for mode in (0o644, 0o640, 0o400, 0o666):
-            self.path.chmod(mode)
-            with self.subTest(mode=mode), self.assertRaises(policy.PolicyError):
-                policy.load_service_credential(self.path)
-        self.path.chmod(0o600)
-        link = self.path.with_name("symlink.json")
-        link.symlink_to(self.path)
-        with self.assertRaises(policy.PolicyError):
-            policy.load_service_credential(link)
-        link.unlink()
-        os.link(self.path, link)
-        with self.assertRaises(policy.PolicyError):
-            policy.load_service_credential(self.path)
-        with self.assertRaises(policy.PolicyError):
-            policy.load_service_credential(self.path.parent)
-
-    def test_password_admin_token_and_plain_http_configuration_are_rejected(self):
-        for key, value in (
-            ("password", "fixture-password"), ("token", "fixture-token"),
-            ("username", "fixture-user"), ("roles", ["admin"]),
-            ("auth_type", "password"), ("auth_url", "http://identity.example.invalid/v3"),
-            ("auth_url", "https://" + "user" + ":" + "fixture" + "@identity.example.invalid/v3"),
-            ("auth_url", "https://identity.example.invalid/v3?secret=fixture"),
-            ("auth_url", "https://identity.example.invalid/identity"),
-        ):
-            values = dict(self.values)
-            values[key] = value
-            self.path.write_text(json.dumps(values), encoding="utf-8")
-            with self.subTest(key=key, value=value), self.assertRaises(policy.PolicyError):
-                policy.load_service_credential(self.path)
-
-    def test_invalid_json_and_secret_values_are_not_echoed(self):
-        for raw in ("not-json fixture-value-only", "[]", "null", '"fixture-value-only"'):
-            self.path.write_text(raw, encoding="utf-8")
-            with self.subTest(raw=raw), self.assertRaises(policy.PolicyError) as caught:
-                policy.load_service_credential(self.path)
-            self.assertNotIn("fixture-value-only", str(caught.exception))
-
-    def test_empty_control_character_oversized_and_missing_files_are_rejected(self):
-        for value in ("", " ", "fixture\nvalue", 42, None):
-            self.values["application_credential_secret"] = value
-            self.rewrite()
-            with self.subTest(value=value), self.assertRaises(policy.PolicyError):
-                policy.load_service_credential(self.path)
-        self.path.write_bytes(b"x" * 16385)
-        with self.assertRaisesRegex(policy.PolicyError, "size limit"):
-            policy.load_service_credential(self.path)
-        self.path.unlink()
-        with self.assertRaises(policy.PolicyError):
-            policy.load_service_credential(self.path)
 
 
 if __name__ == "__main__":

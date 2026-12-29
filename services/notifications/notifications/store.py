@@ -1,4 +1,4 @@
-"""S02-13 notifications storage: one SQLite database owned by the notifications service.
+"""S02-13 notifications storage: one database owned by the notifications service.
 
 Every handler runs in ONE write transaction that records the receipt and the effect
 together, so a crash leaves either both or neither. Three unique keys make duplicates
@@ -9,12 +9,22 @@ impossible rather than unlikely:
   recipient and channel, even if attendance emits a second event for the same finalization;
 - inbox (notification_id): one in-app notification per request.
 
-SQLite is the MVP's local adapter. The service's PostgreSQL schema and role (S01-09
-pattern) replace it when the service is deployed; the constraints stay the same.
+One more table, dead_letters (S03-05), keys every record sent to a DLQ for being poison
+(malformed, invalid or conflicting) by its source coordinates. Kafka never changes the
+record at a coordinate, so replaying it finds the row and does not send it again.
+
+SQLite is the local adapter (tests, `make notifications-check`). The deployed service uses its
+PostgreSQL schema (database/migrations/notifications/001_inbox.sql, the same tables and keys)
+through postgres.py, as the notifications_worker role (database/roles/notifications_worker.sql).
+The SQL below and in handlers.py runs unchanged on both.
 """
 from contextlib import contextmanager
+from dataclasses import dataclass
+import json
 import re
 import sqlite3
+
+from . import content
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS receipts (
@@ -33,6 +43,7 @@ CREATE TABLE IF NOT EXISTS requests (
     session_id       TEXT NOT NULL,
     module_id        TEXT NOT NULL,
     correlation_id   TEXT NOT NULL,
+    finalized_at     TEXT,
     status           TEXT NOT NULL CHECK (status IN ('queued', 'sent', 'failed')),
     created_at       TEXT NOT NULL,
     UNIQUE (finalization_id, recipient_id, channel)
@@ -63,12 +74,27 @@ CREATE TABLE IF NOT EXISTS quarantine (
     received_at      TEXT NOT NULL,
     PRIMARY KEY (source_topic, source_partition, source_offset)
 );
+CREATE TABLE IF NOT EXISTS dead_letters (
+    source_topic     TEXT NOT NULL,
+    source_partition INTEGER NOT NULL,
+    source_offset    INTEGER NOT NULL,
+    consumer         TEXT NOT NULL,
+    failure_code     TEXT NOT NULL,
+    dlq_topic        TEXT NOT NULL,
+    value            BLOB NOT NULL,
+    recorded_at      TEXT NOT NULL,
+    sent_at          TEXT,
+    PRIMARY KEY (source_topic, source_partition, source_offset)
+);
 """
+
+
+BUSY_TIMEOUT_SECONDS = 30  # How long one statement waits for a lock before "database is locked".
 
 
 def connect(path):
     """Open (and create) the database. `isolation_level=None`: transactions are explicit."""
-    conn = sqlite3.connect(path, isolation_level=None, timeout=30)
+    conn = sqlite3.connect(path, isolation_level=None, timeout=BUSY_TIMEOUT_SECONDS)
     conn.row_factory = sqlite3.Row
     conn.execute('PRAGMA foreign_keys = ON')
     conn.execute('PRAGMA journal_mode = WAL')
@@ -87,6 +113,8 @@ def migrate(conn):
 
     - quarantine.reason (added for binding mismatches): the first version quarantined only
       a reused event ID with other content, so its rows are `content_changed`.
+    - requests.finalized_at (S03-15, notification content): unknown for older requests, so
+      left empty; their notifications say when nothing about the time.
     """
     with transaction(conn):  # IMMEDIATE: two services opening the file at once migrate once.
         columns = {row['name'] for row in conn.execute('PRAGMA table_info(quarantine)')}
@@ -95,6 +123,8 @@ def migrate(conn):
                          "CHECK (reason IN ('content_changed', 'binding_mismatch'))")
         if not _reason_is_constrained(conn):
             _rebuild_quarantine(conn)
+        if 'finalized_at' not in {row['name'] for row in conn.execute('PRAGMA table_info(requests)')}:
+            conn.execute('ALTER TABLE requests ADD COLUMN finalized_at TEXT')
 
 
 class IncompatibleDatabase(RuntimeError):
@@ -145,8 +175,18 @@ def _rebuild_quarantine(conn):
     conn.execute('ALTER TABLE quarantine_rebuilt RENAME TO quarantine')
 
 
+def connect_postgres(dsn):
+    """The deployed adapter (postgres.py): the notifications schema, as the service's own role."""
+    from . import postgres
+    return postgres.connect(dsn, lock_timeout_seconds=BUSY_TIMEOUT_SECONDS)
+
+
 @contextmanager
 def transaction(conn):
+    if not isinstance(conn, sqlite3.Connection):  # postgres.Connection: same serialization, see there.
+        with conn.transaction():
+            yield conn
+        return
     # IMMEDIATE takes the write lock up front, so two consumers handling the same event
     # at once are serialized and the second sees the first one's receipt.
     conn.execute('BEGIN IMMEDIATE')
@@ -166,9 +206,19 @@ def request_status(conn, notification_id):
 
 
 def inbox_for(conn, recipient_id):
-    rows = conn.execute('SELECT * FROM inbox WHERE recipient_id = ? ORDER BY created_at, notification_id',
-                        (recipient_id,))
-    return [dict(row) for row in rows]
+    """The recipient's in-app notifications: the stored IDs plus `title` and `body`, rendered
+    from the request's allowlisted fields on every read (S03-15). No text is stored, so
+    storage holds nothing but IDs and times, and the same notification always reads the same."""
+    rows = conn.execute('SELECT inbox.*, requests.finalized_at FROM inbox '
+                        'JOIN requests USING (notification_id) WHERE inbox.recipient_id = ? '
+                        'ORDER BY inbox.created_at, inbox.notification_id', (recipient_id,))
+    items = []
+    for row in rows:
+        item = dict(row)
+        item.update(content.render(item))
+        del item['finalized_at']
+        items.append(item)
+    return items
 
 
 def unpublished(conn):
@@ -182,6 +232,45 @@ def mark_published(conn, event_ids, now):
                          [(now, event_id) for event_id in event_ids])
 
 
+@dataclass(frozen=True)
+class DeadLetter:
+    """A delivery.failed record for a DLQ. `value` holds the exact bytes, so a resend after a
+    crash is the same record with the same event ID. `sent`: the broker already confirmed it."""
+    source_topic: str
+    source_partition: int
+    source_offset: int
+    dlq_topic: str
+    failure_code: str
+    value: bytes
+    sent: bool = False
+
+    @property
+    def dlq_event(self):
+        return json.loads(self.value)
+
+
+def dead_letter(conn, consumer, letter, now):
+    """Record a poison record's DLQ event once per source coordinate, inside the caller's
+    transaction. Returns the stored letter: a replay gets the first one back, `sent` included."""
+    conn.execute('INSERT INTO dead_letters (source_topic, source_partition, source_offset, consumer, '
+                 'failure_code, dlq_topic, value, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?) '
+                 'ON CONFLICT DO NOTHING',
+                 (letter.source_topic, letter.source_partition, letter.source_offset, consumer,
+                  letter.failure_code, letter.dlq_topic, letter.value, now))
+    row = conn.execute('SELECT * FROM dead_letters WHERE source_topic = ? AND source_partition = ? '
+                       'AND source_offset = ?',
+                       (letter.source_topic, letter.source_partition, letter.source_offset)).fetchone()
+    return DeadLetter(row['source_topic'], row['source_partition'], row['source_offset'], row['dlq_topic'],
+                      row['failure_code'], bytes(row['value']), row['sent_at'] is not None)
+
+
+def mark_dead_letter_sent(conn, letter, now):
+    with transaction(conn):
+        conn.execute('UPDATE dead_letters SET sent_at = ? WHERE source_topic = ? AND source_partition = ? '
+                     'AND source_offset = ? AND sent_at IS NULL',
+                     (now, letter.source_topic, letter.source_partition, letter.source_offset))
+
+
 def counts(conn):
-    tables = ('receipts', 'requests', 'inbox', 'outbox', 'quarantine')
+    tables = ('receipts', 'requests', 'inbox', 'outbox', 'quarantine', 'dead_letters')
     return {t: conn.execute(f'SELECT COUNT(*) FROM {t}').fetchone()[0] for t in tables}

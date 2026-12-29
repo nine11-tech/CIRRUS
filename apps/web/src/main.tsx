@@ -1,31 +1,13 @@
-import { StrictMode } from "react";
-import { createRoot } from "react-dom/client";
-import { App } from "./App";
-import { startDemoWorker } from "./mocks/browser.js";
 import "./styles/app.css";
 
-const root = document.getElementById("root");
-
-if (!root) {
-  throw new Error("The CIRRUS root element is missing.");
+if (import.meta.env.VITE_API_MODE === "rest") {
+  // Never enter a teacher credential on an origin still controlled by the demo.
+  if (!window.isSecureContext || navigator.serviceWorker?.controller) {
+    document.getElementById("root")!.textContent =
+      "Open the teacher app on a secure origin without a service worker.";
+  } else {
+    void import("./rest.js");
+  }
+} else {
+  void import("./demo.js");
 }
-
-const app = createRoot(root);
-
-function render(startup: "loading" | "ready" | "failed") {
-  app.render(
-    <StrictMode>
-      <App startup={startup} onRetry={start} />
-    </StrictMode>,
-  );
-}
-
-function start() {
-  render("loading");
-  void startDemoWorker().then(
-    () => render("ready"),
-    () => render("failed"),
-  );
-}
-
-start();

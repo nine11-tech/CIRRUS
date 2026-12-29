@@ -1,7 +1,10 @@
 import json
+import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from infrastructure.swift.http_adapter import (
@@ -13,6 +16,7 @@ from infrastructure.swift.http_adapter import (
     TempAuthProvider,
     WireObjectRef,
     provider_from_file,
+    _credential,
 )
 
 
@@ -197,6 +201,29 @@ class SwiftAdapterTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 provider_from_file(path, storage_url=STORAGE, project_id=PROJECT,
                                    actor="attendance-uploader", opener=Opener(), allow_tempauth=True)
+
+    def test_runtime_credential_loader_refuses_unsafe_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "credential.json"
+            path.write_text('{"auth_type":"fixture"}')
+            path.chmod(0o600)
+            info = path.stat()
+            fields = {key: getattr(info, key) for key in ("st_mode", "st_uid", "st_nlink", "st_size")}
+            for changes in ({"st_uid": info.st_uid + 1}, {"st_size": 16385}):
+                with self.subTest(changes=changes), patch("infrastructure.swift.http_adapter.os.fstat",
+                                                         return_value=SimpleNamespace(**(fields | changes))):
+                    with self.assertRaises(ValueError):
+                        _credential(path)
+            link = Path(folder) / "link"
+            link.symlink_to(path)
+            with self.assertRaises(ValueError):
+                _credential(link)
+            link.unlink()
+            os.link(path, link)
+            with self.assertRaises(ValueError):
+                _credential(path)
+            with self.assertRaises(ValueError):
+                _credential(Path(folder))
 
     def test_temp_auth_uses_only_its_identity_and_refuses_auth_failure(self):
         opener = Opener(Response(401))

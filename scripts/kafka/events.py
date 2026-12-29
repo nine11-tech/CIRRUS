@@ -7,7 +7,8 @@ payload field the contract names. An accepted record carries the parsed event. A
 rejected one carries a minimized `delivery.failed` event for the consumer's DLQ:
 coordinates and a failure code only, never the rejected body.
 
-Retry, backoff and idempotency receipts are S03-05; this module sends nothing.
+This module sends nothing. Retry with backoff is in retry.py (S03-05); idempotency
+receipts belong to each consumer.
 """
 from dataclasses import dataclass
 from datetime import datetime, timezone

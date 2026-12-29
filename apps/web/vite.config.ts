@@ -9,10 +9,16 @@ const allowedFixtures = [
   fileURLToPath(new URL("recognition-cases.json", fixtureDirectory)),
 ];
 
+const apiMode = process.env.VITE_API_MODE ?? "demo";
+if (apiMode !== "demo" && apiMode !== "rest") {
+  throw new Error("VITE_API_MODE must be demo or rest");
+}
+
 export default defineConfig({
+  define: { "import.meta.env.VITE_API_MODE": JSON.stringify(apiMode) },
   root: appRoot,
   plugins: [react()],
-  publicDir: "public",
+  publicDir: apiMode === "rest" ? false : "public",
   server: {
     host: "127.0.0.1",
     port: 5173,

@@ -33,15 +33,11 @@ been created and secured.
 
 ## Runtime credential file boundary
 
-`load_service_credential(path)` validates a JSON runtime file before an integration
-adapter passes its values to Keystone. The file must be owned by the current
-service account, mode `0600`, regular, single-linked, at most 16 KiB and reached
-without following a final symlink. Its exact keys are `auth_type`, `auth_url`,
-`application_credential_id` and `application_credential_secret`. Authentication
-must be `v3applicationcredential` with an HTTPS Keystone v3 URL. Password profiles,
-embedded URL credentials, tokens, extra fields and control characters are refused.
-The parser returns credential values only to its caller; never print that mapping
-or include it in exceptions. Use a protected parent directory and trusted CA bundle.
+The production adapter's `_credential` loader reads a JSON runtime file before
+authentication. It requires a regular, single-linked file owned by the service
+account, mode `0400` or `0600`, at most 16 KiB, without following a final symlink.
+The Keystone provider then validates the credential fields and HTTPS v3 URL.
+Never print credential values; use a protected parent directory and trusted CA bundle.
 The runtime path is `services.recognition.runtime.build`, which constructs the
 same `SwiftObjectAdapter.from_credential_file` used by the uploader, with
 `actor="recognition-worker"`. The shared factory selects the exact
@@ -85,8 +81,8 @@ private-container read ACLs, or use an already authorized project role with
 strict application-credential access rules. Do not add the dedicated reader to
 Swift's `operator_roles`: operator roles can perform writes within the account.
 
-`reader_access_rules(project_id)` generates precisely four object-store rules:
-GET and HEAD for each of `cirrus-photos` and `cirrus-references`, under the exact
+`reader_access_rules(project_id)` generates precisely two object-store rules:
+GET and HEAD for `cirrus-photos`, under the exact
 `/v1/AUTH_<project_id>/` account. `validate_access_rules` rejects write methods,
 other services, other accounts/containers, duplicate rules and broad account
 wildcards. These helpers validate the requested capability; they do not install
@@ -112,12 +108,14 @@ URL as HTTPS or bypass certificate verification.
 The live handoff must record a successful read with the intended credential,
 same-project write denied, cross-project access denied, and anonymous GET denied.
 Use disposable synthetic objects, verify that denied writes created nothing, and
-sanitize identifiers before publication. A 401 with the service credential is
-an authentication failure, not proof that a write policy returned 403. The
+sanitize identifiers before publication. For each credentialed denial, record
+a successful read control using the same token: a 401 or 403 denial alone cannot
+distinguish a policy denial from invalid authentication. A cross-project 404 can
+mean a missing object and is not accepted as denial evidence. The
 current fixtures are authored synthetic response records; they were not captured
 from the live cloud and cannot prove that these server settings are deployed.
 
-For each private container, configure the S02-02 Terraform `read_acl` value as
+For the private photo container, configure the S02-02 Terraform `read_acl` value as
 `cirrus-swift-reader` (the resulting Swift header is
 `X-Container-Read: cirrus-swift-reader`), with no public grants or reader write
 ACL. Verify this role grant with the deployed Keystone middleware; role creation
@@ -125,7 +123,10 @@ alone is insufficient.
 
 `validate_trace(document, live=True)` accepts sanitized captured records with
 32-character lowercase hexadecimal project and application-credential IDs.
-The cross-project target must be a different valid project ID. The default
+The cross-project target must be a different valid project ID. Each write and
+cross-project denial record must include `same_token_control_status: 200` for
+its recorded successful read control; this field is an operator assertion, not
+cryptographic proof that the token was the same. The default
 remains synthetic-fixture mode. Neither mode authenticates requests or verifies
 the provenance of a supplied record: retain capture context separately, without
 secrets. A successful schema check is not itself live authorization evidence.
