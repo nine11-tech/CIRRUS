@@ -572,69 +572,153 @@ in [autoscaling/](autoscaling/) as a standalone manifest; it targets the chart's
 
 ## HA data tier (S03-23, opt-in)
 
-**Off by default, and render- and unit-tested only.** Nothing here has failed over on a real host:
-real-host acceptance is #60's window (January 4 or later, on @khalidfaqir's host, with the #60 runbook
-that #206 prepares, `docs/operations/s03-23-ha-preparation.md`, not on dev yet). With
-`ha.enabled: false` (the default, and the January 3 #61 x1 release) `kafka-ha.yaml` and
-`postgres-ha.yaml` render nothing and every other manifest is byte for byte what the chart rendered
-before; `scripts/checks/ha_render_diff.py --baseline <commit>` compares the fixture and release
-renders with a commit's, and `make k8s-render` checks that `ha.*` changes nothing while off.
+**Off by default, and render-, unit- and container-tested only.** Nothing here has failed over on
+Kubernetes or on a real host: real-host acceptance is #60's window (January 4 or later, on
+@khalidfaqir's host, with the #60 runbook that #206 prepares, `docs/operations/s03-23-ha-preparation.md`,
+not on dev yet). With `ha.enabled: false` (the default, and the January 3 #61 x1 release)
+`kafka-ha.yaml`, `postgres-ha.yaml` and the HA-only Job and mounts render nothing, and every other
+manifest is byte for byte what the chart rendered before; `scripts/checks/ha_render_diff.py
+--baseline <commit>` compares the fixture and release renders with a commit's, and `make k8s-render`
+checks that `ha.*` changes nothing while off.
 
 With `ha.enabled: true` (see `ha:` in `values.yaml`):
 
 - **Kafka.** `cirrus-kafka` runs three KRaft brokers (broker and controller in one process), started
   together (`podManagementPolicy: Parallel`). Each broker's node ID is its pod index, it advertises
   its own pod name, and it keeps its log dir at `/var/lib/kafka/kraft` on its own claim
-  (`data-cirrus-kafka-N`), never under the image's `VOLUME /var/lib/kafka/data` (#210). Every
-  listener is TLS, the controller listener too, with the `kafka.tls` keystore: issue it with
-  `CIRRUS_KAFKA_BROKERS=3 scripts/tls/kafka-cert.sh issue ...` so it names all three pods. A broker
-  is ready only when it answers over verified TLS under its own name and
-  `kafka-metadata-quorum.sh describe --status` shows an elected leader. The headless Service
+  (`kraft-cirrus-kafka-N`: never the x1 claim `data-cirrus-kafka-0`), never under the image's
+  `VOLUME /var/lib/kafka/data` (#210). Every listener is TLS, the controller listener too, with the
+  `kafka.tls` keystore: issue it with `CIRRUS_KAFKA_BROKERS=3 scripts/tls/kafka-cert.sh issue ...` so
+  it names all three pods. A broker is ready only when it answers over verified TLS under its own
+  name and `kafka-metadata-quorum.sh describe --status` shows an elected leader. The headless Service
   publishes brokers before they are ready, so the controllers find each other. A
   PodDisruptionBudget allows `maxUnavailable: 1` (two of three kept, the `ha-data` `kafkaMinAvailable`);
   pod anti-affinity is preferred, never required, because the general pool is one VM. The default
   replication factor, `min.insync.replicas` and the internal topics follow `ha-data` (3 and 2).
   Every Kafka client, the topic Job and the recognition worker (KEDA) bootstrap from all three pod
-  names. The topic Job creates missing topics with RF=3 and `min.insync.replicas=2`, alters
-  `min.insync.replicas` on existing ones, and fails on a topic with another replication factor or
-  config: reassigning partitions is not done by the Job.
-- **PostgreSQL.** Two members, each its own StatefulSet and claim: `cirrus-postgres` and
-  `cirrus-postgres-standby`. The seed member (`ha.postgres.seed`) runs initdb on an empty claim and
-  creates the replication login from the Secret `ha.postgres.replicationPasswordRef`; the other
-  member clones the writer with `pg_basebackup` and starts as a standby. The network takes TLS only
-  (`pg_hba` has `hostssl` lines only), with the server key and certificate from
-  `ha.postgres.tls` (a Secret, copied in memory); the standby and the release Jobs verify the writer
-  (`sslmode=verify-full`) against the CA ConfigMap. Replication is asynchronous: a write the
-  standby has not replayed is lost if the writer fails. Readiness is role-aware: a standby while it
-  is in recovery and streaming, the writer while it accepts writes. A PodDisruptionBudget keeps one
-  member; it does not protect the writer in particular.
-- **The writer and failover are manual.** The Service `cirrus-postgres`, which every DSN Secret and
-  the release Jobs name, selects only a pod labelled `cirrus.nine11.tech/postgres-role=primary`.
-  No template sets that label, and nothing in the chart promotes, fences or moves it, so a
-  restarted pod is never a second writer behind the Service. The operator's hooks, in the
-  runbook's order:
-  1. after install: `kubectl -n cirrus label pod cirrus-postgres-0 cirrus.nine11.tech/postgres-role=primary`
-     (the standby's clone and the Jobs wait until then);
-  2. fence the old writer: `ha.postgres.fenced: [<member>]` and `helm upgrade` renders it with 0
-     replicas, and keeps it stopped across later upgrades; confirm it is stopped;
-  3. promote the standby (`pg_ctl promote` or `SELECT pg_promote()` in it), then move the label to
-     it and remove it from the old pod if that pod still exists;
-  4. before the old member returns: set `ha.postgres.seed` to the promoted member, empty the old
-     member's claim, and remove it from `fenced`; it then clones the writer as a standby.
+  names. The topic Job creates missing topics with RF=3 and `min.insync.replicas=2`. On a topic that
+  already exists it first requires the partitions and the replication factor, and fails with the
+  topic unchanged if either differs (an RF 1 topic is never given `min.insync.replicas=2`); only then
+  does it alter `min.insync.replicas` and require the config. Reassigning partitions is not done by
+  the Job.
+- **PostgreSQL.** Two members, each its own StatefulSet and claim: `cirrus-postgres` (the x1
+  StatefulSet, with x1's `serviceName`, selector and claim template) and `cirrus-postgres-standby`.
+  The network takes TLS only (`pg_hba` has `hostssl` lines only), with the server key and
+  certificate from `ha.postgres.tls` (a Secret, copied in memory); the standby, the release Jobs and
+  every PostgreSQL client verify the writer (`sslmode=verify-full`) against the CA ConfigMap.
+  Replication is asynchronous: a write the standby has not replayed is lost if the writer fails. A
+  PodDisruptionBudget keeps one member; it does not protect the writer in particular.
+- **The declared writer.** `ha.postgres.writer` names the writer. The Service `cirrus-postgres`,
+  which every DSN Secret and the release Jobs name, selects that member only (by its StatefulSet's
+  own label, so a recreated writer pod is selected again with nothing to relabel; with the x1 writer
+  declared the selector is x1's). The declared writer is the only member that may initdb an empty
+  claim; its `writer-guard` refuses to start on data that holds `standby.signal` (a standby nobody
+  promoted); and it is ready only while out of recovery, so the Service never routes to a standby.
+  The other member's `clone-standby` clones an empty claim from the writer and starts it as a
+  standby, leaves a standby's data as it is, and refuses to start on data without `standby.signal`
+  (a former writer's), so restarting or unfencing a member never makes a second writer; it is
+  ready only while in recovery and streaming. Nothing in the chart promotes or fences: there is no
+  automated failover.
+- **The replication login.** The Job `cirrus-postgres-replication-login` (a post-install and
+  post-upgrade hook, as the bootstrap user over verified TLS) provisions it on fresh data and on the
+  existing x1 data, where initdb never runs again: `replication-login.sql` (ConfigMap
+  `cirrus-postgres-ha`) creates `ha.postgres.replicationUser` if it is missing, refuses a superuser
+  or a role with memberships, and sets exactly `LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE
+  NOINHERIT NOBYPASSRLS` and a connection limit; psql's `\password` then sets the password from the
+  Secret `ha.postgres.replicationPasswordRef`, sending only a SCRAM verifier computed in the Job.
+  It runs at every upgrade, so rotating the Secret rotates the password. The standby's clone
+  retries until it has run.
+
+### Install, fence and promote (manual)
+
+**Install** (fresh, or from x1 below) is one `helm upgrade --install`, without `--wait` (see
+"Release Jobs"). The declared writer is selected as soon as it is ready, the hooks run against it
+(topics, migrations, roles, the replication login), and the standby's clone retries until the
+login exists. There is no label to apply and no second phase.
+
+**Fence and promote**, in this order; each step is checked before the next:
+
+1. **Fence the writer:** `helm upgrade` with `ha.postgres.fenced: [<writer>]` (still declared the
+   writer). It is rendered with 0 replicas and stays stopped across later upgrades. While the writer
+   is fenced the PostgreSQL Jobs are not rendered (there is no writer to run them against), so the
+   upgrade waits on nothing, and the Service `cirrus-postgres` has no endpoint: writes stop.
+2. **Confirm the fence independently:** `kubectl -n cirrus get pod <writer>-0` reports NotFound and
+   `kubectl -n cirrus get statefulset <writer> -o jsonpath='{.status.replicas}'` is 0. If its node is
+   unreachable the old process may still run there: do not promote until that node is confirmed
+   down. The chart cannot fence a partitioned host.
+3. **Promote:** `kubectl -n cirrus exec <standby>-0 -c postgres -- psql -U <postgres.user> -d
+   <postgres.database> -c 'SELECT pg_promote(wait => true)'`, then check `SELECT pg_is_in_recovery()`
+   returns `f`.
+4. **Declare it:** `helm upgrade` with `ha.postgres.writer: <promoted>` and `fenced: [<old writer>]`.
+   The Service selects the promoted member; its pod restarts with the writer's template (its
+   `writer-guard` refuses to start if step 3 was skipped); the Jobs run against it.
+5. **Rebuild the old member** (later, deliberately): its claim holds the former writer's data, so its
+   `clone-standby` refuses to start on it. Review what it holds (writes the standby had not replayed
+   are only there; backups are not covered here), then empty that claim by hand (irreversible: the
+   chart never does it) and remove the member from `fenced`. It clones the writer as a standby.
+
+### From the x1 release, and back
+
+`python3 -B scripts/checks/k8s_render.py --ha` (`check_ha_transition`, also in `--self-test`)
+compares the x1 and HA renders: a StatefulSet in both keeps its immutable fields (`serviceName`, selector, `volumeClaimTemplates`, `podManagementPolicy`),
+except `cirrus-kafka`, which is replaced, on claims none of which is x1's. Nothing here has run on
+k3s: that the API accepts the patch rests on those fields and Kubernetes' documented rules.
+
+- **PostgreSQL: in place.** `helm upgrade` from x1 with `ha.enabled: true` patches `cirrus-postgres`
+  (its template only), whose pod restarts on `data-cirrus-postgres-0` with the TLS-only settings;
+  the x1 data has no replication login, so the Job creates it, and then the standby clones. Take a
+  backup first: none is part of this chart.
+- **Kafka: replaced.** The x1 broker cannot become an HA broker: `podManagementPolicy` and
+  `volumeClaimTemplates` are immutable, and its metadata log names node 1 on localhost as the only
+  voter. With the release quiesced (no attendance being finalized, every consumer group at lag 0;
+  an event not yet published stays in its outbox and goes to the new brokers):
+  1. check that deleting the StatefulSet keeps its claim: `kubectl -n cirrus get statefulset
+     cirrus-kafka -o jsonpath='{.spec.persistentVolumeClaimRetentionPolicy}'` must not show
+     `whenDeleted: Delete` (the chart never sets it; the default keeps the claim);
+  2. `kubectl -n cirrus delete statefulset cirrus-kafka`: the x1 broker stops and
+     `data-cirrus-kafka-0` stays. Until then the HA render refuses (a `lookup` of the live
+     StatefulSet), before Helm changes anything;
+  3. reissue `cirrus-kafka-tls` with `CIRRUS_KAFKA_BROKERS=3`, create the HA objects below, then
+     `helm upgrade`: the brokers start on new claims and the topic Job creates the topics at RF 3.
+- **Rollback to x1**, only while `cirrus-postgres` is the declared writer. After a promotion the x1
+  instance would start on the former writer's claim and miss every write since: promote back first.
+  Quiesce as above, check the HA `cirrus-kafka` StatefulSet's claim retention the same way, and
+  delete it (the `kraft-cirrus-kafka-N` claims stay); otherwise `helm upgrade` fails on its immutable
+  fields after it has changed other objects. Then `helm upgrade` with `ha.enabled: false`:
+  `cirrus-postgres` is patched back in place; Helm removes the standby's StatefulSet (its claim
+  stays); the x1 broker returns on `data-cirrus-kafka-0` as it was at the transition, without the
+  events produced to the HA brokers. The replication login stays until it is dropped by hand.
+
+### What is checked, and what is not
+
+- **Render:** `make k8s-render` (`--ha`, and `--self-test` with the HA cases that must pass and the
+  bad copies that must fail) and `tests/test_k8s_render_ha.py`, a failure test per rule.
+- **Containers:** `make ha-postgres-live` (`scripts/checks/ha_postgres_live.py`) runs the rendered
+  server arguments, `pg_hba`, init scripts, probes and the login Job's script and SQL on the pinned
+  PostgreSQL image with a throwaway CA: x1 data kept and given the login (twice, then a rotated
+  password), the standby's verified clone and TLS stream, plaintext and another CA refused, the
+  Attendance finalizer's own connector logging in as its restricted role over `verify-full` with
+  the members' CA (and refused with another CA), the writer-guard and the former-writer refusal,
+  and a fresh install. It needs the image on disk and never pulls. It is not Kubernetes: no
+  StatefulSet patch, Helm hook, Service routing or k3s run is covered.
 - **Objects the HA tier adds** (`scripts/kubernetes/deploy_objects.py` creates the #61 release's
   objects and skips `ha:`, so these are the operator's for the rehearsal): the Secret
   `cirrus-postgres-replication` (key `password`, the replication login's), the Secret
   `cirrus-postgres-tls` (`tls.key`, `tls.crt`) and the ConfigMap `cirrus-postgres-ca` (`ca.pem`), plus
   `cirrus-kafka-tls` reissued with `CIRRUS_KAFKA_BROKERS=3`.
+- **PostgreSQL clients.** In HA mode every workload with a database DSN (the finalizer included)
+  mounts the members' CA at `/etc/cirrus/postgres-ca/ca.pem`; the check refuses a client without it,
+  and refuses that mount on the finalizer with HA off. A client verifies the writer only if its DSN
+  Secret (the operator's) adds `sslmode=verify-full sslrootcert=/etc/cirrus/postgres-ca/ca.pem`;
+  the services refuse libpq variables, so the DSN is the only place for it. Only the finalizer's
+  connector has been run that way (above).
 - **Not covered here:** a PostgreSQL certificate script (the Secret and ConfigMap are the operator's,
-  naming `cirrus-postgres` and `cirrus-postgres.<namespace>.svc.cluster.local`); the services'
-  DSNs verifying the server (they negotiate TLS because `pg_hba` requires it, but verify it only if
-  the DSN Secret sets `sslmode=verify-full` and a root certificate, and the services refuse libpq
-  variables); measured memory, including the readiness probe's second JVM in each broker; storage
-  on `local-path` (each claim is `kafka.storage` / `postgres.storage` size); and any test on k3s.
+  naming `cirrus-postgres` and `cirrus-postgres.<namespace>.svc.cluster.local`); backups and restore;
+  measured memory, including the readiness probe's second JVM in each broker; storage on
+  `local-path` (each claim is `kafka.storage` / `postgres.storage` size); and any run on k3s.
 - **Budget.** `fixtures/values-ha.yaml` is the #206 window: the general-pool applications at 0
-  replicas, the finalizer at its one. Data 3,328 MiB, Jobs 640 MiB and the 512 MiB reservation
-  plus the finalizer's 128 MiB: 4,608 of the 5,120 MiB the check allows on cirrus-general. These
+  replicas, the finalizer at its one. Data 3,328 MiB, Jobs 768 MiB and the 512 MiB reservation
+  plus the finalizer's 128 MiB: 4,736 of the 5,120 MiB the check allows on cirrus-general. These
   are limits, not measurements; with the applications back the check refuses the render.
 
 ## What the render check proves

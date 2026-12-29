@@ -32,4 +32,6 @@ even valid values do not guarantee that every partition retains its minimum ISR.
 S03-23 (#60): the release chart's opt-in HA tier (`ha.enabled` in `charts/cirrus`) binds these
 values to workloads: three brokers, two PostgreSQL members and their PDBs. `make k8s-render`
 requires its replication factor and `min.insync.replicas` to equal this file's `kafka` values.
-See [the chart README](../README.md#ha-data-tier-s03-23-opt-in). It is render- and unit-tested only.
+See [the chart README](../README.md#ha-data-tier-s03-23-opt-in). It is render- and unit-tested,
+and its PostgreSQL scripts run against the pinned image (`make ha-postgres-live`); nothing has
+run on Kubernetes.

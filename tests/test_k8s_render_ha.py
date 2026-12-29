@@ -32,8 +32,23 @@ NS = k8s.NAMESPACE
 BROKERS = [f'cirrus-kafka-{i}.cirrus-kafka.{NS}.svc.cluster.local:9092' for i in range(3)]
 BOOTSTRAP = ','.join(BROKERS)
 GROUP = {'app.kubernetes.io/instance': 'cirrus', 'app.kubernetes.io/component': 'postgresql'}
-ROLE = k8s.POSTGRES_ROLE_LABEL
-CA_DIR = '/etc/cirrus/postgres-ca'
+CA_DIR = k8s.POSTGRES_CA_DIR
+WRITER_SELECTOR = {'app.kubernetes.io/name': 'cirrus-postgres', 'app.kubernetes.io/instance': 'cirrus'}
+WRITER_GUARD = ('set -eu\nif [ -f "$PGDATA/standby.signal" ]; then\n  echo "declared the writer but holds '
+                'standby.signal: promote it first" >&2\n  exit 1\nfi\n')
+CLONE = ('set -eu\nif [ -s "$PGDATA/PG_VERSION" ]; then\n  if [ ! -f "$PGDATA/standby.signal" ]; then\n'
+         '    echo "a former writer\'s data: rebuild it" >&2\n    exit 1\n  fi\n  exit 0\nfi\n'
+         'until pg_basebackup -D "$clone" -X stream -d "$CONNINFO"; do sleep 10; done\ntouch "$clone/standby.signal"\n')
+WRITER_READY = 'query="SELECT NOT pg_is_in_recovery()"\n[ "$(psql -X -At -c "$query")" = t ]'
+STANDBY_READY = ('query="SELECT pg_is_in_recovery() AND EXISTS (SELECT 1 FROM pg_stat_wal_receiver '
+                 "WHERE status = 'streaming')\"\n[ \"$(psql -X -At -c \"$query\")\" = t ]")
+LOGIN_SQL = ("SELECT format('CREATE ROLE %I', :'role') WHERE NOT EXISTS (...) \\gexec\n"
+             "SELECT ... FROM pg_roles WHERE rolname = :'role' AND rolsuper \\gexec\n"
+             "SELECT ... WHERE EXISTS (SELECT 1 FROM pg_auth_members ...) \\gexec\n"
+             "SELECT format('ALTER ROLE %I WITH LOGIN REPLICATION NOSUPERUSER NOCREATEDB ...', :'role') \\gexec\n")
+LOGIN_SCRIPT = ('set -eu\npsql -X -q -1 -v ON_ERROR_STOP=1 -v role=cirrus_replication -v limit=4 '
+                '-f /etc/cirrus/postgres-ha/replication-login.sql\npw=$(cat /run/cirrus/secrets/postgres_replication_password)\n'
+                "printf '%s\\n%s\\n' \"$pw\" \"$pw\" | psql -X -q -v ON_ERROR_STOP=1 -c '\\password cirrus_replication'\n")
 CONNINFO = (f'host=cirrus-postgres port=5432 user=cirrus_replication passfile={k8s.CREDENTIAL_FILE_DIR}/pgpass '
             f'sslmode=verify-full sslrootcert={CA_DIR}/ca.pem')
 HBA = ('local all all trust\nhostssl replication cirrus_replication all scram-sha-256\n'
@@ -99,8 +114,8 @@ def pdb(name, selector, **budget):
             'spec': {**budget, 'selector': {'matchLabels': dict(selector)}}}
 
 
-def member(name, seed):
-    """One PostgreSQL member as postgres-ha.yaml renders it."""
+def member(name, writer):
+    """One PostgreSQL member as postgres-ha.yaml renders it: the declared writer, or the standby."""
     superuser = {'name': 'POSTGRES_PASSWORD', 'valueFrom': {'secretKeyRef': {'name': 'cirrus-postgres', 'key': 'password'}}}
     doc = base.workload(name, base.POSTGRES, 'general', kind='StatefulSet', memory='512Mi', container='postgres',
                         env=[{'name': 'PGDATA', 'value': '/var/lib/postgresql/18/docker'}, superuser])
@@ -111,7 +126,7 @@ def member(name, seed):
     labels = {'app.kubernetes.io/name': name, 'app.kubernetes.io/instance': 'cirrus'}
     labelled(doc, **labels)
     doc['spec']['template']['metadata']['labels'].update(GROUP)
-    doc['spec']['serviceName'] = 'cirrus-postgres-members'
+    doc['spec']['serviceName'] = 'cirrus-postgres'
     spec = doc['spec']['template']['spec']
     spec['affinity'] = preferred_anti_affinity(GROUP)
     main = spec['containers'][0]
@@ -119,21 +134,47 @@ def member(name, seed):
     main['args'] = ['postgres', '-c', 'ssl=on', '-c', f'ssl_cert_file={credential_dir}/postgres_tls_cert',
                     '-c', f'ssl_key_file={credential_dir}/postgres_tls_key', '-c', 'hba_file=/etc/cirrus/postgres/pg_hba.conf',
                     '-c', f'primary_conninfo={CONNINFO} application_name={name}']
-    main['readinessProbe'] = {'exec': {'command': ['sh', '-c', (
-        'if [ -f "$PGDATA/standby.signal" ]; then q="SELECT pg_is_in_recovery() AND ..."; '
-        'else q="SELECT NOT pg_is_in_recovery()"; fi')]}}
+    main['readinessProbe'] = {'exec': {'command': ['sh', '-c', WRITER_READY if writer else STANDBY_READY]}}
     main['volumeMounts'] += [{'name': 'postgres-ca', 'mountPath': CA_DIR, 'readOnly': True},
                              {'name': 'ha-config', 'mountPath': '/etc/cirrus/postgres', 'readOnly': True}]
     spec['volumes'] += [
         {'name': 'postgres-ca', 'configMap': {'name': 'cirrus-postgres-ca', 'items': [{'key': 'ca.pem', 'path': 'ca.pem'}]}},
         {'name': 'ha-config', 'configMap': {'name': 'cirrus-postgres-ha',
                                             'items': [{'key': 'pg_hba.conf', 'path': 'pg_hba.conf'}]}}]
-    if not seed:
-        clone = copy.deepcopy(main)
-        clone.update(name='clone-standby', env=[{'name': 'PGDATA', 'value': '/var/lib/postgresql/18/docker'}])
-        clone.pop('readinessProbe')
-        clone.pop('args')
-        spec['initContainers'].append(clone)
+    guard = copy.deepcopy(main)
+    guard.update(name='writer-guard' if writer else 'clone-standby', command=['sh', '-c', WRITER_GUARD if writer else CLONE],
+                 env=[{'name': 'PGDATA', 'value': '/var/lib/postgresql/18/docker'}])
+    guard['resources']['limits']['memory'] = '32Mi'
+    guard.pop('readinessProbe')
+    guard.pop('args')
+    spec['initContainers'].append(guard)
+    return doc
+
+
+def replication_login_job():
+    """cirrus-postgres-replication-login as jobs.yaml renders it with ha.enabled."""
+    job = base.workload(k8s.REPLICATION_LOGIN_JOB, base.POSTGRES, 'general', kind='Job', memory='128Mi',
+                        container='login')
+    del job['spec']['replicas']
+    job['metadata']['annotations'] = {'helm.sh/hook-weight': '0'}
+    base.with_secret_files(job, {'POSTGRES_REPLICATION_PASSWORD': 'cirrus-postgres-replication'}, env=False)
+    job['spec']['template']['spec']['initContainers'][0]['resources']['limits']['memory'] = '32Mi'
+    with_postgres_ca(job)
+    main = job['spec']['template']['spec']['containers'][0]
+    main['command'] = ['sh', '-c', LOGIN_SCRIPT]
+    main['volumeMounts'].append({'name': 'ha-sql', 'mountPath': '/etc/cirrus/postgres-ha', 'readOnly': True})
+    job['spec']['template']['spec']['volumes'].append(
+        {'name': 'ha-sql', 'configMap': {'name': 'cirrus-postgres-ha',
+                                         'items': [{'key': 'replication-login.sql', 'path': 'replication-login.sql'}]}})
+    return job
+
+
+def with_client_ca(doc):
+    """An HA PostgreSQL client: the members' CA at POSTGRES_CA_DIR (services.yaml)."""
+    spec = doc['spec']['template']['spec']
+    spec['containers'][0].setdefault('volumeMounts', []).append({'name': 'postgres-ca', 'mountPath': CA_DIR, 'readOnly': True})
+    spec['volumes'].append({'name': 'postgres-ca', 'configMap': {'name': 'cirrus-postgres-ca', 'defaultMode': 292,
+                                                                 'items': [{'key': 'ca.pem', 'path': 'ca.pem'}]}})
     return doc
 
 
@@ -159,10 +200,10 @@ def ha_topics():
                      '> /tmp/client.properties; "$bin" --bootstrap-server "$BOOTSTRAP" --command-config '
                      '/tmp/client.properties --create --replication-factor 3'
                      + ''.join(f' --config "{k}={v}"' for k, v in config.items())
-                     + '; "$cfg" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties '
-                     '--alter --entity-type topics --entity-name "$name" --add-config "min.insync.replicas=2"; '
-                     'summary=$("$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties '
-                     "--describe); rf=$(printf '%s' \"$summary\" | sed -n 's/.*ReplicationFactor: *//p')")]
+                     + '; summary=$("$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties '
+                     "--describe); rf=$(printf '%s' \"$summary\" | sed -n 's/.*ReplicationFactor: *//p'); "
+                     '"$cfg" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties '
+                     '--alter --entity-type topics --entity-name "$name" --add-config "min.insync.replicas=2"')]
     main['env'] = [{'name': 'BOOTSTRAP', 'value': BOOTSTRAP}]
     return [job, config_map]
 
@@ -189,6 +230,8 @@ def ha_release():
             doc['spec']['replicas'] = 0
         if name in k8s.POSTGRES_JOBS:
             with_postgres_ca(doc)
+        elif name in {workload for workload, _ in k8s.ROLE_LOGINS.values()}:
+            with_client_ca(doc)
         docs.append(set_bootstrap(doc))
     docs += [
         ha_kafka_service(), ha_broker(),
@@ -196,14 +239,12 @@ def ha_release():
             maxUnavailable=1),
         *ha_topics(),
         {'apiVersion': 'v1', 'kind': 'ConfigMap', 'metadata': {'name': 'cirrus-postgres-ha'},
-         'data': {'pg_hba.conf': HBA, '10-replication-role.sql': '-- synthetic'}},
+         'data': {'pg_hba.conf': HBA, 'replication-login.sql': LOGIN_SQL}},
         {'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'cirrus-postgres'},
-         'spec': {'clusterIP': 'None', 'selector': {ROLE: 'primary', **GROUP}, 'ports': [{'name': 'postgres', 'port': 5432}]}},
-        {'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': 'cirrus-postgres-members'},
-         'spec': {'clusterIP': 'None', 'publishNotReadyAddresses': True, 'selector': dict(GROUP),
-                  'ports': [{'name': 'postgres', 'port': 5432}]}},
+         'spec': {'clusterIP': 'None', 'selector': dict(WRITER_SELECTOR), 'ports': [{'name': 'postgres', 'port': 5432}]}},
         pdb('cirrus-postgres', GROUP, minAvailable=1),
-        member('cirrus-postgres', seed=True), member('cirrus-postgres-standby', seed=False),
+        member('cirrus-postgres', writer=True), member('cirrus-postgres-standby', writer=False),
+        replication_login_job(),
     ]
     return docs
 
@@ -443,6 +484,14 @@ class HaRenderCheckTests(unittest.TestCase):
             args[0] = args[0].replace('--alter --entity-type topics', '--describe --entity-type topics')
         self.assertRejects(self.mutate(no_alter), 'must reconcile existing topics: alter min.insync.replicas=2')
 
+    def test_topic_job_checks_the_replication_factor_before_any_change(self):
+        def alter_first(docs):
+            args = base.container(docs, k8s.TOPICS_JOB)['args']
+            head, _, rest = args[0].partition('; summary=')
+            check, _, alter = rest.partition('; "$cfg"')
+            args[0] = head + '; "$cfg"' + alter + '; summary=' + check
+        self.assertRejects(self.mutate(alter_first), 'must require the replication factor before it alters a topic')
+
     def test_every_kafka_tool_run_is_tls(self):
         def plain_alter(docs):
             args = base.container(docs, k8s.TOPICS_JOB)['args']
@@ -461,20 +510,53 @@ class HaRenderCheckTests(unittest.TestCase):
         self.assertRejects(self.mutate(lambda d: base.find(d, 'cirrus-postgres-standby')['spec'].update(replicas=2)),
                            'cirrus-postgres-standby: one pod per member')
 
-    def test_no_template_sets_the_writer_label(self):
-        self.assertRejects(self.mutate(lambda d: base.find(d, 'cirrus-postgres')['spec']['template']['metadata'][
-            'labels'].update({ROLE: 'primary'})), f'cirrus-postgres: the pod template sets {ROLE}')
+    # The declared writer (#212 review: no manually applied label, no two writers) ----------
 
-    def test_exactly_one_seed(self):
-        def both_seed(docs):
-            spec = base.pod(docs, 'cirrus-postgres-standby')
-            spec['initContainers'] = [i for i in spec['initContainers'] if i['name'] != 'clone-standby']
-        self.assertRejects(self.mutate(both_seed), 'PostgreSQL HA: 2 members run initdb on an empty claim')
+    def test_the_writer_service_selects_exactly_the_declared_writer(self):
+        for label, selector in (('both members', dict(GROUP)),
+                                ('no member', {'app.kubernetes.io/name': 'cirrus-postgres-0'}),
+                                ('a label nobody sets', {'cirrus.nine11.tech/postgres-role': 'primary', **GROUP})):
+            with self.subTest(label):
+                self.assertRejects(self.mutate(lambda d: find_kind(d, 'Service', 'cirrus-postgres')['spec'].update(
+                    selector=selector)), 'Service cirrus-postgres: must select exactly one member')
 
-        def no_seed(docs):
+    def test_after_a_promotion_the_standby_member_is_the_writer(self):
+        def promoted(docs):
+            for name, writer in (('cirrus-postgres', False), ('cirrus-postgres-standby', True)):
+                docs[docs.index(base.find(docs, name))] = member(name, writer=writer)
+            find_kind(docs, 'Service', 'cirrus-postgres')['spec']['selector'] = {
+                **WRITER_SELECTOR, 'app.kubernetes.io/name': 'cirrus-postgres-standby'}
+        self.assertEqual(self.problems(self.mutate(promoted)), [])
+
+    def test_the_writer_must_refuse_a_standby_s_data(self):
+        def no_guard(docs):
             spec = base.pod(docs, 'cirrus-postgres')
-            spec['initContainers'].append(dict(copy.deepcopy(spec['initContainers'][0]), name='clone-standby'))
-        self.assertRejects(self.mutate(no_seed), 'PostgreSQL HA: 0 members run initdb on an empty claim')
+            spec['initContainers'] = [i for i in spec['initContainers'] if i['name'] != 'writer-guard']
+        self.assertRejects(self.mutate(no_guard), "cirrus-postgres: the declared writer must refuse to start")
+
+        def cloning_writer(docs):
+            base.pod(docs, 'cirrus-postgres')['initContainers'][-1].update(name='clone-standby')
+        self.assertRejects(self.mutate(cloning_writer), "cirrus-postgres: the declared writer must refuse to start")
+
+    def test_the_standby_must_refuse_a_former_writer_s_data(self):
+        def accepts(docs):
+            clone = base.pod(docs, 'cirrus-postgres-standby')['initContainers'][-1]
+            clone['command'][-1] = clone['command'][-1].replace('if [ ! -f "$PGDATA/standby.signal" ]', 'if false')
+        self.assertRejects(self.mutate(accepts), 'cirrus-postgres-standby: not the writer, so it must clone')
+
+        def initdb(docs):
+            clone = base.pod(docs, 'cirrus-postgres-standby')['initContainers'][-1]
+            clone['command'][-1] += 'initdb -D "$PGDATA"\n'
+        self.assertRejects(self.mutate(initdb), 'cirrus-postgres-standby: not the writer, so it must clone')
+
+        def second_guard(docs):
+            base.pod(docs, 'cirrus-postgres-standby')['initContainers'][-1].update(
+                name='writer-guard', command=['sh', '-c', WRITER_GUARD])
+        self.assertRejects(self.mutate(second_guard), 'cirrus-postgres-standby: not the writer, so it must clone')
+
+    def test_no_initdb_scripts(self):
+        self.assertRejects(self.mutate(lambda d: base.container(d, 'cirrus-postgres')['volumeMounts'].append(
+            {'name': 'ha-config', 'mountPath': '/docker-entrypoint-initdb.d'})), 'cirrus-postgres: no initdb scripts')
 
     def test_server_tls_settings(self):
         self.assertRejects(self.mutate(lambda d: set_arg(d, 'cirrus-postgres', 'ssl', 'off')), 'cirrus-postgres: ssl must be on')
@@ -504,17 +586,16 @@ class HaRenderCheckTests(unittest.TestCase):
                 self.assertRejects(self.mutate(lambda d: set_arg(d, 'cirrus-postgres-standby', 'primary_conninfo', value)),
                                    'cirrus-postgres-standby: primary_conninfo must reach cirrus-postgres')
 
-    def test_readiness_is_role_aware(self):
+    def test_readiness_follows_the_declared_role(self):
         self.assertRejects(self.mutate(lambda d: base.container(d, 'cirrus-postgres').update(
             readinessProbe={'exec': {'command': ['pg_isready', '-h', '127.0.0.1']}})),
-            'cirrus-postgres: readiness must be role-aware')
-
-    def test_writer_service_selects_only_the_labelled_pod(self):
-        for label, selector in (('no role label', dict(GROUP)), ('standby label', {ROLE: 'standby', **GROUP}),
-                                ('one member', {ROLE: 'primary', 'app.kubernetes.io/name': 'cirrus-postgres'})):
-            with self.subTest(label):
-                self.assertRejects(self.mutate(lambda d: find_kind(d, 'Service', 'cirrus-postgres')['spec'].update(
-                    selector=selector)), 'Service cirrus-postgres: must select both members only with')
+            'cirrus-postgres: the declared writer must be ready only out of recovery')
+        self.assertRejects(self.mutate(lambda d: base.container(d, 'cirrus-postgres').update(
+            readinessProbe={'exec': {'command': ['sh', '-c', STANDBY_READY]}})),
+            'cirrus-postgres: the declared writer must be ready only out of recovery')
+        self.assertRejects(self.mutate(lambda d: base.container(d, 'cirrus-postgres-standby').update(
+            readinessProbe={'exec': {'command': ['sh', '-c', WRITER_READY]}})),
+            'cirrus-postgres-standby: a standby must be ready only while in recovery and streaming')
 
     def test_postgres_pdb_rules(self):
         self.assertRejects(self.mutate(lambda d: d.remove(find_kind(d, 'PodDisruptionBudget', 'cirrus-postgres'))),
@@ -541,6 +622,108 @@ class HaRenderCheckTests(unittest.TestCase):
             for name in k8s.POSTGRES_MEMBERS:
                 base.find(docs, name)['spec']['replicas'] = 0
         self.assertRejects(self.mutate(both), 'PostgreSQL HA: both members are fenced')
+
+    def test_a_fenced_writer_renders_no_postgres_job(self):
+        def fenced(docs):
+            base.find(docs, 'cirrus-postgres')['spec']['replicas'] = 0
+        self.assertRejects(self.mutate(fenced), 'PostgreSQL HA: the writer cirrus-postgres is fenced')
+
+        def fenced_without_jobs(docs):
+            fenced(docs)
+            docs[:] = [d for d in docs if d['metadata']['name'] not in k8s.POSTGRES_JOBS]
+        self.assertEqual(self.problems(self.mutate(fenced_without_jobs)), [])
+
+    # --- the replication login on fresh and existing (x1) data -----------------------------
+
+    def test_the_replication_login_job_is_required(self):
+        self.assertRejects(self.mutate(lambda d: d.remove(base.find(d, k8s.REPLICATION_LOGIN_JOB))),
+                           f'{k8s.REPLICATION_LOGIN_JOB} must provision the replication login')
+
+    def test_the_replication_password_never_reaches_sql(self):
+        def in_sql(docs):
+            main = base.container(docs, k8s.REPLICATION_LOGIN_JOB)
+            main['command'][-1] = main['command'][-1].replace(
+                "-c '\\password cirrus_replication'", '-c "ALTER ROLE cirrus_replication PASSWORD \'$pw\'"')
+        self.assertRejects(self.mutate(in_sql), 'set the password with psql \\password only')
+
+    def test_the_replication_login_sql_keeps_its_refusals(self):
+        for rule in ('rolsuper', 'pg_auth_members', 'CREATE ROLE'):
+            def drop(docs, rule=rule):
+                data = find_kind(docs, 'ConfigMap', 'cirrus-postgres-ha')['data']
+                data['replication-login.sql'] = '\n'.join(
+                    line for line in data['replication-login.sql'].splitlines() if rule not in line)
+            with self.subTest(rule):
+                self.assertRejects(self.mutate(drop), f'replication-login.sql must keep {rule!r}')
+
+    def test_the_replication_login_is_not_a_service_role(self):
+        def service_role(docs):
+            for name in k8s.POSTGRES_MEMBERS:
+                set_arg(docs, name, 'primary_conninfo', CONNINFO.replace('user=cirrus_replication', 'user=attendance_api'))
+        self.assertRejects(self.mutate(service_role), 'the replication login attendance_api is a service role')
+
+    # --- PostgreSQL clients verify the writer ------------------------------------------------
+
+    def test_every_postgres_client_mounts_the_members_ca(self):
+        for name in sorted({workload for workload, _ in k8s.ROLE_LOGINS.values()}):
+            def no_ca(docs, name=name):
+                spec = base.pod(docs, name)
+                spec['containers'][0]['volumeMounts'] = [m for m in spec['containers'][0]['volumeMounts']
+                                                         if m['name'] != 'postgres-ca']
+            with self.subTest(name):
+                self.assertRejects(self.mutate(no_ca), f'{name}/app: a PostgreSQL client in HA mode must mount')
+
+        def other_ca(docs):
+            volume = next(v for v in base.pod(docs, 'cirrus-attendance-finalizer')['volumes'] if v['name'] == 'postgres-ca')
+            volume['configMap']['name'] = 'cirrus-other-ca'
+        self.assertRejects(self.mutate(other_ca), 'cirrus-attendance-finalizer/app: a PostgreSQL client in HA mode')
+
+    def test_the_finalizer_takes_the_ca_only_in_ha_mode(self):
+        self.assertEqual([p for p in self.problems(ha_release()) if 'cirrus-attendance-finalizer' in p], [])
+        docs = base.release()
+        with_client_ca(base.find(docs, 'cirrus-attendance-finalizer'))
+        self.assertTrue(any('cirrus-attendance-finalizer: volume "postgres-ca" is not one of its own' in p
+                            for p in k8s.check_split(docs)), k8s.check_split(docs))
+
+    # --- from the x1 release (#212 review: immutable StatefulSet fields) ----------------------
+
+    def x1_and_ha(self):
+        x1 = base.release()
+        ha = ha_release()
+        for doc in (base.find(ha, 'cirrus-postgres'), base.find(x1, 'cirrus-postgres')):
+            doc['spec']['serviceName'] = 'cirrus-postgres'
+        base.find(x1, 'cirrus-postgres')['spec']['selector'] = copy.deepcopy(
+            base.find(ha, 'cirrus-postgres')['spec']['selector'])
+        base.find(ha, 'cirrus-kafka')['spec']['volumeClaimTemplates'][0]['metadata']['name'] = 'kraft'
+        return x1, ha
+
+    def test_x1_to_ha_keeps_postgres_in_place_and_kafka_off_the_x1_claim(self):
+        x1, ha = self.x1_and_ha()
+        self.assertEqual(k8s.check_ha_transition(x1, ha), [])
+
+    def test_an_immutable_postgres_field_change_is_refused(self):
+        for field_name, value in (('serviceName', 'cirrus-postgres-members'), ('podManagementPolicy', 'Parallel'),
+                                  ('selector', {'matchLabels': {'app.kubernetes.io/name': 'other'}})):
+            x1, ha = self.x1_and_ha()
+            base.find(ha, 'cirrus-postgres')['spec'][field_name] = value
+            with self.subTest(field_name):
+                self.assertTrue(any(f'cirrus-postgres: {field_name} differs from the x1 StatefulSet' in p
+                                    for p in k8s.check_ha_transition(x1, ha)))
+        x1, ha = self.x1_and_ha()
+        base.find(ha, 'cirrus-postgres')['spec']['volumeClaimTemplates'][0]['spec']['resources']['requests']['storage'] = '9Gi'
+        self.assertTrue(any('cirrus-postgres: volumeClaimTemplates differs' in p for p in k8s.check_ha_transition(x1, ha)))
+
+    def test_ha_brokers_never_take_the_x1_claim(self):
+        x1, ha = self.x1_and_ha()
+        base.find(ha, 'cirrus-kafka')['spec']['volumeClaimTemplates'][0]['metadata']['name'] = 'data'
+        self.assertTrue(any("cirrus-kafka: replaced for HA, so its claim templates must differ" in p
+                            for p in k8s.check_ha_transition(x1, ha)))
+
+    def test_the_kafka_template_refuses_a_live_x1_statefulset(self):
+        text = (ROOT / k8s.CHART / 'templates/kafka-ha.yaml').read_text()
+        guard = text[text.index('lookup "apps/v1" "StatefulSet"'):text.index('{{- $voters := list }}')]
+        for rule in ('podManagementPolicy', '"Parallel"', '"kraft"', 'fail "ha.kafka: the x1 StatefulSet'):
+            self.assertIn(rule, guard)
+        self.assertLess(text.index('fail "ha.kafka: the x1 StatefulSet'), text.index('kind: StatefulSet'))
 
     # --- the HA window budget -------------------------------------------------------------
 
@@ -579,6 +762,40 @@ class HaRenderDiffTests(unittest.TestCase):
         self.assertEqual(diff.main(argv), 0)
 
 
+class HaPostgresLiveTests(unittest.TestCase):
+    """scripts/checks/ha_postgres_live.py: the helpers here, the run itself only when asked (Docker)."""
+
+    def live(self):
+        return load('ha_postgres_live', ROOT / 'scripts/checks/ha_postgres_live.py')
+
+    def test_values_reach_sh_unchanged(self):
+        live = self.live()
+        for value in ("plain", "it's", "a b\tc", "$(id) `id` \\ \"q\"", ""):
+            with self.subTest(value=value):
+                out = __import__('subprocess').run(['sh', '-c', f'printf %s {live.shell_quote(value)}'],
+                                                   capture_output=True, text=True, check=True).stdout
+                self.assertEqual(out, value)
+
+    def test_only_sh_scripts_are_run(self):
+        live = self.live()
+        self.assertEqual(live.script_of({'name': 'x', 'command': ['sh', '-c', 'echo ok']}), 'echo ok')
+        with self.assertRaises(live.Failure):
+            live.script_of({'name': 'x', 'command': ['python3', '-c', 'pass']})
+
+    def test_a_secret_reference_needs_a_given_value(self):
+        live = self.live()
+        container = {'name': 'x', 'env': [{'name': 'A', 'value': '1'},
+                                          {'name': 'B', 'valueFrom': {'secretKeyRef': {'name': 's', 'key': 'k'}}}]}
+        self.assertEqual(live.env_of(container, {'B': 'given'}), {'A': '1', 'B': 'given'})
+        with self.assertRaises(live.Failure):
+            live.env_of(container, {})
+
+    @unittest.skipUnless(os.environ.get('CIRRUS_HA_POSTGRES_LIVE') == '1' and shutil.which('docker'),
+                         'set CIRRUS_HA_POSTGRES_LIVE=1 (Docker, the pinned postgres image on disk): make ha-postgres-live')
+    def test_the_rendered_scripts_against_the_pinned_image(self):
+        self.assertEqual(self.live().main(), 0)
+
+
 class HaSelfTestTableTests(unittest.TestCase):
     def test_every_ha_mutation_names_its_stage_and_reason(self):
         labels = [label for label, *_ in k8s.HA_MUTATIONS]
@@ -594,7 +811,7 @@ class HaSelfTestTableTests(unittest.TestCase):
         for key in ('replicationFactor', 'minInsyncReplicas', 'maxUnavailable', 'heapOpts', 'probeHeapOpts'):
             self.assertIn(key, off['kafka'])
             self.assertIn(f'    {key}:', values)
-        for key in ('seed', 'fenced', 'replicationUser', 'walKeepSize'):
+        for key in ('writer', 'fenced', 'replicationUser', 'walKeepSize'):
             self.assertIn(key, off['postgres'])
 
 

@@ -103,3 +103,10 @@ set -eu; umask 0377{{ range $env, $ref := . }}; rm -f /run/cirrus/secrets/{{ low
 {{- end -}}
 {{- join "," $brokers -}}
 {{- end -}}
+
+{{/* S03-23: "true" unless HA is on and its declared writer is fenced. While it is, there is no
+writer to run the PostgreSQL release Jobs against, so they are not rendered and a fencing
+`helm upgrade` never waits on them. */}}
+{{- define "cirrus.postgresWriterUp" -}}
+{{- if not (include "cirrus.ha" .) -}}true{{- else if not (has .Values.ha.postgres.writer .Values.ha.postgres.fenced) -}}true{{- end -}}
+{{- end -}}

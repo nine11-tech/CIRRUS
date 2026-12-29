@@ -2,6 +2,12 @@
 S03-23 (#60), opt-in (ha.enabled): three KRaft brokers (broker and controller in one process) for
 the separate failover rehearsal. Off by default; kafka.yaml renders the x1 broker instead.
 Render- and unit-tested only (make k8s-render): no broker failover has run on a real host.
+
+The x1 broker cannot become one of these in place: podManagementPolicy and volumeClaimTemplates
+are immutable, and its metadata log holds node 1 as the only voter. So the brokers keep their logs
+on new claims (kraft-cirrus-kafka-N); the x1 claim data-cirrus-kafka-0 is never mounted here and
+stays for a rollback. On a live cluster the render refuses to go on while the x1 StatefulSet is
+still there, before Helm changes anything: README "HA data tier" drains and deletes it first.
 */ -}}
 {{- if and .Values.kafka.enabled (include "cirrus.ha" $) }}
 {{- with .Values.kafka }}
@@ -17,6 +23,16 @@ Render- and unit-tested only (make k8s-render): no broker failover has run on a 
 {{- end }}
 {{- if ge (int $ha.maxUnavailable) (int $ha.replicas) }}
 {{- fail "ha.kafka: maxUnavailable must leave at least one broker" }}
+{{- end }}
+{{- $existing := lookup "apps/v1" "StatefulSet" $.Release.Namespace $component }}
+{{- if $existing }}
+{{- $claims := list }}
+{{- range ($existing.spec.volumeClaimTemplates | default list) }}
+{{- $claims = append $claims .metadata.name }}
+{{- end }}
+{{- if or (ne ($existing.spec.podManagementPolicy | default "OrderedReady") "Parallel") (ne (join "," $claims) "kraft") }}
+{{- fail "ha.kafka: the x1 StatefulSet cirrus-kafka is still there and cannot be changed in place; drain it and delete it first (README \"HA data tier\"); its claim data-cirrus-kafka-0 is kept" }}
+{{- end }}
 {{- end }}
 {{- $voters := list }}
 {{- range $i := until (int $ha.replicas) }}
@@ -228,7 +244,7 @@ spec:
           {{- /* The image's start script writes its generated config under /opt/kafka. */}}
           {{- include "cirrus.containerSecurity" (dict "writableRoot" true) | nindent 10 }}
           volumeMounts:
-            - name: data
+            - name: kraft
               mountPath: /var/lib/kafka
             - name: tmp
               mountPath: /tmp
@@ -256,10 +272,11 @@ spec:
             items:
               - key: {{ required "kafka: tls.ca.key is required" $tls.ca.key }}
                 path: ca.pem
-  # One claim per broker (data-cirrus-kafka-0, -1, -2): no broker shares another's log dir.
+  # One claim per broker (kraft-cirrus-kafka-0, -1, -2): no broker shares another's log dir, and
+  # none is the x1 broker's data-cirrus-kafka-0.
   volumeClaimTemplates:
     - metadata:
-        name: data
+        name: kraft
         labels:
           {{- include "cirrus.selector" $ctx | nindent 10 }}
       spec:

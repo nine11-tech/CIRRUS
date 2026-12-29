@@ -1,20 +1,24 @@
 {{- /*
-S03-23 (#60), opt-in (ha.enabled): a PostgreSQL primary and one streaming standby for the separate
+S03-23 (#60), opt-in (ha.enabled): a PostgreSQL writer and one streaming standby for the separate
 failover rehearsal. Off by default; postgres.yaml renders the x1 instance instead.
 
-Two members, each its own StatefulSet and claim: cirrus-postgres and cirrus-postgres-standby. The
-seed member (ha.postgres.seed) runs initdb on an empty claim; the other clones the writer with
-pg_basebackup and starts as a standby (standby.signal). The Service cirrus-postgres, which every DSN
-and Job names, selects only a pod labelled cirrus.nine11.tech/postgres-role=primary. No template
-sets that label: an operator does, after install and after a manual promotion, so a restarted or
-rescheduled pod is never a second writer behind the Service. Nothing here promotes or fences on its
-own (no automated failover). Render- and unit-tested only: no failover has run on a real host.
+Two members, each its own StatefulSet and claim: cirrus-postgres (the x1 StatefulSet: its
+serviceName, selector and claim template are the x1 ones, so `helm upgrade` from x1 patches it in
+place and keeps data-cirrus-postgres-0) and cirrus-postgres-standby. The declared writer
+(ha.postgres.writer) is the one member the Service cirrus-postgres selects, the only one that may
+initdb an empty claim, and it is ready only while out of recovery; the other clones the writer
+with pg_basebackup, starts as a standby (standby.signal) and is ready only while streaming. A
+member that is not the writer and holds data without standby.signal (a former writer) refuses to
+start, and the writer refuses to start while it holds standby.signal (not promoted yet). Nothing
+here promotes or fences on its own (no automated failover). Render- and unit-tested, and the
+rendered scripts run against the pinned PostgreSQL image (scripts/checks/ha_postgres_live.py); no
+failover has run on Kubernetes or on a real host.
 */ -}}
 {{- if and .Values.postgres.enabled (include "cirrus.ha" $) }}
 {{- with .Values.postgres }}
 {{- $ha := $.Values.ha.postgres }}
 {{- $members := list "cirrus-postgres" "cirrus-postgres-standby" }}
-{{- $roleLabel := "cirrus.nine11.tech/postgres-role" }}
+{{- $writer := required "ha.postgres: writer is required" $ha.writer }}
 {{- $group := dict "app.kubernetes.io/instance" $.Release.Name "app.kubernetes.io/component" "postgresql" }}
 {{- $tls := required "ha.postgres: tls is required" $ha.tls }}
 {{- $caDir := "/etc/cirrus/postgres-ca" }}
@@ -24,13 +28,13 @@ own (no automated failover). Render- and unit-tested only: no failover has run o
 {{- if ge (int $ha.minAvailable) (len $members) }}
 {{- fail "ha.postgres: minAvailable prevents every voluntary eviction" }}
 {{- end }}
-{{- if has $ha.seed $ha.fenced }}
-{{- fail "ha.postgres: the seed member cannot be fenced; set seed to the writer first" }}
+{{- if not (has $writer $members) }}
+{{- fail "ha.postgres: writer must be one of the members" }}
 {{- end }}
 {{- $ctx := dict "root" $ "component" "cirrus-postgres" }}
 ---
-# The HA settings both members read: client authentication (TLS only on the network) and the
-# replication login, created by initdb on the seed member's empty claim.
+# The HA settings: client authentication (TLS only on the network), read by both members, and
+# the replication login's SQL, read by its Job.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -43,17 +47,24 @@ data:
     local    all          all       trust
     hostssl  replication  {{ $ha.replicationUser }}  all  scram-sha-256
     hostssl  all          all       all  scram-sha-256
-  10-replication-role.sql: |
-    -- S03-23: the physical replication login. The password is read from the in-memory copy of its
-    -- Secret, sent over the pod's own socket only, and stored as a SCRAM verifier.
-    \set replication_password `cat {{ $secretDir }}/postgres_replication_password`
-    SET log_statement = 'none';
-    SET password_encryption = 'scram-sha-256';
-    CREATE ROLE {{ $ha.replicationUser }} WITH LOGIN REPLICATION PASSWORD :'replication_password';
-    \unset replication_password
+  # The cirrus-postgres-replication-login Job runs this on the writer, on fresh or existing (x1)
+  # data, at every install and upgrade: create the login if missing, refuse a superuser or a role
+  # with memberships, then set exactly its attributes. The Job then sets the password with psql's
+  # \password, which sends only a SCRAM verifier computed in the Job.
+  replication-login.sql: |
+    SELECT format('CREATE ROLE %I', :'role')
+      WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'role') \gexec
+    SELECT format('DO $refuse$ BEGIN RAISE EXCEPTION %L; END $refuse$', 'the replication login is a superuser')
+      FROM pg_roles WHERE rolname = :'role' AND rolsuper \gexec
+    SELECT format('DO $refuse$ BEGIN RAISE EXCEPTION %L; END $refuse$', 'the replication login has role memberships')
+      WHERE EXISTS (SELECT 1 FROM pg_auth_members a JOIN pg_roles r ON r.oid IN (a.member, a.roleid)
+                    WHERE r.rolname = :'role') \gexec
+    SELECT format('ALTER ROLE %I WITH LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS CONNECTION LIMIT %s',
+                  :'role', :'limit') \gexec
 ---
-# The writer: the one pod an operator has labelled primary. Every DSN Secret and the release Jobs
-# name cirrus-postgres, so moving the label (runbook) moves every client.
+# The writer: the declared member only (ha.postgres.writer). Every DSN Secret and the release Jobs
+# name cirrus-postgres; with the x1 writer declared its selector is the x1 Service's. Headless, as
+# in x1 (clusterIP cannot change in place).
 apiVersion: v1
 kind: Service
 metadata:
@@ -63,24 +74,7 @@ metadata:
 spec:
   clusterIP: None
   selector:
-    {{- toYaml (merge (dict $roleLabel "primary") $group) | nindent 4 }}
-  ports:
-    - name: postgres
-      port: 5432
-      targetPort: postgres
----
-# Governing Service of both members: stable pod names, published before they are ready.
-apiVersion: v1
-kind: Service
-metadata:
-  name: cirrus-postgres-members
-  labels:
-    {{- include "cirrus.labels" $ctx | nindent 4 }}
-spec:
-  clusterIP: None
-  publishNotReadyAddresses: true
-  selector:
-    {{- toYaml $group | nindent 4 }}
+    {{- include "cirrus.selector" (dict "root" $ "component" $writer) | nindent 4 }}
   ports:
     - name: postgres
       port: 5432
@@ -118,7 +112,8 @@ metadata:
   labels:
     {{- include "cirrus.labels" $mctx | nindent 4 }}
 spec:
-  serviceName: cirrus-postgres-members
+  # x1's governing Service, so the x1 StatefulSet is patched in place (serviceName is immutable).
+  serviceName: cirrus-postgres
   # 0 while fenced (ha.postgres.fenced): stopped, and kept stopped across helm upgrade.
   replicas: {{ if has $member $ha.fenced }}0{{ else }}1{{ end }}
   selector:
@@ -171,11 +166,30 @@ spec:
               mountPath: {{ printf "/run/cirrus/secret-sources/%s" (lower $env) }}
               readOnly: true
             {{- end }}
-        {{- if ne $member $ha.seed }}
-        # Not the seed: an empty claim is cloned from the writer (cirrus-postgres, verified TLS, the
-        # replication login) and starts as a standby; a claim with data is left as it is. The clone
-        # is made beside PGDATA and moved in only once complete. It waits while no pod is labelled
-        # primary, so it never initialises a second cluster.
+        {{- if eq $member $writer }}
+        # The declared writer: an empty claim is left to initdb (the image's entrypoint). Data that
+        # holds standby.signal is a standby nobody has promoted: it refuses to start rather than
+        # come up read-only behind the writer Service (runbook: promote, then declare).
+        - name: writer-guard
+          image: {{ include "cirrus.image" (dict "component" $member "image" $postgres.image) }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              if [ -f "$PGDATA/standby.signal" ]; then
+                echo "{{ $member }} is declared the writer but holds standby.signal: promote it first (runbook)" >&2
+                exit 1
+              fi
+              echo "{{ $member }}: the declared writer"
+        {{- else }}
+        # Not the writer: an empty claim is cloned from the writer (cirrus-postgres, verified TLS,
+        # the replication login) and starts as a standby; a standby's data is left as it is. Data
+        # without standby.signal is a former writer's: it would start as a second writer, so the
+        # member refuses to start until an operator has reviewed and rebuilt it (runbook). The
+        # clone is made beside PGDATA and moved in only once complete; it retries while the
+        # writer or its login is not there yet, and never initialises a cluster.
         - name: clone-standby
           image: {{ include "cirrus.image" (dict "component" $member "image" $postgres.image) }}
           imagePullPolicy: {{ $.Values.imagePullPolicy }}
@@ -185,20 +199,25 @@ spec:
             - |
               set -eu
               if [ -s "$PGDATA/PG_VERSION" ]; then
-                echo "data present in $PGDATA; not cloned"
+                if [ ! -f "$PGDATA/standby.signal" ]; then
+                  echo "{{ $member }} holds a former writer's data (no standby.signal) and would be a second writer: review and rebuild it (runbook)" >&2
+                  exit 1
+                fi
+                echo "{{ $member }}: standby data present; not cloned"
                 exit 0
               fi
               clone="$PGDATA.clone"
               mkdir -p "$(dirname "$PGDATA")"
               until rm -rf "$clone" && pg_basebackup -D "$clone" -X stream --checkpoint=fast --no-password \
                   -d "$CONNINFO application_name={{ $member }}"; do
-                echo "writer cirrus-postgres not reachable; retrying in 10 s" >&2
+                echo "the writer cirrus-postgres or its replication login is not there yet; retrying in 10 s" >&2
                 sleep 10
               done
               touch "$clone/standby.signal"
               rm -rf "$PGDATA"
               mv "$clone" "$PGDATA"
               echo "cloned the writer into $PGDATA as a standby"
+        {{- end }}
           env:
             - name: PGDATA
               value: /var/lib/postgresql/18/docker
@@ -220,7 +239,6 @@ spec:
             - name: postgres-ca
               mountPath: {{ $caDir }}
               readOnly: true
-        {{- end }}
       containers:
         - name: postgres
           image: {{ include "cirrus.image" (dict "component" $member "image" $postgres.image) }}
@@ -270,19 +288,20 @@ spec:
                 secretKeyRef:
                   name: {{ required "postgres: superuserPasswordRef.name is required" $postgres.superuserPasswordRef.name }}
                   key: {{ required "postgres: superuserPasswordRef.key is required" $postgres.superuserPasswordRef.key }}
-          # Role-aware: a standby (standby.signal) is ready while in recovery and streaming from
-          # the writer; any other member only while it accepts writes. Readiness never promotes.
+          # By declared role: the writer is ready only while it accepts writes (out of recovery), so
+          # the writer Service never routes to a standby; the other member only while it is in
+          # recovery and streaming from the writer. Readiness never promotes.
           readinessProbe:
             exec:
               command:
                 - sh
                 - -c
                 - |
-                  if [ -f "$PGDATA/standby.signal" ]; then
-                    query="SELECT pg_is_in_recovery() AND EXISTS (SELECT 1 FROM pg_stat_wal_receiver WHERE status = 'streaming')"
-                  else
-                    query="SELECT NOT pg_is_in_recovery()"
-                  fi
+                  {{- if eq $member $writer }}
+                  query="SELECT NOT pg_is_in_recovery()"
+                  {{- else }}
+                  query="SELECT pg_is_in_recovery() AND EXISTS (SELECT 1 FROM pg_stat_wal_receiver WHERE status = 'streaming')"
+                  {{- end }}
                   [ "$(psql -X -At -h /var/run/postgresql -U {{ $postgres.user }} -d {{ $postgres.database }} -c "$query")" = t ]
             periodSeconds: 10
             timeoutSeconds: 5
@@ -310,9 +329,6 @@ spec:
               readOnly: true
             - name: ha-config
               mountPath: /etc/cirrus/postgres
-              readOnly: true
-            - name: initdb
-              mountPath: /docker-entrypoint-initdb.d
               readOnly: true
       volumes:
         - name: run
@@ -343,12 +359,6 @@ spec:
             items:
               - key: pg_hba.conf
                 path: pg_hba.conf
-        - name: initdb
-          configMap:
-            name: cirrus-postgres-ha
-            items:
-              - key: 10-replication-role.sql
-                path: 10-replication-role.sql
   volumeClaimTemplates:
     - metadata:
         name: data

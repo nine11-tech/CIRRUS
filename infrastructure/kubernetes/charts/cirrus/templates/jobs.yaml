@@ -94,19 +94,22 @@ spec:
                 fi
                 echo "topic $name partitions=$found"
                 {{- if $haOn }}
-                # HA: --if-not-exists leaves an older topic as it was. Alter its min.insync.replicas,
-                # then require the replication factor and the config; a topic with fewer replicas
-                # fails the Job (reassigning partitions is a runbook step, not done here).
+                # HA: --if-not-exists leaves an older topic as it was. Require its replication factor
+                # before changing anything, so an incompatible topic (an RF 1 topic from x1) fails
+                # the Job unchanged; reassigning partitions is a runbook step, not done here. Then
+                # alter min.insync.replicas and require the config.
+                summary=$("$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties \
+                  --describe --topic "$name" | grep -m 1 'PartitionCount:')
+                rf=$(printf '%s\n' "$summary" | sed -n 's/.*ReplicationFactor: *\([0-9]*\).*/\1/p')
+                if [ "$rf" != {{ $replication | quote }} ]; then
+                  echo "topic $name has replication factor $rf, expected {{ $replication }}; left unchanged" >&2
+                  exit 1
+                fi
                 "$cfg" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties \
                   --alter --entity-type topics --entity-name "$name" \
                   --add-config {{ printf "min.insync.replicas=%d" (int .Values.ha.kafka.minInsyncReplicas) | quote }}
                 summary=$("$bin" --bootstrap-server "$BOOTSTRAP" --command-config /tmp/client.properties \
                   --describe --topic "$name" | grep -m 1 'PartitionCount:')
-                rf=$(printf '%s\n' "$summary" | sed -n 's/.*ReplicationFactor: *\([0-9]*\).*/\1/p')
-                if [ "$rf" != {{ $replication | quote }} ]; then
-                  echo "topic $name has replication factor $rf, expected {{ $replication }}" >&2
-                  exit 1
-                fi
                 {{- range $key, $value := $topicConfig }}
                 case "$summary" in *{{ printf "%s=%s" $key (toString $value) | quote }}*) ;; *)
                   echo "topic $name lacks {{ printf "%s=%s" $key (toString $value) }}" >&2
@@ -150,7 +153,7 @@ spec:
               - key: {{ required "kafka: tls.ca.key is required" .Values.kafka.tls.ca.key }}
                 path: ca.pem
 {{- end }}
-{{- if .Values.migrations.enabled }}
+{{- if and .Values.migrations.enabled (include "cirrus.postgresWriterUp" $) }}
 {{- $component := "cirrus-migrations" }}
 {{- $ctx := dict "root" $ "component" $component }}
 ---
@@ -234,7 +237,7 @@ spec:
                 path: ca.pem
         {{- end }}
 {{- end }}
-{{- if .Values.databaseRoles.enabled }}
+{{- if and .Values.databaseRoles.enabled (include "cirrus.postgresWriterUp" $) }}
 {{- $component := "cirrus-database-roles" }}
 {{- $ctx := dict "root" $ "component" $component }}
 {{- $image := required "databaseRoles: the migrations image is required (migrations.image)" .Values.migrations.image }}
@@ -358,4 +361,131 @@ spec:
           secret:
             {{- dict "secretName" (required (printf "databaseRoles: login %s needs the Secret name" $role) $ref.name) "defaultMode" 288 "items" (list (dict "key" (required (printf "databaseRoles: login %s needs the Secret key" $role) $ref.key) "path" "value")) | toYaml | nindent 12 }}
         {{- end }}
+{{- end }}
+{{- if and (include "cirrus.ha" $) .Values.postgres.enabled (include "cirrus.postgresWriterUp" $) }}
+{{- $component := "cirrus-postgres-replication-login" }}
+{{- $ctx := dict "root" $ "component" $component }}
+{{- $ha := .Values.ha.postgres }}
+{{- $files := dict "POSTGRES_REPLICATION_PASSWORD" $ha.replicationPasswordRef }}
+{{- $secretDir := include "cirrus.credentialFileDir" $ }}
+---
+# S03-23 (#60) HA: the physical replication login, on a fresh cluster or on the existing x1 data
+# (where initdb does not run again). Idempotent, at every install and upgrade, as the bootstrap
+# user over verified TLS: replication-login.sql (cirrus-postgres-ha) creates the login if missing,
+# refuses a superuser or a role with memberships, and sets exactly its attributes; psql's
+# \password then sets the password from the Secret, sending PostgreSQL only a SCRAM verifier
+# computed here (never the password, never on a command line). The standby's clone retries until
+# this has run.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $component }}
+  labels:
+    {{- include "cirrus.labels" $ctx | nindent 4 }}
+  annotations:
+    helm.sh/hook: post-install,post-upgrade
+    helm.sh/hook-weight: "0"
+    helm.sh/hook-delete-policy: before-hook-creation
+spec:
+  backoffLimit: {{ .Values.migrations.backoffLimit }}
+  activeDeadlineSeconds: {{ .Values.migrations.activeDeadlineSeconds }}
+  template:
+    metadata:
+      labels:
+        {{- include "cirrus.labels" $ctx | nindent 8 }}
+    spec:
+      restartPolicy: Never
+      {{- include "cirrus.noApiCredential" $ | nindent 6 }}
+      enableServiceLinks: false
+      {{- include "cirrus.podSecurity" (dict "uid" .Values.postgres.uid) | nindent 6 }}
+      {{- include "cirrus.placement" (dict "root" $ "component" $component "pool" .Values.postgres.pool) | nindent 6 }}
+      initContainers:
+        - name: install-secret-files
+          image: {{ include "cirrus.image" (dict "component" $component "image" .Values.postgres.image) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command: ["sh", "-c", {{ include "cirrus.installCredentialFiles" $files | quote }}]
+          resources:
+            {{- toYaml .Values.credentialFileInstaller.resources | nindent 12 }}
+          {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
+          volumeMounts:
+            - name: secret-files
+              mountPath: {{ $secretDir }}
+            - name: src-postgres-replication-password
+              mountPath: /run/cirrus/secret-sources/postgres_replication_password
+              readOnly: true
+      containers:
+        - name: login
+          image: {{ include "cirrus.image" (dict "component" $component "image" .Values.postgres.image) }}
+          imagePullPolicy: {{ .Values.imagePullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              psql -X -q -1 -v ON_ERROR_STOP=1 -v role={{ $ha.replicationUser }} -v limit={{ int $ha.maxWalSenders }} \
+                -f /etc/cirrus/postgres-ha/replication-login.sql
+              pw=$(cat {{ $secretDir }}/postgres_replication_password)
+              printf '%s\n%s\n' "$pw" "$pw" | psql -X -q -v ON_ERROR_STOP=1 -c '\password {{ $ha.replicationUser }}'
+              echo "replication login {{ $ha.replicationUser }} provisioned"
+          env:
+            - name: PGHOST
+              value: cirrus-postgres
+            - name: PGPORT
+              value: "5432"
+            - name: PGUSER
+              value: {{ .Values.postgres.user | quote }}
+            - name: PGDATABASE
+              value: {{ .Values.postgres.database | quote }}
+            - name: PGCONNECT_TIMEOUT
+              value: "10"
+            - name: PGSSLMODE
+              value: verify-full
+            - name: PGSSLROOTCERT
+              value: /etc/cirrus/postgres-ca/ca.pem
+            - name: HOME
+              value: /tmp
+            - name: PGPASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.postgres.superuserPasswordRef.name }}
+                  key: {{ .Values.postgres.superuserPasswordRef.key }}
+          resources:
+            {{- toYaml .Values.migrations.resources | nindent 12 }}
+          {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: postgres-ca
+              mountPath: /etc/cirrus/postgres-ca
+              readOnly: true
+            - name: ha-sql
+              mountPath: /etc/cirrus/postgres-ha
+              readOnly: true
+            - name: secret-files
+              mountPath: {{ $secretDir }}
+              readOnly: true
+      volumes:
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: postgres-ca
+          configMap:
+            name: {{ required "ha.postgres: tls.ca.configMap is required" $ha.tls.ca.configMap }}
+            items:
+              - key: {{ required "ha.postgres: tls.ca.key is required" $ha.tls.ca.key }}
+                path: ca.pem
+        - name: ha-sql
+          configMap:
+            name: cirrus-postgres-ha
+            items:
+              - key: replication-login.sql
+                path: replication-login.sql
+        - name: secret-files
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: src-postgres-replication-password
+          # defaultMode 0440 (288), as in services.yaml.
+          secret:
+            {{- dict "secretName" (required "ha.postgres: replicationPasswordRef needs the Secret name" $ha.replicationPasswordRef.name) "defaultMode" 288 "items" (list (dict "key" (required "ha.postgres: replicationPasswordRef needs the Secret key" $ha.replicationPasswordRef.key) "path" "value")) | toYaml | nindent 12 }}
 {{- end }}

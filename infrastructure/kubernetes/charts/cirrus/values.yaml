@@ -603,21 +603,24 @@ kafka:
 #
 # With enabled true:
 #   kafka     cirrus-kafka runs `replicas` KRaft brokers (broker and controller in one process,
-#             node ID = the pod's StatefulSet index), each with its own claim and its log dir at
-#             /var/lib/kafka/kraft (#210). Every listener is TLS, the controller listener too, with
-#             the kafka.tls keystore and CA: issue it with CIRRUS_KAFKA_BROKERS=<replicas>
+#             node ID = the pod's StatefulSet index), each with its own claim (kraft-cirrus-kafka-N,
+#             never the x1 claim data-cirrus-kafka-0) and its log dir at /var/lib/kafka/kraft
+#             (#210). Every listener is TLS, the controller listener too, with the kafka.tls
+#             keystore and CA: issue it with CIRRUS_KAFKA_BROKERS=<replicas>
 #             scripts/tls/kafka-cert.sh so it names every broker pod. Ready only when the broker
 #             answers over TLS and the metadata quorum has a leader. A PodDisruptionBudget of
 #             maxUnavailable, preferred (never required) anti-affinity: the cluster has one
 #             general VM. Topics get replicationFactor and min.insync.replicas; every Kafka
-#             client bootstraps from all brokers.
-#   postgres  two members, cirrus-postgres (seeds the cluster with initdb) and
-#             cirrus-postgres-standby (clones it with pg_basebackup and streams from it), each
-#             its own StatefulSet and claim. TLS only on the network (pg_hba hostssl), and the
-#             standby verifies the writer (verify-full) as the replication role. The Service
-#             cirrus-postgres, which every DSN and Job names, selects only the pod an operator
-#             has labelled cirrus.nine11.tech/postgres-role=primary; no template sets that
-#             label. Promotion and fencing are manual (the runbook): nothing here fails over.
+#             client bootstraps from all brokers. The x1 broker cannot become one of these in
+#             place (README "HA data tier": the transition and the rollback).
+#   postgres  two members, cirrus-postgres (the x1 StatefulSet and claim, kept) and
+#             cirrus-postgres-standby (clones the writer with pg_basebackup and streams from
+#             it), each its own StatefulSet and claim. TLS only on the network (pg_hba hostssl);
+#             the standby, the release Jobs and the PostgreSQL clients verify the writer
+#             (verify-full) against ha.postgres.tls.ca. The Service cirrus-postgres, which every
+#             DSN and Job names, selects the declared writer (ha.postgres.writer) only, and that
+#             member is ready only while out of recovery. Promotion and fencing are manual (the
+#             runbook): nothing here fails over.
 ha:
   enabled: false
   kafka:
@@ -635,15 +638,18 @@ ha:
       requests: {cpu: 250m, memory: 768Mi}
       limits: {cpu: "1", memory: 768Mi}
   postgres:
-    # The member that runs initdb on an empty claim; the other one clones from the writer.
-    # After a promotion, set this to the promoted member before rebuilding the other one, so
-    # an emptied claim is cloned again, never initialised as a second cluster.
-    seed: cirrus-postgres
+    # The declared writer: the member the cirrus-postgres Service selects (every DSN and Job
+    # names that Service), the only one allowed to initdb an empty claim, and ready only while
+    # out of recovery. The other member clones it and is ready only while streaming. Nothing
+    # here promotes: a promotion is the runbook's (fence, verify, promote, then declare).
+    writer: cirrus-postgres
     # Members rendered with replicas 0: the runbook's fencing step, kept across `helm upgrade`.
-    # At most one; a fenced member is rebuilt (claim emptied) before it is unfenced.
+    # At most one. While the writer is fenced the PostgreSQL release Jobs are not rendered (no
+    # writer to run them against), so `helm upgrade` cannot wait on them.
     fenced: []
-    # Physical replication login, created by initdb on the seed member. Its password is an
-    # existing Secret's key; the chart never creates it.
+    # Physical replication login, provisioned by the cirrus-postgres-replication-login Job on
+    # a fresh or an existing cluster. Its password is an existing Secret's key; the chart never
+    # creates it.
     replicationUser: cirrus_replication
     replicationPasswordRef:
       name: cirrus-postgres-replication

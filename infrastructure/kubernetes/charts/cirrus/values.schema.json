@@ -84,11 +84,11 @@
         },
         "postgres": {
           "type": "object",
-          "required": ["seed", "fenced", "replicationUser", "replicationPasswordRef", "tls", "maxWalSenders",
+          "required": ["writer", "fenced", "replicationUser", "replicationPasswordRef", "tls", "maxWalSenders",
                        "walKeepSize", "minAvailable", "resources"],
           "additionalProperties": false,
           "properties": {
-            "seed": {"type": "string", "enum": ["cirrus-postgres", "cirrus-postgres-standby"]},
+            "writer": {"type": "string", "enum": ["cirrus-postgres", "cirrus-postgres-standby"]},
             "fenced": {
               "type": "array",
               "maxItems": 1,

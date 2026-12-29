@@ -54,8 +54,13 @@ The manifests are then checked:
              and log dir; TLS on every listener; quorum-aware readiness; replication factor and
              min.insync.replicas from ha-data; one PDB that keeps min.insync.replicas; preferred
              anti-affinity; every client bootstraps from all brokers; the topic Job reconciles.
-             PostgreSQL: two members, one seed, TLS-only pg_hba, a verified replication link, a
-             writer Service on a label no template sets, one PDB, Jobs that verify the writer
+             PostgreSQL: two members; the writer Service selects the declared writer only, which
+             alone may initdb, refuses a standby's data and is ready only out of recovery; the
+             other clones it, refuses a former writer's data and is ready only while streaming;
+             TLS-only pg_hba, a verified replication link, one PDB; Jobs that verify the writer,
+             not rendered while it is fenced; a replication login Job for fresh and x1 data;
+             every PostgreSQL client mounts the CA. From x1: each StatefulSet keeps its immutable
+             fields, or is replaced on claims that are not x1's (Kafka)
 
 --self-test renders bad copies of the fixture (one override each) and passes only if every
 copy is rejected by the expected stage: helm (schema or template) or this check. It does the same
@@ -106,6 +111,7 @@ CHART_PLACEMENT = {
     'cirrus-database-roles': 'general',   # release Job, next to PostgreSQL
     'cirrus-attendance-finalizer': 'general',  # Attendance's outbox dispatcher, next to it
     'cirrus-postgres-standby': 'general',  # S03-23 HA only: PostgreSQL's second member
+    'cirrus-postgres-replication-login': 'general',  # S03-23 HA only: release Job, next to PostgreSQL
 }
 ROLES_JOB = 'cirrus-database-roles'
 # The database role each service logs in as, and the setting naming its DSN file.
@@ -732,6 +738,9 @@ def check_split(docs):
         if name in EXACT_SETTINGS:
             allowed = SERVICE_SETTINGS[name]
             volumes = {'tmp', 'secret-files'} | {volume_name(p, s) for s in allowed for p in ('src', 'cfg')}
+            if statefulset(docs, 'cirrus-postgres-standby'):
+                # S03-23 HA only: the PostgreSQL CA its DSN's sslrootcert names (check_postgres_clients).
+                volumes.add('postgres-ca')
             for container in containers(spec):
                 where = f'{name}/{container.get("name")}'
                 extra = sorted({e.get('name') for e in container.get('env') or []} - allowed)
@@ -889,7 +898,8 @@ def secret_sources(spec):
 def check_roles(root, docs):
     jobs = {name: spec for doc, name, spec in workloads(docs) if doc.get('kind') == 'Job'}
     if ROLES_JOB not in jobs:
-        return [f'{ROLES_JOB}: the database roles Job must be rendered']
+        # S03-23 HA fencing step: no writer to run against, so check_ha_postgres requires it absent.
+        return [] if postgres_writer_fenced(docs) else [f'{ROLES_JOB}: the database roles Job must be rendered']
     problems = []
     catalogue = sorted(p.stem for p in (Path(root) / ROLES_DIR).glob('*.sql'))
     spec = jobs[ROLES_JOB]
@@ -1196,8 +1206,14 @@ def check_stateful_data(docs):
 POD_INDEX = "metadata.labels['apps.kubernetes.io/pod-index']"
 POSTGRES_MEMBERS = ('cirrus-postgres', 'cirrus-postgres-standby')
 POSTGRES_WRITER = 'cirrus-postgres'
-POSTGRES_ROLE_LABEL = 'cirrus.nine11.tech/postgres-role'
-POSTGRES_JOBS = ('cirrus-migrations', ROLES_JOB)
+REPLICATION_LOGIN_JOB = 'cirrus-postgres-replication-login'
+POSTGRES_JOBS = ('cirrus-migrations', ROLES_JOB, REPLICATION_LOGIN_JOB)
+# Where an HA PostgreSQL client finds the CA its DSN's sslrootcert names (README "HA data tier").
+POSTGRES_CA_DIR = '/etc/cirrus/postgres-ca'
+# StatefulSets the HA tier cannot patch in place from x1 (README "HA data tier"): replaced, on claims
+# of their own. Every other StatefulSet in both renders keeps its immutable fields.
+REPLACED_STATEFULSETS = {KAFKA}
+STATEFULSET_IMMUTABLE = ('serviceName', 'selector', 'volumeClaimTemplates', 'podManagementPolicy')
 
 
 def ha_settings(root):
@@ -1362,6 +1378,9 @@ def check_ha_kafka(root, docs):
                         or f'min.insync.replicas={min_isr}' not in script or 'ReplicationFactor' not in script):
                     problems.append(f'{name}: must reconcile existing topics: alter min.insync.replicas={min_isr} '
                                     'and require the replication factor')
+                elif script.index('ReplicationFactor') > script.index('--alter --entity-type topics'):
+                    problems.append(f'{name}: must require the replication factor before it alters a topic, or an '
+                                    'RF 1 topic is left with min.insync.replicas above its replicas')
     return problems
 
 
@@ -1388,11 +1407,39 @@ def config_map_text(docs, spec, container, path):
     return ((doc or {}).get('data') or {}).get(source[2])
 
 
+def postgres_writer_service_members(docs):
+    """The HA members the writer Service selects."""
+    service = next((d for d in docs if d.get('kind') == 'Service' and d['metadata']['name'] == POSTGRES_WRITER), None)
+    selector = ((service or {}).get('spec') or {}).get('selector') or {}
+    return [name for name in POSTGRES_MEMBERS
+            if (doc := statefulset(docs, name)) and selects(selector, template_labels(doc))]
+
+
+def postgres_writer_fenced(docs):
+    """S03-23: the HA tier is rendered and its declared writer is fenced (replicas 0)."""
+    if not statefulset(docs, 'cirrus-postgres-standby'):
+        return False
+    selected = postgres_writer_service_members(docs)
+    return len(selected) == 1 and replicas(statefulset(docs, selected[0])) == 0
+
+
+def init_script(spec, name):
+    container = next((i for i in spec.get('initContainers') or [] if i.get('name') == name), None)
+    return None if container is None else ' '.join((container.get('command') or []) + (container.get('args') or []))
+
+
+def probe_text(container):
+    return ' '.join((((container.get('readinessProbe') or {}).get('exec') or {}).get('command')) or [])
+
+
 def check_ha_postgres(docs):
     """S03-23: two members, each its own claim; TLS only on the network; the standby verifies the
-    writer as the replication login, with no password in its settings; the writer Service selects
-    a label no template sets (so only an operator moves it: no automated failover); one seed;
-    readiness is role-aware; one PDB; the release Jobs verify the writer."""
+    writer as the replication login, with no password in its settings. The writer Service selects
+    exactly one member, the declared writer: only it may initdb, it refuses to start on a standby's
+    data and is ready only out of recovery; the other clones it, refuses a former writer's data
+    and is ready only while streaming (so no second writer behind the Service, and nothing
+    promotes). One PDB. The release Jobs verify the writer, and are not rendered while it is fenced;
+    the replication login Job provisions the login on fresh or existing data."""
     members = {name: statefulset(docs, name) for name in POSTGRES_MEMBERS}
     if not members['cirrus-postgres-standby']:
         return []
@@ -1400,18 +1447,42 @@ def check_ha_postgres(docs):
     missing = [name for name, doc in members.items() if not doc]
     if missing:
         return [f'{name}: the HA PostgreSQL member is not rendered' for name in missing]
-    seeds, fenced, cas = [], 0, set()
+    writer_service = next((d for d in docs if d.get('kind') == 'Service' and d['metadata']['name'] == POSTGRES_WRITER),
+                          None)
+    selector = ((writer_service or {}).get('spec') or {}).get('selector') or {}
+    selected = [name for name, doc in members.items() if selects(selector, template_labels(doc))]
+    others = [n for d, n, _ in workloads(docs) if n not in POSTGRES_MEMBERS and selects(selector, template_labels(d))]
+    if len(selected) != 1 or others:
+        problems.append(f'Service {POSTGRES_WRITER}: must select exactly one member, the declared writer, and '
+                        f'nothing else (selects {selected + others})')
+    writer = selected[0] if len(selected) == 1 else None
+    fenced, cas = [], set()
     for name, doc in members.items():
-        spec, labels = pod_spec(doc), template_labels(doc)
+        spec = pod_spec(doc)
         if replicas(doc) > 1:
             problems.append(f'{name}: one pod per member; a second replica would be an unmanaged copy')
-        fenced += replicas(doc) == 0
-        if POSTGRES_ROLE_LABEL in labels:
-            problems.append(f'{name}: the pod template sets {POSTGRES_ROLE_LABEL}; only an operator may (runbook), '
-                            'or a restarted pod becomes a second writer behind the Service')
-        if not any(i.get('name') == 'clone-standby' for i in spec.get('initContainers') or []):
-            seeds.append(name)
+        if replicas(doc) == 0:
+            fenced.append(name)
         server = next((c for c in spec.get('containers') or [] if c.get('name') == 'postgres'), {})
+        guard, clone = init_script(spec, 'writer-guard'), init_script(spec, 'clone-standby')
+        probe = probe_text(server)
+        if name == writer:
+            if clone is not None or guard is None or 'standby.signal' not in guard or 'exit 1' not in guard:
+                problems.append(f'{name}: the declared writer must refuse to start on a standby\'s data '
+                                '(writer-guard on standby.signal) and must not clone')
+            if 'NOT pg_is_in_recovery()' not in probe or 'pg_stat_wal_receiver' in probe:
+                problems.append(f'{name}: the declared writer must be ready only out of recovery, or the writer '
+                                'Service routes to a standby')
+        elif writer:
+            if guard is not None or clone is None or 'pg_basebackup' not in clone \
+                    or '! -f "$PGDATA/standby.signal"' not in clone or 'initdb' in clone:
+                problems.append(f'{name}: not the writer, so it must clone the writer (pg_basebackup), refuse a '
+                                'former writer\'s data (no standby.signal) and never initdb')
+            if 'pg_is_in_recovery()' not in probe or 'streaming' not in probe or 'NOT pg_is_in_recovery()' in probe:
+                problems.append(f'{name}: a standby must be ready only while in recovery and streaming')
+        if any(m.get('mountPath') == '/docker-entrypoint-initdb.d' for m in server.get('volumeMounts') or []):
+            problems.append(f'{name}: no initdb scripts; they run on an empty claim only, never on the x1 data '
+                            f'({REPLICATION_LOGIN_JOB} provisions the replication login)')
         settings = conf_settings(server.get('args') or [])
         if settings.get('ssl') != 'on':
             problems.append(f'{name}: ssl must be on')
@@ -1435,20 +1506,12 @@ def check_ha_postgres(docs):
                             f'mounted CA ConfigMap and a passfile in {CREDENTIAL_FILE_DIR}, and no password')
         elif ca:
             cas.add(ca)
-        probe = ' '.join((((server.get('readinessProbe') or {}).get('exec') or {}).get('command')) or [])
-        if 'standby.signal' not in probe or 'pg_is_in_recovery' not in probe:
-            problems.append(f'{name}: readiness must be role-aware (standby streaming, writer out of recovery)')
-    if len(seeds) != 1:
-        problems.append(f'PostgreSQL HA: {len(seeds)} members run initdb on an empty claim ({seeds}); exactly one '
-                        'seeds, or two clusters would exist')
-    if fenced > 1:
+        if info.get('user') in ROLE_LOGINS:
+            problems.append(f'{name}: the replication login {info.get("user")} is a service role; the roles Job '
+                            'would take its REPLICATION attribute away')
+    if len(fenced) > 1:
         problems.append('PostgreSQL HA: both members are fenced (replicas 0)')
-    writer = next((d for d in docs if d.get('kind') == 'Service' and d['metadata']['name'] == POSTGRES_WRITER), None)
-    selector = ((writer or {}).get('spec') or {}).get('selector') or {}
     group = [template_labels(doc) for doc in members.values()]
-    if selector.get(POSTGRES_ROLE_LABEL) != 'primary' or not all(
-            selects({k: v for k, v in selector.items() if k != POSTGRES_ROLE_LABEL}, labels) for labels in group):
-        problems.append(f'Service {POSTGRES_WRITER}: must select both members only with {POSTGRES_ROLE_LABEL}=primary')
     pdbs = [d for d in docs if d.get('kind') == 'PodDisruptionBudget']
     matching = [d for d in pdbs if all(selects(pdb_selector(d), labels) for labels in group)]
     if not matching:
@@ -1456,9 +1519,14 @@ def check_ha_postgres(docs):
     else:
         others = [(n, template_labels(d)) for d, n, _ in workloads(docs) if n not in POSTGRES_MEMBERS]
         problems += eviction_budget('PostgreSQL HA', pdbs, group[0], others, len(group), 1)
-    for _, name, spec in workloads(docs):
-        if name not in POSTGRES_JOBS:
-            continue
+    jobs = {name: spec for _, name, spec in workloads(docs) if name in POSTGRES_JOBS}
+    if writer in fenced and jobs:
+        problems.append(f'PostgreSQL HA: the writer {writer} is fenced, so {sorted(jobs)} have no writer to run '
+                        'against and would hold `helm upgrade`; they must not be rendered')
+    elif writer not in fenced and REPLICATION_LOGIN_JOB not in jobs:
+        problems.append(f'PostgreSQL HA: {REPLICATION_LOGIN_JOB} must provision the replication login (the x1 '
+                        'data never runs initdb again)')
+    for name, spec in jobs.items():
         for item in spec.get('containers') or []:
             env = {e.get('name'): e.get('value') for e in item.get('env') or []}
             ca = mounted_from(spec, item, env.get('PGSSLROOTCERT') or '')
@@ -1466,8 +1534,72 @@ def check_ha_postgres(docs):
                     or (cas and ca not in cas):
                 problems.append(f'{name}/{item.get("name")}: must reach {POSTGRES_WRITER} with PGSSLMODE=verify-full '
                                 'and PGSSLROOTCERT from the CA the standby uses')
+            if name == REPLICATION_LOGIN_JOB:
+                script = ' '.join((item.get('command') or []) + (item.get('args') or []))
+                sql = config_map_text(docs, spec, item, '/etc/cirrus/postgres-ha/replication-login.sql') or ''
+                user = conninfo(conf_settings(next(
+                    (c for c in pod_spec(members[POSTGRES_WRITER]).get('containers') or []), {}).get('args') or [])
+                    .get('primary_conninfo')).get('user')
+                if ('\\password' not in script or 'PASSWORD' in script or f'role={user}' not in script
+                        or 'replication-login.sql' not in script):
+                    problems.append(f'{name}: must run replication-login.sql for {user} and set the password with '
+                                    'psql \\password only (a SCRAM verifier, never the password in SQL)')
+                for rule in ('CREATE ROLE', 'rolsuper', 'pg_auth_members', 'REPLICATION NOSUPERUSER'):
+                    if rule not in sql:
+                        problems.append(f'{name}: replication-login.sql must keep {rule!r} (create if missing, refuse '
+                                        'a superuser or memberships, set exactly the attributes)')
     if len(cas) > 1:
         problems.append(f'PostgreSQL HA: the members verify the writer against different CAs {sorted(cas)}')
+    problems += check_postgres_clients(docs, cas)
+    return problems
+
+
+def check_postgres_clients(docs, cas):
+    """S03-23 HA: every PostgreSQL client (a ROLE_LOGINS DSN credential) mounts the CA the members use
+    at POSTGRES_CA_DIR, so a DSN with sslmode=verify-full sslrootcert=POSTGRES_CA_DIR/ca.pem verifies
+    the writer. The mount carries no setting: the DSN names the file."""
+    problems = []
+    clients = {(workload, setting) for workload, setting in ROLE_LOGINS.values()}
+    for _, name, spec in workloads(docs):
+        for container in spec.get('containers') or []:
+            settings = {e.get('name') for e in container.get('env') or []}
+            if not any((name, s) in clients for s in settings):
+                continue
+            ca = mounted_from(spec, container, f'{POSTGRES_CA_DIR}/ca.pem')
+            if not ca or ca[0] != 'ConfigMap' or (cas and ca not in cas):
+                problems.append(f'{name}/{container.get("name")}: a PostgreSQL client in HA mode must mount the '
+                                f'members\' CA at {POSTGRES_CA_DIR}/ca.pem (its DSN\'s sslrootcert)')
+    return problems
+
+
+def claim_templates(spec):
+    return {(t.get('metadata') or {}).get('name') for t in spec.get('volumeClaimTemplates') or []}
+
+
+def check_ha_transition(x1_docs, ha_docs):
+    """S03-23: going from the x1 release to HA (and back) with `helm upgrade`. A StatefulSet in both
+    renders keeps its immutable fields (the API refuses to change them), so it is patched in place on
+    its claims; one in REPLACED_STATEFULSETS is replaced (README "HA data tier"), on claims none of
+    which is an x1 claim, so the x1 data stays for a rollback."""
+    problems = []
+    for doc in ha_docs:
+        if doc.get('kind') != 'StatefulSet':
+            continue
+        name = doc['metadata']['name']
+        old = statefulset(x1_docs, name)
+        if not old:
+            continue
+        new_spec, old_spec = doc.get('spec') or {}, old.get('spec') or {}
+        if name in REPLACED_STATEFULSETS:
+            shared = claim_templates(new_spec) & claim_templates(old_spec)
+            if shared:
+                problems.append(f'{name}: replaced for HA, so its claim templates must differ from x1\'s; '
+                                f'{sorted(shared)} would put an HA broker on the x1 claim')
+            continue
+        for field in STATEFULSET_IMMUTABLE:
+            if new_spec.get(field) != old_spec.get(field):
+                problems.append(f'{name}: {field} differs from the x1 StatefulSet; it is immutable, so `helm upgrade` '
+                                'from x1 is refused (keep it, or replace the StatefulSet with a runbook step)')
     return problems
 
 
@@ -2042,8 +2174,12 @@ def ha_overlay(root, change=None):
 HA_ACCEPTED = (
     ('HA overlay as committed', {}),
     ('HA with the standby fenced', {'ha': {'postgres': {'fenced': ['cirrus-postgres-standby']}}}),
-    ('HA after a promotion: the standby seeds, the old writer fenced',
-     {'ha': {'postgres': {'seed': 'cirrus-postgres-standby', 'fenced': ['cirrus-postgres']}}}),
+    ('HA fencing step: the writer fenced, no PostgreSQL Job rendered',
+     {'ha': {'postgres': {'fenced': ['cirrus-postgres']}}}),
+    ('HA after a promotion: the standby declared the writer, the old writer fenced',
+     {'ha': {'postgres': {'writer': 'cirrus-postgres-standby', 'fenced': ['cirrus-postgres']}}}),
+    ('HA after the rebuild: the standby the writer, both members up',
+     {'ha': {'postgres': {'writer': 'cirrus-postgres-standby'}}}),
 )
 HA_MUTATIONS = (
     ('HA replication factor below ha-data', 'check', 'KAFKA_DEFAULT_REPLICATION_FACTOR is 2, must be 3',
@@ -2064,8 +2200,10 @@ HA_MUTATIONS = (
     ('HA without the broker keystore', 'helm', 'keystoreRef', {'kafka': {'tls': {'keystoreRef': None}}}),
     ('HA PostgreSQL PDB that blocks every eviction', 'helm', 'minAvailable prevents every voluntary eviction',
      {'ha': {'postgres': {'minAvailable': 2}}}),
-    ('HA seed member fenced', 'helm', 'the seed member cannot be fenced',
-     {'ha': {'postgres': {'fenced': ['cirrus-postgres']}}}),
+    ('HA writer not a member', 'helm', '/ha/postgres/writer',
+     {'ha': {'postgres': {'writer': 'cirrus-postgres-0'}}}),
+    ('HA replication login a service role', 'check', 'is a service role',
+     {'ha': {'postgres': {'replicationUser': 'attendance_api'}}}),
     ('HA both members fenced', 'helm', '/ha/postgres/fenced',
      {'ha': {'postgres': {'fenced': ['cirrus-postgres', 'cirrus-postgres-standby']}}}),
     ('HA PostgreSQL without its CA', 'helm', '/ha/postgres/tls', {'ha': {'postgres': {'tls': {'ca': None}}}}),
@@ -2078,8 +2216,23 @@ HA_MUTATIONS = (
 HA_OFF_VALUES = {'ha': {'enabled': False,
                         'kafka': {'replicationFactor': 2, 'minInsyncReplicas': 1, 'maxUnavailable': 2,
                                   'heapOpts': '-Xmx1m', 'probeHeapOpts': '-Xmx1m'},
-                        'postgres': {'seed': 'cirrus-postgres-standby', 'fenced': ['cirrus-postgres'],
+                        'postgres': {'writer': 'cirrus-postgres-standby', 'fenced': ['cirrus-postgres'],
                                      'replicationUser': 'other', 'minAvailable': 1, 'walKeepSize': '1MB'}}}
+
+
+def rendered(root, values=VALUES, override=None):
+    status, out, err = helm(root, values, override)
+    if status:
+        raise ValueError(f'helm (exit {status}): {err.strip()[-2000:]}')
+    return parse_converted(out)
+
+
+def transition_problems(root, values=VALUES):
+    """check_ha_transition between the x1 render of `values` and the same with the HA overlay."""
+    try:
+        return check_ha_transition(rendered(root, values), rendered(root, values, ha_overlay(root)))
+    except ValueError as error:
+        return [str(error)]
 
 
 def ha_self_test(root):
@@ -2101,6 +2254,7 @@ def ha_self_test(root):
                             f'(expected {expected}): {found[0][:500]}')
         else:
             print(f'  rejected as expected ({stage}): {label}')
+    problems += [f'x1 to HA: {problem}' for problem in transition_problems(root)]
     plain, off = helm(root), helm(root, override=HA_OFF_VALUES)
     if plain[0] or off[0] or plain[1] != off[1]:
         problems.append('with ha.enabled false the render depends on ha.* values '
@@ -2143,6 +2297,8 @@ def main(argv=None):
     _, found = render_and_check(root, args.values, override=ha_overlay(root) if args.ha else None,
                                 release=args.release)
     problems += found
+    if args.ha:
+        problems += [f'x1 to HA: {problem}' for problem in transition_problems(root, args.values)]
     if args.self_test:
         problems += self_test(root)
     print('\n'.join(problems) if problems else
