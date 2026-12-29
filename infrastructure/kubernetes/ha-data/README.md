@@ -33,5 +33,6 @@ S03-23 (#60): the release chart's opt-in HA tier (`ha.enabled` in `charts/cirrus
 values to workloads: three brokers, two PostgreSQL members and their PDBs. `make k8s-render`
 requires its replication factor and `min.insync.replicas` to equal this file's `kafka` values.
 See [the chart README](../README.md#ha-data-tier-s03-23-opt-in). It is render- and unit-tested,
-and its PostgreSQL scripts run against the pinned image (`make ha-postgres-live`); nothing has
-run on Kubernetes.
+and its PostgreSQL scripts run against the pinned image (`make ha-postgres-live`); it ran once on a
+disposable single-node k3s cluster (`docs/evidence/sprint-3/S03-23-ha-k3s-2026-12-29.md`), never on
+the real host.

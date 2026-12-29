@@ -572,8 +572,8 @@ in [autoscaling/](autoscaling/) as a standalone manifest; it targets the chart's
 
 ## HA data tier (S03-23, opt-in)
 
-**Off by default, and render-, unit- and container-tested only.** Nothing here has failed over on
-Kubernetes or on a real host: real-host acceptance is #60's window (January 4 or later, on
+**Off by default; render-, unit- and container-tested, and run once on a disposable single-node
+k3s cluster** (`docs/evidence/sprint-3/S03-23-ha-k3s-2026-12-29.md`). Nothing here has failed over on a real host: real-host acceptance is #60's window (January 4 or later, on
 @khalidfaqir's host, with the #60 runbook that #206 prepares, `docs/operations/s03-23-ha-preparation.md`,
 not on dev yet). With `ha.enabled: false` (the default, and the January 3 #61 x1 release)
 `kafka-ha.yaml`, `postgres-ha.yaml` and the HA-only Job and mounts render nothing, and every other
@@ -661,8 +661,9 @@ login exists. There is no label to apply and no second phase.
 
 `python3 -B scripts/checks/k8s_render.py --ha` (`check_ha_transition`, also in `--self-test`)
 compares the x1 and HA renders: a StatefulSet in both keeps its immutable fields (`serviceName`, selector, `volumeClaimTemplates`, `podManagementPolicy`),
-except `cirrus-kafka`, which is replaced, on claims none of which is x1's. Nothing here has run on
-k3s: that the API accepts the patch rests on those fields and Kubernetes' documented rules.
+except `cirrus-kafka`, which is replaced, on claims none of which is x1's. On a disposable k3s
+cluster the guard refused the upgrade with the x1 broker present, changing nothing, and after the
+runbook the API accepted the in-place `cirrus-postgres` patch (same object and claim) (`docs/evidence/sprint-3/S03-23-ha-k3s-2026-12-29.md`).
 
 - **PostgreSQL: in place.** `helm upgrade` from x1 with `ha.enabled: true` patches `cirrus-postgres`
   (its template only), whose pod restarts on `data-cirrus-postgres-0` with the TLS-only settings;
@@ -700,7 +701,11 @@ k3s: that the API accepts the patch rests on those fields and Kubernetes' docume
   Attendance finalizer's own connector logging in as its restricted role over `verify-full` with
   the members' CA (and refused with another CA), the writer-guard and the former-writer refusal,
   and a fresh install. It needs the image on disk and never pulls. It is not Kubernetes: no
-  StatefulSet patch, Helm hook, Service routing or k3s run is covered.
+  StatefulSet patch, Helm hook or Service routing is covered here.
+- **k3s (once, by hand):** `docs/evidence/sprint-3/S03-23-ha-k3s-2026-12-29.md` records a disposable single-node k3s run: a fresh
+  install, fence, promote, declare, the refused unfence and the rebuild, with every release Job
+  completing and never two writers in the samples; and x1 to HA through the runbook. Rollback was
+  not run.
 - **Objects the HA tier adds** (`scripts/kubernetes/deploy_objects.py` creates the #61 release's
   objects and skips `ha:`, so these are the operator's for the rehearsal): the Secret
   `cirrus-postgres-replication` (key `password`, the replication login's), the Secret
@@ -715,7 +720,7 @@ k3s: that the API accepts the patch rests on those fields and Kubernetes' docume
 - **Not covered here:** a PostgreSQL certificate script (the Secret and ConfigMap are the operator's,
   naming `cirrus-postgres` and `cirrus-postgres.<namespace>.svc.cluster.local`); backups and restore;
   measured memory, including the readiness probe's second JVM in each broker; storage on
-  `local-path` (each claim is `kafka.storage` / `postgres.storage` size); and any run on k3s.
+  `local-path` (each claim is `kafka.storage` / `postgres.storage` size); the rollback to x1; and any multi-node or real-host run.
 - **Budget.** `fixtures/values-ha.yaml` is the #206 window: the general-pool applications at 0
   replicas, the finalizer at its one. Data 3,328 MiB, Jobs 768 MiB and the 512 MiB reservation
   plus the finalizer's 128 MiB: 4,736 of the 5,120 MiB the check allows on cirrus-general. These
