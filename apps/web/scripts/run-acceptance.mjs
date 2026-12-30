@@ -4,6 +4,9 @@ import { link, lstat, mkdir, mkdtemp, readFile, realpath, rm, unlink, writeFile 
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs } from "node:util";
+import { runDeployment } from "./deployment-acceptance.mjs";
+
+export { summarizeDeployment, validateProvenance, validateReviewPlan } from "./deployment-acceptance.mjs";
 
 const web = fileURLToPath(new URL("../", import.meta.url));
 const root = resolve(web, "../..");
@@ -17,12 +20,12 @@ function git(...args) {
   return execFileSync("git", ["--no-optional-locks", "--literal-pathspecs", ...args], { cwd: root, encoding: "utf8" }).trimEnd();
 }
 
-async function configuredPins() {
+export async function configuredPins() {
   const lock = JSON.parse(await readFile(join(root, modelManifest), "utf8"));
   // The version manifest is TOML. Use the same standard library parser as make pins.
   const images = JSON.parse(execFileSync("python3", ["-c",
     "import json, sys, tomllib; print(json.dumps(tomllib.load(sys.stdin.buffer)['images']))"],
-  { input: await readFile(join(root, imageManifest)), encoding: "utf8" }));
+  { input: await readFile(join(root, imageManifest)), encoding: "utf8", timeout: 30_000 }));
   return {
     models: {
       source: modelManifest,
@@ -31,7 +34,8 @@ async function configuredPins() {
     },
     images: {
       source: imageManifest,
-      entries: Object.entries(images).map(([id, { current, target, status }]) => ({ id, current, target, status })),
+      entries: Object.entries(images).map(([id, { current, target, status, k3s_reference: k3sReference }]) => (
+        { id, current, target, status, ...(k3sReference === undefined ? {} : { k3sReference }) })),
     },
   };
 }
@@ -178,11 +182,24 @@ async function main() {
     mode: { type: "string", default: "fixture" },
     report: { type: "string", default: join(artifacts, "report.json") },
     "flip-pa": { type: "boolean", default: false },
+    // Deployment inputs. Each one is required in deployment mode.
+    "base-url": { type: "string" },
+    ca: { type: "string" },
+    credentials: { type: "string" },
+    roster: { type: "string" },
+    photo: { type: "string" },
+    "expected-csv": { type: "string" },
+    provenance: { type: "string" },
+    "stand-in": { type: "boolean", default: false },
   } });
   const { mode, report: output, "flip-pa": flipPa } = values;
   const path = await prepareReportPath(output);
   if (!["fixture", "deployment"].includes(mode) || (mode === "deployment" && flipPa)) {
     throw new Error("Use --mode fixture or --mode deployment. --flip-pa is available only in fixture mode.");
+  }
+  const deploymentOnly = ["base-url", "ca", "credentials", "roster", "photo", "expected-csv", "provenance", "stand-in"];
+  if (mode === "fixture" && deploymentOnly.some((name) => values[name])) {
+    throw new Error("Deployment inputs are accepted only with --mode deployment.");
   }
 
   const start = new Date().toISOString();
@@ -220,10 +237,23 @@ async function main() {
     }
   }
 
+  if (!fixture) {
+    try {
+      await runDeployment({ values, report, root, web, artifacts, goldenSha256: expectedSha256 });
+    } catch (error) {
+      console.error(error.message);
+      report.result = { status: "failed", reason: "runner_error" };
+    }
+  }
+
   await writeReport(path, report);
-  console.log(`Acceptance ${report.result.status}: ${path}`);
-  if (report.result.reason) console.error(report.result.reason);
-  process.exitCode = report.result.status === "passed" ? 0 : fixture ? 1 : 2;
+  const label = report.target?.kind === "stand_in" ? " (STAND-IN, not deployment evidence)" : "";
+  console.log(`Acceptance ${report.result.status}${label}: ${path}`);
+  if (report.result.reason) console.error([report.result.reason, ...(report.result.workloads ?? [])].join(" "));
+  if (report.recognition && report.recognition.status !== "proven" && report.result.status !== "blocked") {
+    console.error(`Recognition not proven: ${report.recognition.reason}`);
+  }
+  process.exitCode = { passed: 0, failed: 1 }[report.result.status] ?? (fixture ? 1 : 2);
 }
 
 if (import.meta.main) {
