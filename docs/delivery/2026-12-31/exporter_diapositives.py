@@ -3,6 +3,8 @@
     python3 -B exporter_diapositives.py [--captures DOSSIER] [--noms FICHIER] [--output FICHIER]
 
 Les captures d'ecran ne sont pas dans Git. Sans elles, un cadre gris prend leur place.
+Un texte trop long est signale avec le numero de la diapositive : le fichier est quand meme
+fabrique, pour voir le probleme, et la commande finit en erreur.
 """
 
 import argparse
@@ -13,6 +15,7 @@ import json
 import re
 from pathlib import Path
 import subprocess
+import sys
 import tomllib
 
 from PIL import Image, ImageDraw, ImageFont
@@ -51,8 +54,7 @@ def line_count(text, size, bold, width):
     for word in text.split():
         trial = f"{current} {word}".strip()
         if font(size, bold).getlength(trial) / 4 * 1.03 > width:
-            if not current:
-                raise ValueError(f"Word too wide: {word}")
+            # A single word wider than the box is broken over two lines.
             lines, current = lines + 1, word
         else:
             current = trial
@@ -73,11 +75,18 @@ def flow_diagram():
                           capture_output=True, check=True).stdout
 
 
-class Canvas:
-    captures, missing = None, set()
+class PictureError(Exception):
+    pass
 
-    def __init__(self, slide):
-        self.slide = slide
+
+class Canvas:
+    captures, missing, problems = None, set(), []
+
+    def __init__(self, slide, label=""):
+        self.slide, self.label = slide, label
+
+    def problem(self, message):
+        self.problems.append(f"{self.label}: {message}")
 
     def box(self, x, y, w, h, fill=None, line=None, shape="round", name="Forme", weight=1):
         if x < 0 or y < 0 or x + w > WIDTH or y + h > HEIGHT:
@@ -124,7 +133,10 @@ class Canvas:
         needed = sum(line_count(p, size, bold, w) for p in paragraphs) * size * 1.2
         needed += 5 * (len(paragraphs) - 1)
         if needed > h + 0.5:
-            raise ValueError(f"Text needs {needed:.0f} pt, has {h}: {content}")
+            lines = sum(line_count(p, size, bold, w) for p in paragraphs)
+            room = max(1, int((h + 0.5) / (size * 1.2)))
+            self.problem(f"text too long, it needs {lines} lines and there is room for {room}. "
+                         f"Make it shorter: \"{' / '.join(paragraphs)}\"")
         if x < 0 or y < 0 or x + w > WIDTH or y + h > HEIGHT:
             raise ValueError(f"Out of bounds: {content}")
         if title:
@@ -151,13 +163,15 @@ class Canvas:
         if isinstance(path, bytes) or source.is_file():
             with Image.open(source) as opened:
                 picture = opened.convert("RGB")
+            if crop and (picture.width < crop[2] or picture.height < crop[3]):
+                raise PictureError(f"{path}: the picture is too small. It needs {crop[2]} x {crop[3]} pixels or more")
             if crop:
                 picture = picture.crop(crop)
         else:
             self.missing.add(path)
             picture = Image.new("RGB", (crop[2] - crop[0], crop[3] - crop[1]), "#D9DDD2")
-            ImageDraw.Draw(picture).text((picture.width / 2, picture.height / 2), f"Capture {name}",
-                                         font=font(10, True), fill="#4B5147", anchor="mm")
+            ImageDraw.Draw(picture).text((picture.width / 2, picture.height / 2), f"Capture à ajouter : {name}",
+                                         font=font(9, True), fill="#4B5147", anchor="mm")
         h = w * picture.height / picture.width
         data = io.BytesIO()
         picture.save(data, "PNG")
@@ -173,7 +187,7 @@ class Canvas:
         for row in data:
             for column, value in enumerate(row):
                 if line_count(value, size, True, widths[column] - 16) > 1:
-                    raise ValueError(f"Table cell wraps: {value}")
+                    self.problem(f"text too long for the table. Make it shorter: \"{value}\"")
         frame = self.slide.shapes.add_table(len(data), len(widths), Pt(x), Pt(y), Pt(sum(widths)),
                                             Pt(row_h * len(data)))
         frame.name = "Tableau"
@@ -413,6 +427,7 @@ def load(names_file):
 
 
 def export(model, target):
+    Canvas.problems.clear()
     speakers = {person["id"]: person for person in model["speakers"]}
     slides = model["slides"]
     if list(dict.fromkeys(s["speaker"] for s in slides)) != list(speakers) or len(speakers) != 5:
@@ -429,15 +444,24 @@ def export(model, target):
     for number, s in enumerate(slides, 1):
         speaker = speakers[s["speaker"]]
         slide = deck.slides.add_slide(deck.slide_layouts[5])
-        canvas = Canvas(slide)
-        if s["layout"] == "cover":
-            cover(canvas, s, model)
-            # The title placeholder is created first; lift it above the dark background.
-            title = slide.shapes.title._element
-            title.getparent().append(title)
-        else:
-            frame(canvas, s, speaker, number, len(slides), model["course"])
-            LAYOUTS[s["layout"]](canvas, s, model)
+        canvas = Canvas(slide, f"Slide {number} ({speaker['name']})")
+        try:
+            if s["layout"] == "cover":
+                cover(canvas, s, model)
+                # The title placeholder is created first; lift it above the dark background.
+                title = slide.shapes.title._element
+                title.getparent().append(title)
+            else:
+                frame(canvas, s, speaker, number, len(slides), model["course"])
+                LAYOUTS[s["layout"]](canvas, s, model)
+        except subprocess.CalledProcessError as error:
+            detail = error.stderr.decode() if isinstance(error.stderr, bytes) else error.stderr
+            canvas.problem(f"the diagram file cannot be read: {(detail or str(error)).strip()}")
+        except (PictureError, OSError) as error:
+            canvas.problem(f"{error}")
+        except (KeyError, IndexError, TypeError, ValueError) as error:
+            canvas.problem("the structure of the block changed. Change only the text between the quotes, "
+                           f"and keep the same number of items ({type(error).__name__}: {error})")
     target.parent.mkdir(parents=True, exist_ok=True)
     deck.save(target)
 
@@ -449,7 +473,20 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, default=HERE / "build/CIRRUS-slides-enseignant.pptx")
     args = parser.parse_args()
     Canvas.captures = args.captures
-    export(load(args.noms), args.output)
-    print(f"14 diapositives : {args.output}")
+    try:
+        content = load(args.noms)
+    except tomllib.TOMLDecodeError as error:
+        sys.exit(f"diapositives.toml: a quote, a comma or a bracket is wrong: {error}")
+    except json.JSONDecodeError as error:
+        sys.exit(f"{args.noms.name}: a quote, a comma or a bracket is wrong: {error}")
+    except KeyError as error:
+        sys.exit(f"diapositives.toml or {args.noms.name}: {error} is missing")
+    try:
+        export(content, args.output)
+    except (KeyError, ValueError) as error:
+        sys.exit(f"diapositives.toml: {error}")
+    print(f"{args.output.name}: 14 slides")
     if Canvas.missing:
-        print("Images absentes, remplacees par un cadre gris :", ", ".join(sorted(Canvas.missing)))
+        print("Screenshots not found, shown as grey boxes:", ", ".join(sorted(Canvas.missing)))
+    if Canvas.problems:
+        sys.exit("\n".join(Canvas.problems))

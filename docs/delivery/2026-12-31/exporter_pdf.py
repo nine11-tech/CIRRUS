@@ -10,6 +10,8 @@ import base64
 import io
 import json
 import re
+import subprocess
+import sys
 from pathlib import Path
 from urllib.parse import urlparse, unquote
 import markdown
@@ -38,14 +40,21 @@ missing = []
 
 def capture(match):
     key, caption = match.groups()
-    file, zone = CAPTURES[key]
+    if key.endswith('.png'):
+        file, zone = key, None
+    elif key in CAPTURES:
+        file, zone = CAPTURES[key]
+    else:
+        sys.exit(f'{name}.md: unknown screenshot "{key}". Use a file name like photo.png, or one of: {", ".join(CAPTURES)}')
     if not (args.captures / file).is_file():
         missing.append(file)
-        return f'<div class="absente">Capture {key}<br>{caption}</div>'
+        return f'<div class="absente">Capture d’écran à ajouter : {file}<br>{caption}</div>'
     data = io.BytesIO()
     with Image.open(args.captures / file) as picture:
+        if zone and (picture.width < zone[2] or picture.height < zone[3]):
+            sys.exit(f'{file}: the picture is too small. It needs {zone[2]} x {zone[3]} pixels or more')
         picture.convert('RGB').crop(zone).save(data, 'PNG')
-    return f'<img class="{key}" alt="{caption}" src="data:image/png;base64,{base64.b64encode(data.getvalue()).decode()}">'
+    return f'<img class="{key.removesuffix(".png")}" alt="{caption}" src="data:image/png;base64,{base64.b64encode(data.getvalue()).decode()}">'
 
 
 CSS = """
@@ -88,7 +97,7 @@ if args.noms:
     text = re.sub(r'(?m)^<strong[^>]*>À COMPLÉTER</strong> : noms complets.*\n', '', text)
 parts = []
 for i, part in enumerate(re.split(r'\n---\n', text)):
-    html = markdown.markdown(re.sub(r'(?m)^\[Capture ([\w-]+) : (.*)\]$', capture, part), extensions=['tables', 'fenced_code', 'sane_lists'])
+    html = markdown.markdown(re.sub(r'(?m)^\[Capture ([\w.-]+) : (.*)\]$', capture, part), extensions=['tables', 'fenced_code', 'sane_lists'])
     html = html.replace('<table>\n<thead>\n<tr>\n<th>Difficulté', '<table class="large">\n<thead>\n<tr>\n<th>Difficulté')
     html = re.sub(r'<table>.*?</table>', lambda m: m[0].replace('<table>', '<table class="petit">', 1) if m[0].count('<tr>') <= 8 else m[0], html, flags=re.S)
     parts.append(f'<section class="{"new" if i else ""}">{html}</section>')
@@ -96,13 +105,26 @@ doc_html = f'<!doctype html><html lang="fr"><meta charset="utf-8"><title>CIRRUS 
 for u in re.findall(r'src="([^"]+)"', doc_html):
     if not u.startswith('data:image/png;base64,') and not (
             not urlparse(u).scheme and (D / unquote(u)).resolve().is_relative_to(D)):
-        raise SystemExit(f'Image refusee : {u}')
+        sys.exit(f'{name}.md: image not allowed: {u}')
 for u in re.findall(r'href="([^"]+)"', doc_html):
-    if not u.startswith('https://github.com/nine11-tech/CIRRUS/'):
-        raise SystemExit(f'Lien refuse : {u}')
+    if not u.startswith('https://'):
+        sys.exit(f'{name}.md: use a complete link that starts with https:// instead of: {u}')
+
+
+def diagram(match):
+    """Dessine le schema depuis son fichier .dot, pour montrer la derniere modification."""
+    drawn = subprocess.run(['dot', '-Tsvg', str(D / f'figures/{match[1]}.dot')], capture_output=True, check=False)
+    if drawn.returncode:
+        sys.exit(f'figures/{match[1]}.dot: the diagram cannot be read: {drawn.stderr.decode().strip()}')
+    (D / 'build/figures').mkdir(parents=True, exist_ok=True)
+    (D / f'build/figures/{match[1]}.svg').write_bytes(drawn.stdout)
+    return f'src="build/figures/{match[1]}.svg"'
+
+
+doc_html = re.sub(r'src="figures/([\w-]+)\.svg"', diagram, doc_html)
 doc = weasyprint.HTML(string=doc_html, base_url=str(D) + '/').render()
 (D / 'build').mkdir(exist_ok=True)
 doc.write_pdf(D / f'build/{name}.pdf')
-print(f'build/{name}.pdf', len(doc.pages), 'pages')
+print(f'{name}.pdf: {len(doc.pages)} pages')
 if missing:
-    print('Captures absentes, remplacees par un cadre gris :', ', '.join(missing))
+    print('Screenshots not found, shown as grey boxes:', ', '.join(missing))

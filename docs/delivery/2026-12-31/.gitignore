@@ -1,3 +1,4 @@
-# Rebuilt files and screenshots stay out of Git.
+# Rebuilt files, screenshots and full names stay out of Git.
 build/
 captures/
+noms-complets.json
