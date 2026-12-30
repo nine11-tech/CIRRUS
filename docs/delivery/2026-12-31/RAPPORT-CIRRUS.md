@@ -198,7 +198,7 @@ Nous séparons trois niveaux de preuve. Un résultat d’un niveau ne prouve jam
 | Trois services HTTP ensemble | Students, la lecture de Recognition et Attendance produisent le CSV attendu avec un vrai PostgreSQL isolé. L’accès à Swift, à l’identité et aux résultats passe par des adaptateurs de test ([preuve partielle](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-10.md)). |
 | Vitesse du modèle, 2 visages | 8,20 photos par seconde, 127,8 ms au 95e centile : cible provisoire atteinte ([PR 143, non fusionnée](https://github.com/nine11-tech/CIRRUS/pull/143)). |
 | Vitesse du modèle, 32 visages | 0,93 photo par seconde, 1166,5 ms au 95e centile : **cible manquée**. L’image est une mosaïque fabriquée. |
-| Images reproductibles | Six images (amd64) reconstruites de façon indépendante depuis X donnent les mêmes empreintes que les images publiées. L’index de l’interface est identique ([comparaison](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8201506179)). |
+| Images reproductibles | Six images (amd64) reconstruites de façon indépendante depuis la version publiée `4615b4d` donnent les mêmes empreintes que les images publiées. L’index de l’interface est identique ([comparaison](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8201506179)). |
 
 L’intégration continue locale a réussi après une relance avec Python 3.12, OpenCV et des droits de fichiers corrects. Les contrôles web ont utilisé npm 11.19.0 : ils n’ont pas été refaits avec la version 12.2.0 fixée par le projet.
 
@@ -222,7 +222,7 @@ Une petite [expérience de comparaison de visages](https://github.com/nine11-tec
 | [Nouvelles tentatives et doublons](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-05.md), Kafka temporaire | Doublons ignorés et messages invalides mis de côté. | Critère partiellement atteint. |
 | [Observabilité](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-14.md) | Journaux, métriques, traces et alertes reliés par un même identifiant. | Adaptateurs synthétiques. |
 | [Installation Helm](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-21.md), k3s local, 23 décembre | PostgreSQL, Kafka et la passerelle ont fonctionné. | **Aucun des cinq services n’a démarré** lors de cet essai. |
-| [Installation Helm de l’application](https://github.com/nine11-tech/CIRRUS/issues/58#issuecomment-8124863284), k3s local, 27 décembre | `helm install` terminé en 5 min 20 s. Auth, Students, Attendance et son finaliseur, Notifications, la lecture de Recognition, l’interface, PostgreSQL et Kafka prêts derrière la passerelle (TLS 1.3, mauvais nom refusé). Les empreintes des 9 pods égalent les versions fixées. L’essai a trouvé la perte des sujets Kafka au redémarrage, corrigée par la [PR 210](https://github.com/nine11-tech/CIRRUS/pull/210). | Un seul nœud, Keystone synthétique, registre local et images d’avant X. Le service de reconnaissance n’a pas démarré (ni nœud ni modèle). Aucun trafic Swift. |
+| [Installation Helm de l’application](https://github.com/nine11-tech/CIRRUS/issues/58#issuecomment-8124863284), k3s local, 27 décembre | `helm install` terminé en 5 min 20 s. Auth, Students, Attendance et son finaliseur, Notifications, la lecture de Recognition, l’interface, PostgreSQL et Kafka prêts derrière la passerelle (TLS 1.3, mauvais nom refusé). Les empreintes des 9 pods égalent les versions fixées. L’essai a trouvé la perte des sujets Kafka au redémarrage, corrigée par la [PR 210](https://github.com/nine11-tech/CIRRUS/pull/210). | Un seul nœud, Keystone synthétique, registre local et images construites avant la version publiée `4615b4d`. Le service de reconnaissance n’a pas démarré (ni nœud ni modèle). Aucun trafic Swift. |
 
 ### Groupe 3 : non prouvé sur DevStack
 
@@ -258,28 +258,28 @@ Une petite [expérience de comparaison de visages](https://github.com/nine11-tec
 
 | Difficulté | Ce que nous avons fait |
 |---|---|
-| Swift et Heat étaient absents du DevStack de départ. | Ajout sur place le 5 décembre. La version installée diffère de celle fixée dans le dépôt, donc une réinstallation propre reste à faire. |
+| Swift et Heat étaient absents du DevStack de départ. | Ajout sur place le 5 décembre. La version diffère de celle fixée dans le dépôt : réinstallation propre à faire. |
 | Une première copie de Terraform a créé deux conteneurs avec de mauvais noms. | Vérification qu’ils étaient vides, suppression ciblée, puis application du bon module. |
-| Le groupe de sécurité supprimait aussi les règles de sortie : les machines n’avaient plus d’accès au réseau extérieur. | Limite documentée. Une règle de sortie explicite est nécessaire. |
+| Le groupe de sécurité supprimait les règles de sortie : machines sans accès extérieur. | Limite documentée. Une règle de sortie explicite est nécessaire. |
 | Un accès limité à Swift renvoyait une erreur 500 le 21 décembre. | Ajout de deux réglages dans le composant d’authentification de Swift, puis essai réussi. |
 | Une erreur de concurrence dans PostgreSQL laissait passer un résultat tardif. | Correction du verrouillage et tests avec des transactions simultanées. |
 | Le premier test TLS de Kafka donnait un résultat trompeur. | Correction du test pour voir la vraie cause du refus, puis 11 cas réussis. |
 | Un mot de passe avec un retour à la ligne bloquait les migrations. | Cause trouvée pendant l’essai Helm et ajoutée à la documentation. |
-| La première intégration continue locale a échoué : OpenCV manquait et les droits de fichiers étaient trop larges. | Environnement corrigé, puis relance réussie. |
+| Première intégration continue locale en échec : OpenCV absent, droits de fichiers trop larges. | Environnement corrigé, puis relance réussie. |
 | La mémoire et le disque du PC limitent les essais. | Une seule instance de base et de broker, réserve protégée, contrôle avant chaque opération. L’analyse d’un arrêt brutal de VMware reste ouverte. |
 
-Les preuves sont dans les comptes rendus du [5 décembre](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-2/S02-17-live-run-2026-12-05.md), du [6 décembre](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md), du [21 décembre](https://github.com/nine11-tech/CIRRUS/issues/148#issuecomment-7916672354), de l’[essai Helm](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-21.md) et de l’[essai TLS](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-22-kafka-tls-k3s-2026-12-23.md).
+Preuves : comptes rendus du [5 décembre](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-2/S02-17-live-run-2026-12-05.md), du [6 décembre](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md), du [21 décembre](https://github.com/nine11-tech/CIRRUS/issues/148#issuecomment-7916672354), de l’[essai Helm](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-21.md) et de l’[essai TLS](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-22-kafka-tls-k3s-2026-12-23.md).
 
 ## 9. Prochaines étapes
 
 1. **Identifier les étudiants** : ajouter la comparaison avec les étudiants inscrits, puis la mesurer sur des données autorisées.
 2. **Protéger PostgreSQL** : ajouter TLS et prouver le refus des connexions en clair.
 3. **Publier la nouvelle interface** dans de nouvelles images relues par l’équipe.
-4. **Déployer sur DevStack** : préparer les trois machines, installer l’application deux fois proprement et garder les preuves.
+4. **Déployer sur DevStack** : préparer les trois machines, installer deux fois proprement, garder les preuves.
 5. **Prouver le vrai parcours**, de la photo au CSV, puis une rafale où chaque travail est compté.
 6. **Compléter les services** : lecture de l’événement par Attendance (ticket 188) et accès réservé au propriétaire de la séance (ticket 198).
 7. **Tester les pannes** et le retour à une version précédente, puis fixer les cibles de vitesse sur le PC désigné.
-8. **Finir la recette** : parcours par une personne extérieure, répétition à cinq, vidéo de dix minutes et test de la copie de secours.
+8. **Finir la recette** : essai par une personne extérieure, répétition à cinq, vidéo de dix minutes, copie de secours testée.
 9. **Obtenir les accords RGPD** avant toute donnée réelle.
 
 ---
