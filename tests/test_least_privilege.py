@@ -140,6 +140,25 @@ class LeastPrivilegeTests(unittest.TestCase):
             self.assertNotIn("private-value", result.stderr)
             self.assertNotIn("Traceback", result.stderr)
 
+    def test_live_cli_rejects_non_string_cases_and_deep_json_without_tracebacks(self):
+        invalid_case = deepcopy(self.trace)
+        invalid_case["expected_project_id"] = "a" * 32
+        invalid_case["profile"]["application_credential_id"] = "b" * 32
+        invalid_case["requests"][0]["case"] = ["private-input-marker"]
+        documents = (json.dumps(invalid_case), "[" * 200000)
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "capture.json"
+            command = [sys.executable, str(ROOT / "scripts/checks/least_privilege.py"), "--live", str(path)]
+            for document in documents:
+                with self.subTest(document_kind="case" if document.startswith("{") else "nested"):
+                    path.write_text(document)
+                    result = subprocess.run(command, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, "")
+                    self.assertIn("FAIL: invalid or unreadable response trace", result.stderr)
+                    self.assertNotIn("Traceback", result.stderr)
+                    self.assertNotIn("private-input-marker", result.stderr)
+
     def test_write_and_cross_project_read_must_be_denied(self):
         trace = deepcopy(self.trace)
         item = next(request for request in trace["requests"] if request["case"] == "write_denied")

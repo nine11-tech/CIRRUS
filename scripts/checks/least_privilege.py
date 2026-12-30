@@ -20,7 +20,7 @@ READER_ROLE = "cirrus-swift-reader"
 
 
 def reader_access_rules(project_id):
-    """Exact object-read capability; creation still requires an owner's session."""
+    """Photo-container read capability; creation requires an owner's session."""
     if not isinstance(project_id, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,128}", project_id):
         raise PolicyError("project identifier must be a single account identifier")
     return [
@@ -80,7 +80,8 @@ def validate_trace(document, *, live=False):
     by_case = {}
     for item in requests:
         expected_fields = TRACE_FIELDS
-        if live and isinstance(item, dict) and item.get("case") in {"write_denied", "cross_project_denied"}:
+        if (live and isinstance(item, dict) and isinstance(item.get("case"), str)
+                and item["case"] in {"write_denied", "cross_project_denied"}):
             expected_fields = TRACE_FIELDS | {"same_token_control_status"}
         if not isinstance(item, dict) or set(item) != expected_fields:
             raise PolicyError("request trace contains missing or unsupported fields; tokens and headers are forbidden")
@@ -155,7 +156,7 @@ def main(argv=None):
     try:
         document = json.loads(args.live.read_text(encoding="utf-8")) if args.live else load("swift-least-privilege-valid.json")
         plan = validate_trace(document, live=args.live is not None)
-    except (OSError, ValueError, UnicodeError):
+    except (OSError, ValueError, UnicodeError, TypeError, RecursionError):
         parser.exit(1, "FAIL: invalid or unreadable response trace; no trace values displayed\n")
     print(json.dumps(plan, sort_keys=True))
     print("PASS: S03-06 " + ("captured-record schema (provenance not verified)" if args.live else "synthetic least-privilege response contract"))

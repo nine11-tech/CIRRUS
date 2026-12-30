@@ -90,6 +90,11 @@ policy on the server. Create separate credentials for upload, retention deletion
 and recognition reads according to their actual operations. The reader is the
 first tested service policy and is not a universal credential for all services.
 
+The trailing `/**` can also match a trailing-slash container listing on the
+installed middleware; do not describe it as an object-only capability. It
+remains confined to GET/HEAD in the project's photo container. Confirm actual
+listing behavior when capturing the installed server's live access matrix.
+
 Create the credential from the owner's project-scoped session, with an explicit
 subset of roles, a bounded expiry and the generated access rules. Keep
 `unrestricted=false`. Save its one-time secret directly into the private runtime

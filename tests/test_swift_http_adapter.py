@@ -270,6 +270,27 @@ class SwiftAdapterTests(unittest.TestCase):
                 credential, storage_url=mounted.replace(PROJECT, "b" * 32), project_id=PROJECT,
                 cafile=None, expected_role="cirrus-swift-reader")
 
+    def test_keystone_provider_requires_https_v3_before_authentication(self):
+        opener = Opener()
+        for auth_url in ("https://identity.example.test/v3", AUTH, AUTH + "/"):
+            credential = {"auth_type": "v3applicationcredential", "auth_url": auth_url,
+                          "application_credential_id": "synthetic-id",
+                          "application_credential_secret": "EXAMPLE-SECRET"}
+            with self.subTest(auth_url=auth_url):
+                provider = KeystoneApplicationCredentialProvider(
+                    credential, storage_url=STORAGE, project_id=PROJECT,
+                    expected_role="cirrus-swift-reader", opener=opener)
+                self.assertEqual(provider.auth_url, auth_url.rstrip("/"))
+        for auth_url in ("https://identity.example.test/identity", "https://identity.example.test/",
+                         "https://identity.example.test/v2.0", AUTH + "extra", AUTH + "/auth/tokens",
+                         AUTH.replace("https:", "http:")):
+            credential["auth_url"] = auth_url
+            with self.subTest(auth_url=auth_url), self.assertRaises(ValueError):
+                KeystoneApplicationCredentialProvider(
+                    credential, storage_url=STORAGE, project_id=PROJECT,
+                    expected_role="cirrus-swift-reader", opener=opener)
+        self.assertEqual(opener.requests, [])
+
     def test_keystone_provider_pins_https_independently_of_catalog(self):
         response_document = {
             "token": {

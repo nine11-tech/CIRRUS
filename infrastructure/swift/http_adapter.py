@@ -234,6 +234,8 @@ class KeystoneApplicationCredentialProvider(_Provider):
                   "application_credential_secret"}
         if set(credential) != fields or credential["auth_type"] != "v3applicationcredential":
             raise ValueError("invalid Keystone application-credential fields")
+        if not _endpoint(credential["auth_url"]).path.rstrip("/").endswith("/v3"):
+            raise ValueError("Keystone application credentials require an HTTPS v3 URL")
         if not isinstance(project_id, str) or not re.fullmatch(r"[a-f0-9]{32}", project_id):
             raise ValueError("invalid Swift project scope")
         if not _keystone_account_path(_endpoint(storage_url).path, project_id):
