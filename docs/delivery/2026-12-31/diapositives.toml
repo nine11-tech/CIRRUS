@@ -215,13 +215,13 @@ stats = [
   ["189", "tests unitaires web", "Code de l’interface"],
   ["56", "tests navigateur", "Réponses simulées"],
   ["56", "tests du lanceur de recette", "Outil, pas le cloud"],
-  ["PASS", "CI locale, après relance", "Environnement corrigé"],
+  ["6 / 6", "images refaites", "Mêmes empreintes"],
 ]
 panels = [
   ["7 images publiées", "Elles contiennent l’ancienne interface."],
   ["Non mesuré", "Rafale réelle et reprise après panne sur DevStack."],
 ]
-source = "Tests locaux du 30 décembre 2026, révision 3deb333 · état du projet au 30 décembre 2026"
+source = "Tests locaux du 30 décembre, révision 3deb333 (PR #218) · images : ticket #61"
 
 
 # ===== Diapositive 13 · Ismail =====
