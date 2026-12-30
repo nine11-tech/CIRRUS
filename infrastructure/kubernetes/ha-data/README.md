@@ -22,6 +22,11 @@ Kafka. A PDB only controls voluntary evictions; it does not prevent loss from
 power, disk or host failure. Scheduling across independent failure domains is
 required before claiming host-level availability.
 
+The Kafka `heapOpts` value (`-Xmx384m`) is a proposed workload input; this
+configuration-only chart does not apply it to any broker. The 768 MiB limit and
+512 MiB PostgreSQL limit match the separate rehearsal proposal, not measured
+capacity on the designated host.
+
 PostgreSQL minAvailable=1 does not protect the primary specifically: Kubernetes
 may voluntarily evict it. Promotion is manual and writes may remain unavailable
 until recovery. PDBs address certain voluntary evictions, not host failures;
