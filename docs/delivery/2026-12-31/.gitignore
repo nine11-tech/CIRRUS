@@ -1,0 +1,3 @@
+# Rebuilt files and screenshots stay out of Git.
+build/
+captures/

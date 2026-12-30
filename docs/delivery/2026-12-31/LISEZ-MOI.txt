@@ -1,0 +1,32 @@
+CIRRUS | Groupe 5 | 31 décembre 2026
+Démonstration locale avec des données synthétiques
+
+PAR OÙ COMMENCER
+1. Extraire toute l'archive dans un dossier.
+2. Lire RAPPORT-CIRRUS.pdf.
+3. Ouvrir CIRRUS-slides-enseignant.pptx pour la présentation.
+4. Ouvrir UI/index.html dans un navigateur pour voir l'application en images.
+   GUIDE-ENSEIGNANT.pdf explique chaque étape.
+
+UTILISER LA GALERIE
+Les flèches changent d'étape. Les menus changent le thème et la taille d'écran.
+Un clic sur une image ouvre l'original. L'interface est en anglais.
+La galerie montre une répétition enregistrée. Elle ne contacte pas le cloud.
+
+CONTENU
+RAPPORT-CIRRUS.pdf              Rapport du mini-projet
+CIRRUS-slides-enseignant.pptx   Présentation
+GUIDE-ENSEIGNANT.pdf            Guide de l'enseignant
+UI/index.html                   Galerie de 122 captures d'écran
+UI/csv/                         Six exports CSV synthétiques, identiques
+UI/SHA256SUMS                   Empreintes des captures et des CSV
+Architecture/                   Schémas de la conception cible
+                                (flux-fr et schema-fr sont en français,
+                                les autres en anglais)
+
+À SAVOIR
+Les étudiants sont fictifs et les réponses de la démonstration sont scriptées.
+La reconnaissance n'identifie pas encore les étudiants.
+Le déploiement de l'application sur DevStack n'est pas prouvé.
+Les schémas montrent la conception, pas un déploiement observé.
+La vidéo de démonstration n'est pas dans cette archive.

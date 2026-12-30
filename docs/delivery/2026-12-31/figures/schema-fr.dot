@@ -1,0 +1,11 @@
+digraph schema {
+graph [rankdir=LR,bgcolor="white",pad=.1,nodesep=.22,ranksep=.4,fontname="Liberation Sans",fontsize=15,compound=true]
+node [shape=box,style="filled",color="#739c8c",fillcolor="white",fontname="Liberation Sans",fontsize=14,margin=".12,.06"]
+edge [color="#496f62",fontname="Liberation Sans",fontsize=12,arrowsize=.7]
+subgraph cluster_s {label="schéma students";style="rounded,filled";color="#739c8c";fillcolor="#e9f5ed"
+ students; modules; enrollments; reference_objects [label="reference_objects\n(référence Swift)"]; s_snap [label="roster_snapshots"]; s_rows [label="roster_rows\n(ordre officiel)"]
+ modules->enrollments; students->enrollments; students->reference_objects; modules->s_snap; s_snap->s_rows}
+subgraph cluster_a {label="schéma attendance";style="rounded,filled";color="#739c8c";fillcolor="#f2f9d9"
+ a_snap [label="roster_snapshots\n(copie immuable)"]; sessions; photo_objects [label="photo_objects\n(référence Swift)"]; recognition_results; proposals [label="proposals\n(P ou vide)"]; review_flags; reviews; review_decisions [label="review_decisions\n(P ou A + motif)"]; finalizations [label="finalizations\n(une par séance)"]
+ a_snap->sessions; sessions->photo_objects; sessions->recognition_results; recognition_results->proposals; recognition_results->review_flags; recognition_results->reviews; reviews->review_decisions; reviews->finalizations}
+}
