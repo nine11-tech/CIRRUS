@@ -110,12 +110,21 @@ def check_integrity(cluster):
     END $$;""")
 
 
-def rehearse():
-    with TemporaryPostgres() as cluster:
+def check_backup_location(backup):
+    # Source archives and locked-down CI checkouts may not expose .git.
+    repositories = [ROOT, *(parent for parent in ROOT.parents if (parent / '.git').exists())]
+    if any(backup.resolve().is_relative_to(repo) for repo in repositories):
+        raise RuntimeError('Temporary backup must be outside the repository')
+
+
+def rehearse(*, require_pinned=True):
+    # CI may set TMPDIR inside its checkout. Use the system temporary directory
+    # explicitly so the helper's data and archive never enter that checkout.
+    with TemporaryPostgres(tempdir='/tmp') as cluster:
         # TemporaryPostgres creates a private Unix-socket-only cluster, applies the
         # complete migration chain and removes only its own private directory.
         version = cluster.sql('SHOW server_version;').strip()
-        if version.split()[0] != '18.7':
+        if require_pinned and version.split()[0] != '18.7':
             raise RuntimeError('PostgreSQL 18.7 is required for this rehearsal')
         cluster.sql('BEGIN;\n' + (FIXTURES / 'base.sql').read_text(encoding='utf-8') +
                     (FIXTURES / 'review.sql').read_text(encoding='utf-8') + FINAL + '\nCOMMIT;')
@@ -123,9 +132,7 @@ def rehearse():
         csv_before = export(cluster)
         backup = cluster.path / 'synthetic.dump'
         # Refuse an in-repository temporary location, including linked worktrees.
-        repositories = [parent for parent in (ROOT, *ROOT.parents) if (parent / '.git').exists()]
-        if not repositories or any(backup.resolve().is_relative_to(repo) for repo in repositories):
-            raise RuntimeError('Temporary backup must be outside the repository')
+        check_backup_location(backup)
         fd = os.open(backup, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
         os.close(fd)
         bindir = Path(cluster.bins['psql']).parent

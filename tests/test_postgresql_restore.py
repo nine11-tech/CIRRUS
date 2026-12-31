@@ -68,6 +68,23 @@ class RestoreTests(unittest.TestCase):
                 restore.rehearse()
         manager.__exit__.assert_called_once()
 
+    def test_default_target_rejects_an_unpinned_version(self):
+        cluster = MagicMock()
+        cluster.sql.return_value = '16.1\n'
+        manager = MagicMock()
+        manager.__enter__.return_value = cluster
+        with patch.object(restore, 'TemporaryPostgres', return_value=manager) as factory:
+            with self.assertRaisesRegex(RuntimeError, '18.7'):
+                restore.rehearse()
+        factory.assert_called_once_with(tempdir='/tmp')
+        manager.__exit__.assert_called_once()
+
+    def test_backup_location_without_git_metadata(self):
+        with patch.object(Path, 'exists', return_value=False):
+            restore.check_backup_location(Path('/tmp/synthetic.dump'))
+            with self.assertRaises(RuntimeError):
+                restore.check_backup_location(restore.ROOT / 'synthetic.dump')
+
     def test_main_does_not_print_exception_details(self):
         with patch.object(restore.subprocess, 'run', side_effect=OSError('secret-marker')) as run:
             with self.assertRaises(RuntimeError) as caught:
@@ -80,7 +97,10 @@ class RestoreTests(unittest.TestCase):
 @unittest.skipUnless(os.getenv('CIRRUS_POSTGRES_TESTS') == '1', 'PostgreSQL opt-in')
 class RestorePostgresTests(unittest.TestCase):
     def test_full_rehearsal(self):
-        result = restore.rehearse()
+        # The normal make target remains pinned; the shared CI suite may use a
+        # different PostgreSQL release, so exercise the mechanics separately.
+        with patch.dict(os.environ, {'TMPDIR': str(restore.ROOT)}):
+            result = restore.rehearse(require_pinned=False)
         self.assertEqual(result['status'], 'PASS')
         self.assertEqual(result['authorized_csv'], 'matched golden fixture')
         self.assertGreater(result['backup_bytes'], 0)
