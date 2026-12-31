@@ -237,6 +237,8 @@ def kafka_routes(components):
     names = set()
     topics = set()
     for route in routes:
+        if not isinstance(route, dict):
+            raise ValueError('Kafka topic routes must be objects')
         topic, dlq = route['name'], route['dlq']
         producer, group = route['producer'], route['consumer_group']
         for name in (topic, dlq):

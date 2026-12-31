@@ -45,6 +45,7 @@ class DeploymentDiagramTests(unittest.TestCase):
                     diagram.validate_inventory({**self.inventory, field: value})
         for update, message in (({'status': []}, 'unknown status'),
                                 ({'sources': ['../outside']}, 'repository-relative'),
+                                ({'sources': ['docs/missing-source.md']}, 'repository-relative'),
                                 ({'detail': 'line one\nline two'}, 'invalid component detail')):
             with self.subTest(update=update):
                 broken = deepcopy(self.inventory)
@@ -59,6 +60,7 @@ class DeploymentDiagramTests(unittest.TestCase):
             ('flows', {'source': 'missing'}, 'unknown source component'),
             ('flows', {'target': 'missing'}, 'unknown target component'),
             ('flows', {'section': 'missing'}, 'unknown flow section'),
+            ('flows', {'target': self.inventory['flows'][0]['source']}, 'flow endpoints must be distinct'),
         )
         for collection, update, message in cases:
             with self.subTest(update=update):
@@ -158,6 +160,13 @@ class DeploymentDiagramTests(unittest.TestCase):
             path.write_text(json.dumps(catalogue), encoding='utf-8')
             with patch.object(diagram, 'CATALOGUE', path):
                 return diagram.kafka_routes(components)
+
+    def test_kafka_routes_ignore_catalogue_order_and_reject_non_objects(self):
+        catalogue = diagram.read_json(diagram.ROOT / diagram.CATALOGUE)
+        reordered = {**catalogue, 'topics': catalogue['topics'][::-1]}
+        self.assertEqual(self.validate_kafka_catalogue(reordered), self.validate_kafka_catalogue(catalogue))
+        with self.assertRaisesRegex(ValueError, 'Kafka topic routes must be objects'):
+            self.validate_kafka_catalogue({**catalogue, 'topics': ['photo.stored']})
 
     def test_missing_mandatory_kafka_routes_are_rejected(self):
         catalogue = diagram.read_json(diagram.ROOT / diagram.CATALOGUE)

@@ -161,12 +161,36 @@ class RunbookTests(unittest.TestCase):
     def test_portability_and_observed_architecture_remain_pending(self):
         runbook = RUNBOOK_PATH.read_text(encoding="utf-8")
         inputs = runbook.split("## Portable rehearsal inputs", 1)[1].split("## Preflight", 1)[0]
-        for text in ("local-only, untracked", "portability gate remains open", "immutable retrievable text artifacts",
+        for text in ("tracked in PR #166", "528495ec67f38d4522e2150df037e9845d8ff848",
+                     "portability gate closes when PR #166 merges", "immutable retrievable text artifacts",
                      "SHA-256", "operator and independent tester must demonstrate access"):
             self.assertIn(text, inputs)
+        for path, digest in (
+            ("docs/demo/ten-minute-script.md", "403c81c1404edc8188728caf77e478d13b99820b76e6886bcdfba9180d77bcc8"),
+            ("docs/guides/enseignant.md", "3dce33ff8798612bf89c14dca9d750bc869ddecb8b93e6b1ab6a9ff7c258084d"),
+        ):
+            with self.subTest(run_input=path):
+                self.assertIn(f"| `{path}` | `{digest}` |", inputs)
+                self.assertEqual(hashlib.sha256((ROOT / path).read_bytes()).hexdigest(), digest)
+        for stale in ("local-only, untracked", "portability gate remains open", "a61562266df3", "9e6f433a1194"):
+            self.assertNotIn(stale, runbook)
         self.assertIn("#156 renders synthetic architecture only", runbook)
         self.assertIn("a separately reviewed renderer or transformation", runbook)
         self.assertEqual(self.mapping["brief_requirements"]["technical-documentation"]["owner"], "R3")
+
+    def test_current_candidate_and_go_no_go_point_to_issue_61(self):
+        runbook = RUNBOOK_PATH.read_text(encoding="utf-8")
+        candidate = runbook.split("### Candidate commits X and Y", 1)[1].split("### Open decisions and owners", 1)[0]
+        for text in ("**X** is `4615b4d9f3f5ed326e1953814b56e1bfdbd98e04`",
+                     "**Y** is `ae45818cf5fcca7cc5d3bc69c3498864c1ecdc1c`",
+                     "Neither has been deployed", "this does not prove the bytes in memory",
+                     "The runner still needs a valid provenance file"):
+            self.assertIn(text, candidate)
+        for text in ("[#61](https://github.com/nine11-tech/CIRRUS/issues/61) holds the current candidate",
+                     "issues/61#issuecomment-8237541636", "labelled as synthetic"):
+            self.assertIn(text, runbook)
+        for stale in ("Y does not exist", "[UNMERGED"):
+            self.assertNotIn(stale, runbook)
 
     def test_preliminary_fixture_rejects_each_blocking_condition(self):
         cases = (

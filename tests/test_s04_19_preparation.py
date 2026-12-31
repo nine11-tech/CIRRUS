@@ -53,6 +53,11 @@ class RecordingRecoveryTests(release_tests.ReportTestCase):
         self.assertIn("Final observed architecture remains blocked", inputs)
         self.assertIn("separately reviewed renderer or transformation", inputs)
         self.assertIn("R2 presents slide 4", inputs)
+        for text in ("`apps/web/scripts/deployment-acceptance.mjs`", "It still requires real runtime provenance",
+                     "This is not proven"):
+            self.assertIn(text, inputs)
+        self.assertNotIn("until an authorized live adapter", runbook)
+        self.assertTrue((ROOT / "apps/web/scripts/deployment-acceptance.mjs").is_file())
         brief = CHECKLIST["brief_requirements"]
         self.assertEqual(brief["technical-documentation"]["owner"], "R3")
         self.assertEqual(brief["architecture-diagram"]["owner"], "R1")

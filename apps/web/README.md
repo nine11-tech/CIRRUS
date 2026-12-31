@@ -102,7 +102,7 @@ from the repository root.
 | Command | Expected result |
 | --- | --- |
 | `npm run typecheck` | Both TypeScript configurations pass. |
-| `npm run test:unit` | 189 tests pass across 8 files, including the REST client contract tests. |
+| `npm run test:unit` | 193 tests pass across 9 files, including the REST client contract tests. |
 | `npm run build` | Vite writes `dist/`. The existing JavaScript chunk-size warning is non-fatal. |
 | `npm run test:e2e` | 56 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
 
