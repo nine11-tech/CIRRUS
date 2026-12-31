@@ -6,14 +6,14 @@
   {\small\renewcommand{\arraystretch}{1.6}
   \begin{tabular}{@{\hspace{2mm}}p{46mm}p{30mm}p{26mm}p{26mm}}
     \headrow \head{Synthetic image} & \head{Throughput} & \head{p95 time} & \head{Provisional target} \\
-    2 faces & 8.20 photos/s & 127.8 ms & \cellcolor{bluelight}\textbf{Met} \\
-    \rowcolor{greylight} 32 faces in a mosaic & 0.93 photos/s & 1166.5 ms & \cellcolor{accentlight}\textbf{\color{accent}Missed} \\
+    2 faces & 8.20 photos/s & 127.8 ms & \cellcolor{statedonelight}\textbf{\color{statedone}Met} \\
+    \rowcolor{lightblue} 32 faces in a mosaic & 0.93 photos/s & 1166.5 ms & \cellcolor{statemissinglight}\textbf{\color{statemissing}Missed} \\
   \end{tabular}\par}
   \vspace{4mm}
   \bigcards
   \begin{cards}{3}
     \card{Provisional target}{At least 1 photo/s and p95 of 1000 ms at most}
     \card{Conditions}{50 measurements per image, local processor, 1 thread}
-    \card[warn]{Limit}{Speed only. No accuracy measurement in a classroom.}
+    \card[blue]{Limit}{Speed only. No accuracy measurement in a classroom.}
   \end{cards}
 \end{frame}

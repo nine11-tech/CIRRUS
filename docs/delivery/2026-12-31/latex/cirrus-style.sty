@@ -21,14 +21,17 @@
 \usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
 \RequirePackage[most]{tcolorbox}
 
-% ---- Colours: dark blue and one accent -------------------------------------
-\definecolor{navy}{HTML}{14305A}
-\definecolor{accent}{HTML}{B8701A}
-\definecolor{accentlight}{HTML}{FBEFDD}
-\definecolor{bluelight}{HTML}{E6EDF6}
-\definecolor{greylight}{HTML}{F3F5F8}
-\definecolor{line}{HTML}{B9C6D8}
-\definecolor{ink}{HTML}{1D2733}
+% ---- Colours ----------------------------------------------------------------
+% The only place where colours are defined. To change one, change its code here.
+% The first three come from the logo of the school.
+\definecolor{mainblue}{HTML}{003C7A}   % titles, header bar, table headers, borders, diagram lines
+\definecolor{darkblue}{HTML}{002569}   % text of the title pages, footer, current section
+\definecolor{lightblue}{HTML}{E6EEF6}  % boxes, table rows, backgrounds of the diagrams
+\definecolor{ink}{HTML}{222222}        % normal text
+% State colours. Use them only for a state, and always write the state in words too.
+\definecolor{statedone}{HTML}{1B6E35}    \definecolor{statedonelight}{HTML}{E6F3EA}     % done, met
+\definecolor{statepartly}{HTML}{9A5200}  \definecolor{statepartlylight}{HTML}{FDF0E0}   % partly, not observed, still to do
+\definecolor{statemissing}{HTML}{B01E1E} \definecolor{statemissinglight}{HTML}{FBE9E9}  % missed, not proven
 
 % ---- Facts shown on the title pages -----------------------------------------
 \newcommand{\coursename}{Cloud services architecture}
@@ -40,7 +43,7 @@
 % ---- Private data -----------------------------------------------------------
 % Public values. The files private.tex and private-names.tex are not in Git.
 % When they are present, they replace these values. See private-example.tex.
-\newcommand{\gap}[1]{\textcolor{accent}{[#1 not in the public version]}}
+\newcommand{\gap}[1]{\textcolor{mainblue}{[#1 not in the public version]}}
 \newcommand{\universityname}{\gap{university:}}
 \newcommand{\schoolname}{\gap{school:}}
 \newcommand{\footerschool}{\coursename}
@@ -75,22 +78,22 @@
 % ---- Pictures ---------------------------------------------------------------
 % \screenshot[size]{file name without .png}{left bottom right top, in pixels}
 % The build puts the pictures in screenshots/. Without them, a grey box is shown.
-\newcommand{\pictureframe}[1]{{\setlength{\fboxsep}{0pt}\setlength{\fboxrule}{0.4pt}\fcolorbox{line}{white}{#1}}}
+\newcommand{\pictureframe}[1]{{\setlength{\fboxsep}{0pt}\setlength{\fboxrule}{0.4pt}\fcolorbox{mainblue}{white}{#1}}}
 \newcommand{\pictureonly}[3][]{%
   \IfFileExists{screenshots/#2.png}%
     {\pictureframe{\includegraphics[#1,viewport=#3,clip]{screenshots/#2.png}}}%
     {\typeout{CIRRUS-MISSING-PICTURE #2.png}%
-     \fcolorbox{line}{greylight}{\parbox{40mm}{\centering\vspace{8mm}Screenshot to add:\\#2.png\vspace{8mm}}}}}
+     \fcolorbox{mainblue}{lightblue}{\parbox{40mm}{\centering\vspace{8mm}Screenshot to add:\\#2.png\vspace{8mm}}}}}
 \newcommand{\diagram}[1]{\begin{center}\input{figures/#1.tex}\end{center}}
 
 % ---- Boxes and arrows of the diagrams ---------------------------------------
 \tikzset{
-  box/.style={draw=navy!60, fill=greylight, rounded corners=2pt, align=center, text=ink, inner sep=3pt},
+  box/.style={draw=mainblue, fill=lightblue, rounded corners=2pt, align=center, text=ink, inner sep=3pt},
   ours/.style={box, fill=white},
-  store/.style={box, fill=bluelight},
-  human/.style={box, fill=navy, text=white},
-  event/.style={box, fill=accentlight, draw=accent},
-  flow/.style={-{Stealth[length=1.6mm]}, draw=navy!75, line width=0.5pt},
+  store/.style={box, fill=lightblue},
+  human/.style={box, fill=mainblue, text=white},
+  event/.style={box, fill=lightblue},
+  flow/.style={-{Stealth[length=1.6mm]}, draw=mainblue, line width=0.5pt},
   flowlabel/.style={fill=white, inner sep=1pt, align=center, text=ink},
 }
 

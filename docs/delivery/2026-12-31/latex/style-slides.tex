@@ -3,18 +3,22 @@
 \setbeamertemplate{navigation symbols}{}
 \setbeamersize{text margin left=8mm,text margin right=8mm}
 \setbeamercolor{normal text}{fg=ink}
-\setbeamercolor{structure}{fg=navy}
-\setbeamercolor{frametitle}{fg=navy}
-\setbeamertemplate{itemize item}{\color{accent}\raisebox{0.2ex}{\footnotesize$\bullet$}}
+\setbeamercolor{structure}{fg=mainblue}
+\setbeamercolor{frametitle}{fg=mainblue}
+\setbeamertemplate{itemize item}{\color{mainblue}\raisebox{0.2ex}{\footnotesize$\bullet$}}
 \setlength{\leftmargini}{3.5mm}
 
 % ---- One line before each slide ---------------------------------------------
-% \slideinfo{number}{owner 1 to 5}{status label}{source}
+% \slideinfo[state]{number}{owner 1 to 5}{status label}{source}
+% The state gives the colour of the label: statedone, statepartly or statemissing. Without it: blue.
+\colorlet{neutral}{mainblue}\colorlet{neutrallight}{lightblue}
+\newcommand{\slidestate}{neutral}
 \newcommand{\slidenumber}{}\newcommand{\slideowner}{}\newcommand{\slidelabel}{}\newcommand{\slidesource}{}
-\newcommand{\slideinfo}[4]{%
-  \typeout{CIRRUS-SLIDE #1 R#2}%
-  \renewcommand{\slidenumber}{#1}\renewcommand{\slideowner}{#2}%
-  \renewcommand{\slidelabel}{#3}\renewcommand{\slidesource}{#4}}
+\newcommand{\slideinfo}[5][neutral]{%
+  \typeout{CIRRUS-SLIDE #2 R#3}%
+  \renewcommand{\slidestate}{#1}%
+  \renewcommand{\slidenumber}{#2}\renewcommand{\slideowner}{#3}%
+  \renewcommand{\slidelabel}{#4}\renewcommand{\slidesource}{#5}}
 % The outline and the last slide have no number.
 \newcommand{\slidewithoutnumber}[1]{%
   \typeout{CIRRUS-SLIDE #1}%
@@ -25,26 +29,26 @@
 \newcounter{part@now}
 \newcommand{\slidesection}[1]{\setcounter{part@now}{#1}}
 \newcommand{\progressitem}[2]{%
-  \ifnum\value{part@now}=#1 \colorbox{accent}{\strut\,\textcolor{white}{\bfseries #2}\,}%
-  \else\textcolor{white!75!navy}{\strut\,#2\,}\fi}
+  \ifnum\value{part@now}=#1 \colorbox{darkblue}{\strut\,\textcolor{white}{\bfseries #2}\,}%
+  \else\textcolor{white!88!mainblue}{\strut\,#2\,}\fi}
 \setbeamertemplate{headline}{%
   \begin{beamercolorbox}[wd=\paperwidth,ht=4.4mm,dp=1.6mm,leftskip=8mm,rightskip=8mm]{progress}%
     \tiny\progressitem{1}{Workflow}\hfill\progressitem{2}{Architecture}\hfill
     \progressitem{3}{Data and security}\hfill\progressitem{4}{Recognition}\hfill\progressitem{5}{Tests and status}%
   \end{beamercolorbox}}
-\setbeamercolor{progress}{bg=navy,fg=white}
+\setbeamercolor{progress}{bg=mainblue,fg=white}
 
 % ---- Title of the slide, with the status label on the right --------------------
 \setbeamertemplate{frametitle}{%
   \vspace{2.2mm}\hbox to\textwidth{{\large\bfseries\insertframetitle\strut}\hfill
-  \ifdefempty{\slidelabel}{}{\setlength{\fboxsep}{1.4mm}\raisebox{0.3mm}{\fcolorbox{accent}{accentlight}{\tiny\bfseries\color{ink}\slidelabel}}}}%
-  \vspace{-1.5mm}{\color{accent}\rule{14mm}{1.2pt}}\vspace{-1mm}}
+  \ifdefempty{\slidelabel}{}{\setlength{\fboxsep}{1.4mm}\raisebox{0.3mm}{\fcolorbox{\slidestate}{\slidestate light}{\tiny\bfseries\color{\slidestate}\slidelabel}}}}%
+  \vspace{-1.5mm}{\color{mainblue}\rule{14mm}{1.2pt}}\vspace{-1mm}}
 
 % ---- Bottom: source and speaker, then project, school and number ----------------
-\setbeamercolor{bottom}{bg=navy,fg=white}
+\setbeamercolor{bottom}{bg=darkblue,fg=white}
 \setbeamertemplate{footline}{%
   \ifdefempty{\slidesource}{}{%
-    \hbox to\paperwidth{\hspace{8mm}\tiny\color{ink!80}Source: \slidesource\hfill
+    \hbox to\paperwidth{\hspace{8mm}\tiny\color{ink}Source: \slidesource\hfill
       \textbf{R\slideowner{} · \fullname{\slideowner}}\hspace{8mm}}\vspace{1.2mm}}
   \begin{beamercolorbox}[wd=\paperwidth,ht=3.6mm,dp=1.6mm,leftskip=8mm,rightskip=8mm]{bottom}%
     \tiny\makebox[40mm][l]{CIRRUS · \groupname}\hfill\footerschool\hfill
@@ -54,15 +58,17 @@
 % ---- Boxes ----------------------------------------------------------------------
 % \begin{cards}{3} ... \end{cards} : boxes side by side, with the same height.
 % \card[style]{title}{text}   \stat[style]{number}{text}   \statnote{number}{text}{small text}
-% Styles: plain, blue (light blue), strong (dark blue), warn (accent colour).
+% Styles: plain (white), blue (light blue), strong (main blue).
+% Only for a state: partly (orange), missing (red).
 \tcbset{
   cardbase/.style={enhanced,boxrule=0.5pt,arc=1mm,left=2mm,right=2mm,top=1.3mm,bottom=1.3mm,
                    before upper=\raggedright,fontupper=\small\color{ink},
                    before skip=1mm,after skip=2mm},
-  plain/.style={colback=greylight,colframe=line},
-  blue/.style={colback=bluelight,colframe=navy!45},
-  strong/.style={colback=navy,colframe=navy,fontupper=\small\color{white}},
-  warn/.style={colback=accentlight,colframe=accent},
+  plain/.style={colback=white,colframe=mainblue},
+  blue/.style={colback=lightblue,colframe=mainblue},
+  strong/.style={colback=mainblue,colframe=mainblue,fontupper=\small\color{white}},
+  partly/.style={colback=statepartlylight,colframe=statepartly},
+  missing/.style={colback=statemissinglight,colframe=statemissing},
 }
 \newenvironment{cards}[1]%
   {\begin{tcbraster}[raster columns=#1,raster equal height,raster column skip=2.5mm,raster row skip=2.5mm,
@@ -73,13 +79,13 @@
 \newcommand{\bigcards}{\renewcommand{\cardtext}{\small}}
 \newcommand{\card}[3][plain]{\begin{tcolorbox}[cardbase,#1]{\bfseries #2\par}\vspace{0.6mm}{\cardtext #3\par}\end{tcolorbox}}
 \newcommand{\stat}[3][blue]{\begin{tcolorbox}[cardbase,#1]{\LARGE\bfseries #2\par}\vspace{0.8mm}{\cardtext #3\par}\end{tcolorbox}}
-\newcommand{\statnote}[3]{\begin{tcolorbox}[cardbase,blue,space to upper,segmentation hidden,middle=0mm]{\LARGE\bfseries #1\par}\vspace{0.8mm}{\cardtext #2\par}\tcblower{\scriptsize\color{ink!80}#3\par}\end{tcolorbox}}
+\newcommand{\statnote}[3]{\begin{tcolorbox}[cardbase,blue,space to upper,segmentation hidden,middle=0mm]{\LARGE\bfseries #1\par}\vspace{0.8mm}{\cardtext #2\par}\tcblower{\scriptsize\color{ink}#3\par}\end{tcolorbox}}
 % \strip[style]{text} : one box on the whole width.
 \newcommand{\strip}[2][plain]{\begin{tcolorbox}[cardbase,#1,before skip=1mm,after skip=1.5mm]{\footnotesize #2\par}\end{tcolorbox}}
 
 % ---- Pictures and tables ----------------------------------------------------------
 \newcommand{\screenshot}[3][width=\linewidth]{\pictureonly[#1]{#2}{#3}}
 \newcommand{\piccaption}[1]{{\scriptsize\bfseries #1\par}}
-\newcommand{\headrow}{\rowcolor{navy}}
+\newcommand{\headrow}{\rowcolor{mainblue}}
 \newcommand{\head}[1]{\textcolor{white}{\bfseries #1}}
 \renewcommand{\arraystretch}{1.35}

@@ -1,11 +1,11 @@
 % Slide 5. Owner: R2, Khalid.
-\slideinfo{5}{2}{TARGET DESIGN · NOT OBSERVED}
+\slideinfo[statepartly]{5}{2}{TARGET DESIGN · NOT OBSERVED}
   {Simplified deployment diagram · resource plan of the project (S01-18)}
 \begin{frame}[t]{The proposed topology on a single PC}
   \tcbset{layer/.style={cardbase,before skip=1mm,after skip=1mm,top=0.8mm,bottom=0.8mm}}
-  \begin{tcolorbox}[layer,plain]
-    {\footnotesize\textbf{1 physical PC}\hfill\colorbox{navy}{\color{white}\scriptsize\bfseries SaaS · Teacher web interface}}
-    \begin{tcolorbox}[layer,colback=white,colframe=line]
+  \begin{tcolorbox}[layer,blue]
+    {\footnotesize\textbf{1 physical PC}\hfill\colorbox{mainblue}{\color{white}\scriptsize\bfseries SaaS · Teacher web interface}}
+    \begin{tcolorbox}[layer,colback=white,colframe=mainblue]
       {\footnotesize\bfseries Ubuntu VM with DevStack\par}
       \begin{tcolorbox}[layer,blue]
         {\footnotesize\bfseries Self-managed PaaS · k3s on 3 Nova VMs\par}\vspace{0.5mm}
@@ -20,5 +20,5 @@
       \end{tcolorbox}
     \end{tcolorbox}
   \end{tcolorbox}
-  \strip[warn]{\textbf{A single PC: if it fails, everything stops. High availability not demonstrated.}}
+  \strip[partly]{\textbf{A single PC: if it fails, everything stops. High availability not demonstrated.}}
 \end{frame}
