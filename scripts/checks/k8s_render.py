@@ -62,9 +62,9 @@ The manifests are then checked:
              not rendered while it is fenced; a replication login Job for fresh and x1 data;
              every PostgreSQL client mounts the CA. From x1: each StatefulSet keeps its immutable
              fields, or is replaced on claims that are not x1's (Kafka). A writer change on a
-             live cluster needs ha.postgres.confirmWriterChange: the helper postgres-ha.yaml and,
-             with HA off, postgres.yaml call with the live Service is run on WRITER_CHANGE_CASES
-             (--ha and --self-test)
+             live cluster needs ha.postgres.confirmWriterChange, and with HA off is always
+             refused: the helpers postgres-ha.yaml and postgres.yaml call with the live Service
+             are run on WRITER_CHANGE_CASES (--ha and --self-test)
 
 --self-test renders bad copies of the fixture (one override each) and passes only if every
 copy is rejected by the expected stage: helm (schema or template) or this check. It does the same
@@ -1730,11 +1730,10 @@ done
 # The call postgres-ha.yaml must make, on a line of its own, before its first object.
 WRITER_GUARD_CALL = ('{{- include "cirrus.postgresWriterChange" (dict "live" (lookup "v1" "Service" '
                      '$.Release.Namespace "cirrus-postgres") "writer" $writer "confirm" $ha.confirmWriterChange) }}')
-# The same guard with HA off (#212 re-review): postgres.yaml declares cirrus-postgres as the writer, so
-# after a failover an upgrade without the ha block is refused instead of starting the former writer.
-WRITER_GUARD_CALL_X1 = ('{{- include "cirrus.postgresWriterChange" (dict "live" (lookup "v1" "Service" '
-                        '$.Release.Namespace "cirrus-postgres") "writer" $component "confirm" '
-                        '$.Values.ha.postgres.confirmWriterChange) }}')
+# With HA off (#212 re-review) postgres.yaml always runs cirrus-postgres as the writer, so after a
+# failover an upgrade without the ha block is refused, closed: no confirmation lets it through.
+WRITER_GUARD_CALL_X1 = ('{{- include "cirrus.postgresWriterKept" (dict "live" (lookup "v1" "Service" '
+                        '$.Release.Namespace "cirrus-postgres")) }}')
 # Each PostgreSQL template and the call it must make.
 WRITER_GUARD_CALLS = (('postgres-ha.yaml', WRITER_GUARD_CALL), ('postgres.yaml', WRITER_GUARD_CALL_X1))
 
@@ -1757,8 +1756,6 @@ WRITER_CHANGE_CASES = (
     ('after the declare: the promoted writer kept', live_writer_service(_STANDBY), _STANDBY, '', None),
     ('the declare step, confirmed', live_writer_service(_PRIMARY), _STANDBY, f'{_PRIMARY} to {_STANDBY}', None),
     ('promoting back, confirmed', live_writer_service(_STANDBY), _PRIMARY, f'{_STANDBY} to {_PRIMARY}', None),
-    # Also the HA-off case (#212 re-review): postgres.yaml makes this call with writer cirrus-postgres
-    # and, unless set, an empty confirmation, so an upgrade that dropped the ha block is refused too.
     ('the review case: values that lost the promoted writer', live_writer_service(_STANDBY), _PRIMARY, '',
      f'selects {_STANDBY} as the writer, but these values declare {_PRIMARY}. '),
     ('the declare step without its confirmation', live_writer_service(_PRIMARY), _STANDBY, '',
@@ -1771,19 +1768,30 @@ WRITER_CHANGE_CASES = (
      'selects no member by app.kubernetes.io/name'),
     ('a live Service without a selector', {'metadata': {'name': POSTGRES_WRITER}, 'spec': {}}, _PRIMARY, '',
      'selects no member by app.kubernetes.io/name'),
+    # HA off (#212 re-review): declared writer None, postgres.yaml's cirrus.postgresWriterKept, which
+    # ignores confirmWriterChange and fails closed while the live Service selects another member.
+    ('HA off, no live Service (fresh install)', {}, None, '', None),
+    ('HA off, a routine upgrade', live_writer_service(_PRIMARY), None, '', None),
+    ('HA off after a failover: values without the ha block', live_writer_service(_STANDBY), None, '',
+     f'selects {_STANDBY} as the writer, but HA is off'),
+    ('HA off after a failover, even with a confirmation', live_writer_service(_STANDBY), None,
+     f'{_STANDBY} to {_PRIMARY}', f'selects {_STANDBY} as the writer, but HA is off'),
+    ('HA off, a live Service that selects no member by name', {'spec': {'selector': {'app': 'postgres'}}}, None,
+     '', 'selects no member by app.kubernetes.io/name'),
 )
 
 
 def writer_guard_call_problems(text, name='postgres-ha.yaml', call=WRITER_GUARD_CALL):
-    """The template `name` (its text) calls cirrus.postgresWriterChange with the live Service, as
-    `call`, on a line of its own (not in a comment), before its first object."""
+    """The template `name` (its text) calls its writer guard with the live Service, as `call`, on a
+    line of its own (not in a comment), before its first object."""
     lines = text.splitlines()
+    helper = call.split('"')[1]
     if call not in lines:
-        return [f'{name} must call cirrus.postgresWriterChange with the live Service, as '
+        return [f'{name} must call {helper} with the live Service, as '
                 f'{call}, on a line of its own (#212 review)']
     first = next((i for i, line in enumerate(lines) if line.strip() == '---'), len(lines))
     if lines.index(call) > first:
-        return [f'{name} must call cirrus.postgresWriterChange before its first object']
+        return [f'{name} must call {helper} before its first object']
     return []
 
 

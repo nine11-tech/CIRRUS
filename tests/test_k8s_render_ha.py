@@ -850,14 +850,25 @@ class WriterChangeTests(unittest.TestCase):
     def x1_template(self):
         return (ROOT / k8s.CHART / 'templates/postgres.yaml').read_text()
 
-    def test_postgres_with_ha_off_calls_the_same_guard_before_any_object(self):
+    def test_postgres_with_ha_off_calls_its_guard_before_any_object(self):
         # #212 re-review: after a failover, an upgrade that drops the ha block renders postgres.yaml.
         self.assertIn(('postgres.yaml', k8s.WRITER_GUARD_CALL_X1), k8s.WRITER_GUARD_CALLS)
         self.assertEqual(k8s.writer_guard_call_problems(self.x1_template(), 'postgres.yaml',
                                                         k8s.WRITER_GUARD_CALL_X1), [])
         self.assertIn('lookup "v1" "Service" $.Release.Namespace "cirrus-postgres"', k8s.WRITER_GUARD_CALL_X1)
-        self.assertIn('"confirm" $.Values.ha.postgres.confirmWriterChange', k8s.WRITER_GUARD_CALL_X1)
-        self.assertIn('{{- $component := "cirrus-postgres" }}', self.x1_template().splitlines())
+        # Fail closed: no confirmation reaches the HA-off guard.
+        self.assertIn('"cirrus.postgresWriterKept"', k8s.WRITER_GUARD_CALL_X1)
+        self.assertNotIn('confirm', k8s.WRITER_GUARD_CALL_X1)
+
+    def test_the_ha_off_cases_fail_closed(self):
+        off = [(live, confirm, refusal) for _, live, writer, confirm, refusal in k8s.WRITER_CHANGE_CASES
+               if writer is None]
+        name = lambda live: live.get('spec', {}).get('selector', {}).get('app.kubernetes.io/name')
+        refused = {(name(live), bool(confirm)) for live, confirm, refusal in off if refusal}
+        self.assertIn(('cirrus-postgres-standby', False), refused)
+        self.assertIn(('cirrus-postgres-standby', True), refused)  # even confirmed
+        self.assertIn(('cirrus-postgres', None), {(name(live), r) for live, _, r in off})
+        self.assertIn(({}, None), [(live, r) for live, _, r in off])
 
     def test_postgres_with_ha_off_without_the_call_is_refused(self):
         text = self.x1_template()
@@ -893,7 +904,7 @@ class WriterChangeTests(unittest.TestCase):
     def test_every_refusal_text_is_one_the_helper_can_print(self):
         helper = (ROOT / k8s.CHART / 'templates/_helpers.tpl').read_text()
         for fixed in ('as the writer, but these values declare', 'but the writer does not change',
-                      'selects no member by app.kubernetes.io/name'):
+                      'selects no member by app.kubernetes.io/name', 'as the writer, but HA is off'):
             self.assertIn(fixed, helper)
 
     def test_the_confirmation_values_match_the_schema(self):

@@ -697,13 +697,13 @@ the failover, and refuse the promoted member. The chart default is `cirrus-postg
 whole `ha:` block (for example an upgrade without `-f values-ha.yaml`) do the same: the chart
 default is `ha.enabled: false`, and the x1 `cirrus-postgres` starts on the former writer's data.
 
-So on a live cluster the render refuses a writer change without `confirmWriterChange`, with HA on
-and with HA off. `postgres-ha.yaml`, and with HA off `postgres.yaml` (whose writer is always
-`cirrus-postgres`), read the live Service `cirrus-postgres` (`lookup`) before Helm changes
+So on a live cluster the HA render refuses a writer change without `confirmWriterChange`, and the
+HA-off render refuses any: `postgres.yaml` always runs `cirrus-postgres` as the writer, so it fails
+closed while the live Service selects another member, whatever `confirmWriterChange` says. To go
+back to x1 after a failover, promote `cirrus-postgres` back with HA on first (see "Rollback to x1"
+below). Both templates read the live Service `cirrus-postgres` (`lookup`) before Helm changes
 anything, and the error names the writer that Service selects. A Service that selects no member by
-name is refused too. With HA off, the only way back to x1 after a failover is still to promote
-`cirrus-postgres` back first (see "Rollback to x1" below). This protects `helm upgrade` and
-`helm upgrade --dry-run=server` only:
+name is refused too. This protects `helm upgrade` and `helm upgrade --dry-run=server` only:
 
 - Keep every values file with the promoted writer.
 - Until the rebuild, do not render offline and apply the result. `helm template`, `helm lint` and a
@@ -743,7 +743,7 @@ runbook the API accepted the in-place `cirrus-postgres` patch (same object and c
 - **Rollback to x1**, only while `cirrus-postgres` is the declared writer. After a promotion the x1
   instance would start on the former writer's claim and miss every write since: promote back first.
   On a live cluster the HA-off render refuses the rollback while the live Service selects another
-  member.
+  member, even with `confirmWriterChange` set.
   Quiesce as above, check the HA `cirrus-kafka` StatefulSet's claim retention the same way, and
   delete it (the `kraft-cirrus-kafka-N` claims stay); otherwise `helm upgrade` fails on its immutable
   fields after it has changed other objects. Put back every DSN Secret's x1 value (the copy kept at the
@@ -759,9 +759,10 @@ runbook the API accepted the in-place `cirrus-postgres` patch (same object and c
 - **Render:** `make k8s-render` (`--ha`, and `--self-test` with the HA cases that must pass and the
   bad copies that must fail) and `tests/test_k8s_render_ha.py`, a failure test per rule.
   The writer-change guard: `--ha` and `--self-test` copy the chart's own `_helpers.tpl` into
-  `scripts/checks/k8s_writer_probe` and run `cirrus.postgresWriterChange` in the pinned helm image
-  on `WRITER_CHANGE_CASES` (13 live Service, writer and confirmation cases that must pass or be
-  refused), and check that `postgres-ha.yaml` calls it with the live Service before any object.
+  `scripts/checks/k8s_writer_probe` and run `cirrus.postgresWriterChange` (HA on) and
+  `cirrus.postgresWriterKept` (HA off) in the pinned helm image on `WRITER_CHANGE_CASES` (18 live
+  Service, writer and confirmation cases that must pass or be refused), and check that
+  `postgres-ha.yaml` and `postgres.yaml` call them with the live Service before any object.
 - **Containers:** `make ha-postgres-live` (`scripts/checks/ha_postgres_live.py`) runs the rendered
   server arguments, `pg_hba`, init scripts, probes and the login Job's script and SQL on the pinned
   PostgreSQL image with a throwaway CA: x1 data kept and given the login (twice, then a rotated

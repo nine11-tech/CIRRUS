@@ -141,3 +141,20 @@ postgres-ha.yaml calls it before any object. */}}
 {{- fail (printf "ha.postgres: confirmWriterChange is %q, but the writer does not change (the live Service cirrus-postgres already selects %s); remove it" $confirm $live) -}}
 {{- end -}}
 {{- end -}}
+
+{{/* S03-23 (#212 re-review): the same check with HA off, where postgres.yaml always runs cirrus-postgres
+as the writer, and fail closed: while the live Service cirrus-postgres (.live, from lookup) selects any
+other member, refuse, whatever ha.postgres.confirmWriterChange says. Values that dropped the ha block
+after a failover would otherwise start the former writer on its stale data. The only way back to x1
+is to promote cirrus-postgres back with HA on first (README "Rollback to x1"). With no live Service
+(a fresh install, `helm template`) nothing is refused. Prints nothing. */}}
+{{- define "cirrus.postgresWriterKept" -}}
+{{- if .live -}}
+{{- $live := get (dig "spec" "selector" (dict) .live) "app.kubernetes.io/name" | default "" -}}
+{{- if not $live -}}
+{{- fail "ha.postgres: the live Service cirrus-postgres selects no member by app.kubernetes.io/name, so the writer it routes to is unknown; check it by hand before any upgrade (README \"HA data tier\")" -}}
+{{- else if ne $live "cirrus-postgres" -}}
+{{- fail (printf "ha.postgres: the live Service cirrus-postgres selects %s as the writer, but HA is off, which starts cirrus-postgres as the writer on its own data. Keep the HA values (ha.enabled true, ha.postgres.writer %s). To return to x1, first promote cirrus-postgres back with HA on (README \"Rollback to x1\")" $live $live) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
