@@ -312,6 +312,32 @@ class RunbookTests(unittest.TestCase):
             self.assertRegex(runner, rf'status: "blocked", reason: "{reason}"')
         self.assertIn("outside every Git work tree", results)
 
+    def test_gateway_has_separate_runner_and_pod_rules_with_two_probes_before_go(self):
+        runbook = RUNBOOK_PATH.read_text(encoding="utf-8")
+        network = runbook.split("### Network and client position", 1)[1].split("\n### ", 1)[0]
+        point4 = network.split("\n4. ", 1)[1].split("\n5. ", 1)[0]
+        self.assertIn("exactly **two separate rules**", point4)
+        self.assertIn("**Runner rule:**", point4)
+        self.assertIn("**Pod rule:**", point4)
+        self.assertIn("**Before GO, both paths must pass their own CA- and IP-verified HTTPS probe**", point4)
+        self.assertIn("One probe never stands in for the other", point4)
+        self.assertNotRegex(network, r"443/tcp only from `<runner IP>/32`")
+        order = runbook.split("### Sprint 3 checkpoint order on #61", 1)[1].split("\n### ", 1)[0]
+        steps = order.split("\n5. **GO (R4)**", 1)[0]
+        self.assertIn("must pass before GO", steps)
+        self.assertIn("both CA- and IP-verified HTTPS probes, from the Kali VM and from a general-pool pod", steps)
+
+    def test_provenance_table_puts_a_commit_mismatch_in_exit_1(self):
+        runbook = RUNBOOK_PATH.read_text(encoding="utf-8")
+        section = runbook.split("### Check the provenance file before GO", 1)[1].split("\n### ", 1)[0]
+        rows = {line.split("|")[1].strip(): line for line in section.splitlines() if re.match(r"\| [012] \|", line)}
+        self.assertEqual(set(rows), {"0", "1", "2"})
+        self.assertIn("`provenance_commit_mismatch`", rows["1"])
+        self.assertIn("the checkout is not the commit in the file", rows["1"])
+        self.assertNotIn("provenance_commit_mismatch", rows["2"])
+        self.assertNotIn("checkout is not Y", rows["2"])
+        self.assertIn("commit X `failed provenance_commit_mismatch`", section)
+
     def test_secret_scan_on_the_vm_names_the_command_and_its_result(self):
         runbook = RUNBOOK_PATH.read_text(encoding="utf-8")
         step = runbook.split("6. **Client side.**", 1)[1].split("\n7. **Identity and CA.**", 1)[0]

@@ -76,9 +76,9 @@ The Sprint 3 checkpoint comes first and is not run 1 or run 2. R4 [decided on 30
 
 Agreed by [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8239847109) and [R1](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8256600442). Each step starts only when the step before it passed and is posted on #61. If one fails, stop, record it, and do not start the next one.
 
-1. **#57 READY (R2).** Network, cluster access, scoped accounts and the source /32 of the Kali VM as the gateway sees it, posted on [#57](https://github.com/nine11-tech/CIRRUS/issues/57) and #61.
+1. **#57 READY (R2).** Network, cluster access, scoped accounts and the source /32 of the Kali VM as the gateway sees it, posted on [#57](https://github.com/nine11-tech/CIRRUS/issues/57) and #61. The pod rule and both HTTPS probes of the [network section](#network-and-client-position), point 4, come after the install, and must pass before GO.
 2. **#58 install and witness record (R5 installs, R1 witnesses).** R5 runs the [install command with the Y description](#install) from the clean checkout of Y. R1 writes the UTC time when the install command ends, then the [witness record](#witness-record).
-3. **Release health (R5).** The three Jobs are `Complete`, the restart counts stay the same for 10 minutes, the Kafka restart test passes, the gateway check passes, and the running image digests are posted.
+3. **Release health (R5).** The three Jobs are `Complete`, the restart counts stay the same for 10 minutes, the Kafka restart test passes, the gateway check passes, and the running image digests are posted. R2 posts both CA- and IP-verified HTTPS probes, from the Kali VM and from a general-pool pod.
 4. **Runtime provenance (#71).** The collector of draft #215 writes the provenance file. The [provenance check](#check-the-provenance-file-before-go) passes. R5 confirms on #61 the release health and that the runner accepts the file.
 5. **GO (R4)** on #61.
 6. **Roster (R3).** R3 imports and verifies the [roster](#roster). Never before GO.
@@ -132,8 +132,8 @@ process.exit({ ok: 0, failed: 1 }[r.status] ?? 2);' "<path to provenance.json>"
 | Exit | Output | Meaning |
 | --- | --- | --- |
 | 0 | `ok` | The runner accepts the file now |
-| 1 | `failed` and the reason, for example `image_digest_mismatch students` | The deployment differs from Y. Stop. Never edit the file or a pin |
-| 2 | `blocked deployment_input_invalid` and the problems, or `blocked image_pin_missing` | The file is missing, unreadable, malformed, stale or from the future, or the checkout is not Y. With `provenance:unreadable`, `at=` names the step that failed and `error=` the error kind, for example `at=provenance file error=ENOENT` or `error=SyntaxError`. The error text itself is never printed, because it can quote file content |
+| 1 | `failed` and the reason, for example `image_digest_mismatch students`, or `provenance_commit_mismatch` | The deployment differs from Y, or the checkout is not the commit in the file. Stop. Never edit the file or a pin |
+| 2 | `blocked deployment_input_invalid` and the problems, or `blocked image_pin_missing` | The file is missing, unreadable, malformed, stale or from the future. With `provenance:unreadable`, `at=` names the step that failed and `error=` the error kind, for example `at=provenance file error=ENOENT` or `error=SyntaxError`. The error text itself is never printed, because it can quote file content |
 
 Tested with synthetic files in a clean checkout of Y: right file `ok`; wrong digest `failed image_digest_mismatch`; commit X `failed provenance_commit_mismatch`; stale, unreadable or missing file `blocked`. Not tested on a real deployment.
 
@@ -162,12 +162,16 @@ The memory limits of the general pool add up to 4,160 of 5,120 MiB on dev, and t
 
 ### Network and client position
 
-[Approved by R4 on 26 December](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8091680491). R2 applies it and posts the results and the exact host rules on #57. Not done yet. [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8130821510) changed the client path on 27 December: **there is no client VM.**
+[Approved by R4 on 26 December](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8091680491). R2 applies it and posts the results and the exact host rules on #57. R2 [reported it applied](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8265208998) on 31 December, as a report without the raw rule listings. The pod rule and the two HTTPS probes of point 4 are still to do. [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8130821510) changed the client path on 27 December: **there is no client VM.**
 
 1. A new router owned by the CIRRUS project, attached to the external network. The router of `demo` stays unchanged.
 2. Temporary forward and SNAT rules on the DevStack host, only for `<CIRRUS router external IP>`, never for the whole external network. Outbound only: DNS to `<DNS resolver>`, NTP, HTTPS, and the TLS ports of Keystone and Swift. Port 80 stays closed. Save the exact rules and their removal commands for the [teardown](#removal).
 3. Security groups, default deny (**[NO PR]**): 22/tcp from `<runner IP>/32`; 6443/tcp from the two agents to the server; 10250/tcp and 8472/udp between the three nodes only.
-4. The gateway floating IP is on the port of `cirrus-general`. 443/tcp only from `<runner IP>/32`, and only during the run window. `<runner IP>` is the source that the gateway actually sees from the Kali VM, measured by R2. NAT can change it, so never take `192.168.204.128` on trust.
+4. The gateway floating IP is on the port of `cirrus-general`. Inbound 443/tcp has exactly **two separate rules**, both only during the run window, and nothing else:
+   - **Runner rule:** from `<runner IP>/32`, the source that the gateway actually sees from the Kali VM, measured by R2. NAT can change it, so never take `192.168.204.128` on trust. R2 [measured `192.168.204.128`](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8265208998) on 31 December.
+   - **Pod rule:** from the observed source /32 of the general-pool pods, added only as in point 8. Attendance calls Students and Recognition, and the recognition read API calls Attendance, through the floating IP, so without this rule the teacher flow fails.
+
+   **Before GO, both paths must pass their own CA- and IP-verified HTTPS probe** (`Verification: OK`): one from the Kali VM, one from a general-pool pod. One probe never stands in for the other.
 5. The runner machine is the agreed Kali VM next to DevStack, eth0 `192.168.204.128` ([R2, 29 December](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8186818678); [R1, 31 December](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8258892397)). It is the only client: teacher's browser, acceptance runner, roster import and burst uploader. The R1 PC is for preparation and witnessing only and gets no gateway rule. A new client VM would leave 12.7% of the host memory free, below the 15% minimum.
 6. **Outbound access of the general worker.** R4 [approved it on 29 December](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8182883660): the temporary host rules of point 2 also allow the floating IP /32 of `cirrus-general`, for the same destinations and ports only. R2 posts the exact rules and the observed source first, and removes them at teardown.
 7. **Pending check (R2).** Before the run, R2 confirms the source address of the runner and that it reaches the gateway floating IP on 443. **If R2 cannot confirm it, the run is blocked.** Never widen the rule.
