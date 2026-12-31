@@ -232,11 +232,17 @@ class RunbookTests(unittest.TestCase):
                      "never take `192.168.204.128` on trust", "The 56 runner tests must pass **on the VM**",
                      "The runs on the R1 PC do not count", "compares the fingerprint there"):
             self.assertIn(text, runbook)
-        for text in ("**Proposed date, not agreed:** go/no-go on 2 January at 19:30 and the live run on 3 January",
-                     "It stays **proposed** until R4 confirms it on #61", "R4 has not confirmed",
+        for text in ("the live run happens on the #61 checkpoint date, which R4 sets on",
+                     "This runbook names no day and no hour for it",
+                     "The install starts as soon as R2 hands over the cluster, not at a fixed hour",
+                     "issues/61#issuecomment-8261049684", "Read the date and the GO or NO-GO on #61 only",
                      "issues/61#issuecomment-8259196257"):
             self.assertIn(text, runbook)
-        self.assertNotRegex(runbook, r"(?i)3 January[^.\n]*\b(agreed|confirmed by R4)\b")
+        # Only the 4-9 January run window of the roadmap and the history of 31 December may name a day.
+        days = re.findall(r"(?i)\b(?:\d{1,2}(?:\s*[–-]\s*\d{1,2})?\s+January|January\s+\d{1,2})\b", runbook)
+        self.assertEqual(set(days), {"4–9 January"})
+        self.assertNotRegex(runbook, r"(?i)\b(go/no-go|install)[^.\n]*\bat \d{1,2}:\d{2}\b")
+        self.assertNotRegex(runbook, r"(?i)\bproposed date\b")
         for stale in ("The live test targets the evening of 31 December", "The existing runner machine",
                       "writes no provenance report", "does not produce one", "done < pins.txt",
                       "**[NO PR]** for the collector", "**[NO PR]**, #71", "R2 writes the eleven running digests",
@@ -273,6 +279,13 @@ class RunbookTests(unittest.TestCase):
         for text in ('"rev-parse", "--verify", "HEAD"', "...RUNNER_WORKLOADS", 'reason: "deployment_input_invalid"',
                      "process.exit({ ok: 0, failed: 1 }[r.status] ?? 2)", "catch (error)"):
             self.assertIn(text, snippet)
+        catch = snippet.split("catch (error)", 1)[1].split("\nif (", 1)[0]
+        self.assertIn('"provenance:unreadable", `at=${step}`, `error=${error?.code ?? error?.name ?? "unknown"}`', catch)
+        self.assertNotIn("error.message", catch.replace("never error.message", ""))
+        self.assertNotIn("error?.message", catch)
+        self.assertNotIn("stack", catch)
+        self.assertEqual(snippet.count("step = "), 5)
+
         self.assertIn("provenance.collectedAt:stale", section)
         self.assertIn("no reinstall is needed", section)
 
@@ -298,6 +311,18 @@ class RunbookTests(unittest.TestCase):
         for reason in ("image_pin_missing", "deployment_input_missing", "deployment_input_invalid", "working_tree_dirty"):
             self.assertRegex(runner, rf'status: "blocked", reason: "{reason}"')
         self.assertIn("outside every Git work tree", results)
+
+    def test_secret_scan_on_the_vm_names_the_command_and_its_result(self):
+        runbook = RUNBOOK_PATH.read_text(encoding="utf-8")
+        step = runbook.split("6. **Client side.**", 1)[1].split("\n7. **Identity and CA.**", 1)[0]
+        self.assertIn("issues/61#issuecomment-8259207159", step)
+        self.assertIn('python3 -B .local/tools/scan-secrets.py "$HOME/cirrus-live-private/teacher.json" "<result folder>"', step)
+        self.assertIn("It must print `N files scanned, 0 with a secret` and exit 0", step)
+        self.assertIn("`SECRET IN <file>`", step)
+        self.assertIn("copy nothing, and R2 revokes the password", step)
+        self.assertIn("never the private folder", step)
+        command = step.split("```sh\n", 1)[1].split("```", 1)[0]
+        self.assertNotRegex(command, r"(?i)password=|--password|OS_PASSWORD|grep\b|echo\b|\$\(cat")
 
     def test_preliminary_fixture_rejects_each_blocking_condition(self):
         cases = (
