@@ -2,6 +2,9 @@
 import json
 import os
 import re
+import shutil
+import stat
+import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -202,6 +205,185 @@ class ReviewerApprovalWorkflowTests(unittest.TestCase):
             self.assertIn("report-reviewer-approvals:", text)
         self.assertIn("-f state=error -f context=requested-reviewer-approvals", self.pr_events)
         self.assertIn("if [ ! -f scripts/checks/reviewer_approvals.py ]", self.pr_events)
+
+
+def job_text(text, job):
+    """Return the body of one job: from its key to the next two-space key."""
+    match = re.search(rf"(?ms)^  {re.escape(job)}:\n(.*?)(?=^  [A-Za-z0-9_-]+:\n|\Z)", text)
+    if not match:
+        raise AssertionError(f"job {job} not found")
+    return match.group(1)
+
+
+def step_texts(job):
+    """Split a job body into its steps (each starts with '      - ')."""
+    return re.split(r"(?m)^      - ", job)[1:]
+
+
+def run_script(step):
+    """Return the dedented body of a step's `run: |` block."""
+    match = re.search(r"(?ms)^\s+run: \|\n(.*)", step)
+    if not match:
+        raise AssertionError("step has no run block")
+    lines = []
+    for line in match.group(1).splitlines():
+        if line.strip() and not line.startswith("          "):
+            break
+        lines.append(line[10:])
+    return "\n".join(lines).rstrip("\n") + "\n"
+
+
+BASH = shutil.which("bash")
+
+
+def run_with_failing_gh(script, shell_flags):
+    """Run a step script with a `gh` that fails; return (exit code, GITHUB_OUTPUT text)."""
+    with tempfile.TemporaryDirectory() as tmp:
+        bin_dir = os.path.join(tmp, "bin")
+        os.mkdir(bin_dir)
+        stubs = {
+            "gh": "#!/bin/sh\necho 'HTTP 502: Bad Gateway' >&2\nexit 1\n",
+            # What `jq -cs .` prints for the empty input a failed API call leaves.
+            "jq": "#!/bin/sh\ncat > /dev/null\necho '[]'\n",
+        }
+        for name, body in stubs.items():
+            path = os.path.join(bin_dir, name)
+            with open(path, "w", encoding="utf-8") as stub:
+                stub.write(body)
+            os.chmod(path, stat.S_IRWXU)
+        output = os.path.join(tmp, "output")
+        open(output, "w", encoding="utf-8").close()
+        script_path = os.path.join(tmp, "step.sh")
+        with open(script_path, "w", encoding="utf-8") as source:
+            source.write(script)
+        env = {"PATH": bin_dir + os.pathsep + "/usr/bin:/bin", "HEAD_SHA": HEAD,
+               "GITHUB_REPOSITORY": "example/repo", "GITHUB_OUTPUT": output,
+               "GH_TOKEN": "placeholder"}
+        result = subprocess.run([BASH, *shell_flags, script_path], env=env,
+                                capture_output=True, text=True, timeout=20, check=False)
+        with open(output, encoding="utf-8") as source:
+            return result.returncode, source.read()
+
+
+class ReviewPublisherFailureTests(unittest.TestCase):
+    """A failure in the review publisher must never leave an old success status."""
+
+    def setUp(self):
+        self.text = workflow("reviewer-approvals-review.yml")
+        self.find_steps = step_texts(job_text(self.text, "find-reviewed-pull-requests"))
+        self.report_steps = step_texts(job_text(self.text, "report-reviewer-approvals"))
+
+    def test_every_run_block_uses_bash_with_pipefail(self):
+        self.assertRegex(self.text, r"(?m)^defaults:\n  run:\n(?:    #.*\n)*    shell: bash$")
+        scripts = [run_script(step) for step in self.find_steps + self.report_steps
+                   if re.search(r"(?m)^\s+run: \|$", step)]
+        self.assertEqual(len(scripts), 5)
+        for script in scripts:
+            self.assertTrue(script.startswith("set -euo pipefail\n"), script)
+
+    def test_pending_is_published_before_anything_that_can_fail(self):
+        steps = self.report_steps
+        self.assertEqual(len(steps), 4)
+        self.assertIn("-f state=pending -f context=requested-reviewer-approvals", steps[0])
+        self.assertNotIn("if:", steps[0])
+        self.assertIn("actions/checkout@", steps[1])
+        self.assertIn('gh api "repos/$GITHUB_REPOSITORY/pulls/$PR_NUMBER"', steps[2])
+        self.assertIn("reviewer_approvals.py", steps[2])
+        self.assertIn("if: failure()", steps[3])
+        self.assertIn("-f state=error -f context=requested-reviewer-approvals", steps[3])
+
+    def test_a_failed_lookup_publishes_an_error_on_the_reviewed_commit(self):
+        self.assertEqual(len(self.find_steps), 2)
+        self.assertIn("id: find", self.find_steps[0])
+        self.assertIn("if: failure()", self.find_steps[1])
+        self.assertIn('statuses/$HEAD_SHA"', self.find_steps[1])
+        self.assertIn("-f state=error -f context=requested-reviewer-approvals", self.find_steps[1])
+
+    def test_missing_script_on_the_base_fails_so_the_error_step_runs(self):
+        self.assertRegex(self.report_steps[2], r'is missing on the PR base"\n\s+exit 1\n')
+
+    @unittest.skipUnless(BASH, "bash is required")
+    def test_failed_api_call_fails_the_lookup_instead_of_reporting_no_pulls(self):
+        # `shell: bash` on GitHub runners is `bash --noprofile --norc -eo pipefail {0}`.
+        code, outputs = run_with_failing_gh(run_script(self.find_steps[0]),
+                                            ["--noprofile", "--norc", "-eo", "pipefail"])
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("pulls=", outputs)
+
+    @unittest.skipUnless(BASH, "bash is required")
+    def test_failed_api_call_fails_even_under_the_old_default_shell(self):
+        # The old implicit shell was `bash -e {0}`; the script's own pipefail still holds.
+        code, outputs = run_with_failing_gh(run_script(self.find_steps[0]), ["-e"])
+        self.assertNotEqual(code, 0)
+        self.assertNotIn("pulls=", outputs)
+
+    @unittest.skipUnless(BASH, "bash is required")
+    def test_without_pipefail_the_failure_is_hidden_as_no_pulls(self):
+        # Negative control for the bug guarded above: without pipefail the failed
+        # call becomes `pulls=[]`, the publish job is skipped, an old status stays.
+        script = run_script(self.find_steps[0]).replace("set -euo pipefail\n", "", 1)
+        code, outputs = run_with_failing_gh(script, ["-e"])
+        self.assertEqual(code, 0)
+        self.assertIn("pulls=[]", outputs)
+
+
+class TrustedPublisherFailureTests(unittest.TestCase):
+    """The pull_request_target publisher also replaces old verdicts before it can fail."""
+
+    def setUp(self):
+        self.text = workflow("reviewer-approvals-trusted.yml")
+        self.steps = step_texts(job_text(self.text, "report-reviewer-approvals"))
+
+    def test_every_run_block_uses_bash_with_pipefail(self):
+        self.assertRegex(self.text, r"(?m)^defaults:\n  run:\n(?:    #.*\n)*    shell: bash$")
+        scripts = [run_script(step) for step in self.steps if re.search(r"(?m)^\s+run: \|$", step)]
+        self.assertEqual(len(scripts), 3)
+        for script in scripts:
+            self.assertTrue(script.startswith("set -euo pipefail\n"), script)
+
+    def test_pending_is_published_on_the_pr_head_before_anything_that_can_fail(self):
+        self.assertEqual(len(self.steps), 4)
+        self.assertIn("-f state=pending -f context=requested-reviewer-approvals", self.steps[0])
+        self.assertIn("HEAD_SHA: ${{ github.event.pull_request.head.sha }}", self.steps[0])
+        self.assertNotIn("if:", self.steps[0])
+        self.assertIn("actions/checkout@", self.steps[1])
+        self.assertIn("python3 -B scripts/checks/reviewer_approvals.py", self.steps[2])
+        self.assertIn("if: failure()", self.steps[3])
+        self.assertIn("HEAD_SHA: ${{ github.event.pull_request.head.sha }}", self.steps[3])
+        self.assertIn("-f state=error -f context=requested-reviewer-approvals", self.steps[3])
+
+    def test_missing_script_on_the_base_fails_so_the_error_step_runs(self):
+        self.assertRegex(self.steps[2], r'is missing on \$BASE_REF; see CONTRIBUTING.md"\n\s+exit 1\n')
+
+    @unittest.skipUnless(BASH, "bash is required")
+    def test_missing_script_step_exits_nonzero_when_run(self):
+        script = run_script(self.steps[2])
+        with tempfile.TemporaryDirectory() as tmp:
+            script_path = os.path.join(tmp, "step.sh")
+            with open(script_path, "w", encoding="utf-8") as source:
+                source.write(script)
+            result = subprocess.run(
+                [BASH, "--noprofile", "--norc", "-eo", "pipefail", script_path], cwd=tmp,
+                env={"PATH": "/usr/bin:/bin", "BASE_REF": "dev"},
+                capture_output=True, text=True, timeout=20, check=False)
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("reviewer_approvals.py is missing on dev", result.stdout)
+
+    @unittest.skipUnless(BASH, "bash is required")
+    def test_status_steps_refuse_an_invalid_head_sha(self):
+        for step in (self.steps[0], self.steps[3]):
+            with self.subTest(step=step.splitlines()[0]), tempfile.TemporaryDirectory() as tmp:
+                script_path = os.path.join(tmp, "step.sh")
+                with open(script_path, "w", encoding="utf-8") as source:
+                    source.write(run_script(step))
+                # An empty PATH dir: reaching `gh` would fail with 127, not 1.
+                result = subprocess.run(
+                    [BASH, "--noprofile", "--norc", "-eo", "pipefail", script_path], cwd=tmp,
+                    env={"PATH": tmp, "HEAD_SHA": "main; echo injected"},
+                    capture_output=True, text=True, timeout=20, check=False)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn("invalid head SHA", result.stdout)
+                self.assertNotIn("injected", result.stdout)
 
 
 if __name__ == "__main__":

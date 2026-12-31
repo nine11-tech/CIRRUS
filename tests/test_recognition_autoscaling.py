@@ -77,6 +77,36 @@ class ManifestTests(unittest.TestCase):
             with self.subTest(key=key):
                 self.assertTrue(any(message in e for e in self.errors(manifest)), self.errors(manifest))
 
+    def test_lag_is_read_over_verified_tls(self):
+        for change, message in (
+                (lambda m: self.meta(m).pop('tls'), 'tls must be "enable"'),
+                (lambda m: self.meta(m).__setitem__('tls', 'disable'), 'tls must be "enable"'),
+                (lambda m: self.meta(m).__setitem__('unsafeSsl', 'true'), 'unsafeSsl'),
+                (lambda m: m['spec']['triggers'][0].pop('authenticationRef'), 'authenticationRef'),
+                (lambda m: m['spec']['triggers'][0].__setitem__('authenticationRef', {'name': 'other'}),
+                 'authenticationRef')):
+            manifest = deepcopy(self.manifest)
+            change(manifest)
+            with self.subTest(message=message):
+                self.assertTrue(any(message in e for e in self.errors(manifest)), self.errors(manifest))
+
+    def test_trigger_authentication_gives_only_the_kafka_ca(self):
+        auth = load(autoscaling.TRIGGER_AUTH)
+        self.assertEqual(autoscaling.trigger_auth_problems(auth), [])
+        for change, message in (
+                (lambda a: a.__setitem__('kind', 'ClusterTriggerAuthentication'), 'must be a keda.sh/v1alpha1'),
+                (lambda a: a['metadata'].__setitem__('name', 'other'), 'must be named'),
+                (lambda a: a['spec'].__setitem__('secretTargetRef', [{'parameter': 'key', 'name': 'x', 'key': 'y'}]),
+                 'only configMapTargetRef'),
+                (lambda a: a['spec']['configMapTargetRef'][0].__setitem__('name', 'other-ca'), 'exactly'),
+                (lambda a: a['spec']['configMapTargetRef'].append({'parameter': 'cert', 'name': 'x', 'key': 'y'}),
+                 'exactly')):
+            changed = deepcopy(auth)
+            change(changed)
+            with self.subTest(message=message):
+                errors = autoscaling.validate(self.manifest, auth=changed)
+                self.assertTrue(any(message in e for e in errors), errors)
+
     def test_trigger_keys_come_from_the_pinned_keda_release(self):
         keys = autoscaling.kafka_keys()
         self.assertLessEqual(set(self.meta(self.manifest)), keys)

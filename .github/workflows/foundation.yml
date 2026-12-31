@@ -64,6 +64,8 @@ jobs:
           chmod -R a+rX "$GITHUB_WORKSPACE"
           runuser -u postgres -- env PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH" python3 -c 'import cv2, numpy'
           runuser -u postgres -- env PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH" make test-postgresql
+      - name: Isolated Attendance replication and promotion
+        run: runuser -u postgres -- env PATH="$GITHUB_WORKSPACE/.venv/bin:$PATH" make ha-attendance
       - run: make observability-check
   ci-fixtures:
     runs-on: ubuntu-24.04
@@ -163,6 +165,9 @@ jobs:
         with:
           persist-credentials: false
       - run: make gateway-check
+      # S03-17: the gateway certificate: the default TLSStore on the pinned Traefik, IP and DNS
+      # SANs, a client trusting only the CIRRUS gateway CA, and nothing listening on :80.
+      - run: make gateway-tls-check
   compose-smoke:
     # S01-14: start each Compose profile from the pinned images and compare the smoke
     # output with tests/fixtures/compose; then check Kafka's host listener.

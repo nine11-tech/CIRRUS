@@ -179,13 +179,16 @@ for (const [field, replacement] of [
 
 for (const fault of ["network", "lost", "503", "malformed", "timeout"] as const) {
   test(`retains file, key and correlation when upload encounters ${fault}`, async ({ page }) => {
+    // The upload deadline is 60 s, longer than every other request; the stalled case waits it out.
+    const deadline = fault === "timeout" ? 70_000 : 8000;
+    test.setTimeout(deadline + 30_000);
     await inject(page, { upload: [fault] });
     await openPhotoPicker(page);
     await page.getByLabel("Classroom photo", { exact: true }).setInputFiles(image);
     await page.getByRole("button", { name: "Upload photo" }).click();
     const alert = page.getByRole("alert");
     const retry = alert.getByRole("button", { name: "Retry", exact: true });
-    await expect(retry).toBeVisible({ timeout: 8000 });
+    await expect(retry).toBeVisible({ timeout: deadline });
     await expect(page.getByText(`Selected photo: ${image.name}`)).toBeVisible();
     expect(await requestLog(page, "discover")).toEqual([]);
     await retry.click();

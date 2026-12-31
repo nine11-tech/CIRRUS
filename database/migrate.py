@@ -23,6 +23,8 @@ MIGRATIONS = (
     'attendance/003_service_runtime.sql',
     'students/005_synthetic_retention.sql',
     'attendance/004_synthetic_retention.sql',
+    'notifications/001_inbox.sql',
+    'students/006_module_created_at_guard.sql',
 )
 AUDIT = MIGRATIONS[2]
 AUDIT_HARDENING = MIGRATIONS[3]

@@ -27,6 +27,11 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = ROOT / 'infrastructure/kubernetes/autoscaling/recognition-scaledobject.yaml'
+TRIGGER_AUTH = ROOT / 'infrastructure/kubernetes/autoscaling/recognition-kafka-triggerauthentication.yaml'
+# S03-17: the broker accepts TLS only. KEDA verifies it against the chart's Kafka CA ConfigMap
+# (kafka.tls.ca in the chart's values; make k8s-render checks that the two agree).
+TRIGGER_AUTH_NAME = 'cirrus-recognition-kafka'
+KAFKA_CA = {'parameter': 'ca', 'name': 'cirrus-kafka-ca', 'key': 'ca.pem'}
 TOPICS = ROOT / 'infrastructure/kafka/topics.json'
 PLAN = ROOT / 'infrastructure/architecture/single-host-plan.json'
 VERSIONS = ROOT / 'infrastructure/versions.toml'
@@ -122,8 +127,25 @@ def budget_cap(manifest, plan):
     return min(cpu, ram)
 
 
-def validate(manifest=None, topics=None, plan=None):
+def trigger_auth_problems(auth):
+    """The TriggerAuthentication gives KEDA the broker CA and nothing else: no client
+    certificate, key or SASL secret, because the broker asks for none."""
+    if (auth.get('apiVersion'), auth.get('kind')) != ('keda.sh/v1alpha1', 'TriggerAuthentication'):
+        return ['trigger authentication must be a keda.sh/v1alpha1 TriggerAuthentication']
+    errors = []
+    if auth.get('metadata', {}).get('name') != TRIGGER_AUTH_NAME:
+        errors.append(f'trigger authentication must be named {TRIGGER_AUTH_NAME}')
+    spec = auth.get('spec', {})
+    if set(spec) != {'configMapTargetRef'}:
+        errors.append('trigger authentication: only configMapTargetRef (the Kafka CA) is expected')
+    if spec.get('configMapTargetRef') != [KAFKA_CA]:
+        errors.append(f'trigger authentication: configMapTargetRef must be exactly [{KAFKA_CA}]')
+    return errors
+
+
+def validate(manifest=None, topics=None, plan=None, auth=None):
     manifest = load_json(MANIFEST) if manifest is None else manifest
+    auth = load_json(TRIGGER_AUTH) if auth is None else auth
     topics = load_json(TOPICS) if topics is None else topics
     plan = load_json(PLAN) if plan is None else plan
     errors = []
@@ -143,6 +165,13 @@ def validate(manifest=None, topics=None, plan=None):
     errors += [f'kafka trigger: unknown metadata key "{k}"' for k in sorted(set(meta) - kafka_keys())]
     errors += [f'kafka trigger: metadata "{k}" must be a string' for k, v in sorted(meta.items())
                if not isinstance(v, str)]
+    if meta.get('tls') != 'enable':
+        errors.append('kafka trigger: tls must be "enable": the broker accepts TLS only (S03-17)')
+    if meta.get('unsafeSsl', 'false') != 'false':
+        errors.append('kafka trigger: unsafeSsl would skip verifying the broker certificate')
+    if triggers[0].get('authenticationRef') != {'name': TRIGGER_AUTH_NAME}:
+        errors.append(f'kafka trigger: authenticationRef must be {{"name": "{TRIGGER_AUTH_NAME}"}}')
+    errors += trigger_auth_problems(auth)
     if 'bootstrapServers' in meta:
         errors.append('kafka trigger: take bootstrapServersFromEnv from the Deployment, not a fixed address')
     try:

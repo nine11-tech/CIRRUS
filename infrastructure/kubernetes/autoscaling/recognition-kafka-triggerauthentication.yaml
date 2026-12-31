@@ -1,0 +1,20 @@
+{
+  "apiVersion": "keda.sh/v1alpha1",
+  "kind": "TriggerAuthentication",
+  "metadata": {
+    "name": "cirrus-recognition-kafka",
+    "labels": {
+      "app.kubernetes.io/name": "recognition",
+      "app.kubernetes.io/part-of": "cirrus",
+      "app.kubernetes.io/component": "autoscaling"
+    },
+    "annotations": {
+      "autoscaling.cirrus/evidence": "S03-17"
+    }
+  },
+  "spec": {
+    "configMapTargetRef": [
+      {"parameter": "ca", "name": "cirrus-kafka-ca", "key": "ca.pem"}
+    ]
+  }
+}

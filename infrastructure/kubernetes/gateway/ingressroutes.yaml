@@ -1,4 +1,4 @@
-# S03-18: the two routes that need a method as well as a path. A Kubernetes Ingress matches
+# S03-18: the routes that need a method as well as a path. A Kubernetes Ingress matches
 # paths only, so these are Traefik IngressRoutes (traefik.io/v1alpha1). Requests with any
 # other method or path match no router and get the gateway's 404; no backend sees them.
 # JSON-flow YAML, validated exactly by scripts/gateway/manifests.py; check/dynamic.toml uses
@@ -66,6 +66,38 @@
             "scheme": "https",
             "passHostHeader": false,
             "serversTransport": "keystone-transport"
+          }
+        ]
+      }
+    ]
+  }
+}
+---
+# Teacher UI (S03-24): the static REST build of apps/web, from the chart's cirrus-teacher-web
+# Service (infrastructure/docker/teacher-web). GET and HEAD on its files only: the page at /
+# and /index.html, and one level of Vite's content-hashed files under /assets/. The API
+# routes above are untouched, and anything else, /mockServiceWorker.js included, gets the
+# gateway's 404. The page calls /api/v1 and /identity/v3 on this same origin.
+{
+  "apiVersion": "traefik.io/v1alpha1",
+  "kind": "IngressRoute",
+  "metadata": {
+    "name": "cirrus-teacher-web",
+    "namespace": "cirrus"
+  },
+  "spec": {
+    "entryPoints": ["websecure"],
+    "tls": {},
+    "routes": [
+      {
+        "kind": "Rule",
+        "match": "(Method(`GET`) || Method(`HEAD`)) && (Path(`/`) || Path(`/index.html`) || PathRegexp(`^/assets/[A-Za-z0-9][A-Za-z0-9._-]*$`))",
+        "middlewares": [{"name": "api-body-limit"}],
+        "services": [
+          {
+            "name": "cirrus-teacher-web",
+            "port": "http",
+            "serversTransport": "api-transport"
           }
         ]
       }

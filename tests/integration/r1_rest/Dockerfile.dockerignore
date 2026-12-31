@@ -1,0 +1,4 @@
+# Send the two lock files only, never the rest of the checkout.
+*
+!services/attendance/requirements.lock
+!tests/contracts/requirements.lock

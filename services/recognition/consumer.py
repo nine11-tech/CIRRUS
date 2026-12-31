@@ -13,6 +13,7 @@ import re
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from services.recognition.image_policy import MAX_PHOTO_BYTES
 from scripts.kafka import retry
+from services import kafka_tls
 from services.recognition.worker import (
     CONSUMER_GROUP,
     PHOTO_TOPIC,
@@ -53,6 +54,7 @@ def consumer_config(bootstrap_servers):
         "enable.auto.commit": False,
         "enable.auto.offset.store": False,
         "max.poll.interval.ms": poll_interval_ms(),
+        **kafka_tls.client_settings(),
     }
 
 
@@ -63,6 +65,7 @@ def producer_config(bootstrap_servers):
         "bootstrap.servers": bootstrap_servers,
         "acks": "all",
         "enable.idempotence": True,
+        **kafka_tls.client_settings(),
     }
 
 

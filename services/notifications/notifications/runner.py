@@ -32,8 +32,9 @@ import sqlite3
 import sys
 import time
 
-from . import handlers, store
+from . import handlers, postgres, store
 from .handlers import events, ROOT
+from services import kafka_tls
 from services.observability.context import carrier_headers
 from services.observability.telemetry import safe_drop
 
@@ -54,9 +55,10 @@ class CommitFailed(RuntimeError):
 
 
 def transient(error):
-    """Failures that can go away by themselves: retry.Transient, or SQLite reporting the
-    database locked or busy (another writer holds it longer than the connection timeout)."""
-    if isinstance(error, retry.Transient):
+    """Failures that can go away by themselves: retry.Transient, SQLite reporting the
+    database locked or busy (another writer holds it longer than the connection timeout), or
+    PostgreSQL refusing a lock in lock_timeout, a serialization failure or a deadlock."""
+    if isinstance(error, retry.Transient) or postgres.transient(error):
         return True
     return isinstance(error, sqlite3.OperationalError) and any(
         word in str(error).lower() for word in ('locked', 'busy'))
@@ -101,7 +103,8 @@ def check_retry_seconds(value):
 
 
 def producer(kafka, bootstrap):
-    return kafka.Producer({'bootstrap.servers': bootstrap, 'acks': 'all', 'enable.idempotence': True, **QUIET})
+    return kafka.Producer({'bootstrap.servers': bootstrap, 'acks': 'all', 'enable.idempotence': True, **QUIET,
+                           **kafka_tls.client_settings()})
 
 
 def poll_interval_ms(policy, groups=1):
@@ -122,7 +125,7 @@ def consumer(kafka, bootstrap, group, *, from_beginning=False, on_assigned=None,
     c = kafka.Consumer({'bootstrap.servers': bootstrap, 'group.id': group, 'enable.auto.commit': False,
                         'auto.offset.reset': 'earliest',
                         'max.poll.interval.ms': poll_interval_ms(policy, groups),
-                        **QUIET})
+                        **QUIET, **kafka_tls.client_settings()})
 
     def assigned(cons, partitions):
         if from_beginning:  # Replay: re-read everything this group already committed.

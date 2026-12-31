@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 import tomllib
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_registry  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = 'infrastructure/versions.toml'
 STATUSES = {'approved', 'candidate', 'tbd'}
@@ -45,7 +48,9 @@ KUBERNETES = 'infrastructure/kubernetes'
 # never be pulled by mistake. Only render fixtures may use it.
 PLACEHOLDER_REF = re.compile(r'^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._+-]*placeholder[A-Za-z0-9._+-]*'
                              r'@sha256:0{64}$')
-PLACEHOLDER_DIRS = ('infrastructure/kubernetes/fixtures/',)
+# The release values template (S03-24) names the placeholders as the images still to fill in;
+# scripts/checks/release_values.py refuses it until each is a pinned digest.
+PLACEHOLDER_DIRS = ('infrastructure/kubernetes/fixtures/', 'infrastructure/kubernetes/values-release.example.yaml')
 
 
 def yaml_values(key, text, rel):
@@ -105,6 +110,8 @@ def check_manifest(manifest):
                 errors.append(f'{key}: only a "tbd" image may have a placeholder')
             elif not PLACEHOLDER_REF.match(str(entry['placeholder'])):
                 errors.append(f'{key}: placeholder must be name:<tag with "placeholder">@sha256:<64 zeros>')
+        if group == 'images':
+            errors += release_image_errors(key, entry)
         if status == 'tbd':
             continue
         if group == 'images' and not IMAGE_REF.match(target):
@@ -114,6 +121,17 @@ def check_manifest(manifest):
         if group == 'models' and not re.fullmatch(r'[\w.-]+/[\w.-]+@[0-9a-f]{40}', target):
             errors.append(f'{key}: model must be org/repo@<40-hex revision>')
     return errors
+
+
+def release_image_errors(key, entry):
+    """A pinned CIRRUS release image (target unless "tbd", current when it is a reference) must
+    come from ghcr.io/nine11-tech (scripts/checks/release_registry.py). Placeholders are not
+    checked here; an images.cirrus-<name> entry must also name its own image."""
+    name = key.removeprefix('images.cirrus-') if key.startswith('images.cirrus-') else None
+    expected = name if name in release_registry.RELEASE_IMAGES else None
+    refs = [entry['target']] if entry.get('status') != 'tbd' else []
+    refs += [entry['current']] if '@' in str(entry.get('current', '')) else []
+    return [f'{key}: {problem}' for ref in refs for problem in release_registry.problems(ref, expected)]
 
 
 def check_image_ref(rel, ref, pinned, placeholders=frozenset()):
@@ -277,6 +295,11 @@ def check(root=ROOT):
 
 if __name__ == '__main__':
     problems = check()
+    local, refused = release_registry.local_registry()
+    problems += refused
+    if local:
+        print(f'NOTE: {release_registry.OPT_IN}={local}: CIRRUS release images may also come from this local '
+              'registry (dry run only; never for a real release)')
     print('\n'.join(problems) if problems else
           'PASS: version manifest, digest-pinned images, SHA-pinned actions, hashed locks')
     sys.exit(1 if problems else 0)

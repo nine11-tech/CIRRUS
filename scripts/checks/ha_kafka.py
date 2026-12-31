@@ -12,6 +12,50 @@ import uuid
 PROJECT = f"cirrus-s03-19-ha-{uuid.uuid4().hex[:10]}"
 FILE = str(Path(__file__).resolve().parents[2] / "infrastructure/compose/ha-kafka.yaml")
 TOPIC = "cirrus.s03_19.synthetic.v1"
+# What the pinned apache/kafka image declares (as DATA_DIRS in k8s_render.py, kept equal by a test):
+# its VOLUMEs, and the log folder a broker configured from the environment uses when
+# KAFKA_LOG_DIRS is unset (Kafka's own default, seen in a broker run for #210).
+IMAGE_VOLUMES = ("/etc/kafka/secrets", "/mnt/shared/config", "/var/lib/kafka/data")
+IMAGE_LOG_DIRS = "/tmp/kafka-logs"
+
+
+def within(path, folder):
+    folder = folder.rstrip("/")
+    return path.rstrip("/") == folder or path.startswith(folder + "/")
+
+
+def check_storage(text):
+    """Problems with where each broker in the Compose file keeps its logs: they must be on that
+    broker's named volume, below its root, and not under an image VOLUME left unmounted."""
+    head, _, body = text.partition("\nservices:\n")
+    services, _, _ = body.partition("\nvolumes:\n")
+    shared = re.findall(r"^    KAFKA_LOG_DIRS: *(\S+)", head, re.M)
+    problems = []
+    blocks = re.split(r"^  (kafka\d+):\n", services, flags=re.M)[1:]
+    if not blocks:
+        return ["no kafka<N> service found"]
+    for name, block in zip(blocks[::2], blocks[1::2]):
+        own = re.findall(r"^      KAFKA_LOG_DIRS: *(\S+)", block, re.M)
+        folders = (own or shared or [IMAGE_LOG_DIRS])[0].split(",")
+        listed = re.search(r"^    volumes: *\[(.*)\]", block, re.M)
+        mounts = []
+        for item in (listed.group(1).split(",") if listed else []):
+            source, _, target = item.strip().partition(":")
+            mounts.append((target.split(":")[0], source, not source.startswith(("/", ".", "~"))))
+        exact = {path.rstrip("/") for path, _, _ in mounts}
+        for folder in folders:
+            layers = [(path, f"volume {source}", named) for path, source, named in mounts if within(folder, path)]
+            layers += [(path, f"the image VOLUME {path}", False) for path in IMAGE_VOLUMES
+                       if path.rstrip("/") not in exact and within(folder, path)]
+            if not layers:
+                problems.append(f"{name}: log dir {folder} is on no volume, so the named volume stays empty")
+                continue
+            path, what, named = max(layers, key=lambda layer: len(layer[0].rstrip("/")))
+            if not named:
+                problems.append(f"{name}: log dir {folder} is on {what}, not on its named volume")
+            elif folder.rstrip("/") == path.rstrip("/"):
+                problems.append(f"{name}: log dir {folder} is the root of {what}; use a folder below it")
+    return problems
 EXPECTED = ["fixture-001:alpha", "fixture-002:beta"]
 
 
@@ -60,6 +104,9 @@ def consume(node, count=2):
 def rehearse():
     # Docker Compose project name is unique. Only this project's volumes are deleted.
     overall_start = time.monotonic()
+    problems = check_storage(Path(FILE).read_text(encoding="utf-8"))
+    if problems:
+        raise RuntimeError("Kafka logs would not be on the brokers' volumes: " + "; ".join(problems))
     try:
         started = compose("up", "-d", "--wait", check=False)
         if started.returncode:

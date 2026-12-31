@@ -18,7 +18,9 @@ sensitive service data and require deployment retention/access policy.
 The read API obtains the current session and stored photo from Attendance REST,
 never Attendance SQL. Both routes are verified HTTPS with the configured CA,
 no redirects or ambient proxies, bounded reads and timeouts. A separately scoped
-Attendance read bearer is reread from an owner-only file. Missing, expired or
+Attendance read bearer is reread from an owner-only file (since
+[ADR 0008](0008-access-rights.md): obtained and renewed with an application credential;
+the file is for tests only). Missing, expired or
 revoked service credentials fail closed; there is no cached grant or local user
 fallback. The host must supply and rotate that credential, with permission to
 read the relevant session/photo binding. This is not a competing identity store.

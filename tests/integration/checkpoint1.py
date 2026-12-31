@@ -1031,7 +1031,7 @@ def collect_evidence(record, kafka, bootstrap, reader, uploader, probe, bearer, 
 
 # ------------------------------------------------------------------ the run
 
-def start_database(run_dir, binding, record, cleanup, new_key, say):
+def start_database(run_dir, binding, record, cleanup, new_key, say, teacher=pg.TEACHER):
     """The pinned throwaway PostgreSQL: migrations, least-privilege roles and the run's seeded
     session. Returns the DSN for the uploader and for the reference probe, by service name."""
     name = pg.container_name()
@@ -1042,7 +1042,7 @@ def start_database(run_dir, binding, record, cleanup, new_key, say):
         raise RuntimeError(f'PostgreSQL was not ready within {pg.READY_SECONDS} s')
     migrations = pg.prepare(pg.psql_wrapper(run_dir, name), binding,
                             uploader_key=keys['uploader'],
-                            reference_key=keys['reference'])
+                            reference_key=keys['reference'], teacher=teacher)
     record['database'] = {'kind': 'postgres', 'image': pg.image(), 'migrations': migrations,
                           'roles': [pg.UPLOADER_ROLE, pg.REFERENCE_ROLE]}
     say(f'database={address} migrations={len(migrations)}')
@@ -1185,7 +1185,8 @@ def run(config, *, kafka, record_path, log=print, credentials_dir=None, validato
         values['swift_auth_url'] = auth_url
         databases = {}
         if config.get('database'):
-            databases = start_database(run_dir, binding, record, cleanup, new_key, say)
+            teacher = delivery.credentials['teacher']['user_id'] if delivery else pg.TEACHER
+            databases = start_database(run_dir, binding, record, cleanup, new_key, say, teacher)
         services = expand(config['services'], values)
         uids = service_uids([s['name'] for s in services] + [REFERENCE_PROBE])
         # Registered before any process starts, so they run after the stop_* steps: first every

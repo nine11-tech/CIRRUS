@@ -59,7 +59,10 @@ dupliquer détections complètes, candidats, scores ou biométrie. Les signaleme
 ne contiennent que des IDs de détection. `auth` s'appuie sur Keystone ; un étudiant
 est un dossier pédagogique, jamais un compte. Les IDs des acteurs sont des
 références Keystone, sans table locale d'identité. `notifications` ne reçoit aucun
-accès SQL à ces données.
+accès SQL à ces données : son schéma `notifications` (issue #61,
+`database/migrations/notifications/001_inbox.sql`) ne garde que des IDs, des horodatages et
+les événements Kafka encodés, sans FK vers un autre schéma, et son rôle
+`notifications_worker` n'a de droits que sur ce schéma.
 
 ## ERD — référentiel students
 

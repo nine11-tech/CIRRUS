@@ -9,6 +9,8 @@ standby. Il affiche les lignes récupérées, les LSN et le temps mesuré. Il ne
 touche aucun cluster existant. Voir [les preuves S03-19](../evidence/sprint-3/S03-19.md)
 pour les résultats et les limites de la réplication asynchrone. S03-23 reste
 responsable de l’intégration et de l’acceptation sur l’hôte désigné.
+La [préparation S03-23](s03-23-ha-preparation.md) précise le budget, le
+scénario Attendance synthétique, le fencing et les preuves encore nécessaires.
 
 ## S02-06 — runner, fixtures et audit (base isolée)
 
@@ -19,6 +21,11 @@ responsable de l’intégration et de l’acceptation sur l’hôte désigné.
 `attendance/002_photo_upload_outbox.sql` pour les réservations d'upload et
 l'outbox `photo.stored` de S02-19, puis `recognition/001_results.sql` et
 `attendance/003_service_runtime.sql`, puis `students/005_synthetic_retention.sql` et `attendance/004_synthetic_retention.sql`. Voir le [runbook S03-07](privacy-retention.md).
+Enfin `notifications/001_inbox.sql` crée le schéma `notifications` (reçus, demandes,
+boîte de réception, outbox, quarantaine, lettres mortes), avec les mêmes clés que
+l'adaptateur SQLite local ([services/notifications](../../services/notifications/README.md#deployed-start)).
+Puis `students/006_module_created_at_guard.sql` interdit toute modification de
+`students.modules.created_at`, quel que soit le rôle (issue #61).
 La migration Attendance 003 ajoute brouillons, reçus, audit et outbox Attendance,
 sans modifier les migrations publiées ni les tables Students. Le runner
 exige `--database` explicite et utilise `psql -X -1 -v ON_ERROR_STOP=1` : chaque
