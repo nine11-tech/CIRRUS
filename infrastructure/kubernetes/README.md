@@ -797,11 +797,15 @@ runbook the API accepted the in-place `cirrus-postgres` patch (same object and c
   - The Kafka controller listener (port 9093) is on the pod network, so the controllers find each
     other. It is TLS with the broker keystore, but there are no client certificates and no
     NetworkPolicy. Any pod that can reach it can talk to the controllers.
-  - The topic Job's time is not measured. On the k3s run, the install's and the declare's release
-    hooks took about 10 minutes each (644 s and 613 s for the whole upgrade), against
-    `kafkaTopics.activeDeadlineSeconds: 900`. Most of it looked like the topic Job's sequential JVM
-    runs, but each Job's time and the margin were not recorded. Measure them before the real
-    rehearsal.
+  - The topic Job's time is measured once per case, on a GitHub-hosted runner only (#212,
+    [run](https://github.com/oubellaismail/CIRRUS/actions/runs/52997433988)): one pinned k3s node
+    (AMD EPYC 9V74, 4 vCPU), the HA fixture with three TLS brokers, and the Job as rendered (CPU
+    limit 500m). PostgreSQL and the other release Jobs were off. A fresh install took 286 s and an
+    upgrade on existing topics 276 s, both on the first try, against
+    `kafkaTopics.activeDeadlineSeconds: 900`. Each topic takes about 34 s: five sequential JVM runs
+    under the CPU limit. On cores twice as slow it would be about 570 s, and a retry counts against
+    the same deadline. The real host is not measured. The Dec 29 k3s install and declare hooks took
+    644 s and 613 s in all, which fits about 280 s of topics plus the PostgreSQL Jobs.
   - The writer-change guard needs a live Service (above).
 - **Budget.** `fixtures/values-ha.yaml` is the #206 window: the general-pool applications at 0
   replicas, the finalizer at its one. Data 3,328 MiB, Jobs 768 MiB and the 512 MiB reservation
