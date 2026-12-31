@@ -23,6 +23,7 @@ def pod(uid="pod-a"):
     return {"metadata": {"uid": uid}, "spec": {"nodeName": "node-a", "containers": [
         {"name": "worker", "image": "example/worker:tag@" + DIGEST}]},
         "status": {"phase": "Running", "containerStatuses": [{"name": "worker", "ready": True,
+            "image": "docker.io/a-different-status-image:tag",
             "state": {"running": {"startedAt": "2026-12-28T00:00:00Z"}},
             "containerID": "containerd://123", "restartCount": 0, "imageID": "example/worker@" + DIGEST}]}}
 
@@ -67,6 +68,16 @@ class Observations(unittest.TestCase):
         del unknown["node-a"]["status"]["nodeInfo"]["architecture"]
         with self.assertRaises(ObservationError):
             observe_workload("recognition", [pod()], unknown, "worker")
+
+    def test_windows_node_and_missing_container_identity_are_refused(self):
+        windows = deepcopy(NODES)
+        windows["node-a"]["status"]["nodeInfo"]["operatingSystem"] = "windows"
+        with self.assertRaises(ObservationError):
+            observe_workload("recognition", [pod()], windows, "worker")
+        changed = pod()
+        del changed["status"]["containerStatuses"][0]["containerID"]
+        with self.assertRaises(ObservationError):
+            observe_workload("recognition", [changed], NODES, "worker")
 
     def test_rejects_restart_or_replacement_during_collection(self):
         original = pod()
@@ -120,6 +131,26 @@ class ControllerSelection(unittest.TestCase):
         self.controller["status"].update({"currentRevision": "rev-a", "updateRevision": "rev-a"})
         self.pod["metadata"]["ownerReferences"] = [{"kind": "StatefulSet", "uid": "deployment-uid", "controller": True}]
         self.assertEqual(select_controller_pods(self.controller, [self.pod]), [self.pod])
+
+    def test_availability_stateful_revision_and_namespace_are_enforced(self):
+        changed = deepcopy(self.controller)
+        changed["status"]["availableReplicas"] = 0
+        with self.assertRaises(ObservationError):
+            select_controller_pods(changed, [self.pod], [self.replicaset])
+        changed["kind"] = "StatefulSet"
+        changed["status"].update(currentRevision="old", updateRevision="new")
+        with self.assertRaises(ObservationError):
+            select_controller_pods(changed, [self.pod])
+        foreign = deepcopy(self.pod)
+        foreign["metadata"]["namespace"] = "other"
+        with self.assertRaises(ObservationError):
+            select_controller_pods(self.controller, [foreign], [self.replicaset])
+
+    def test_replicaset_owned_by_another_deployment_is_refused(self):
+        foreign = deepcopy(self.replicaset)
+        foreign["metadata"]["ownerReferences"][0]["uid"] = "other-deployment"
+        with self.assertRaises(ObservationError):
+            select_controller_pods(self.controller, [self.pod], [foreign])
 
 
 class LiveImageCollection(unittest.TestCase):
@@ -194,6 +225,31 @@ class LiveImageCollection(unittest.TestCase):
         reader.change_model_file = True
         with self.assertRaises(ObservationError):
             collect_diagnostics(reader)
+
+    def test_changed_controller_identity_generation_and_mount_are_refused(self):
+        for change in ("identity", "generation", "mount"):
+            with self.subTest(change=change):
+                reader = self.Reader()
+                real_get = reader.get
+                reads = 0
+
+                def get(kind, namespace=None, name=None):
+                    nonlocal reads
+                    result = real_get(kind, namespace, name)
+                    if kind == "nodes":
+                        reads += 1
+                    if change == "identity" and kind == "deployment":
+                        result["metadata"]["name"] = "different"
+                    if change == "generation" and kind == "deployment" and reads > 1:
+                        result["metadata"]["generation"] = 2
+                        result["status"]["observedGeneration"] = 2
+                    if change == "mount" and kind == "pods" and reader.name == "cirrus-recognition" and reads > 1:
+                        result["items"][0]["spec"]["volumes"][0]["persistentVolumeClaim"]["claimName"] = "changed"
+                    return result
+
+                reader.get = get
+                with self.assertRaises(ObservationError):
+                    collect_diagnostics(reader)
 
 
 class KubectlBoundary(unittest.TestCase):
@@ -282,6 +338,26 @@ class ModelFileObservations(unittest.TestCase):
 
             with mock.patch("subprocess.run", side_effect=fake_kubectl), self.assertRaises(ObservationError):
                 KubectlReader("lab").model_file_hashes("cirrus", "worker-a", folder)
+
+    def test_oversized_model_file_and_wrong_remote_keys_are_refused(self):
+        real_run = subprocess.run
+        with tempfile.TemporaryDirectory() as folder:
+            for name in MODEL_FILES.values():
+                (Path(folder) / name).write_bytes(b"synthetic")
+            with (Path(folder) / MODEL_FILES["sface-fp32"]).open("r+b") as stream:
+                stream.truncate(64000001)
+
+            def fake_kubectl(command, **kwargs):
+                index = command.index("-c", command.index("--") + 1)
+                return real_run([sys.executable, "-I", "-c", command[index + 1], command[index + 2]], **kwargs)
+
+            with mock.patch("subprocess.run", side_effect=fake_kubectl), self.assertRaises(ObservationError):
+                KubectlReader("lab").model_file_hashes("cirrus", "worker-a", folder)
+        import json
+        for values in ({"sface-fp32": "a" * 64}, {**dict.fromkeys(MODEL_FILES, "a" * 64), "extra": "b" * 64}):
+            with self.subTest(keys=list(values)), mock.patch("subprocess.run", return_value=
+                    subprocess.CompletedProcess([], 0, json.dumps(values).encode(), b"")), self.assertRaises(ObservationError):
+                KubectlReader("lab").model_file_hashes("cirrus", "worker-a", "/cache")
 
 
 class DiagnosticCommand(unittest.TestCase):

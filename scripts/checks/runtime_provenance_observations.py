@@ -126,11 +126,14 @@ class KubectlReader:
         command += ["-o", "json"]
         try:
             result = subprocess.run(command, capture_output=True, check=False, timeout=self.timeout)
-            if result.returncode:
-                raise ObservationError(f"kubectl could not read {kind}; no report was produced")
-            data = json.loads(result.stdout)
-        except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        except (OSError, subprocess.TimeoutExpired) as exc:
             raise ObservationError(f"cannot read Kubernetes {kind}; no report was produced") from exc
+        if result.returncode:
+            raise ObservationError(f"kubectl could not read {kind}; no report was produced")
+        try:
+            data = json.loads(result.stdout)
+        except (ValueError, RecursionError) as exc:
+            raise ObservationError(f"invalid Kubernetes {kind} JSON") from exc
         if not isinstance(data, dict):
             raise ObservationError(f"invalid Kubernetes {kind} response")
         return data
@@ -161,11 +164,14 @@ class KubectlReader:
                    pod_name, "-c", "recognition", "--", "python3", "-I", "-c", script, cache_path]
         try:
             result = subprocess.run(command, capture_output=True, check=False, timeout=self.timeout)
-            if result.returncode:
-                raise ObservationError("model file observation failed; no report was produced")
-            data = json.loads(result.stdout)
-        except (OSError, subprocess.TimeoutExpired, ValueError) as exc:
+        except (OSError, subprocess.TimeoutExpired) as exc:
             raise ObservationError("model file observation failed; no report was produced") from exc
+        if result.returncode:
+            raise ObservationError("model file observation failed; no report was produced")
+        try:
+            data = json.loads(result.stdout)
+        except (ValueError, RecursionError) as exc:
+            raise ObservationError("invalid model file hash JSON") from exc
         if (not isinstance(data, dict) or set(data) != set(MODEL_FILES)
                 or any(not isinstance(v, str) or not re.fullmatch(r"[a-f0-9]{64}", v) for v in data.values())):
             raise ObservationError("invalid model file hash observation")
@@ -325,7 +331,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         observed = collect_diagnostics(KubectlReader(args.context))
-    except ObservationError:
+    except Exception:
         print("FAIL: cluster observation incomplete or unstable; no diagnostic emitted", file=sys.stderr)
         return 1
     result = {"kind": "cirrus.runtime-observation-diagnostic", "acceptanceEvidence": False,

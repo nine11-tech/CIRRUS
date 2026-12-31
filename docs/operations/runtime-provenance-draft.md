@@ -1,36 +1,147 @@
-# Runtime provenance observations — draft, not acceptance evidence
+# Runtime provenance collector — draft for peer review
 
-This is unfinished preparation for S04-10 (#71). It is not the collector
-required by the January 3 acceptance runner, and it must not be used to claim
-an integration pass.
+Issue #71. The draft now has a report command for the explicitly indirect
+method [accepted on #61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636).
+It has not been run against the designated cluster. Keep S4 changes outside
+`dev` while the freeze applies, and do not change frozen X/Y to install this
+tool. A separately reviewed tool checkout can inspect a clean deployment
+checkout supplied through `--checkout`; the tool must be made available through
+the team's agreed handoff before the live run.
 
-`scripts/checks/runtime_provenance_observations.py` contains draft helpers
-that inspect an explicitly selected Kubernetes context. They derive image
-references from pod specifications and digest-bearing image IDs from running
-containers; they reject incomplete rollouts, unready replicas, inconsistent
-replicas and changing pod/container identities. The helpers can also hash the
-current recognition model files in the running pod's read-only mount, while
-checking that pod identities, mount specifications and file hashes remain
-stable during the observation.
+## Two distinct commands
 
-The optional command below emits a diagnostic JSON object to stdout only after
-all observations succeed. It executes a small read-only hash program in each
-recognition pod and therefore requires the appropriate `kubectl exec` access.
-It does not write a report file. Do not feed its output to the acceptance runner.
+`runtime_provenance_observations.py --context NAME` still prints a clearly
+labelled diagnostic. Its output has no deployed commit or accepted models
+field and must not be supplied to the acceptance runner.
 
-```sh
-python3 -B scripts/checks/runtime_provenance_observations.py --context <explicit-context>
+`runtime_provenance_report.py` writes `cirrus.runtime-provenance` JSON with the
+#179 fields. It performs these checks before replacing any output:
+
+- a full, clean deployment checkout whose HEAD is the supplied Y;
+- the observed `cirrus` Helm release is deployed, with description exactly Y
+  or `Y=<full SHA>`, and its revision/namespace UID match the witness record;
+- all eleven controller-owned workloads are ready and have stable identities,
+  spec image references, digest-bearing image IDs and supported Linux platforms;
+- live image digests and references equal Y's pins, without filling them from
+  configuration; the gateway uses its separate `k3s_reference`;
+- recognition model files are mounted read-only, stable across observations,
+  and match the selected model lock;
+- the current recognition container has the expected worker/factory settings
+  and its current-container startup log contains the partition-assignment
+  message emitted after the model factory returns;
+- the checkout, release, namespace, pods and mounts remain stable through the
+  final observation.
+
+The report has an `evidence` section recording limitations, observed release
+identity, witness-record SHA-256 and startup-log hashes. Raw logs, credentials,
+photos and embeddings are not copied into it. Retain the original witness
+record with the evidence. This tool validates the attestation's shape and its
+consistency with observations; it does not authenticate the two people or
+independently verify the linked human statement.
+
+**Limits:** current files and startup observations do not prove the exact bytes
+in memory. A witnessed installation and Helm description do not independently
+prove every byte of the installed chart. The acceptance runner currently reads
+the core fields and does not propagate the additional limitations into its
+summary, so retain this report and state these limits in the final evidence.
+The report does not establish recognition accuracy, workflow/burst success,
+encryption or HA.
+
+## Record the actual witnessed installation
+
+After the real installation, have the operator and a different witness record
+the clean Y checkout, actual namespace UID and Helm revision. Keep the record
+outside both checkouts. The following is a **template**, not evidence; replace
+every placeholder with an observed value and cite the actual installation
+comment on #61:
+
+```json
+{
+  "schemaVersion": 1,
+  "kind": "cirrus.witnessed-install",
+  "commitSha": "REPLACE_WITH_FULL_Y_SHA",
+  "installationId": "REPLACE_WITH_INSTALLATION_ID",
+  "context": "REPLACE_WITH_EXPLICIT_CONTEXT",
+  "namespaceUid": "REPLACE_WITH_OBSERVED_NAMESPACE_UID",
+  "helmRevision": 1,
+  "witnessedAt": "REPLACE_WITH_OBSERVED_UTC_TIMESTAMP",
+  "operator": "REPLACE_WITH_OPERATOR_LOGIN",
+  "witness": "REPLACE_WITH_DIFFERENT_WITNESS_LOGIN",
+  "cleanCheckout": true,
+  "evidenceReference": "https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-REPLACE"
+}
 ```
 
-The file hashes are **only current on-disk observations**. They do not prove
-which bytes an already-running process loaded. The helpers also do not prove
-which Git commit was deployed. They deliberately do not emit the runner's
-`cirrus.runtime-provenance` document, `models` field or `commitSha`.
+The identifiers permit 1–128 letters, digits, `.`, `_`, `:` and `-`. The commit
+is 40 lowercase hexadecimal characters, and times are UTC ending in `Z`.
+Record the real revision instead of assuming the template's `1`. A later
+release change requires new corresponding witnessed evidence.
 
-Before this work can satisfy #71, agree and implement a trustworthy method to
-bind the deployed Y revision and the worker's loaded model bytes to observed
-runtime identities, then implement fail-closed report writing and test against
-the exact #179 runner contract. Test the collector on the designated cluster;
-the unit tests here use synthetic Kubernetes objects and do not establish a
-live deployment or cluster permissions. Keep S4 changes outside `dev` until
-the team lifts the freeze; any candidate inclusion needs the agreed process.
+## Collect and validate
+
+Run from the separately reviewed tool checkout, with `kubectl` and `helm`
+configured for the designated cluster. It needs read access to Nodes,
+Namespaces, Deployments, StatefulSets, ReplicaSets and Pods, plus recognition
+`pods/exec` and `pods/log` access. `helm status` also needs access to Helm's
+release storage, normally namespace Secrets; account for that when reviewing
+the operator's RBAC. The collector does not query application Secrets directly
+or publish Helm's values/configuration in its report.
+
+Use an operator-owned output directory outside the deployment checkout,
+not writable by other accounts:
+
+```sh
+python3 -B scripts/checks/runtime_provenance_report.py \
+  --context "$CIRRUS_CONTEXT" --checkout "$CIRRUS_Y_CHECKOUT" \
+  --commit-sha "$CIRRUS_Y_SHA" --witness-record "$CIRRUS_WITNESS_JSON" \
+  --installation-id "$CIRRUS_INSTALLATION_ID" --run-id "$CIRRUS_RUN_ID" \
+  --output "$CIRRUS_EVIDENCE_DIR/runtime-provenance.json"
+```
+
+The output is written through a same-directory mode-0600 temporary file,
+flushed and fsynced before `os.replace`. Failed observations write no report;
+pre-replacement failures leave an existing output unchanged. Output symlinks
+are refused. Never silently use an older file after a failed command: check
+exit status and the report's collection time. The runner refuses observations
+older than 24 hours or from the future.
+
+`migrations` is deliberately omitted: the eleven required running workloads
+are collected here, while the runner permits migrations as an optional extra.
+Do not claim that completed hook Jobs were observed by this command.
+
+## Requirement-to-field mapping and the complete bundle
+
+The report's `evidence.briefRequirementFields` enumerates every canonical key
+in `config/release-checklist.json:brief_requirements`, its brief lines and its
+corresponding `deployments[].brief_observations.<key>` field. This is a map,
+not a set of fabricated successful observations.
+
+The complete evidence bundle remains the canonical S04-15 schema. Use the
+existing verifier rather than treating the runtime report as the entire
+bundle:
+
+```sh
+python3 -B scripts/checks/release_acceptance.py --mode fixture \
+  --report tests/fixtures/release-acceptance/complete.json
+```
+
+Collector regression tests accept that complete synthetic bundle and remove
+or invalidate every brief observation in turn, requiring rejection. The
+existing live mode additionally requires actual artifacts, independent trust
+and the two clean deployment bundles supplied by S04-18. A fixture pass does
+not qualify a live bundle; unresolved project requirements must stay open.
+
+## Validation boundary
+
+The focused checks exercise synthetic Kubernetes objects, temporary Git
+repositories, output failure cases and the reviewed #179 `validateProvenance`
+function. They do not establish live RBAC, real Helm shape, actual startup-log
+availability or the designated k3s runtime's image values. Those must pass on
+the real deployment before this tool can supply checkpoint evidence.
+
+On the 31 December follow-up, 75 focused Python tests passed with the optional
+interop test pointed at #179 commit `33524f2`'s actual validator module. That
+one pure-validator check used system Node 22.22.2; it is not the pinned
+Node 24.21.0 runner/browser acceptance run. Without `CIRRUS_RUNNER_MODULE`,
+that interoperability test is explicitly skipped. No full CI or live
+Kubernetes/Helm collection is claimed by these results.
