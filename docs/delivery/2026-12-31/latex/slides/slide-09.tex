@@ -1,17 +1,17 @@
 % Slide 9. Owner: R3, Hamza.
 \slideinfo{9}{3}{LOCAL TESTS · SYNTHETIC DEMO}
-  {Screenshot 12 (21 errors) · Helm configuration of Kafka and PostgreSQL · issue \#198}
 \begin{frame}[t]{Security: what is tested, what is missing}
   \begin{minipage}[c]{0.66\linewidth}
     \screenshot{12-review-error}{286 1287 1376 1534}
   \end{minipage}\hfill
   \begin{minipage}[c]{0.315\linewidth}
-    \stat[missing]{21}{errors shown, the next step is blocked}
+    \stat{21}{errors shown, the next step is blocked}
   \end{minipage}
 
   \vspace{1.5mm}
+  \renewcommand{\cardtext}{\small}
   \begin{cards}{3}
-    \card[blue]{Tested locally}{\begin{itemize}
+    \card{\stategood{Tested} locally}{\begin{itemize}
       \item Incomplete review blocked
       \item Rights per module, with a simulated Keystone
     \end{itemize}}
@@ -19,7 +19,7 @@
       \item Kafka: TLS configured
       \item PostgreSQL: no TLS
     \end{itemize}}
-    \card[partly]{Still to prove}{\begin{itemize}
+    \card{\statepart{Still to prove}}{\begin{itemize}
       \item Real sign-in and refusal of plaintext traffic
       \item Deletion of the photos
       \item Reading limited to the owner (\#198)

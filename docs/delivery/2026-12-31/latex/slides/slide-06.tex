@@ -1,19 +1,18 @@
 % Slide 6. Owner: R2, Khalid.
 \slideinfo[statepartly]{6}{2}{TARGET DESIGN · NOT OBSERVED}
-  {Report, section 1, “The workflow, from photo to CSV” · issue \#188}
 \begin{frame}[t]{The planned path of a photo}
   \vspace{2mm}
   \begin{center}
-  \begin{tikzpicture}[x=38mm,y=-20mm,font=\footnotesize]
-    \begin{scope}[every node/.append style={minimum width=28mm,minimum height=12mm}]
-      \node[ours]  (photo)  at (0,0) {\textbf{Photo}\\\scriptsize web interface};
-      \node[store] (swift)  at (1,0) {\textbf{Swift}\\\scriptsize private storage};
-      \node[event] (kafka)  at (2,0) {\textbf{Kafka}\\\scriptsize photo.stored};
-      \node[ours]  (worker) at (3,0) {\textbf{Worker}\\\scriptsize detection};
-      \node[ours]  (rest)   at (0,1) {\textbf{REST API}\\\scriptsize result};
-      \node[store] (recon)  at (1,1) {\textbf{Reconciliation}\\\scriptsize official roster};
-      \node[human] (review) at (2,1) {\textbf{Review}\\\scriptsize by a human};
-      \node[ours]  (export) at (3,1) {\textbf{Export}\\\scriptsize P/A CSV};
+  \begin{tikzpicture}[x=38mm,y=-23mm,font=\small]
+    \begin{scope}[every node/.append style={minimum width=30mm,minimum height=14mm}]
+      \node[human] (photo)  at (0,0) {\textbf{Photo}\\\footnotesize web interface};
+      \node[store] (swift)  at (1,0) {\textbf{Swift}\\\footnotesize private storage};
+      \node[event] (kafka)  at (2,0) {\textbf{Kafka}\\\footnotesize photo.stored};
+      \node[ours]  (worker) at (3,0) {\textbf{Worker}\\\footnotesize detection};
+      \node[ours]  (rest)   at (0,1) {\textbf{REST API}\\\footnotesize result};
+      \node[ours]  (recon)  at (1,1) {\textbf{Reconciliation}\\\footnotesize official roster};
+      \node[human] (review) at (2,1) {\textbf{Review}\\\footnotesize by a human};
+      \node[ours]  (export) at (3,1) {\textbf{Export}\\\footnotesize P/A CSV};
     \end{scope}
     \draw[flow] (photo) -- (swift);
     \draw[flow] (swift) -- (kafka);
@@ -26,7 +25,7 @@
   \end{center}
   \vspace{1mm}
   \begin{cards}{2}
-    \begin{tcolorbox}[cardbase,blue]{\footnotesize\bfseries Kafka carries a reference, never the image}\end{tcolorbox}
-    \begin{tcolorbox}[cardbase,partly]{\footnotesize\bfseries Result by event: postponed (\#188)}\end{tcolorbox}
+    \begin{tcolorbox}[cardbase,blue]{\small\bfseries Kafka carries a reference, never the image}\end{tcolorbox}
+    \begin{tcolorbox}[cardbase,blue]{\small\bfseries Result by event: \statepart{postponed} (\#188)}\end{tcolorbox}
   \end{cards}
 \end{frame}

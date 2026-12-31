@@ -1,19 +1,18 @@
 % Slide 11. Owner: R4, Anass.
 \slideinfo{11}{4}{LOCAL TESTS}
-  {PR \#143, not merged · local measurements, not on the designated PC}
 \begin{frame}[t]{Model speed: one target missed}
   \vspace{3mm}
-  {\small\renewcommand{\arraystretch}{1.6}
+  {\small\renewcommand{\arraystretch}{1.85}
   \begin{tabular}{@{\hspace{2mm}}p{46mm}p{30mm}p{26mm}p{26mm}}
     \headrow \head{Synthetic image} & \head{Throughput} & \head{p95 time} & \head{Provisional target} \\
-    2 faces & 8.20 photos/s & 127.8 ms & \cellcolor{statedonelight}\textbf{\color{statedone}Met} \\
-    \rowcolor{lightblue} 32 faces in a mosaic & 0.93 photos/s & 1166.5 ms & \cellcolor{statemissinglight}\textbf{\color{statemissing}Missed} \\
+    2 faces & 8.20 photos/s & 127.8 ms & \textbf{\stategood{Met}} \\
+    \rowcolor{lightblue} 32 faces in a mosaic & 0.93 photos/s & 1166.5 ms & \textbf{\statebad{Missed}} \\
   \end{tabular}\par}
   \vspace{4mm}
   \bigcards
   \begin{cards}{3}
     \card{Provisional target}{At least 1 photo/s and p95 of 1000 ms at most}
     \card{Conditions}{50 measurements per image, local processor, 1 thread}
-    \card[blue]{Limit}{Speed only. No accuracy measurement in a classroom.}
+    \card{Limit}{Speed only. No accuracy measurement in a classroom.}
   \end{cards}
 \end{frame}

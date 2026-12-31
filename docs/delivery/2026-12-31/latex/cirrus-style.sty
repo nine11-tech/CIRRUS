@@ -28,10 +28,13 @@
 \definecolor{darkblue}{HTML}{002569}   % text of the title pages, footer, current section
 \definecolor{lightblue}{HTML}{E6EEF6}  % boxes, table rows, backgrounds of the diagrams
 \definecolor{ink}{HTML}{222222}        % normal text
-% State colours. Use them only for a state, and always write the state in words too.
-\definecolor{statedone}{HTML}{1B6E35}    \definecolor{statedonelight}{HTML}{E6F3EA}     % done, met
-\definecolor{statepartly}{HTML}{9A5200}  \definecolor{statepartlylight}{HTML}{FDF0E0}   % partly, not observed, still to do
-\definecolor{statemissing}{HTML}{B01E1E} \definecolor{statemissinglight}{HTML}{FBE9E9}  % missed, not proven
+% State colours, only for the words that say a state: \stategood{Met}, \statepart{postponed}, \statebad{missing}.
+\definecolor{statedone}{HTML}{1B6E35}    % done, met, tested
+\definecolor{statepartly}{HTML}{9A5200}  % partly, not observed, still to do
+\definecolor{statemissing}{HTML}{B01E1E} % missed, missing, not proven
+\newcommand{\stategood}[1]{\textcolor{statedone}{#1}}
+\newcommand{\statepart}[1]{\textcolor{statepartly}{#1}}
+\newcommand{\statebad}[1]{\textcolor{statemissing}{#1}}
 
 % ---- Facts shown on the title pages -----------------------------------------
 \newcommand{\coursename}{Cloud services architecture}
