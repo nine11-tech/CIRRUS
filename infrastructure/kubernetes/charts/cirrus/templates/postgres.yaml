@@ -11,6 +11,18 @@ metadata:
   labels:
     {{- include "cirrus.labels" $ctx | nindent 4 }}
 {{ include "cirrus.noApiCredential" $ }}
+{{- if .tls.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cirrus-postgres-hba
+data:
+  pg_hba.conf: |
+    local all all scram-sha-256
+    hostssl all all 0.0.0.0/0 scram-sha-256
+    hostssl all all ::/0 scram-sha-256
+{{- end }}
 ---
 # Headless: the StatefulSet's governing Service; clients connect to cirrus-postgres:5432.
 apiVersion: v1
@@ -54,6 +66,20 @@ spec:
         - name: postgres
           image: {{ include "cirrus.image" (dict "component" $component "image" .image) }}
           imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          {{- if .tls.enabled }}
+          args:
+            - postgres
+            - -c
+            - ssl=on
+            - -c
+            - ssl_cert_file=/etc/cirrus/postgres-tls/tls.crt
+            - -c
+            - ssl_key_file=/etc/cirrus/postgres-tls/tls.key
+            - -c
+            - hba_file=/etc/cirrus/postgres-hba/pg_hba.conf
+            - -c
+            - ssl_min_protocol_version=TLSv1.2
+          {{- end }}
           ports:
             - name: postgres
               containerPort: 5432
@@ -88,6 +114,14 @@ spec:
             {{- toYaml (required "postgres: resources are required" .resources) | nindent 12 }}
           {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
           volumeMounts:
+            {{- if .tls.enabled }}
+            - name: postgres-tls
+              mountPath: /etc/cirrus/postgres-tls
+              readOnly: true
+            - name: postgres-hba
+              mountPath: /etc/cirrus/postgres-hba
+              readOnly: true
+            {{- end }}
             - name: data
               mountPath: /var/lib/postgresql
             - name: run
@@ -95,6 +129,16 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
+        {{- if .tls.enabled }}
+        - name: postgres-tls
+          secret:
+            secretName: {{ required "postgres.tls.serverSecret is required with PostgreSQL TLS" .tls.serverSecret | quote }}
+            # Root-owned with read access through the PostgreSQL pod fsGroup.
+            defaultMode: 288
+        - name: postgres-hba
+          configMap:
+            name: cirrus-postgres-hba
+        {{- end }}
         - name: run
           emptyDir:
             sizeLimit: 16Mi

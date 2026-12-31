@@ -485,6 +485,11 @@ credentialFileInstaller:
 
 postgres:
   enabled: true
+  tls:
+    enabled: false
+    # Existing TLS Secret (tls.crt/tls.key) and CA ConfigMap (ca.crt).
+    serverSecret: ""
+    caConfigMap: ""
   image: postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
   pool: general
   database: cirrus
