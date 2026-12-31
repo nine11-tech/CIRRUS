@@ -4,7 +4,7 @@
 
 ## Verified inputs and evidence status
 
-State on 2026-12-31. [#61](https://github.com/nine11-tech/CIRRUS/issues/61) holds the current candidate and the go/no-go decision; if this file and #61 differ, follow #61. Remote `dev` is `9e62226b60dd0e12e006290cf1b05f7e49616ccd`. Since `69c4380`, the dev commit in X, it has merged #206 (failover rehearsal), #207 (integration evidence handoff) and #211 (pin registry check). None of this has been seen working on the real host. Record the exact [candidate commits](#candidate-commits-x-and-y) at each go/no-go before run 1 (A) and run 2 (B).
+State on 2026-12-31. [#61](https://github.com/nine11-tech/CIRRUS/issues/61) holds the current candidate and the go/no-go decision; if this file and #61 differ, follow #61. Remote `dev` is `46774458ff345625fbaed593377b250302152126`. Since `69c4380`, the dev commit in X, it has merged #206 (failover rehearsal), #207 (integration evidence handoff), #211 (pin registry check), #216 (image ID store) and #217 (pull-only `--verify`). Y contains none of them. None of this has been seen working on the real host. Record the exact [candidate commits](#candidate-commits-x-and-y) at each go/no-go before run 1 (A) and run 2 (B).
 
 - **[WITH #218]**: carried by the combined pull request [#218](https://github.com/nine11-tech/CIRRUS/pull/218). It is on dev only once #218 merges, and Sprint 4 merges are [frozen on #61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636) until the Sprint 3 checkpoint evidence is accepted.
 - **[NO PR]**: the step depends on work that no open PR contains on this date.
@@ -12,7 +12,7 @@ State on 2026-12-31. [#61](https://github.com/nine11-tech/CIRRUS/issues/61) hold
 
 | Status | Source | Usable scope |
 | --- | --- | --- |
-| Merged implementation | dev `9e62226` | S04-15 policy, validator and signed manifest protocol (#145). DevStack/Terraform/Heat definitions, [timed bootstrap procedure](../../docs/operations/openstack-reproduction.md#5-install-and-time-the-clean-run), [k3s bootstrap](../../docs/operations/k3s-bootstrap.md), [release chart](../../infrastructure/kubernetes/README.md) with the topics, migrations and database roles Jobs and TLS-only Kafka, [gateway and its certificate](../../infrastructure/kubernetes/gateway/README.md), [Keystone rights and roster administrator](../../services/auth/README.md#keystone-integration), [autoscaling](../../infrastructure/kubernetes/autoscaling/README.md), [teacher-web image](../../infrastructure/docker/teacher-web/README.md), Attendance session, review, finalization and CSV routes with their [start commands](../../services/attendance/README.md) and the frozen roster helper, recognition read API, [encryption-at-rest checks](../../docs/operations/encryption-at-rest.md), Swift transcript evaluator, burst uploader, collector and checker, and local HA rehearsals. On dev and in #218 the seven `cirrus-*` images are still `TBD` in `versions.toml`, so `k8s_render.py --release` rejects them there. Y pins the published digests. |
+| Merged implementation | dev `4677445` | S04-15 policy, validator and signed manifest protocol (#145). DevStack/Terraform/Heat definitions, [timed bootstrap procedure](../../docs/operations/openstack-reproduction.md#5-install-and-time-the-clean-run), [k3s bootstrap](../../docs/operations/k3s-bootstrap.md), [release chart](../../infrastructure/kubernetes/README.md) with the topics, migrations and database roles Jobs and TLS-only Kafka, [gateway and its certificate](../../infrastructure/kubernetes/gateway/README.md), [Keystone rights and roster administrator](../../services/auth/README.md#keystone-integration), [autoscaling](../../infrastructure/kubernetes/autoscaling/README.md), [teacher-web image](../../infrastructure/docker/teacher-web/README.md), Attendance session, review, finalization and CSV routes with their [start commands](../../services/attendance/README.md) and the frozen roster helper, recognition read API, [encryption-at-rest checks](../../docs/operations/encryption-at-rest.md), Swift transcript evaluator, burst uploader, collector and checker, and local HA rehearsals. On dev and in #218 the seven `cirrus-*` images are still `TBD` in `versions.toml`, so `k8s_render.py --release` rejects them there. Y pins the published digests. |
 | Combined PR #218 | [#153](https://github.com/nine11-tech/CIRRUS/pull/153) `dd6f6d5ee7b4` | S04-07 runner and S04-08 checks. Also in X and Y. |
 | Combined PR #218 | [#179](https://github.com/nine11-tech/CIRRUS/pull/179) `33524f29b6dc` | [Live deployment mode](../../docs/evidence/sprint-4/S04-07.md#deployment-mode) for the S04-07 runner. Also in X and Y. It has not run against a real deployment, and it still needs observed runtime provenance. |
 | Merged implementation | [#206](https://github.com/nine11-tech/CIRRUS/pull/206) `45b448bc5f51` | Preparation for the #60 failover, not a deployable HA profile. Not in Y. |
@@ -37,7 +37,7 @@ All seven direct dependencies are still open on 2026-12-31. S02-17 (#35), S02-18
 | S03-23 / #60 | R3 with R5 | Approved replication/failover procedure, committed-data comparisons and both recovery timings. Record load balancing and the physical single-host limit. |
 | S03-24 / #61 | R4 with R5/R3 | Full reviewed golden export and burst lag/replica/job evidence. Requires S03-10, S03-13 and S03-21. |
 | S04-07 / #68 | R1 with R2–R5 | The live UI/REST adapter is in Y and in #218. An authorized run with observed model/image provenance is still required and has not happened. The MSW runner is available for synthetic use. |
-| S04-10 / #71 | R2 with R5 | Approved collector command, evidence contract, fixture verification and real candidate captures. Draft #215 holds observation helpers only: it writes no provenance report and has not run on a cluster. |
+| S04-10 / #71 | R2 with R5 | Approved collector command, evidence contract, fixture verification and real candidate captures. Draft [#215](https://github.com/nine11-tech/CIRRUS/pull/215) at `024184d` has `runtime_provenance_report.py`, which writes the `cirrus.runtime-provenance` file from a separately reviewed tool checkout, with `--checkout` pointing at the clean checkout of Y. It is not merged, has not run on a cluster, and its reviews ask for changes before live use. |
 | S04-11 / #72 | R3 with R1/R5 | Reviewed command ledger, operations/API handbook, recovery and scoped teardown instructions for the integrated candidate. |
 | S04-16 / #77 | R1 with R3 | Approved, immutable and retrievable teacher guide. Verify checksum and tester access before rehearsal and the independent walkthrough. |
 | S02-17, S02-18, S02-19 | R2 / R2 / R4 | Pinned clean bootstrap and six-service verification, approved Terraform plans and second no-change apply, then real Swift → Kafka → worker checkpoint. Historical partials do not qualify as final runs. |
@@ -66,11 +66,82 @@ Both files are immutable retrievable text artifacts at that commit. The portabil
 
 Run 1 is A and run 2 is B. Both fall in the 4–9 January window on the designated PC, after the Sprint 3 checkpoint on [#61](https://github.com/nine11-tech/CIRRUS/issues/61). Keep each run's evidence under `.local/release-evidence/<run_id>/`, which Git ignores. Every row below is **pending** on 2026-12-31: neither run has started.
 
-The Sprint 3 checkpoint comes first and is not run 1 or run 2. R4 [decided on 30 December](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636):
+The Sprint 3 checkpoint comes first and is not run 1 or run 2. R4 [decided on 30 December](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636) to target the evening of 31 December. That attempt did not start. R2 reported the infrastructure [NOT READY](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8258418974), and R5 posted a [no-go for the 18:00 install](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8259196257) because of the stalled image pulls tracked in [#57](https://github.com/nine11-tech/CIRRUS/issues/57). Nothing was installed, and Y is unchanged.
 
-- The live test targets the evening of 31 December, Africa/Casablanca. The team agrees on the start time on #61.
-- For the delivery to the teacher, the cutoff is 10:00 on 31 December. If one input is missing then, it is a no-go for that delivery.
+- **Proposed date, not agreed:** go/no-go on 2 January at 19:30 and the live run on 3 January, Africa/Casablanca. R1 proposed it, and R5 [accepted it](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8259196257). It stays **proposed** until R4 confirms it on #61. The S03-24 evidence index on dev (#207) gives 3 January, 20:00–23:00.
 - If the live prerequisites are missing, the team runs the rehearsal with synthetic data, labelled as synthetic, and records the blocker on #61. That rehearsal is no deployment evidence.
+- The 4–9 January window for runs A and B is separate from this checkpoint.
+
+### Sprint 3 checkpoint order on #61
+
+Agreed by [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8239847109) and [R1](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8256600442). Each step starts only when the step before it passed and is posted on #61. If one fails, stop, record it, and do not start the next one.
+
+1. **#57 READY (R2).** Network, cluster access, scoped accounts and the source /32 of the Kali VM as the gateway sees it, posted on [#57](https://github.com/nine11-tech/CIRRUS/issues/57) and #61.
+2. **#58 install and witness record (R5 installs, R1 witnesses).** R5 runs the [install command with the Y description](#install) from the clean checkout of Y. R1 writes the UTC time when the install command ends, then the [witness record](#witness-record).
+3. **Release health (R5).** The three Jobs are `Complete`, the restart counts stay the same for 10 minutes, the Kafka restart test passes, the gateway check passes, and the running image digests are posted.
+4. **Runtime provenance (#71).** The collector of draft #215 writes the provenance file. The [provenance check](#check-the-provenance-file-before-go) passes. R5 confirms on #61 the release health and that the runner accepts the file.
+5. **GO (R4)** on #61.
+6. **Roster (R3).** R3 imports and verifies the [roster](#roster). Never before GO.
+7. **Teacher workflow and CSV (R1).** The runner runs on the Kali VM. Then the [golden CSV](#teacher-scenario-and-golden-csv) comparison: `cmp` must exit 0.
+8. **Burst (R5).** Only after `cmp` exited 0.
+
+Limits that stay true even if every step passes:
+
+- Recognition stays `not_proven`: the worker marks every face unknown, and every P/A decision is human-made. A pass proves the workflow, not the recognition.
+- PostgreSQL has no TLS in Y. R4 [decided](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636) to keep it as an open gap in #59, recorded separately from the workflow and burst results. It is not a stop for this checkpoint.
+- The provenance evidence is indirect and does not prove the bytes in memory.
+- No step of this checkpoint has run on the real host yet, and nothing has run for A or B.
+
+### Witness record
+
+The collector of draft #215 needs a small `cirrus.witnessed-install` record. Its fields at `024184d` are in the [#215 template](https://github.com/nine11-tech/CIRRUS/blob/024184d1f0ae9be44660a0b5641696394e5a964c/docs/operations/runtime-provenance-draft.md#record-the-actual-witnessed-installation): commit Y, installation ID, context, observed namespace UID and Helm revision, `witnessedAt`, a different `operator` and `witness`, `cleanCheckout: true`, and `evidenceReference`.
+
+- **Who.** R1, the witness, writes it only from values seen on the screen. R5, the operator, checks it. R1 keeps the original bytes outside both checkouts and gives a copy to the collector operator. Never write a password, a token or a Secret value in it.
+- **Order.** R5 posts the installation comment on #61 first. `evidenceReference` is the link of that comment.
+- **Time.** `witnessedAt` is the UTC time when the install command ended. Write it at that moment. Never change a time to make a check pass.
+- **Pending on #215, not decided:** at `024184d` the collector accepts `witnessedAt` only 0 to 30 minutes after Helm `last_deployed`, which is the start of the install. The install can take longer: the three post-install Jobs run one after the other, each with `activeDeadlineSeconds: 900`. [R5](https://github.com/nine11-tech/CIRRUS/pull/215#pullrequestreview-6576067472) and [R4](https://github.com/nine11-tech/CIRRUS/pull/215#pullrequestreview-6576077769) asked to replace the window, for example with a `helmLastDeployed` field copied exactly from Helm. This field is **not** in #215 yet, and the collector refuses a record with an extra field. Use the template of the reviewed collector commit. If the install ends more than 30 minutes after it started, stop and record it on #61.
+- **Repair.** A `helm upgrade` makes a new revision. It needs the same `--description` and a new witness record.
+
+### Check the provenance file before GO
+
+The runner reads the provenance file only after its seven inputs are present, and with a valid file it goes on to the TLS probe and the browser. So the runner itself cannot be used before GO. This check calls the runner's own `validateProvenance` with the same workload list, so `ok` means that the runner accepts the file at this moment. Run it from `apps/web` in the clean checkout of Y:
+
+```sh
+node --input-type=module -e '
+import { readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { configuredPins, validateProvenance } from "./scripts/run-acceptance.mjs";
+import { RUNNER_WORKLOADS } from "./scripts/deployment-acceptance.mjs";
+let r;
+try {
+  const listed = JSON.parse(readFileSync("../../config/release-checklist.json", "utf8")).required_image_workloads;
+  const commit = execFileSync("git", ["rev-parse", "--verify", "HEAD"], { encoding: "utf8" }).trim();
+  r = validateProvenance(JSON.parse(readFileSync(process.argv[1], "utf8")), await configuredPins(), commit,
+    { requiredWorkloads: [...new Set([...listed, ...RUNNER_WORKLOADS])] });
+} catch (error) { r = { status: "invalid", problems: ["provenance:unreadable"] }; }
+if (r.status === "invalid") r = { status: "blocked", reason: "deployment_input_invalid", problems: r.problems };
+console.log(r.status, r.reason ?? "", (r.problems ?? r.workloads ?? []).join(" "));
+process.exit({ ok: 0, failed: 1 }[r.status] ?? 2);' "<path to provenance.json>"
+```
+
+| Exit | Output | Meaning |
+| --- | --- | --- |
+| 0 | `ok` | The runner accepts the file now |
+| 1 | `failed` and the reason, for example `image_digest_mismatch students` | The deployment differs from Y. Stop. Never edit the file or a pin |
+| 2 | `blocked deployment_input_invalid` and the problems, or `blocked image_pin_missing` | The file is missing, unreadable, malformed, stale or from the future, or the checkout is not Y |
+
+Tested with synthetic files in a clean checkout of Y: right file `ok`; wrong digest `failed image_digest_mismatch`; commit X `failed provenance_commit_mismatch`; stale, unreadable or missing file `blocked`. Not tested on a real deployment.
+
+The runner counts 24 hours from `collectedAt` when it starts. A stale file gives `blocked`, `deployment_input_invalid` (`provenance.collectedAt:stale`), not `failed`. If GO, the roster or the workflow slips past 24 hours, run the collector again with a new file name. The witness record and the release stay the same, so no reinstall is needed. Then run this check again.
+
+### Results: failed or blocked
+
+Never turn one result into another by hand.
+
+- **Exit 1, `failed`** (something was checked and is wrong): `provenance_commit_mismatch`, `model_checksum_mismatch`, `image_digest_mismatch`, `image_reference_mismatch`, `image_reference_missing`, `tls_verification_failed` (for example a wrong CA), `csv_mismatch`, `login_refused`, `teacher_path_failed`, and `runner_error`, which is any exception in the runner.
+- **Exit 2, `blocked`** (something could not be checked): `deployment_input_missing`; `deployment_input_invalid`, which also covers a stale provenance file or one from the future, a tag-only image, and a credentials file that is not private; `image_pin_missing`; `service_unreachable` or `ui_unavailable`; `working_tree_dirty`; `certutil_missing`.
+- **Collector of draft #215 at `024184d`:** complete, stable wrong values are written with `evidence.observedMismatches`, so the runner answers `failed`. Missing, unready or unstable observations write no file. Record that as a collector refusal with its fixed message. The runner then answers `blocked` `deployment_input_missing`.
+- **The teacher credentials file** must belong to the user who runs the runner, give no access to the group or others, and lie outside every Git work tree, so never under `$HOME/cirrus-runner-y`. It is delivered privately.
 
 ### Agreed placement for the 3 January integration
 
@@ -91,8 +162,8 @@ The memory limits of the general pool add up to 4,160 of 5,120 MiB on dev, and t
 1. A new router owned by the CIRRUS project, attached to the external network. The router of `demo` stays unchanged.
 2. Temporary forward and SNAT rules on the DevStack host, only for `<CIRRUS router external IP>`, never for the whole external network. Outbound only: DNS to `<DNS resolver>`, NTP, HTTPS, and the TLS ports of Keystone and Swift. Port 80 stays closed. Save the exact rules and their removal commands for the [teardown](#removal).
 3. Security groups, default deny (**[NO PR]**): 22/tcp from `<runner IP>/32`; 6443/tcp from the two agents to the server; 10250/tcp and 8472/udp between the three nodes only.
-4. The gateway floating IP is on the port of `cirrus-general`. 443/tcp only from `<runner IP>/32`, the exact source address that R2 observes, and only during the run window.
-5. The existing runner machine is the only client: teacher's browser, acceptance runner, roster import and burst uploader. A client VM would leave 12.7% of the host memory free, below the 15% minimum.
+4. The gateway floating IP is on the port of `cirrus-general`. 443/tcp only from `<runner IP>/32`, and only during the run window. `<runner IP>` is the source that the gateway actually sees from the Kali VM, measured by R2. NAT can change it, so never take `192.168.204.128` on trust.
+5. The runner machine is the agreed Kali VM next to DevStack, eth0 `192.168.204.128` ([R2, 29 December](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8186818678); [R1, 31 December](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8258892397)). It is the only client: teacher's browser, acceptance runner, roster import and burst uploader. The R1 PC is for preparation and witnessing only and gets no gateway rule. A new client VM would leave 12.7% of the host memory free, below the 15% minimum.
 6. **Outbound access of the general worker.** R4 [approved it on 29 December](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8182883660): the temporary host rules of point 2 also allow the floating IP /32 of `cirrus-general`, for the same destinations and ports only. R2 posts the exact rules and the observed source first, and removes them at teardown.
 7. **Pending check (R2).** Before the run, R2 confirms the source address of the runner and that it reaches the gateway floating IP on 443. **If R2 cannot confirm it, the run is blocked.** Never widen the rule.
 8. **Pending test (R2).** Pods also call the gateway (option A on [#61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8092366136)), probably from another source address. R4 allows one more rule, in this order:
@@ -106,7 +177,7 @@ The memory limits of the general pool add up to 4,160 of 5,120 MiB on dev, and t
 
    4. If the probe fails, R2 removes the rule immediately. No other pod, subnet or port 80 rule. Without a working path, creating a session answers 503.
 
-The runner machine must be Linux, or a Linux container or WSL on it: the roster helper [needs it](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8164401782). Prepare it before the run (R1): the clone at commit Y with its dependencies, Node, the pinned Chromium, `certutil` and the frozen inputs, each checked with its checksum. If the system blocks Chromium's sandbox, load an AppArmor profile for it. Check the clock, because TLS dates and the provenance age depend on it. The runner tests must pass there with zero skipped.
+The runner machine must be Linux: the roster helper [needs it](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8164401782). Prepare the Kali VM before the run (R1): the checkout `$HOME/cirrus-runner-y`, clean at exactly `ae45818cf5fcca7cc5d3bc69c3498864c1ecdc1c`, with its dependencies, the pinned Node and Chromium, `certutil` and the frozen inputs, each checked with its checksum. If the system blocks Chromium's sandbox, load an AppArmor profile for it. Check the clock, because TLS dates and the provenance age depend on it. The 56 runner tests must pass **on the VM** with zero skipped. The runs on the R1 PC do not count. Still **[OPEN]**: who types the commands on the VM, and R3's access to it for the roster import.
 
 ### Frozen inputs
 
@@ -167,7 +238,7 @@ The runner checks that its own commit equals `commitSha`. It does not check what
 - The pin is the index digest. The collector copies the digest from the pod's `imageID` and never from `versions.toml`. An image pulled by platform digest or imported from a tar file shows another value and fails. Pull the pinned reference on the node, restart the pod and collect again.
 - `teacher-web` is compared too, and Y pins it like the five services.
 
-The label gives X, so it cannot fill `commitSha`, which is Y. For #71, R4 [accepts indirect evidence](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636) for this checkpoint: a witnessed clean checkout of Y, Y in the Helm release description, the model hashes from the running pod and the worker's startup log. State the limit next to it: this does not prove the bytes in memory. None of this evidence has been collected yet. The runner still needs a valid provenance file, and [#215](https://github.com/nine11-tech/CIRRUS/pull/215) does not produce one.
+The label gives X, so it cannot fill `commitSha`, which is Y. For #71, R4 [accepts indirect evidence](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636) for this checkpoint: a witnessed clean checkout of Y, Y in the Helm release description, the model hashes from the running pod and the worker's startup log. State the limit next to it: this does not prove the bytes in memory. None of this evidence has been collected yet. The runner still needs a valid provenance file. Draft [#215](https://github.com/nine11-tech/CIRRUS/pull/215) writes it from the [witness record](#witness-record) and the running cluster. Nobody writes digests into it by hand. #215 is not merged and has not run on a cluster.
 
 ### Open decisions and owners
 
@@ -175,10 +246,11 @@ R1 proposed names on [#61](https://github.com/nine11-tech/CIRRUS/issues/61#issue
 
 | Still open | State |
 | --- | --- |
-| **[OPEN]** Source address of the runner machine, and proof that it reaches the floating IP on 443 | R2 [gave the address of the Kali VM](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8186818678) on 29 December. The source that the gateway sees and the HTTPS path are not measured. The run is blocked without them |
+| **[OPEN]** Source address of the runner machine, and proof that it reaches the floating IP on 443 | R2 [gave the address of the Kali VM](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8186818678) on 29 December. R1 [asked R2](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8258892397) on 31 December to confirm the VM and its free disk and to measure the source that the gateway sees. Not answered yet. The run is blocked without it |
+| **[OPEN]** Who types the commands on the Kali VM, and R3's access to it for the roster | R1 [asked R2](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8258892397): R1 through a private remote access, or R2 while R1 watches |
 | **[OPEN]** Service, validation and roster administrator accounts in the CIRRUS project | The project is `alt_demo`, ID `b5becbbcfc094ebebb5fac111a92bf65` ([R2](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8186818678)). R2 has not confirmed that the accounts exist |
 | **[OPEN]** Fresh reading of the free host memory | R2 [measured the Kali VM](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8186818678), not the host. R5 [still needs the host reading](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8235630246) |
-| **[OPEN]** Start time of the live test | R4 [asked the team](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636) to agree on it on #61 |
+| **[OPEN]** Date of the live test | Proposed: go/no-go 2 January at 19:30, live run 3 January. R5 [accepted](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8259196257). R4 has not confirmed |
 
 | Settled by 30 December | Decision or owner | Still to do |
 | --- | --- | --- |
@@ -189,8 +261,8 @@ R1 proposed names on [#61](https://github.com/nine11-tech/CIRRUS/issues/61#issue
 | PostgreSQL TLS | [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636): stays an open gap in #59. PostgreSQL in Y [has no TLS](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8235630246) | Record it separately from the workflow and burst results |
 | Similarity threshold | [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8102452975): `0.5`. It is not calibrated and it never decides attendance: the teacher enters and confirms every P/A | Set in the values template |
 | Extra 443 rule for pods | [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8130821510): one /32, then the HTTPS probe at once, and removal if it fails | R2 observes the source, adds the rule and tests |
-| Roster import | [R3 accepted](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8161593908), on the runner machine | R2 gives access to the machine |
-| Client path | [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8130821510): no client VM. The runner machine is the browser, roster-import and burst client | R2 confirms its address and the path |
+| Roster import | [R3 accepted](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8161593908), on the Kali VM, after GO | R2 gives access to the VM |
+| Client path | [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8130821510): no new client VM. The Kali VM is the browser, roster-import and burst client | R2 confirms its address and the path |
 | Files that change in Y | [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8130821510): the three pin files and evidence or runbook documentation | Done: only the three pin files changed |
 | End of the run window | [R4](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8130821510): `2027-01-09T23:59:59Z` | Pass it as `--valid-until` |
 | Kafka CA and broker certificate | [R5 accepted](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098936393) | Tools on dev (#209) |
@@ -208,7 +280,7 @@ The #209 tools have run offline and in a [local k3s rehearsal](https://github.co
 | R1 | Pinned [X and Y](#candidate-commits-x-and-y) that contain every code item below. Approved script and guide bytes. Named independent tester who is not an operator. Frozen performance plan signed with R4/R5. | X and Y are confirmed. Script and guide **[WITH #218]**. Plan in S04-09 / #70. |
 | R1 | S04-07 runner with a live deployment mode. | In Y, and **[WITH #218]** for dev. Not run against a deployment. |
 | R2 | On the host: teacher group and user, `attendance-service` and `recognition-service` users, validation user, and the [Keystone policy change](../../services/auth/README.md#keystone-policy-for-the-two-group-lookups). Without the policy change every teacher request ends in 503. `cirrus-admin` role, group and user for the [roster](#roster). Project and user IDs sent privately. | Code on dev (#191, #204). Host setup [asked on #61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8097727807), not confirmed. |
-| R2 | [Network](#network-and-client-position) with its security group rules. Heat create/delete and Terraform destroy commands (S03-20 / #57). S04-10 collector (#71): the runner does not start without its provenance file. | Heat syntax on dev (#201). Draft #215 for the collector, not complete. **[NO PR]** for the rest |
+| R2 | [Network](#network-and-client-position) with its security group rules. Heat create/delete and Terraform destroy commands (S03-20 / #57). S04-10 collector (#71): the runner does not start without its provenance file. | Heat syntax on dev (#201). Draft #215 writes the provenance file; reviews ask for changes before live use. **[NO PR]** for the rest |
 | R3 | Attendance and finalizer factories, runtime, roster helper and the twelve migrations. Confirmation that the frozen roster will be loaded. The retention worker accepts only its own synthetic object names. | Code on dev (#202). R3 [checked the three frozen files on Y](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8231799314) and [waits for the GO](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237823358) before the import. |
 | R3 | S04-11 command ledger (#72) and the S03-23 failover procedure (#60). | **[NO PR]** for the ledger. #206 on dev prepares the failover. |
 | R4 | Identity matching in the real worker, tested on a labelled synthetic image. A saved result replayed after a crash. For 3 January the team uses [manual P/A decisions](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8073415745) instead of matching. | **[NO PR]** |
@@ -220,7 +292,7 @@ The #209 tools have run offline and in a [local k3s rehearsal](https://github.co
 
 ### Go/no-go before each run
 
-R1 records the following check in `<run_id>/preflight/go-no-go.md` with names and UTC time. The run starts only when every line is yes. Run 2 also requires the sealed run 1 capture and its verified teardown.
+For the Sprint 3 checkpoint, follow the [order on #61](#sprint-3-checkpoint-order-on-61): there the GO comes after the install, the witness record and the provenance check, and before the roster. For runs A and B, R1 records the following check in `<run_id>/preflight/go-no-go.md` with names and UTC time. The run starts only when every line is yes. Run 2 also requires the sealed run 1 capture and its verified teardown.
 
 1. X and Y are recorded and the [X/Y checks](#candidate-commits-x-and-y) pass. Every [NO PR] item above that is code is closed by a reviewed change in the candidate. `make validate` and `make test` pass on Y.
 2. In the checkout of Y, `make release-values-check VALUES=<approved values>` exits 0, so no pending value and no image placeholder remains.
@@ -232,7 +304,7 @@ R1 records the following check in `<run_id>/preflight/go-no-go.md` with names an
 
 Before phase 8, also check: R2 confirmed the path from the runner machine, the pod probe passed, the [Kafka restart test](#install) passed, the gateway certificate verifies from the runner machine, the teacher can sign in, the [roster](#roster) is verified, and the provenance file is less than 24 hours old.
 
-For the checkpoint, R1 [proposed](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8097841236) not to start if the deployed commit, the pod path, the certificate, the teacher login or the roster is not ready, and R5 [agreed](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098936393). R4 [decided](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636) on the evening of 31 December and the synthetic fallback. R5 [listed what is still needed](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237719442) before the run.
+For the checkpoint, R1 [proposed](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8097841236) not to start if the deployed commit, the pod path, the certificate, the teacher login or the roster is not ready, and R5 [agreed](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098936393). R4 [decided](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636) the synthetic fallback. The 31 December attempt did not start; the new date is proposed, see above. R5 [listed what is still needed](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237719442) before the run.
 
 Record the decision as GO, rehearsal-only or NO-GO. Never relabel a rehearsal as an acceptance run afterwards.
 
@@ -248,10 +320,10 @@ Before run 1, tear down the previous integration environment. Before run 2, tear
 | 4. Heat, Nova guests and [network](#network-and-client-position) | R2/R5 | Step 3 below. **[NO PR]** for the live stack command and the security group rules. | ____ / ____ | ____ / ____ |
 | 5. k3s nodes Ready | R5/R2 | [k3s bootstrap](../../docs/operations/k3s-bootstrap.md) | ____ / ____ | ____ / ____ |
 | 6. Release images, Helm release, Jobs, gateway and autoscaling | R5/R3 | [Install order](#install) and steps 4–5 below. | ____ / ____ | ____ / ____ |
-| 7. Security and provenance checks, then the [roster](#roster) | R2–R5 | Step 6 below. R3 imports the roster. | ____ / ____ | ____ / ____ |
+| 7. Security and provenance checks, GO, then the [roster](#roster) | R2–R5 | Step 6 below. R3 imports the roster only after GO. | ____ / ____ | ____ / ____ |
 | 8. Teacher workflow, mandatory tests and negatives | R1 | Step 7 below, with the runner in Y | ____ / ____ | ____ / ____ |
 | 9. Performance and burst | R4/R5 | Step 8 below. R5 operates the burst. | ____ / ____ | ____ / ____ |
-| 10. Collector, walkthrough, recording and backup | R1/R2 | Step 9 below. **[NO PR]** for the collector. | ____ / ____ | ____ / ____ |
+| 10. Collector, walkthrough, recording and backup | R1/R2 | Step 9 below. Collector: draft #215, not merged. | ____ / ____ | ____ / ____ |
 | 11. Teardown to verified clean | R5 → R3/R4 → R2 | Step 10 below | ____ / ____ | ____ / ____ |
 
 ### Criteria to steps and evidence files
@@ -261,7 +333,7 @@ Paths are relative to `.local/release-evidence/<run_id>/` unless they start with
 | Issue and criterion | Step | Evidence file | Not provable in these runs |
 | --- | --- | --- | --- |
 | #68 Runner rejects a mismatched P/A export | Local rehearsal `--flip-pa` and the negative CSV case in step 7 | `runner/flip-pa-report.json`, `export/altered-cmp.txt` | The live runner path is in Y but has not run against a deployment. Until then, only the fixture rejection and the manual `cmp` are provable. |
-| #68 Report records commit SHA, model checksum and image digests | Step 7 runner, step 6 provenance | `runner/report.json`, `provenance/runtime.json` | Yes until the S04-10 collector (#71) gives the observed values from a real run. |
+| #68 Report records commit SHA, model checksum and image digests | Step 7 runner, step 6 provenance | `runner/report.json`, `provenance/runtime.json` | Yes until the S04-10 collector (#71, draft #215) gives the observed values from a real run. |
 | #69 Keyboard, error and access-control UI scenarios against fixture responses | Local S04-08 checks, not a deployment step | `docs/evidence/sprint-4/S04-08.md` | Yes: the criterion is defined on fixtures. Live negatives in step 7 add evidence but do not replace it. |
 | #69 UX bugs tracked with severity and resolution | Walkthrough in step 9 feeds the tracker | `walkthrough/ux-findings.md` | Yes: the runs only report bugs. Their resolution is tracked outside the runs. |
 | #76 Checklist tested on complete and incomplete samples | Local synthetic rehearsal below | `docs/evidence/sprint-4/S04-15.md` | Yes: this is a fixture criterion. |
@@ -269,7 +341,7 @@ Paths are relative to `.local/release-evidence/<run_id>/` unless they start with
 | #78 Every box and arrow matches a deployed component or a documented limitation | Inventory from steps 3–6, post-run renderer | `inventory/` | Yes: #156 renders only synthetic input, and no observed renderer is reviewed yet. |
 | #78 High-resolution SVG/PNG in report and slides | Post-run completion | `docs/` deliverables | Yes: post-run. |
 | #79 Both runs pass 100% of mandatory tests and the frozen performance targets | Steps 7–8 | `runner/report.json`, `export/cmp.txt`, `negatives/`, `performance/samples.csv`, `performance/plan-approval.json` | Yes unless the runner live path, the frozen plan (#70) and identity matching land. Without matching, `recognition-from-swift` can show detection only and every P/A decision is human-made. |
-| #79 Two real evidence bundles map each brief requirement and record commit, model and image digests | Step 9 collector, step 6 provenance | `collector/`, `provenance/runtime.json` | Yes until the S04-10 collector exists (#71). |
+| #79 Two real evidence bundles map each brief requirement and record commit, model and image digests | Step 9 collector, step 6 provenance | `collector/`, `provenance/runtime.json` | Yes until the S04-10 collector (#71, draft #215) is merged and has run on the real deployment. |
 | #79 An independent tester follows the runbook and guide, with final screenshots and limitations | Step 9 walkthrough | `walkthrough/record.md`, `walkthrough/screens/` | Provable if the tester and the approved guide bytes are pinned. |
 | #80 Video of at most 10 minutes: photo → Swift → recognition → Kafka → PostgreSQL → roster → P/A | Step 9 source recording on the selected run | `recording/reference.json` with SHA-256 | Partly: the source recording can be captured, but the final video is post-run. The recognition leg shows unknowns until identity matching lands. |
 | #80 Backup snapshot restores a working demo, recording stored with the report | Pre-teardown backup in step 10, restore after both runs | `backup/reference.json`, restore record | Yes: the restore happens after both runs in a separate context. |
@@ -322,11 +394,11 @@ Execute this sequence twice on the same designated PC. Start B only after A's ev
 | 2. Terraform | **R2.** Provision network/image and private Swift containers using separate candidate-documented working directories and fresh state. Follow the documented locked init and validation. Verify the signed dated qcow2 checksum, scope the plans to the new project, review each saved plan before its approved apply and repeat the apply for the no-change check. [Network/image](../../docs/operations/network-image-provisioning.md) · [Swift modules](../../docs/operations/swift-containers.md) · [Historical plan sequence](../../docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md) | Redacted plan/apply and no-change evidence, correct private ACLs, network/subnet/security-group settings and Glance properties. Verify approved guest routing and egress before provisioning workloads. State and raw plans stay protected outside the evidence bundle. |
 | 3. Heat and Nova | **R2 with R5.** **[NO PR]** for the live stack create/delete command (S03-20 / #57). Apply the [network plan](#network-and-client-position) and test it from a disposable guest first. Feed the verified Terraform image, network and security group and the reviewed keypair/flavors to the candidate Heat procedure. Compare stack outputs and events to Nova inventory and boot status. [Heat contract](../../docs/operations/heat-guest-lifecycle.md) | Completed stack, three expected guests on the intended network/image, correct placement and actual guest RAM within budget. |
 | 4. Kubernetes and Helm | **R5 with R2/R3.** Bootstrap the approved k3s guest roles and pass the [k3s bootstrap](../../docs/operations/k3s-bootstrap.md) `--health` check. Verify context, Ready nodes, versions and storage. Then follow the [install order](#install). Inspect release status, Jobs, rollout, pods, services, ingress, persistent volumes and runtime image IDs. Only Auth, Students, Attendance, recognition-api and teacher-web have a readiness probe. For the others Ready means only that the container started, so read their logs. | Five healthy services, PostgreSQL, Kafka, teacher-web and gateway. Match the approved digest map for all required workload IDs and any additional candidate images (migrations, teacher-web), using the index digests shown in `imageID` rather than tags. Capture candidate CI and tracked-secret check results. |
-| 5. PostgreSQL and Kafka | **R3 / R5.** The `cirrus-migrations` Job applies the twelve migrations in [migrate.py](../../database/migrate.py) order, then `cirrus-database-roles` sets the six roles described in the [chart README](../../infrastructure/kubernetes/README.md): `students_api`, `attendance_api`, `attendance_finalizer`, `notifications_worker`, `recognition_worker` and `recognition_api`. One PostgreSQL and one Kafka broker. `make ha-postgresql` and `make ha-kafka` are local rehearsals only. R3 verifies TLS connection (**[NO PR]**: the chart has no PostgreSQL TLS), reviewed schema migration history and role-scoped queries, data durability and replication. Use the migration procedure in the [PostgreSQL runbook](../../docs/operations/postgresql.md). R5 verifies TLS broker/API readiness, quorum, versioned topic/group/DLQ inventory, consumption and lag using the candidate's live probes. | Structured records with Swift references only, no direct cross-service writes, working consumer paths, and readiness observations. Local PostgreSQL and Kafka checks cannot certify these endpoints. [Topic catalogue](../../infrastructure/kafka/topics.json) |
-| 6. Security and runtime provenance | **R2/R3/R4/R5.** R2 verifies private Swift, object expiry and expirer, scoped service credentials and anonymous denial for existing objects. R3 checks the teacher grant and validator scope with R2 before testing Keystone module/action authorization. R4 verifies storage encryption with the [encryption-at-rest checks](../../docs/operations/encryption-at-rest.md) and SHA-256 of both loaded model files against the candidate model lock including Hugging Face revisions. R5 checks that gateway, PostgreSQL and Kafka verify peer names (Kafka TLS is in the chart, PostgreSQL TLS is **[NO PR]**) and trust chains and refuse plaintext, and records running digests. R2 writes the eleven running digests and the eleven pod spec references to the provenance file, and the runner compares both with `versions.toml` at Y. R1 confirms the clean checkout of Y. | Save minimal evidence from the [Swift transcript evaluator](../../docs/operations/swift-security-verification.md), [TLS cases](../../scripts/tls/README.md) and [model lock](../../services/recognition/experiments/models.lock.json). A configured pin, a dead endpoint, or arbitrary Swift metadata cannot establish enforcement or runtime provenance. |
+| 5. PostgreSQL and Kafka | **R3 / R5.** The `cirrus-migrations` Job applies the twelve migrations in [migrate.py](../../database/migrate.py) order, then `cirrus-database-roles` sets the six roles described in the [chart README](../../infrastructure/kubernetes/README.md): `students_api`, `attendance_api`, `attendance_finalizer`, `notifications_worker`, `recognition_worker` and `recognition_api`. One PostgreSQL and one Kafka broker. `make ha-postgresql` and `make ha-kafka` are local rehearsals only. R3 verifies TLS connection (**[NO PR]**: the chart has no PostgreSQL TLS; for this checkpoint R4 keeps it as an open gap in #59, not a stop), reviewed schema migration history and role-scoped queries, data durability and replication. Use the migration procedure in the [PostgreSQL runbook](../../docs/operations/postgresql.md). R5 verifies TLS broker/API readiness, quorum, versioned topic/group/DLQ inventory, consumption and lag using the candidate's live probes. | Structured records with Swift references only, no direct cross-service writes, working consumer paths, and readiness observations. Local PostgreSQL and Kafka checks cannot certify these endpoints. [Topic catalogue](../../infrastructure/kafka/topics.json) |
+| 6. Security and runtime provenance | **R2/R3/R4/R5.** R2 verifies private Swift, object expiry and expirer, scoped service credentials and anonymous denial for existing objects. R3 checks the teacher grant and validator scope with R2 before testing Keystone module/action authorization. R4 verifies storage encryption with the [encryption-at-rest checks](../../docs/operations/encryption-at-rest.md) and SHA-256 of both loaded model files against the candidate model lock including Hugging Face revisions. R5 checks that gateway, PostgreSQL and Kafka verify peer names (Kafka TLS is in the chart, PostgreSQL TLS is **[NO PR]**) and trust chains and refuse plaintext, and records running digests. The S04-10 collector (draft #215) writes the eleven running digests and the eleven pod spec references to the provenance file from the running pods, never from `versions.toml`, and the runner compares both with `versions.toml` at Y. Nobody writes them by hand. R1 confirms the clean checkout of Y. | Save minimal evidence from the [Swift transcript evaluator](../../docs/operations/swift-security-verification.md), [TLS cases](../../scripts/tls/README.md) and [model lock](../../services/recognition/experiments/models.lock.json). A configured pin, a dead endpoint, or arbitrary Swift metadata cannot establish enforcement or runtime provenance. |
 | 7. Full workflow and negatives | **R1 with R2–R5.** On the runner machine, run the S04-07 deployment entry point from a clean checkout of Y. Any other commit, X included, stops it with `provenance_commit_mismatch`. A wrong image stops it with `image_digest_mismatch` or `image_reference_mismatch`. Exit 1 is a failed run, exit 2 means that an input, a pin, a service or a tool is missing. A report counts as evidence only with `deploymentEvidence: true`, which also needs the golden CSV. Execute all mapped mandatory tests including the scenario below. Capture original runner report, exact export, negative assertions and sanitized traces. | All mandatory tests report pass. Zero skipped/blocked/flaky cases. Byte comparison succeeds. |
 | 8. Performance and recovery | **R4 with R5/R3.** Run the frozen workload, capture samples and verify burst behavior with [burst_collect.py](../../scripts/kubernetes/burst_collect.py), using `--tls-ca /etc/kafka/ca/ca.pem`. The [uploader](../../infrastructure/kubernetes/autoscaling/README.md#collecting-the-capture) runs on the runner machine with `--ca-file`, and the collector runs where `kubectl` works. Copy the reviewed CSV to the collector before the start, and `uploads.json` as soon as the uploader has marked it complete, before the collector's timeout. R5 [operates the burst and makes this copy](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8098936393). It has not been timed. Execute the separately approved S03-23 failover procedure on the disposable candidate or validate its qualifying checkpoint evidence before relying on it. | Both measurements and thresholds available, performance passes, zero lost burst jobs, recovery evidence and limitations recorded. |
-| 9. Per-run capture | **R1 / R2 with R5.** The independent tester follows the workflow on one live run. R3 with R5 records the S03-14 correlation and alert observations. R2 runs S04-10 (**[NO PR]**, #71) separately for A and B and preserves the original collector output. On the selected demo source run, capture the live recording and preserve the authorized backup before teardown. | The runner and collector succeeded and applicable live evidence is reviewable. Record pending post-run deliverables and preserve the producer records. |
+| 9. Per-run capture | **R1 / R2 with R5.** The independent tester follows the workflow on one live run. R3 with R5 records the S03-14 correlation and alert observations. R2 runs S04-10 (#71, draft #215) separately for A and B and preserves the original collector output. On the selected demo source run, capture the live recording and preserve the authorized backup before teardown. | The runner and collector succeeded and applicable live evidence is reviewable. Record pending post-run deliverables and preserve the producer records. |
 | 10. Teardown | **R5 → R3/R4 → R2.** Follow the reverse dependency order below. Record UTC finish after cleanup verification and seal the capture including the teardown record. | Before B, verify A's cleanup and custody of its preserved artifacts. Begin post-run completion after both teardowns. |
 
 ### Kubernetes install and removal order
@@ -362,7 +434,7 @@ Keep every key, password, ID and the values file in one private folder outside t
    openssl x509 -in "$PRIVATE/gateway-ca/ca.pem" -noout -fingerprint -sha256
    ```
 
-   Give the gateway `ca.pem` to R1, and the fingerprint through another channel. R1 compares both.
+   Give the gateway `ca.pem` to R1, and the fingerprint through another channel. The CA file must end up on the Kali VM, and R1 compares the fingerprint there, against the copy that the runner uses.
 
    Module scopes and service map. Write `$PRIVATE/ids.json` with the IDs from R2. The module and the role are always these names, because the frozen roster and the teacher's Keystone role use them:
 
@@ -389,7 +461,7 @@ Keep every key, password, ID and the values file in one private folder outside t
    ```
 
    `<Keystone host>` is a name in the Keystone certificate that the cluster can resolve. The TriggerAuthentication gives KEDA the CA from `cirrus-kafka-ca`.
-4. **Images and values (R5).** In a clean checkout of X, build, publish and pin all seven images. The registry login comes from the environment or `docker login`, never from an argument. The sign-in form of teacher-web is pre-filled with the project ID and stays editable. The chart has no pull secret, so all seven packages are public. Docker needs buildx for amd64 and arm64.
+4. **Images and values (R5).** **Done for X and Y:** R4 published the seven images on 29 December, and Y pins them. Keep this step only for a new candidate. At Y, `publish_service_images.py --verify` asks the registry for `pull,push` and gets 403 without a login; the fix (#217) is on dev, not in Y. For Y, use the pull-only reads posted on #61. In a clean checkout of X, build, publish and pin all seven images. The registry login comes from the environment or `docker login`, never from an argument. The sign-in form of teacher-web is pre-filled with the project ID and stays editable. The chart has no pull secret, so all seven packages are public. Docker needs buildx for amd64 and arm64.
 
    ```sh
    export VITE_KEYSTONE_PROJECT_ID=<project ID>
@@ -418,24 +490,29 @@ Keep every key, password, ID and the values file in one private folder outside t
 6. **Release.** First check that each node has the images. The kubelet sees only images pulled through CRI: an image pulled with `ctr` can be invisible to it, and an imported tar file has no digest. On the integration host, in the checkout of Y, write the nine pins of the chart, and copy the file to both agents:
 
    ```sh
-   sed -nE 's/^current = "((ghcr\.io\/nine11-tech\/cirrus-|postgres:|apache\/kafka:)[^"]*)"$/\1/p' infrastructure/versions.toml > "$PRIVATE/pins.txt"
-   wc -l < "$PRIVATE/pins.txt"     # must print 9
+   sed -nE 's/^current = "((ghcr\.io\/nine11-tech\/cirrus-|postgres:|apache\/kafka:|ghcr\.io\/kedacore\/)[^"]*)"$/\1/p' infrastructure/versions.toml > "$PRIVATE/pins.txt"
+   python3 -c 'import tomllib; e = tomllib.load(open("infrastructure/versions.toml", "rb"))["images"]["traefik"]; print(e["k3s_reference"] + "@" + e["current"].split("@")[1])' >> "$PRIVATE/pins.txt"
+   wc -l < "$PRIVATE/pins.txt"     # must print 13
    ```
 
-   On `cirrus-general` use the whole file. On `cirrus-recognition` keep only the `cirrus-recognition` line. Every line must start with `ok`. If one does not, do not install.
+   The file holds the nine chart pins, the three KEDA pins and Traefik under the name that k3s uses. Copy it to each node. On `cirrus-general` use the whole file. On `cirrus-recognition` keep only the `cirrus-recognition` line, plus the KEDA and Traefik lines if `kubectl get pods -A -o wide` shows them there. Set `PINS` to the copy on that node. Every line must start with `ok`. If one does not, do not install.
 
    ```sh
+   PINS=<absolute path of pins.txt on this node>
    while read -r ref; do
      sudo k3s crictl pull "$ref" </dev/null >/dev/null
      sudo k3s crictl inspecti -q "$ref" </dev/null >/dev/null 2>&1 && echo "ok $ref" || echo "MISSING $ref"
-   done < pins.txt
+   done < "$PINS"
    ```
 
    Then install. Helm creates everything together, then runs the post-install Jobs: `cirrus-kafka-topics` and `cirrus-migrations`, then `cirrus-database-roles`. Do not use `--wait` or `--atomic`: Helm would wait for the services before running the Jobs they need.
 
+   The command is [fixed on #61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8239758461). It must have `--description` with the full Y. Without it Helm writes `Install complete`, the #215 collector refuses the release, and only a `helm upgrade` revision with a new witness record can repair it. The witness checks the option on the screen before R5 presses Enter, then writes the UTC time when the command ends (see the [witness record](#witness-record)).
+
    ```sh
    helm --kube-context <context> install cirrus infrastructure/kubernetes/charts/cirrus \
-     --namespace cirrus -f "$PRIVATE/values-release.yaml" --timeout 20m
+     --namespace cirrus -f "$PRIVATE/values-release.yaml" --timeout 20m \
+     --description "Y=ae45818cf5fcca7cc5d3bc69c3498864c1ecdc1c"
    kubectl -n cirrus get jobs,pods,pvc
    kubectl -n cirrus rollout status <each StatefulSet and Deployment>
    ```
@@ -482,7 +559,7 @@ Keep every key, password, ID and the values file in one private folder outside t
 
 #### Roster
 
-After the release and the gateway check. The helper is on dev (#202). R3 runs it. The `cirrus-admin` steps come from the [Auth README](../../services/auth/README.md#roster-administrator) and have not been tried on a real Keystone.
+After the release, the gateway check, the provenance check and the GO of R4 on #61. Never before GO. The helper is on dev (#202). R3 runs it, on the Kali VM. The `cirrus-admin` steps come from the [Auth README](../../services/auth/README.md#roster-administrator) and have not been tried on a real Keystone.
 
 1. **Create and check (R2, cloud administrator).** `cirrus-module-scopes` must already list the module. Keep the shell open for the last step.
 
@@ -564,7 +641,7 @@ Then remove the platform in this order (R2). The exact host rules and their remo
    ```
 
 5. **Terraform.** Follow the teardown section below for Swift, network and image.
-6. **Client side.** Copy the evidence back first. Delete the credentials and tokens on the runner machine, and remove the gateway CA from every browser and client there.
+6. **Client side.** Scan the result folder on the Kali VM for the teacher credentials, then copy only that folder back, never the private folder. Delete the credentials and tokens on the runner machine, and remove the gateway CA from every browser and client there.
 7. **Identity and CA.** Revoke the run-window credentials as described below. Delete the group `cirrus-roster-admins` and the role `cirrus-admin`, and remove the validation user from the two Keystone policy rules, if this Keystone is kept. On the integration host, delete the private folder: `rm -rf -- "${PRIVATE:?}"`. It holds both CA keys, the passwords, the credentials and the values file.
 
 Record the UTC time and the check of each step in the teardown record.

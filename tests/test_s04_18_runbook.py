@@ -192,6 +192,113 @@ class RunbookTests(unittest.TestCase):
         for stale in ("Y does not exist", "[UNMERGED"):
             self.assertNotIn(stale, runbook)
 
+    def test_checkpoint_order_install_and_witness_follow_issue_61(self):
+        runbook = RUNBOOK_PATH.read_text(encoding="utf-8")
+        y = "ae45818cf5fcca7cc5d3bc69c3498864c1ecdc1c"
+        installs = re.findall(r"helm --kube-context <context> install cirrus [^`]*?(?=\n   [a-z]|\n```|\n   ```)", runbook)
+        self.assertTrue(installs)
+        for command in installs:
+            with self.subTest(install=command):
+                self.assertIn(f'--description "Y={y}"', command)
+                self.assertNotIn("--wait", command)
+                self.assertNotIn("--atomic", command)
+        self.assertIn("issues/61#issuecomment-8239758461", runbook)
+
+        order = runbook.split("### Sprint 3 checkpoint order on #61", 1)[1].split("\n### ", 1)[0]
+        steps = ("1. **#57 READY (R2).**", "2. **#58 install and witness record (R5 installs, R1 witnesses).**",
+                 "3. **Release health (R5).**", "4. **Runtime provenance (#71).**", "5. **GO (R4)** on #61.",
+                 "6. **Roster (R3).**", "7. **Teacher workflow and CSV (R1).**", "8. **Burst (R5).**")
+        positions = [order.index(step) for step in steps]
+        self.assertEqual(positions, sorted(positions))
+        for text in ("Never before GO", "Only after `cmp` exited 0", "do not start the next one",
+                     "issues/61#issuecomment-8239847109", "issues/61#issuecomment-8256600442",
+                     "Recognition stays `not_proven`", "open gap in #59", "does not prove the bytes in memory",
+                     "No step of this checkpoint has run on the real host yet"):
+            self.assertIn(text, order)
+        roster = runbook.split("#### Roster", 1)[1].split("####", 1)[0]
+        self.assertIn("GO of R4 on #61. Never before GO.", roster)
+        self.assertIn("then the [roster](#roster) | R2–R5 | Step 6 below. R3 imports the roster only after GO.", runbook)
+
+        witness = runbook.split("### Witness record", 1)[1].split("\n### ", 1)[0]
+        for text in ("`witnessedAt` is the UTC time when the install command ended", "Never change a time",
+                     "R1, the witness, writes it", "R5 posts the installation comment on #61 first",
+                     "outside both checkouts", "a new witness record"):
+            self.assertIn(text, witness)
+
+    def test_runner_is_the_kali_vm_and_dates_stay_proposed(self):
+        runbook = RUNBOOK_PATH.read_text(encoding="utf-8")
+        for text in ("Kali VM next to DevStack, eth0 `192.168.204.128`", "`$HOME/cirrus-runner-y`, clean at exactly",
+                     "The R1 PC is for preparation and witnessing only and gets no gateway rule",
+                     "never take `192.168.204.128` on trust", "The 56 runner tests must pass **on the VM**",
+                     "The runs on the R1 PC do not count", "compares the fingerprint there"):
+            self.assertIn(text, runbook)
+        for text in ("**Proposed date, not agreed:** go/no-go on 2 January at 19:30 and the live run on 3 January",
+                     "It stays **proposed** until R4 confirms it on #61", "R4 has not confirmed",
+                     "issues/61#issuecomment-8259196257"):
+            self.assertIn(text, runbook)
+        self.assertNotRegex(runbook, r"(?i)3 January[^.\n]*\b(agreed|confirmed by R4)\b")
+        for stale in ("The live test targets the evening of 31 December", "The existing runner machine",
+                      "writes no provenance report", "does not produce one", "done < pins.txt",
+                      "**[NO PR]** for the collector", "**[NO PR]**, #71", "R2 writes the eleven running digests",
+                      "9e62226b60dd0e12e006290cf1b05f7e49616ccd", "must print 9"):
+            with self.subTest(stale=stale):
+                self.assertNotIn(stale, runbook)
+
+    def test_witness_window_and_new_field_stay_pending_on_215(self):
+        runbook = RUNBOOK_PATH.read_text(encoding="utf-8")
+        paragraphs = [part for part in runbook.split("\n") if "helmLastDeployed" in part or "30 minutes" in part]
+        self.assertTrue(paragraphs)
+        for paragraph in paragraphs:
+            with self.subTest(paragraph=paragraph[:60]):
+                self.assertIn("**Pending on #215, not decided:**", paragraph)
+                self.assertIn("This field is **not** in #215 yet", paragraph)
+                self.assertIn("the collector refuses a record with an extra field", paragraph)
+        self.assertNotIn('"helmLastDeployed"', runbook)
+
+    def test_provenance_check_uses_the_runner_function_and_its_results(self):
+        runbook = RUNBOOK_PATH.read_text(encoding="utf-8")
+        section = runbook.split("### Check the provenance file before GO", 1)[1].split("\n### ", 1)[0]
+        snippet = section.split("```sh\n", 1)[1].split("```", 1)[0]
+        web = ROOT / "apps/web"
+        sources = {}
+        for names, module in re.findall(r"import \{ ([^}]+) \} from \"(\./scripts/[^\"]+)\"", snippet):
+            source = (web / module).read_text(encoding="utf-8")
+            sources[module] = source
+            for name in (item.strip() for item in names.split(",")):
+                with self.subTest(module=module, name=name):
+                    self.assertRegex(source, rf"export (async function|function|const) {name}\b|export \{{[^}}]*\b{name}\b")
+        self.assertEqual(len(sources), 2)
+        for path in re.findall(r'readFileSync\("(\.\./[^"]+)"', snippet):
+            self.assertTrue((web / path).is_file(), path)
+        for text in ('"rev-parse", "--verify", "HEAD"', "...RUNNER_WORKLOADS", 'reason: "deployment_input_invalid"',
+                     "process.exit({ ok: 0, failed: 1 }[r.status] ?? 2)", "catch (error)"):
+            self.assertIn(text, snippet)
+        self.assertIn("provenance.collectedAt:stale", section)
+        self.assertIn("no reinstall is needed", section)
+
+        runner = "".join((web / f"scripts/{name}").read_text(encoding="utf-8")
+                         for name in ("run-acceptance.mjs", "deployment-acceptance.mjs"))
+        results = runbook.split("### Results: failed or blocked", 1)[1].split("\n### ", 1)[0]
+        failed = re.findall(r"`([a-z_]+)`", results.split("- **Exit 1, `failed`**", 1)[1].split("\n", 1)[0])
+        blocked = re.findall(r"`([a-z_]+)`", results.split("- **Exit 2, `blocked`**", 1)[1].split("\n", 1)[0])
+        self.assertTrue(set(failed).isdisjoint(blocked))
+        expected_failed = {"provenance_commit_mismatch", "model_checksum_mismatch", "image_digest_mismatch",
+                           "image_reference_mismatch", "image_reference_missing", "tls_verification_failed",
+                           "csv_mismatch", "login_refused", "teacher_path_failed", "runner_error"}
+        expected_blocked = {"deployment_input_missing", "deployment_input_invalid", "image_pin_missing",
+                            "service_unreachable", "ui_unavailable", "working_tree_dirty", "certutil_missing"}
+        self.assertEqual(set(failed), expected_failed)
+        self.assertEqual(set(blocked), expected_blocked)
+        for reason in expected_failed | expected_blocked:
+            with self.subTest(reason=reason):
+                self.assertIn(f'"{reason}"', runner)
+        for reason in ("provenance_commit_mismatch", "model_checksum_mismatch", "image_digest_mismatch",
+                       "image_reference_missing", "image_reference_mismatch", "runner_error"):
+            self.assertRegex(runner, rf'status: "failed", reason: "{reason}"')
+        for reason in ("image_pin_missing", "deployment_input_missing", "deployment_input_invalid", "working_tree_dirty"):
+            self.assertRegex(runner, rf'status: "blocked", reason: "{reason}"')
+        self.assertIn("outside every Git work tree", results)
+
     def test_preliminary_fixture_rejects_each_blocking_condition(self):
         cases = (
             ("mandatory evidence", ("deployments", 0, "collector_artifact"),
