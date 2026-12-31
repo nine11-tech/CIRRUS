@@ -31,7 +31,7 @@ Our rules are in the \repo{docs/security/privacy.md}{privacy document} and the \
   \item \textbf{Synthetic data only.} No real student, no real class photo.
   \item \textbf{Minimization.} No image and no face embedding in Kafka or in the logs.
   \item \textbf{Human decision.} The machine proposes, the teacher decides.
-  \item \textbf{Limited retention.} Swift deletes the object on a set date. The database is cleaned only after it is observed that the object is gone (\repo{docs/evidence/sprint-3/S03-07.md}{28 tests}). This does not prove physical erasure or the erasure of backups.
+  \item \textbf{Limited retention.} Swift schedules object expiry; database cleanup occurs only after an observed API absence, not merely an elapsed deadline (\repo{docs/evidence/sprint-3/S03-07.md}{28 tests}). This does not prove physical erasure or the erasure of backups.
 \end{itemize}
 
 \textbf{We do not claim that CIRRUS complies with the GDPR.} Before any real photo, the following are missing: the agreement of the institution, a legal basis or explicit consent, the name of the data controller, the retention periods, the exercise of the rights of access and erasure, the study of whether an impact assessment is needed, and a roll call solution without biometrics.
