@@ -1,5 +1,8 @@
 # Final report and slides, December 31, 2026
 
+**The documents are in English since December 31. Pull before you edit, and write in English.**
+The source files keep their old names, so that your work does not conflict. Only the final files have English names.
+
 ## Team rule
 
 **Everyone commits directly to the branch `docs/final-delivery-1231`.**
@@ -36,8 +39,8 @@ On the GitHub website:
    and click the first build in the list. It takes a few minutes, or longer when GitHub is busy.
 6. At the bottom of the page, under **Artifacts**, download `cirrus-final-files`. You must be signed in to GitHub.
 
-The ZIP has the report, the teacher guide, the PowerPoint, and `APERCU-DIAPOSITIVES.pdf`, a quick preview
-of all slides.
+The ZIP has the report (`CIRRUS-report.pdf`), the teacher guide (`TEACHER-GUIDE.pdf`), the PowerPoint
+(`CIRRUS-slides.pptx`), and `SLIDES-PREVIEW.pdf`, a quick preview of all slides.
 
 A red build means that something needs a change. The build page says what, for example
 "Slide 7 (Khalid): text too long". The files are there too, so you can see the problem.
@@ -62,10 +65,10 @@ docker run --rm -v "${PWD}:/docs" $(docker build -q .)
 
 | File | What it is |
 | --- | --- |
-| [RAPPORT-CIRRUS.md](RAPPORT-CIRRUS.md) | The report |
-| [diapositives.toml](diapositives.toml) | The text of the 14 slides, one block per slide |
-| [GUIDE-ENSEIGNANT.md](GUIDE-ENSEIGNANT.md) | The teacher guide |
-| [LISEZ-MOI.txt](LISEZ-MOI.txt) | The first file the teacher opens in the final ZIP |
+| [RAPPORT-CIRRUS.md](RAPPORT-CIRRUS.md) | The report. Final file: `CIRRUS-report.pdf` |
+| [diapositives.toml](diapositives.toml) | The text of the 14 slides, one block per slide. Final file: `CIRRUS-slides.pptx` |
+| [GUIDE-ENSEIGNANT.md](GUIDE-ENSEIGNANT.md) | The teacher guide. Final file: `TEACHER-GUIDE.pdf` |
+| [LISEZ-MOI.txt](LISEZ-MOI.txt) | The first file the teacher opens in the final ZIP. Final file: `README.txt` |
 | [figures](figures) | The diagrams. Edit the `.dot` files: the build draws them again |
 | [presence-demo.csv](presence-demo.csv) | The synthetic attendance list on slide 8 |
 | [captures.json](captures.json) | The link and the SHA-256 of the screenshots |
@@ -122,7 +125,8 @@ If the download fails, the build shows grey boxes and a warning. If the SHA-256 
 
 ## Two gaps
 
-They are marked in red in the report as "À COMPLÉTER":
+They are marked in red in the report as "TO COMPLETE". The script of R1 refuses the final ZIP while one mark remains,
+in English or in French ("À COMPLÉTER"):
 
 1. The full names of the five members. R1 adds them in the final files.
 2. The original December 6 Terraform prompts. Paste the real text only. Do not write it again from memory.

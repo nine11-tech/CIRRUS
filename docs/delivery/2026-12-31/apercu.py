@@ -1,9 +1,9 @@
-"""Dessine le PPTX en PDF pour un apercu rapide : build/APERCU-DIAPOSITIVES.pdf.
+"""Draw the PPTX as a PDF for a quick preview: build/SLIDES-PREVIEW.pdf.
 
-    python3 -B apercu.py [FICHIER.pptx] [FICHIER.pdf]
+    python3 -B apercu.py [FILE.pptx] [FILE.pdf]
 
-Lit les formes, textes, tableaux et images du fichier PPTX. Couvre seulement ce que fait
-exporter_diapositives.py. PowerPoint peut montrer de petites differences.
+Reads the shapes, texts, tables and pictures of the PPTX file. Covers only what
+exporter_diapositives.py makes. PowerPoint can show small differences.
 """
 
 import base64
@@ -89,10 +89,10 @@ def text_html_cell(cell, w, h):
     return text_html(Frame, w, h, (cell.margin_left.pt, cell.margin_top.pt))
 
 
-def main(source=HERE / "build/CIRRUS-slides-enseignant.pptx", target=HERE / "build/APERCU-DIAPOSITIVES.pdf"):
+def main(source=HERE / "build/CIRRUS-slides.pptx", target=HERE / "build/SLIDES-PREVIEW.pdf"):
     deck = Presentation(source)
     pages = ["".join(shape_html(s) for s in slide.shapes) for slide in deck.slides]
-    html = ("<style>@page{size:960pt 540pt;margin:0}body{margin:0}"
+    html = ("<!doctype html><html lang=\"en-US\"><title>CIRRUS · Slide preview</title><style>@page{size:960pt 540pt;margin:0}body{margin:0}"
             "section{position:relative;width:960pt;height:540pt;break-after:page;overflow:hidden}"
             "section:last-child{break-after:auto}</style>"
             + "".join(f"<section>{p}</section>" for p in pages))

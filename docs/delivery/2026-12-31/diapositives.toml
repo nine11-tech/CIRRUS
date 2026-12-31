@@ -1,263 +1,263 @@
-# Texte des diapositives CIRRUS. Un bloc par diapositive.
-# Modifier seulement le texte entre guillemets. Garder les guillemets, les virgules et les crochets.
-# Ne pas changer "speaker", "layout" et "tag" : ils choisissent la personne, la mise en page et le bandeau.
-# Les noms sont dans noms.json. Si un texte est trop long, exporter_diapositives.py le signale.
+# Text of the CIRRUS slides. One block per slide.
+# Change only the text between the quotes. Keep the quotes, the commas and the brackets.
+# Do not change "speaker", "layout" and "tag": they choose the person, the page layout and the label.
+# The names are in noms.json. If a text is too long, exporter_diapositives.py says so.
 
-title = "CIRRUS · Groupe 5 · Démonstration locale synthétique"
-course = "Architecture des services cloud · Groupe 5"
+title = "CIRRUS · Group 5 · Local synthetic demonstration"
+course = "Cloud services architecture · Group 5"
 
 [roles]
-R1 = "Produit et interface"
-R2 = "OpenStack et infrastructure"
-R3 = "Données et présence"
-R4 = "Reconnaissance et vie privée"
-R5 = "Plateforme, Kafka et tests"
+R1 = "Product and interface"
+R2 = "OpenStack and infrastructure"
+R3 = "Data and attendance"
+R4 = "Recognition and privacy"
+R5 = "Platform, Kafka and tests"
 
 
-# ===== Diapositive 1 · Abderrahman =====
+# ===== Slide 1 · Abderrahman =====
 [[slides]]
 speaker = "R1"
 layout = "cover"
 title = "CIRRUS"
-subtitle = "De la photo de classe à une présence validée par l’enseignant"
-edition = "Groupe 5 · Démonstration locale synthétique · 31 décembre 2026"
-defense = "Soutenance prévue le 15 janvier 2027"
+subtitle = "From a class photo to attendance validated by the teacher"
+edition = "Group 5 · Local synthetic demonstration · December 31, 2026"
+defense = "Defense planned for January 15, 2027"
 
 
-# ===== Diapositive 2 · Abderrahman =====
+# ===== Slide 2 · Abderrahman =====
 [[slides]]
 speaker = "R1"
 layout = "journey"
 tag = "demo"
-title = "Le parcours de l’enseignant"
-captions = ["1 · Connexion", "2 · Module autorisé", "3 · Liste officielle figée pour la séance"]
-source = "Captures du 30 décembre 2026, étapes 01, 02 et 05 · révision 3deb333, PR #218 en brouillon"
+title = "The teacher’s workflow"
+captions = ["1 · Sign-in", "2 · Authorized module", "3 · Official roster, frozen for the session"]
+source = "Screenshots of December 30, 2026, steps 01, 02 and 05 · revision 3deb333, draft PR #218"
 
 
-# ===== Diapositive 3 · Abderrahman =====
+# ===== Slide 3 · Abderrahman =====
 [[slides]]
 speaker = "R1"
 layout = "decide"
 tag = "demo"
-title = "L’enseignant décide, puis exporte"
-captions = ["Une décision et un motif par étudiant", "Résultat final"]
+title = "The teacher decides, then exports"
+captions = ["One decision and one reason per student", "Final result"]
 stats = [
-  ["6", "étudiants fictifs"],
-  ["4 P", "présents"],
-  ["2 A", "absents confirmés"],
+  ["6", "fictional students"],
+  ["4 P", "present"],
+  ["2 A", "confirmed absent"],
 ]
-source = "Captures 13 et 17 · CSV exporté identique au fichier attendu (235 octets)"
+source = "Screenshots 13 and 17 · exported CSV identical to the expected file (235 bytes)"
 
 
-# ===== Diapositive 4 · Khalid =====
+# ===== Slide 4 · Khalid =====
 [[slides]]
 speaker = "R2"
 layout = "workflow"
 tag = "target"
-title = "Cinq services, des données séparées"
+title = "Five services, separate data"
 callouts = [
-  ["Swift", "les photos, dans des conteneurs privés"],
-  ["PostgreSQL", "les listes, les présences et l’audit"],
+  ["Swift", "the photos, in private containers"],
+  ["PostgreSQL", "the rosters, the attendance and the audit"],
 ]
-source = "Schéma de conception du projet · placement non observé"
+source = "Design diagram of the project · placement not observed"
 
 
-# ===== Diapositive 5 · Khalid =====
+# ===== Slide 5 · Khalid =====
 [[slides]]
 speaker = "R2"
 layout = "topology"
 tag = "target"
-title = "La topologie proposée sur un seul PC"
-host = "1 PC physique"
-vm = "VM Ubuntu avec DevStack"
+title = "The proposed topology on a single PC"
+host = "1 physical PC"
+vm = "Ubuntu VM with DevStack"
 iaas = "IaaS · Keystone · Nova · Neutron · Glance · Heat · Swift"
-paas = "PaaS autogéré · k3s sur 3 VM Nova"
+paas = "Self-managed PaaS · k3s on 3 Nova VMs"
 guests = [
-  ["4 GiB", "Contrôle", "Serveur k3s"],
-  ["6 GiB", "Général", "1 PostgreSQL et 1 Kafka, avec les services web"],
-  ["8 GiB", "Reconnaissance", "Worker, 3 répliques au maximum"],
+  ["4 GiB", "Control", "k3s server"],
+  ["6 GiB", "General", "1 PostgreSQL and 1 Kafka, with the web services"],
+  ["8 GiB", "Recognition", "Worker, 3 replicas at most"],
 ]
-saas = "SaaS · Interface web de l’enseignant"
-limit = "Un seul PC : s’il tombe, tout s’arrête. Haute disponibilité non démontrée."
-source = "Schéma de déploiement simplifié · plan de ressources du projet (S01-18)"
+saas = "SaaS · Teacher web interface"
+limit = "A single PC: if it fails, everything stops. High availability not demonstrated."
+source = "Simplified deployment diagram · resource plan of the project (S01-18)"
 
 
-# ===== Diapositive 6 · Khalid =====
+# ===== Slide 6 · Khalid =====
 [[slides]]
 speaker = "R2"
 layout = "pipeline"
 tag = "target"
-title = "Le trajet prévu d’une photo"
+title = "The planned path of a photo"
 nodes = [
-  ["step", "Photo", "interface web"],
-  ["store", "Swift", "stockage privé"],
+  ["step", "Photo", "web interface"],
+  ["store", "Swift", "private storage"],
   ["event", "Kafka", "photo.stored"],
-  ["step", "Worker", "détection"],
-  ["step", "API REST", "résultat"],
-  ["store", "Rapprochement", "liste officielle"],
-  ["human", "Revue", "humaine"],
-  ["step", "Export", "CSV P/A"],
+  ["step", "Worker", "detection"],
+  ["step", "REST API", "result"],
+  ["store", "Reconciliation", "official roster"],
+  ["human", "Review", "by a human"],
+  ["step", "Export", "P/A CSV"],
 ]
 facts = [
-  ["Kafka porte une référence, jamais l’image", "ok"],
-  ["Résultat par événement : reporté (#188)", "warn"],
+  ["Kafka carries a reference, never the image", "ok"],
+  ["Result by event: postponed (#188)", "warn"],
 ]
-source = "Rapport, section 1, « Le parcours, de la photo au CSV » · ticket #188"
+source = "Report, section 1, “The workflow, from photo to CSV” · issue #188"
 
 
-# ===== Diapositive 7 · Khalid =====
+# ===== Slide 7 · Khalid =====
 [[slides]]
 speaker = "R2"
 layout = "terraform"
 tag = "past"
-title = "Terraform : l’essai du 6 décembre"
+title = "Terraform: the test of December 6"
 stats = [
-  ["2", "conteneurs Swift privés créés"],
-  ["6", "ressources réseau et image présentes"],
-  ["0", "changement au second passage"],
+  ["2", "private Swift containers created"],
+  ["6", "network and image resources present"],
+  ["0", "changes on the second run"],
 ]
 panels = [
-  ["Portée", "Essai d’infrastructure. L’application n’a pas été déployée ce jour-là."],
-  ["Prompts IA", "Annexe : 8 extraits du 5 décembre. Prompts Terraform d’origine manquants."],
+  ["Scope", "Infrastructure test. The application was not deployed that day."],
+  ["AI prompts", "Appendix: 8 extracts from December 5. Original Terraform prompts missing."],
 ]
-source = "S02-18, exécution Terraform du 6 décembre 2026 · annexe du rapport"
+source = "S02-18, Terraform run of December 6, 2026 · appendix of the report"
 
 
-# ===== Diapositive 8 · Hamza =====
+# ===== Slide 8 · Hamza =====
 [[slides]]
 speaker = "R3"
 layout = "rows"
 tag = "demo"
-title = "Une seule ligne par étudiant"
-header = ["Ordre", "Identifiant", "Nom fictif", "P/A"]
+title = "Only one row per student"
+header = ["Order", "Identifier", "Fictional name", "P/A"]
 csv = "presence-demo.csv"
 cards = [
-  ["2 détections → 1 ligne", "Alpha est détecté deux fois. Il garde une seule ligne."],
-  ["0 détection ≠ absent", "Gamma n’est pas détecté. L’appel confirme sa présence."],
+  ["2 detections → 1 row", "Alpha is detected twice. Alpha keeps only one row."],
+  ["0 detections ≠ absent", "Gamma is not detected. The roll call confirms Gamma is present."],
 ]
-source = "CSV exporté par la démonstration locale · décisions du scénario de test"
+source = "CSV exported by the local demonstration · decisions from the test scenario"
 
 
-# ===== Diapositive 9 · Hamza =====
+# ===== Slide 9 · Hamza =====
 [[slides]]
 speaker = "R3"
 layout = "security"
 tag = "localdemo"
-title = "Sécurité : ce qui est testé, ce qui manque"
-stat = ["21", "erreurs affichées, la suite est bloquée"]
+title = "Security: what is tested, what is missing"
+stat = ["21", "errors shown, the next step is blocked"]
 columns = [
   [
-    "Testé en local",
-    ["Revue incomplète bloquée", "Droits par module, avec un Keystone simulé"],
+    "Tested locally",
+    ["Incomplete review blocked", "Rights per module, with a simulated Keystone"],
   ],
   [
-    "Dans la release actuelle",
-    ["Kafka : TLS configuré", "PostgreSQL : pas de TLS"],
+    "In the current release",
+    ["Kafka: TLS configured", "PostgreSQL: no TLS"],
   ],
   [
-    "Reste à prouver",
+    "Still to prove",
     [
-      "Connexion réelle et refus du trafic en clair",
-      "Suppression des photos",
-      "Lecture limitée au propriétaire (#198)",
+      "Real sign-in and refusal of plaintext traffic",
+      "Deletion of the photos",
+      "Reading limited to the owner (#198)",
     ],
   ],
 ]
-source = "Capture 12 (21 erreurs) · configuration Helm de Kafka et de PostgreSQL · ticket #198"
+source = "Screenshot 12 (21 errors) · Helm configuration of Kafka and PostgreSQL · issue #198"
 
 
-# ===== Diapositive 10 · Anass =====
+# ===== Slide 10 · Anass =====
 [[slides]]
 speaker = "R4"
 layout = "recognition"
 tag = "demo"
-title = "Reconnaît-il les étudiants ? Pas encore"
-caption = "Écran de revue avec des résultats scriptés"
+title = "Does it recognize the students? Not yet"
+caption = "Review screen with scripted results"
 cases = [
-  ["Doublon", "SYN-001 proposé deux fois"],
-  ["Inconnu", "Aucun étudiant proposé"],
-  ["Ambigu", "SYN-004 ou SYN-005"],
+  ["Duplicate", "SYN-001 suggested twice"],
+  ["Unknown", "No student suggested"],
+  ["Ambiguous", "SYN-004 or SYN-005"],
 ]
 cards = [
-  ["Dans la démo", "Les noms proposés sont écrits à l’avance."],
-  ["Dans le vrai worker", "Il trouve les visages. Chaque visage reste « inconnu »."],
-  ["Ce qui manque", "La comparaison avec les étudiants inscrits."],
+  ["In the demo", "The suggested names are written in advance."],
+  ["In the real worker", "It finds the faces. Each face stays “unknown”."],
+  ["What is missing", "The comparison with the enrolled students."],
 ]
-source = "Capture 11 · code du service de reconnaissance"
+source = "Screenshot 11 · code of the recognition service"
 
 
-# ===== Diapositive 11 · Anass =====
+# ===== Slide 11 · Anass =====
 [[slides]]
 speaker = "R4"
 layout = "measures"
 tag = "local"
-title = "Vitesse du modèle : une cible manquée"
+title = "Model speed: one target missed"
 table = [
-  ["Image synthétique", "Débit", "Temps p95", "Cible provisoire"],
-  ["2 visages", "8,20 photos/s", "127,8 ms", "Atteinte"],
-  ["32 visages en mosaïque", "0,93 photo/s", "1166,5 ms", "Manquée"],
+  ["Synthetic image", "Throughput", "p95 time", "Provisional target"],
+  ["2 faces", "8.20 photos/s", "127.8 ms", "Met"],
+  ["32 faces in a mosaic", "0.93 photos/s", "1166.5 ms", "Missed"],
 ]
 facts = [
-  ["Cible provisoire", "Au moins 1 photo/s et p95 de 1000 ms au plus"],
-  ["Conditions", "50 mesures par image, processeur local, 1 thread"],
-  ["Limite", "Vitesse seulement. Aucune mesure de précision en classe."],
+  ["Provisional target", "At least 1 photo/s and p95 of 1000 ms at most"],
+  ["Conditions", "50 measurements per image, local processor, 1 thread"],
+  ["Limit", "Speed only. No accuracy measurement in a classroom."],
 ]
-source = "PR #143, non fusionnée · mesures locales, pas sur le PC désigné"
+source = "PR #143, not merged · local measurements, not on the designated PC"
 
 
-# ===== Diapositive 12 · Ismail =====
+# ===== Slide 12 · Ismail =====
 [[slides]]
 speaker = "R5"
 layout = "tests"
 tag = "local"
-title = "Les tests locaux passent"
+title = "The local tests pass"
 stats = [
-  ["189", "tests unitaires web", "Code de l’interface"],
-  ["56", "tests navigateur", "Réponses simulées"],
-  ["56", "tests du lanceur de recette", "Outil, pas le cloud"],
-  ["6 / 6", "images refaites", "Mêmes empreintes"],
+  ["189", "web unit tests", "Interface code"],
+  ["56", "browser tests", "Simulated responses"],
+  ["56", "acceptance runner tests", "A tool, not the cloud"],
+  ["6 / 6", "images rebuilt", "Same digests"],
 ]
 panels = [
-  ["7 images publiées", "Elles contiennent l’ancienne interface."],
-  ["Non mesuré", "Rafale réelle et reprise après panne sur DevStack."],
+  ["7 published images", "They contain the old interface."],
+  ["Not measured", "Real burst and recovery after a failure on DevStack."],
 ]
-source = "Tests locaux du 30 décembre, révision 3deb333 (PR #218, brouillon non fusionné) · images : ticket #61"
+source = "Local tests of December 30, revision 3deb333 (PR #218, draft, not merged) · images: issue #61"
 
 
-# ===== Diapositive 13 · Ismail =====
+# ===== Slide 13 · Ismail =====
 [[slides]]
 speaker = "R5"
 layout = "readiness"
 tag = "missing"
-title = "Le déploiement DevStack n’est pas prouvé"
-big = ["0 / 2", "déploiements propres validés"]
+title = "The DevStack deployment is not proven"
+big = ["0 / 2", "clean deployments validated"]
 items = [
-  ["PC désigné", "État, réseau et accès non vérifiés"],
-  ["Application", "Aucun parcours réel de la photo au CSV"],
-  ["Modèle chargé", "Aucune preuve acceptée"],
-  ["Retour arrière", "Aucune démonstration sur DevStack"],
+  ["Designated PC", "State, network and access not verified"],
+  ["Application", "No real run from photo to CSV"],
+  ["Loaded model", "No accepted evidence"],
+  ["Rollback", "No demonstration on DevStack"],
 ]
-source = "état du projet au 30 décembre 2026 · ticket GitHub #37"
-partial = "Test partiel du 21 décembre (#37) : image synthétique sans visage, sans Kubernetes, ni revue, ni CSV."
+source = "project status on December 30, 2026 · GitHub issue #37"
+partial = "Partial test of December 21 (#37): synthetic image without a face, no Kubernetes, no review, no CSV."
 
 
-# ===== Diapositive 14 · Ismail =====
+# ===== Slide 14 · Ismail =====
 [[slides]]
 speaker = "R5"
 layout = "closing"
 tag = "demo"
-title = "À vous de tester la démo locale"
+title = "Your turn to test the local demo"
 tests = [
-  "Se connecter et ouvrir la liste",
-  "Envoyer un fichier refusé",
-  "Continuer une revue incomplète",
-  "Valider puis télécharger le CSV",
+  "Sign in and open the roster",
+  "Send a file that is refused",
+  "Continue an incomplete review",
+  "Validate, then download the CSV",
 ]
 panels = [
-  ["Hors démo", "Reconnaissance réelle et DevStack"],
+  ["Not in the demo", "Real recognition and DevStack"],
   [
-    "Prochaines étapes :",
-    "comparer les visages aux inscrits, TLS pour PostgreSQL, déploiement DevStack prouvé",
+    "Next steps:",
+    "match faces to enrolled students, TLS for PostgreSQL, proven DevStack deployment",
   ],
 ]
-source = "Galerie hors ligne de la démonstration locale · capture 17"
+source = "Offline gallery of the local demonstration · screenshot 17"

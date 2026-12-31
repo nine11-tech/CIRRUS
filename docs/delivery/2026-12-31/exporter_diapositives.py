@@ -1,10 +1,10 @@
-"""Fabrique build/CIRRUS-slides-enseignant.pptx depuis diapositives.toml et noms.json.
+"""Build build/CIRRUS-slides.pptx from diapositives.toml and noms.json.
 
-    python3 -B exporter_diapositives.py [--captures DOSSIER] [--noms FICHIER] [--output FICHIER]
+    python3 -B exporter_diapositives.py [--captures FOLDER] [--noms FILE] [--output FILE]
 
-Les captures d'ecran ne sont pas dans Git. Sans elles, un cadre gris prend leur place.
-Un texte trop long est signale avec le numero de la diapositive : le fichier est quand meme
-fabrique, pour voir le probleme, et la commande finit en erreur.
+The screenshots are not in Git. Without them, a grey box takes their place.
+A text that is too long is reported with the number of the slide: the file is still built,
+to show the problem, and the command ends with an error.
 """
 
 import argparse
@@ -33,12 +33,12 @@ INK, WHITE, PANEL, LINE, MUTED = "18181B", "FFFFFF", "F1F3EA", "C9CFBC", "4B5147
 LIME, LILAC, AMBER, ROSE = "D1FB46", "DFD3FF", "FFE9B8", "FFDAD6"
 MIN_SIZE = 12
 TAGS = {
-    "demo": ("DÉMO SYNTHÉTIQUE · RÉPONSES SCRIPTÉES", LIME),
-    "target": ("CONCEPTION CIBLE · NON OBSERVÉE", LILAC),
-    "local": ("ESSAIS LOCAUX", LIME),
-    "localdemo": ("ESSAIS LOCAUX · DÉMO SYNTHÉTIQUE", LIME),
-    "past": ("INFRASTRUCTURE SEULEMENT", LILAC),
-    "missing": ("NON PROUVÉ", ROSE),
+    "demo": ("SYNTHETIC DEMO · SCRIPTED RESPONSES", LIME),
+    "target": ("TARGET DESIGN · NOT OBSERVED", LILAC),
+    "local": ("LOCAL TESTS", LIME),
+    "localdemo": ("LOCAL TESTS · SYNTHETIC DEMO", LIME),
+    "past": ("INFRASTRUCTURE ONLY", LILAC),
+    "missing": ("NOT PROVEN", ROSE),
 }
 
 
@@ -63,7 +63,7 @@ def line_count(text, size, bold, width):
 
 @cache
 def flow_diagram():
-    """Dessine la diapositive 4 avec Graphviz ; « résultats » passe a droite de sa fleche."""
+    """Draw slide 4 with Graphviz; "results" moves to the right of its arrow."""
     laid = subprocess.run(["dot", "-Tdot", str(HERE / "figures/diapositive-4.dot")],
                           capture_output=True, text=True, check=True).stdout
     laid, count = re.subn(
@@ -88,7 +88,7 @@ class Canvas:
     def problem(self, message):
         self.problems.append(f"{self.label}: {message}")
 
-    def box(self, x, y, w, h, fill=None, line=None, shape="round", name="Forme", weight=1):
+    def box(self, x, y, w, h, fill=None, line=None, shape="round", name="Shape", weight=1):
         if x < 0 or y < 0 or x + w > WIDTH or y + h > HEIGHT:
             raise ValueError(f"Out of bounds: {name}")
         kind = {"round": MSO_SHAPE.ROUNDED_RECTANGLE, "rect": MSO_SHAPE.RECTANGLE,
@@ -123,7 +123,7 @@ class Canvas:
             run.text = text
             run.font.name, run.font.size, run.font.bold = FONT, Pt(size), bold
             run.font.color.rgb = RGBColor.from_string(color)
-            run._r.get_or_add_rPr().set("lang", "fr-FR")
+            run._r.get_or_add_rPr().set("lang", "en-US")
 
     def text(self, x, y, w, h, content, size=16, color=INK, bold=False, align="left",
              anchor="top", title=False):
@@ -148,7 +148,7 @@ class Canvas:
 
     def arrow(self, x1, y1, x2, y2, color=INK):
         item = self.slide.shapes.add_connector(MSO_CONNECTOR.STRAIGHT, Pt(x1), Pt(y1), Pt(x2), Pt(y2))
-        item.name = "Flèche"
+        item.name = "Arrow"
         item.line.color.rgb, item.line.width = RGBColor.from_string(color), Pt(2)
         line = item.line._get_or_add_ln()
         line.append(line.makeelement(
@@ -157,7 +157,7 @@ class Canvas:
     def image(self, path, x, y, w, alt, crop=None):
         """Crop real pixels, keep the aspect ratio, return the displayed height."""
         if isinstance(path, bytes):
-            source, name = io.BytesIO(path), "Schéma"
+            source, name = io.BytesIO(path), "Diagram"
         else:
             source, name = self.captures / path, Path(path).stem
         if isinstance(path, bytes) or source.is_file():
@@ -170,7 +170,7 @@ class Canvas:
         else:
             self.missing.add(path)
             picture = Image.new("RGB", (crop[2] - crop[0], crop[3] - crop[1]), "#D9DDD2")
-            ImageDraw.Draw(picture).text((picture.width / 2, picture.height / 2), f"Capture à ajouter : {name}",
+            ImageDraw.Draw(picture).text((picture.width / 2, picture.height / 2), f"Screenshot to add: {name}",
                                          font=font(9, True), fill="#4B5147", anchor="mm")
         h = w * picture.height / picture.width
         data = io.BytesIO()
@@ -190,7 +190,7 @@ class Canvas:
                     self.problem(f"text too long for the table. Make it shorter: \"{value}\"")
         frame = self.slide.shapes.add_table(len(data), len(widths), Pt(x), Pt(y), Pt(sum(widths)),
                                             Pt(row_h * len(data)))
-        frame.name = "Tableau"
+        frame.name = "Table"
         table = frame.table
         for column, width in enumerate(widths):
             table.columns[column].width = Pt(width)
@@ -220,9 +220,9 @@ class Canvas:
 
 
 def cover(c, s, model):
-    c.box(0, 0, WIDTH, HEIGHT, INK, shape="rect", name="Fond")
-    c.box(48, 56, 250, 30, LIME, name="Étiquette")
-    c.text(48, 56, 250, 30, "DÉMONSTRATION SYNTHÉTIQUE", 14, bold=True, align="center", anchor="middle")
+    c.box(0, 0, WIDTH, HEIGHT, INK, shape="rect", name="Background")
+    c.box(48, 56, 250, 30, LIME, name="Label")
+    c.text(48, 56, 250, 30, "SYNTHETIC DEMONSTRATION", 14, bold=True, align="center", anchor="middle")
     c.text(48, 108, 800, 90, s["title"], 72, WHITE, True, title=True)
     c.text(48, 204, 820, 34, s["subtitle"], 24, WHITE)
     c.text(48, 262, 820, 26, s["edition"], 18, LIME, True)
@@ -238,30 +238,30 @@ def cover(c, s, model):
 
 
 def journey(c, s, _):
-    h1 = c.image("01-sign-in.png", 48, 92, 336, "Écran de connexion de la démo synthétique", (40, 0, 1400, 590))
+    h1 = c.image("01-sign-in.png", 48, 92, 336, "Sign-in screen of the synthetic demo", (40, 0, 1400, 590))
     c.text(48, 92 + h1 + 6, 336, 22, s["captions"][0], 16, bold=True)
     y = 92 + h1 + 44
-    h2 = c.image("02-dashboard.png", 48, y, 336, "Tableau de bord avec un module autorisé", (40, 0, 1400, 575))
+    h2 = c.image("02-dashboard.png", 48, y, 336, "Dashboard with one authorized module", (40, 0, 1400, 575))
     c.text(48, y + h2 + 6, 336, 22, s["captions"][1], 16, bold=True)
-    h3 = c.image("05-session-roster.png", 412, 92, 500, "Liste officielle de six étudiants fictifs", (276, 0, 1392, 722))
+    h3 = c.image("05-session-roster.png", 412, 92, 500, "Official roster of six fictional students", (276, 0, 1392, 722))
     c.text(412, 92 + h3 + 6, 500, 22, s["captions"][2], 16, bold=True)
 
 
 def decide(c, s, _):
     c.text(48, 88, 470, 22, s["captions"][0], 16, bold=True)
-    c.image("13-attendance-correction.png", 48, 114, 480, "Décision, motif et confirmation d’absence par étudiant", (296, 584, 1366, 1198))
+    c.image("13-attendance-correction.png", 48, 114, 480, "Decision, reason and absence confirmation per student", (296, 584, 1366, 1198))
     c.text(552, 88, 360, 22, s["captions"][1], 16, bold=True)
-    c.image("17-export-success.png", 552, 114, 360, "Résultat final : quatre présents et deux absents", (545, 331, 1215, 629))
+    c.image("17-export-success.png", 552, 114, 360, "Final result: four present and two absent", (545, 331, 1215, 629))
     for index, (value, caption) in enumerate(s["stats"]):
         x = 552 + index * 123
         c.box(x, 296, 114, 88, [PANEL, LIME, LILAC][index], name=caption)
         c.text(x + 8, 304, 98, 36, value, 28, bold=True, align="center")
         c.text(x + 4, 342, 106, 36, caption, 14, align="center")
-    c.text(48, 400, 864, 48, "Un visage manqué ne suffit jamais à marquer un absent.", 22, bold=True, anchor="middle")
+    c.text(48, 400, 864, 48, "A missed face is never enough to mark a student absent.", 22, bold=True, anchor="middle")
 
 
 def workflow(c, s, _):
-    c.image(flow_diagram(), 86, 80, 788, "Conception cible des cinq services, de Swift, PostgreSQL et Kafka")
+    c.image(flow_diagram(), 86, 80, 788, "Target design of the five services, Swift, PostgreSQL and Kafka")
     for index, (name, body) in enumerate(s["callouts"]):
         x = 48 + index * 438
         c.box(x, 430, 426, 40, [LIME, LILAC][index], name=name)
@@ -287,7 +287,7 @@ def topology(c, s, _):
         c.text(x + 14, 284, 224, 42, body, 15)
     c.box(80, 358, 800, 38, INK, name="IaaS")
     c.text(94, 358, 772, 38, s["iaas"], 16, WHITE, True, "center", "middle")
-    c.box(48, 432, 864, 38, AMBER, name="Limite")
+    c.box(48, 432, 864, 38, AMBER, name="Limit")
     c.text(64, 432, 832, 38, s["limit"], 17, bold=True, anchor="middle")
 
 
@@ -304,12 +304,12 @@ def pipeline(c, s, _):
             c.arrow(x + w + 5, y + h / 2, x + w + gap - 5, y + h / 2)
     # Row change, drawn as an elbow of plain lines ending in an arrow.
     top, bottom, right, left = 196, 250, 48 + 3 * (w + gap) + w / 2, 48 + w / 2
-    c.box(right - 1, top, 2, 28, INK, shape="rect", name="Liaison")
-    c.box(left - 1, top + 26, right - left + 2, 2, INK, shape="rect", name="Liaison")
+    c.box(right - 1, top, 2, 28, INK, shape="rect", name="Connector")
+    c.box(left - 1, top + 26, right - left + 2, 2, INK, shape="rect", name="Connector")
     c.arrow(left, top + 27, left, bottom - 2)
     for index, (body, kind) in enumerate(s["facts"]):
         x = 48 + index * 438
-        c.box(x, 382, 426, 66, LIME if kind == "ok" else AMBER, name="Constat")
+        c.box(x, 382, 426, 66, LIME if kind == "ok" else AMBER, name="Finding")
         c.text(x + 16, 382, 394, 66, body, 18, bold=True, anchor="middle")
 
 
@@ -332,7 +332,7 @@ def rows(c, s, _):
 
 
 def security(c, s, _):
-    h = c.image("12-review-error.png", 48, 88, 560, "Revue incomplète bloquée avec 21 erreurs",
+    h = c.image("12-review-error.png", 48, 88, 560, "Incomplete review blocked with 21 errors",
                 (286, 124, 1376, 371))
     c.box(628, 88, 284, h, ROSE, name=s["stat"][1])
     c.text(644, 94, 252, 62, s["stat"][0], 50, bold=True)
@@ -344,7 +344,7 @@ def security(c, s, _):
         y = 286
         for item in items:
             lines = line_count(item, 18, False, 232)
-            c.box(x + 16, y + 8, 7, 7, INK, shape="oval", name="Puce")
+            c.box(x + 16, y + 8, 7, 7, INK, shape="oval", name="Bullet")
             c.text(x + 32, y, 232, lines * 21.6 + 1, item, 18)
             y += lines * 21.6 + 12
 
@@ -352,7 +352,7 @@ def security(c, s, _):
 def recognition(c, s, _):
     c.text(48, 92, 520, 22, s["caption"], 16, bold=True)
     h = c.image("11-detection-review.png", 48, 120, 520,
-                "Visages connu, doublon, inconnu et ambigu, avec des candidats scriptés", (296, 212, 1366, 577))
+                "Known, duplicate, unknown and ambiguous faces, with scripted candidates", (296, 212, 1366, 577))
     for index, (name, body) in enumerate(s["cases"]):
         c.card(48 + index * 176, 120 + h + 16, 168, 104, name, body, PANEL, 18, 16)
     for index, (name, body) in enumerate(s["cards"]):
@@ -378,7 +378,7 @@ def tests(c, s, _):
 
 
 def readiness(c, s, _):
-    c.box(48, 100, 290, 302, ROSE, name="Bilan")
+    c.box(48, 100, 290, 302, ROSE, name="Status summary")
     c.text(64, 156, 258, 90, s["big"][0], 72, bold=True, align="center")
     c.text(64, 256, 258, 56, s["big"][1], 20, align="center")
     for index, (name, body) in enumerate(s["items"]):
@@ -386,16 +386,16 @@ def readiness(c, s, _):
         c.box(358, y, 554, 71, PANEL, name=name)
         c.text(378, y, 160, 71, name, 20, bold=True, anchor="middle")
         c.text(548, y, 350, 71, body, 18, anchor="middle")
-    c.box(48, 416, 864, 44, AMBER, name="Test partiel")
+    c.box(48, 416, 864, 44, AMBER, name="Partial test")
     c.text(64, 416, 832, 44, s["partial"], 16, anchor="middle")
 
 
 def closing(c, s, _):
-    h = c.image("17-export-success.png", 48, 96, 480, "Export final de la démo synthétique", (40, 0, 1400, 870))
-    c.text(48, 96 + h + 8, 480, 22, "Démo locale : export final", 16, bold=True)
+    h = c.image("17-export-success.png", 48, 96, 480, "Final export of the synthetic demo", (40, 0, 1400, 870))
+    c.text(48, 96 + h + 8, 480, 22, "Local demo: final export", 16, bold=True)
     for index, body in enumerate(s["tests"]):
         y = 96 + index * 52
-        c.box(556, y, 40, 40, LIME, shape="oval", name="Étape")
+        c.box(556, y, 40, 40, LIME, shape="oval", name="Step")
         c.text(556, y, 40, 40, str(index + 1), 18, bold=True, align="center", anchor="middle")
         c.text(608, y, 304, 40, body, 18, anchor="middle")
     for index, (name, body) in enumerate(s["panels"]):
@@ -410,9 +410,9 @@ def frame(c, s, speaker, number, total, course):
     name, color = TAGS[s["tag"]]
     width = font(12, True).getlength(name) / 4 + 26
     c.text(LEFT, 30, RIGHT - LEFT - width - 16, 38, s["title"], 28, bold=True, anchor="middle", title=True)
-    c.box(RIGHT - width, 36, width, 26, color, name="Statut")
+    c.box(RIGHT - width, 36, width, 26, color, name="Status")
     c.text(RIGHT - width, 36, width, 26, name, 12, bold=True, align="center", anchor="middle")
-    c.text(LEFT, 482, 864, 16, f"Source : {s['source']}", 12, MUTED)
+    c.text(LEFT, 482, 864, 16, f"Source: {s['source']}", 12, MUTED)
     c.text(LEFT, 508, 420, 16, course, 12, MUTED)
     c.text(480, 508, 300, 16, f"{speaker['id']} · {speaker['name']}", 12, INK, True)
     c.text(832, 508, 80, 16, f"{number} / {total}", 12, MUTED, align="right")
@@ -437,10 +437,10 @@ def export(model, target):
     deck = Presentation()
     deck.slide_width, deck.slide_height = Pt(WIDTH), Pt(HEIGHT)
     deck.core_properties.title = model["title"]
-    deck.core_properties.author = "CIRRUS · Groupe 5"
-    deck.core_properties.last_modified_by = "CIRRUS · Groupe 5"
+    deck.core_properties.author = "CIRRUS · Group 5"
+    deck.core_properties.last_modified_by = "CIRRUS · Group 5"
     deck.core_properties.comments = ""
-    deck.core_properties.language = "fr-FR"
+    deck.core_properties.language = "en-US"
     for number, s in enumerate(slides, 1):
         speaker = speakers[s["speaker"]]
         slide = deck.slides.add_slide(deck.slide_layouts[5])
@@ -470,7 +470,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--captures", type=Path, default=HERE / "captures")
     parser.add_argument("--noms", type=Path, default=HERE / "noms.json")
-    parser.add_argument("--output", type=Path, default=HERE / "build/CIRRUS-slides-enseignant.pptx")
+    parser.add_argument("--output", type=Path, default=HERE / "build/CIRRUS-slides.pptx")
     args = parser.parse_args()
     Canvas.captures = args.captures
     try:

@@ -1,9 +1,9 @@
-"""Fabrique build/RAPPORT-CIRRUS.pdf ou build/GUIDE-ENSEIGNANT.pdf depuis le Markdown.
+"""Build build/CIRRUS-report.pdf or build/TEACHER-GUIDE.pdf from the Markdown.
 
-    python3 -B exporter_pdf.py {rapport|guide} [--captures DOSSIER] [--noms FICHIER]
+    python3 -B exporter_pdf.py {rapport|guide} [--captures FOLDER] [--noms FILE]
 
-Les captures d'ecran ne sont pas dans Git. Sans elles, un cadre gris prend leur place.
---noms : met les noms complets dans le tableau de l'equipe et retire la ligne rouge sur les noms.
+The screenshots are not in Git. Without them, a grey box takes their place.
+--noms: puts the full names in the team table and removes the red line about the names.
 """
 import argparse
 import base64
@@ -19,8 +19,10 @@ from PIL import Image
 import weasyprint
 
 D = Path(__file__).resolve().parent
-DOCS = {'rapport': ('RAPPORT-CIRRUS', 'Rapport de mini-projet'), 'guide': ('GUIDE-ENSEIGNANT', 'Guide de l’enseignant')}
-# Nom dans le texte : (fichier, zone gardee)
+# Document: (source .md, final .pdf, label in the footer)
+DOCS = {'rapport': ('RAPPORT-CIRRUS', 'CIRRUS-report', 'Mini-project report'),
+        'guide': ('GUIDE-ENSEIGNANT', 'TEACHER-GUIDE', 'Teacher guide')}
+# Name in the text: (file, area kept)
 CAPTURES = {
     'export': ('17-export-success.png', (0, 0, 1440, 880)),
     'finalisation': ('14-finalization.png', (0, 0, 1440, 620)),
@@ -34,7 +36,7 @@ parser.add_argument('document', choices=DOCS)
 parser.add_argument('--captures', type=Path, default=D / 'captures')
 parser.add_argument('--noms', type=Path)
 args = parser.parse_args()
-name, label = DOCS[args.document]
+name, final, label = DOCS[args.document]
 missing = []
 
 
@@ -48,7 +50,7 @@ def capture(match):
         sys.exit(f'{name}.md: unknown screenshot "{key}". Use a file name like photo.png, or one of: {", ".join(CAPTURES)}')
     if not (args.captures / file).is_file():
         missing.append(file)
-        return f'<div class="absente">Capture d’écran à ajouter : {file}<br>{caption}</div>'
+        return f'<div class="absente">Screenshot to add: {file}<br>{caption}</div>'
     data = io.BytesIO()
     with Image.open(args.captures / file) as picture:
         if zone and (picture.width < zone[2] or picture.height < zone[3]):
@@ -59,11 +61,11 @@ def capture(match):
 
 CSS = """
 @page{size:A4;margin:21mm 19mm 19mm;
-@top-left{content:'CIRRUS  ·  Groupe 5';font:bold 8.5pt 'Liberation Sans';color:#385444}
-@top-right{content:'Démonstration synthétique  ·  31 décembre 2026';font:8.5pt 'Liberation Sans';color:#385444}
+@top-left{content:'CIRRUS  ·  Group 5';font:bold 8.5pt 'Liberation Sans';color:#385444}
+@top-right{content:'Synthetic demonstration  ·  December 31, 2026';font:8.5pt 'Liberation Sans';color:#385444}
 @bottom-left{content:'LABEL';font:8.5pt 'Liberation Sans';color:#456150}
 @bottom-right{content:counter(page) ' / ' counter(pages);font:9pt 'Liberation Sans'}}
-html{lang:fr}
+html{lang:en-US}
 body{font:10.5pt/1.42 'Liberation Sans';color:#1c312c;margin:0}
 section.new{break-before:page}
 h1{font-size:32pt;letter-spacing:3pt;margin:0 0 1mm;color:#142f28}
@@ -94,14 +96,14 @@ text = (D / f'{name}.md').read_text(encoding='utf-8')
 if args.noms:
     names = json.loads(args.noms.read_text(encoding='utf-8'))
     text = re.sub(r'(?m)^\| (R[1-5]) · [^|]+ \|', lambda m: f"| {m[1]} · {names[m[1]]['complet']} |", text)
-    text = re.sub(r'(?m)^<strong[^>]*>À COMPLÉTER</strong> : noms complets.*\n', '', text)
+    text = re.sub(r'(?m)^<strong[^>]*>(?:TO COMPLETE</strong>: full|À COMPLÉTER</strong> : noms) .*\n', '', text)
 parts = []
 for i, part in enumerate(re.split(r'\n---\n', text)):
     html = markdown.markdown(re.sub(r'(?m)^\[Capture ([\w.-]+) : (.*)\]$', capture, part), extensions=['tables', 'fenced_code', 'sane_lists'])
-    html = html.replace('<table>\n<thead>\n<tr>\n<th>Difficulté', '<table class="large">\n<thead>\n<tr>\n<th>Difficulté')
+    html = html.replace('<table>\n<thead>\n<tr>\n<th>Difficulty', '<table class="large">\n<thead>\n<tr>\n<th>Difficulty')
     html = re.sub(r'<table>.*?</table>', lambda m: m[0].replace('<table>', '<table class="petit">', 1) if m[0].count('<tr>') <= 8 else m[0], html, flags=re.S)
     parts.append(f'<section class="{"new" if i else ""}">{html}</section>')
-doc_html = f'<!doctype html><html lang="fr"><meta charset="utf-8"><title>CIRRUS · {label}</title><style>{CSS}</style>' + ''.join(parts)
+doc_html = f'<!doctype html><html lang="en-US"><meta charset="utf-8"><title>CIRRUS · {label}</title><style>{CSS}</style>' + ''.join(parts)
 for u in re.findall(r'src="([^"]+)"', doc_html):
     if not u.startswith('data:image/png;base64,') and not (
             not urlparse(u).scheme and (D / unquote(u)).resolve().is_relative_to(D)):
@@ -112,7 +114,7 @@ for u in re.findall(r'href="([^"]+)"', doc_html):
 
 
 def diagram(match):
-    """Dessine le schema depuis son fichier .dot, pour montrer la derniere modification."""
+    """Draw the diagram from its .dot file, to show the latest change."""
     drawn = subprocess.run(['dot', '-Tsvg', str(D / f'figures/{match[1]}.dot')], capture_output=True, check=False)
     if drawn.returncode:
         sys.exit(f'figures/{match[1]}.dot: the diagram cannot be read: {drawn.stderr.decode().strip()}')
@@ -124,7 +126,7 @@ def diagram(match):
 doc_html = re.sub(r'src="figures/([\w-]+)\.svg"', diagram, doc_html)
 doc = weasyprint.HTML(string=doc_html, base_url=str(D) + '/').render()
 (D / 'build').mkdir(exist_ok=True)
-doc.write_pdf(D / f'build/{name}.pdf')
-print(f'{name}.pdf: {len(doc.pages)} pages')
+doc.write_pdf(D / f'build/{final}.pdf')
+print(f'{final}.pdf: {len(doc.pages)} pages')
 if missing:
     print('Screenshots not found, shown as grey boxes:', ', '.join(missing))

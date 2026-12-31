@@ -91,14 +91,14 @@ def main():
     captures = ["--captures", str(BUILD / "captures")]
     names = ["--noms", str(NAMES)] if NAMES.is_file() else []
     steps = {
-        "RAPPORT-CIRRUS.pdf": ["exporter_pdf.py", "rapport", *captures, *names],
-        "GUIDE-ENSEIGNANT.pdf": ["exporter_pdf.py", "guide", *captures],
-        "CIRRUS-slides-enseignant.pptx": ["exporter_diapositives.py", *captures, *names],
-        "APERCU-DIAPOSITIVES.pdf": ["apercu.py"],
+        "CIRRUS-report.pdf": ["exporter_pdf.py", "rapport", *captures, *names],
+        "TEACHER-GUIDE.pdf": ["exporter_pdf.py", "guide", *captures],
+        "CIRRUS-slides.pptx": ["exporter_diapositives.py", *captures, *names],
+        "SLIDES-PREVIEW.pdf": ["apercu.py"],
     }
     problems, lines = [], []
     for target, command in steps.items():
-        if target.startswith("APERCU") and not (BUILD / "CIRRUS-slides-enseignant.pptx").is_file():
+        if target.startswith("SLIDES-PREVIEW") and not (BUILD / "CIRRUS-slides.pptx").is_file():
             problems.append(f"{target}: not built, because the slides were not built")
             continue
         result = subprocess.run([sys.executable, "-B", *command], cwd=HERE, capture_output=True, text=True, check=False)

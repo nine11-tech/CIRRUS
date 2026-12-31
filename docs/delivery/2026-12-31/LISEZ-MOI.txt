@@ -1,32 +1,30 @@
-CIRRUS | Groupe 5 | 31 décembre 2026
-Démonstration locale avec des données synthétiques
+CIRRUS | Group 5 | December 31, 2026
+Local demonstration with synthetic data
 
-PAR OÙ COMMENCER
-1. Extraire toute l'archive dans un dossier.
-2. Lire RAPPORT-CIRRUS.pdf.
-3. Ouvrir CIRRUS-slides-enseignant.pptx pour la présentation.
-4. Ouvrir UI/index.html dans un navigateur pour voir l'application en images.
-   GUIDE-ENSEIGNANT.pdf explique chaque étape.
+WHERE TO START
+1. Extract the whole archive into a folder.
+2. Read CIRRUS-report.pdf.
+3. Open CIRRUS-slides.pptx for the presentation.
+4. Open UI/index.html in a browser to see the application in pictures.
+   TEACHER-GUIDE.pdf explains each step.
 
-UTILISER LA GALERIE
-Les flèches changent d'étape. Les menus changent le thème et la taille d'écran.
-Un clic sur une image ouvre l'original. L'interface est en anglais.
-La galerie montre une répétition enregistrée. Elle ne contacte pas le cloud.
+USING THE GALLERY
+The arrows change the step. The menus change the theme and the screen size.
+A click on a picture opens the original. The interface is in English.
+The gallery shows a recorded rehearsal. It does not contact the cloud.
 
-CONTENU
-RAPPORT-CIRRUS.pdf              Rapport du mini-projet
-CIRRUS-slides-enseignant.pptx   Présentation
-GUIDE-ENSEIGNANT.pdf            Guide de l'enseignant
-UI/index.html                   Galerie de 122 captures d'écran
-UI/csv/                         Six exports CSV synthétiques, identiques
-UI/SHA256SUMS                   Empreintes des captures et des CSV
-Architecture/                   Schémas de la conception cible
-                                (flux-fr et schema-fr sont en français,
-                                les autres en anglais)
+CONTENTS
+CIRRUS-report.pdf               Mini-project report
+CIRRUS-slides.pptx              Presentation
+TEACHER-GUIDE.pdf               Teacher guide
+UI/index.html                   Gallery of 122 screenshots
+UI/csv/                         Six synthetic CSV exports, identical
+UI/SHA256SUMS                   Checksums of the screenshots and the CSV files
+Architecture/                   Diagrams of the target design
 
-À SAVOIR
-Les étudiants sont fictifs et les réponses de la démonstration sont scriptées.
-La reconnaissance n'identifie pas encore les étudiants.
-Le déploiement de l'application sur DevStack n'est pas prouvé.
-Les schémas montrent la conception, pas un déploiement observé.
-La vidéo de démonstration n'est pas dans cette archive.
+GOOD TO KNOW
+The students are fictional and the responses of the demonstration are scripted.
+Recognition does not identify the students yet.
+The deployment of the application on DevStack is not proven.
+The diagrams show the design, not an observed deployment.
+The demonstration video is not in this archive.
