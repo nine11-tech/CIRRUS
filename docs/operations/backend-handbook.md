@@ -189,8 +189,9 @@ credentials.
 
 The x1 PostgreSQL release does not enable transport TLS. Encryption at rest
 on the designated host has not been verified. Both remain explicit acceptance
-items in [#59](https://github.com/nine11-tech/CIRRUS/issues/59); do not infer
-these protections from Kafka TLS or gateway HTTPS.
+items in [#59](https://github.com/nine11-tech/CIRRUS/issues/59). See the
+[encryption-at-rest runbook](encryption-at-rest.md); do not infer these
+protections from Kafka TLS or gateway HTTPS.
 
 For a stale version, refresh the official roster or session and reconcile the
 current selected result. For 401/403 check identity, project, permission,
