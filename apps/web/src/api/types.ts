@@ -14,6 +14,7 @@ export type DemoOperation =
   | "roster.read"
   | "recognition.submit"
   | "recognition.read"
+  | "attendance.upload"
   | "attendance.review"
   | "attendance.finalize"
   | "attendance.export"
@@ -55,7 +56,8 @@ export interface SessionBinding {
   readonly rosterVersion: number;
 }
 
-export type AttendanceSessionState = "draft" | "review_required" | "finalized";
+// "reviewed" exists only in the Attendance v1 REST contract; the demo never returns it.
+export type AttendanceSessionState = "draft" | "review_required" | "reviewed" | "finalized";
 
 export interface AttendanceSession extends SessionBinding {
   readonly moduleId: string;

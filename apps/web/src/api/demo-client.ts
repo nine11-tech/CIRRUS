@@ -6,25 +6,17 @@ import {
 import type {
   CsvDownload, Decoder, FinalizeRequest, JobSubmission, ReviewSubmission,
 } from "./demo-contract.js";
-import {
-  authMePath, currentRosterSuffix, isNotFoundError, readAuthorizedModules,
-  readCurrentOfficialRoster, readScopedIdentity, studentsModulesPath,
-} from "./teacher-setup-contract.js";
-import type { DemoApiErrorCode, DemoApiResponse } from "./types.js";
+import { contentType, createCanonicalCore, failure } from "./canonical-client.js";
+import type { CoreMessages, Transport } from "./canonical-client.js";
+import type { DemoApiResponse } from "./types.js";
 
-type Transport = (path: string, options: RequestInit) => Promise<Response>;
+const demoMessages: CoreMessages = {
+  unavailable: "The synthetic demo API is unavailable.",
+  invalid: "The synthetic API returned an invalid response.",
+  unexpected: "The synthetic API returned an unexpected response.",
+};
 
-function failure(code: DemoApiErrorCode, message: string): DemoApiResponse<never> {
-  return { ok: false, error: { code, message } };
-}
-
-function unavailable(): DemoApiResponse<never> {
-  return failure("unavailable", "The synthetic demo API is unavailable.");
-}
-
-function contentType(response: Response): string | undefined {
-  return response.headers.get("content-type")?.split(";")[0].trim().toLowerCase();
-}
+const unavailable = () => failure("unavailable", demoMessages.unavailable);
 
 async function decodeResponse<T>(response: Response, decode: Decoder<T>): Promise<DemoApiResponse<T>> {
   if (contentType(response) !== "application/json") {
@@ -42,69 +34,16 @@ async function decodeResponse<T>(response: Response, decode: Decoder<T>): Promis
 
 export function createDemoClient(transport: Transport = (path, options) => fetch(path, options)) {
   let handle: string | null = null;
-
-  function request(
-    method: string, path: string, body?: object, correlation?: string, signal?: AbortSignal,
-  ): Promise<Response> {
-    const headers = new Headers();
-    if (handle !== null) {
-      headers.set("Authorization", `Bearer ${handle}`);
-    }
-    if (body !== undefined) {
-      headers.set("Content-Type", "application/json");
-    }
-    if (correlation !== undefined) headers.set("X-Correlation-ID", correlation);
-    return transport(path, {
-      method,
-      headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
-      credentials: "omit",
-      redirect: "error",
-      cache: "no-store",
-      signal,
-    });
-  }
+  const { request, methods } = createCanonicalCore(transport, () => handle, demoMessages);
 
   async function json<T>(
     method: string, path: string, decode: Decoder<T>, body?: object,
   ): Promise<DemoApiResponse<T>> {
     try {
-      return await decodeResponse(await request(method, `${demoApiPrefix}${path}`, body), decode);
+      return await decodeResponse(await request(method, `${demoApiPrefix}${path}`, { body }), decode);
     } catch {
       return unavailable();
     }
-  }
-
-  async function setupRead<T>(
-    path: string, decode: Decoder<T>, signal?: AbortSignal,
-  ): Promise<DemoApiResponse<T>> {
-    const correlation = globalThis.crypto.randomUUID();
-    let response: Response;
-    try {
-      response = await request("GET", path, undefined, correlation, signal);
-    } catch {
-      return unavailable();
-    }
-
-    // Apply auth failures even when a gateway cannot return the contract's JSON body.
-    if (response.status === 401) return failure("unauthenticated", "Sign in again to continue.");
-    if (response.status === 403) return failure("forbidden", "You do not have access to this resource.");
-    if (response.status >= 500 || response.status === 429) return unavailable();
-
-    try {
-      if (contentType(response) !== "application/json" ||
-          response.headers.get("X-Correlation-ID") !== correlation) {
-        throw new DecodeError("Invalid API response headers.");
-      }
-      const body: unknown = await response.json();
-      if (response.status === 200) return { ok: true, data: decode(body) };
-      if (response.status === 404 && isNotFoundError(body, correlation)) {
-        return failure("not_found", "The requested resource is unavailable.");
-      }
-    } catch {
-      return failure("invalid_response", "The synthetic API returned an invalid response.");
-    }
-    return failure("invalid_response", "The synthetic API returned an unexpected response.");
   }
 
   function sessionPath(sessionId: string): string {
@@ -120,15 +59,7 @@ export function createDemoClient(transport: Transport = (path, options) => fetch
       handle = null;
     },
 
-    me: (signal?: AbortSignal) => setupRead(authMePath, readScopedIdentity, signal),
-    authorizedModules: (scopedModuleIds: readonly string[], signal?: AbortSignal) =>
-      setupRead(studentsModulesPath, (value) => readAuthorizedModules(value, scopedModuleIds), signal),
-    currentOfficialRoster: (moduleId: string, signal?: AbortSignal) =>
-      setupRead(
-        `${studentsModulesPath}/${encodeURIComponent(moduleId)}${currentRosterSuffix}`,
-        (value) => readCurrentOfficialRoster(value, moduleId),
-        signal,
-      ),
+    ...methods,
 
     identities: () => json("GET", "/identities", (value) => array(value, "identities", readIdentity)),
 

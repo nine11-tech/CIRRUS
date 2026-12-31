@@ -19,8 +19,10 @@
   }
 }
 ---
-# photo-body-limit: attendance carries the classroom photo upload. 10 MiB is provisional
-# until the S02-08 upload endpoint fixes its own size validation; keep the two equal.
+# photo-body-limit: attendance carries the classroom photo upload. The endpoint accepts a
+# 10 MiB photo (MAX_PHOTO_BYTES) inside a multipart body of up to 10 MiB + 64 KiB
+# (MAX_MULTIPART_OVERHEAD), so the gateway lets exactly 10,551,296 bytes through.
+# make gateway-config reads both constants from services/attendance and fails on drift.
 {
   "apiVersion": "traefik.io/v1alpha1",
   "kind": "Middleware",
@@ -30,7 +32,7 @@
   },
   "spec": {
     "buffering": {
-      "maxRequestBodyBytes": 10485760,
+      "maxRequestBodyBytes": 10551296,
       "memRequestBodyBytes": 1048576
     }
   }
@@ -47,6 +49,30 @@
     "namespace": "cirrus"
   },
   "spec": {
+    "forwardingTimeouts": {
+      "dialTimeout": "5s",
+      "responseHeaderTimeout": "30s",
+      "idleConnTimeout": "90s"
+    }
+  }
+}
+---
+# keystone-transport: TLS to Keystone (cirrus-identity in ingressroutes.yaml), verified
+# against the DevStack CA in the ConfigMap cirrus-keystone-ca (key ca.crt; a CA is not secret). insecureSkipVerify
+# stays unset. No serverName: SNI and the certificate check use the ExternalName host.
+{
+  "apiVersion": "traefik.io/v1alpha1",
+  "kind": "ServersTransport",
+  "metadata": {
+    "name": "keystone-transport",
+    "namespace": "cirrus"
+  },
+  "spec": {
+    "rootCAs": [
+      {
+        "configMap": "cirrus-keystone-ca"
+      }
+    ],
     "forwardingTimeouts": {
       "dialTimeout": "5s",
       "responseHeaderTimeout": "30s",

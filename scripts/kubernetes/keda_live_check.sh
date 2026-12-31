@@ -6,13 +6,17 @@
 # Starts one throwaway privileged k3s container (pinned by digest), installs the pinned KEDA
 # release manifest with its images rewritten to digests, runs one Kafka broker and a stand-in
 # recognition Deployment (a sleeping pod: lag is driven by hand, not consumed), applies
-# infrastructure/kubernetes/autoscaling/recognition-scaledobject.yaml unchanged, then:
+# infrastructure/kubernetes/autoscaling/recognition-scaledobject.yaml and its TriggerAuthentication
+# unchanged, then:
 #   1. lag 9 (under lagThreshold 10)   -> stays at minReplicaCount for 60 s
 #   2. lag 120 (a class burst)         -> scales up, never above maxReplicaCount
 #   3. offsets committed to the end    -> back to minReplicaCount after the scale-down window
 # Every 5 s it records the Deployment's replicas and the HPA's metric to EVIDENCE_JSON
 # (default .local/s03-13/live.json). Needs Docker with about 2 GiB free and network access to
 # pull images; takes about 8 minutes. Removes only the container it created.
+# The broker takes TLS only on the address KEDA reads (S03-17, as the chart's broker does), from
+# a throwaway CA made by scripts/tls/make-test-ca.sh; the Kafka CLI tools run inside the broker
+# pod over a plaintext listener bound to its loopback.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -22,6 +26,7 @@ NAME="cirrus-s0313-live-$$"
 WORK="$(mktemp -d)"
 NS=cirrus
 SO=infrastructure/kubernetes/autoscaling/recognition-scaledobject.yaml
+TA=infrastructure/kubernetes/autoscaling/recognition-kafka-triggerauthentication.yaml
 BOOTSTRAP="kafka.$NS.svc.cluster.local:19092"   # the KEDA operator resolves it from its own namespace
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -51,6 +56,13 @@ WINDOW="$(setting window)"; PERIOD="$(setting period)"
 PARTITIONS="$(python3 -c 'import json, sys; print(next(t["partitions"] for t in json.load(open(sys.argv[1]))["topics"] if t["name"] == sys.argv[2]))' infrastructure/kafka/topics.json "$TOPIC")"
 KAFKA_IMAGE="$(pin images kafka)"
 STUB_IMAGE="$(pin images python)"
+CA_CONFIGMAP="$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["spec"]["configMapTargetRef"][0]["name"])' "$TA")"
+LOCAL=localhost:19093   # plaintext, the broker pod's loopback only
+
+echo "== throwaway CA for $BOOTSTRAP"
+mkdir "$WORK/pki"
+docker run --rm --name "$NAME-ca" -v "$ROOT/scripts/tls":/s:ro -v "$WORK/pki":/out "$(pin images postgres)" \
+  sh -c "sh /s/make-test-ca.sh /out kafka=${BOOTSTRAP%:*},kafka.$NS.svc,kafka >/dev/null && cat /out/kafka.key /out/kafka.pem > /out/keystore.pem && chmod 0644 /out/ca.pem /out/keystore.pem"
 
 echo "== KEDA $KEDA_VERSION release manifest, images rewritten to digests"
 docker run --rm --name "$NAME-fetch" -v "$WORK":/out "$STUB_IMAGE" python3 -I -c '
@@ -76,20 +88,29 @@ cat > "$WORK/workloads.json" <<EOF
    "template": {"metadata": {"labels": {"app": "kafka"}}, "spec": {"containers": [{
     "name": "kafka", "image": "$KAFKA_IMAGE",
     "readinessProbe": {"tcpSocket": {"port": 19092}, "periodSeconds": 5},
+    "volumeMounts": [{"name": "tls", "mountPath": "/etc/kafka/tls", "readOnly": true}],
     "env": [
      {"name": "CLUSTER_ID", "value": "Q0lSUlVTLVMwMy0xMy1saXZl"},
      {"name": "KAFKA_NODE_ID", "value": "1"},
      {"name": "KAFKA_PROCESS_ROLES", "value": "broker,controller"},
      {"name": "KAFKA_CONTROLLER_QUORUM_VOTERS", "value": "1@localhost:9093"},
      {"name": "KAFKA_CONTROLLER_LISTENER_NAMES", "value": "CONTROLLER"},
-     {"name": "KAFKA_LISTENERS", "value": "INTERNAL://:19092,CONTROLLER://:9093"},
-     {"name": "KAFKA_ADVERTISED_LISTENERS", "value": "INTERNAL://$BOOTSTRAP"},
-     {"name": "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP", "value": "INTERNAL:PLAINTEXT,CONTROLLER:PLAINTEXT"},
-     {"name": "KAFKA_INTER_BROKER_LISTENER_NAME", "value": "INTERNAL"},
+     {"name": "KAFKA_LISTENERS", "value": "TLS://:19092,LOCAL://$LOCAL,CONTROLLER://localhost:9093"},
+     {"name": "KAFKA_ADVERTISED_LISTENERS", "value": "TLS://$BOOTSTRAP,LOCAL://$LOCAL"},
+     {"name": "KAFKA_LISTENER_SECURITY_PROTOCOL_MAP", "value": "TLS:SSL,LOCAL:PLAINTEXT,CONTROLLER:PLAINTEXT"},
+     {"name": "KAFKA_INTER_BROKER_LISTENER_NAME", "value": "TLS"},
+     {"name": "KAFKA_SSL_KEYSTORE_TYPE", "value": "PEM"},
+     {"name": "KAFKA_SSL_KEYSTORE_LOCATION", "value": "/etc/kafka/tls/keystore.pem"},
+     {"name": "KAFKA_SSL_TRUSTSTORE_TYPE", "value": "PEM"},
+     {"name": "KAFKA_SSL_TRUSTSTORE_LOCATION", "value": "/etc/kafka/tls/ca.pem"},
+     {"name": "KAFKA_SSL_ENABLED_PROTOCOLS", "value": "TLSv1.3,TLSv1.2"},
+     {"name": "KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM", "value": "https"},
      {"name": "KAFKA_AUTO_CREATE_TOPICS_ENABLE", "value": "false"},
      {"name": "KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR", "value": "1"},
      {"name": "KAFKA_GROUP_INITIAL_REBALANCE_DELAY_MS", "value": "0"},
-     {"name": "KAFKA_HEAP_OPTS", "value": "-Xms256m -Xmx512m"}]}]}}}},
+     {"name": "KAFKA_HEAP_OPTS", "value": "-Xms256m -Xmx512m"}]}],
+    "securityContext": {"fsGroup": 1000},
+    "volumes": [{"name": "tls", "secret": {"secretName": "kafka-tls", "defaultMode": 288}}]}}}},
  {"apiVersion": "apps/v1", "kind": "Deployment", "metadata": {"name": "cirrus-recognition", "namespace": "$NS"},
   "spec": {"replicas": $MIN, "selector": {"matchLabels": {"app": "recognition"}},
    "template": {"metadata": {"labels": {"app": "recognition"}}, "spec": {
@@ -100,6 +121,7 @@ cat > "$WORK/workloads.json" <<EOF
 ]}
 EOF
 cp "$SO" "$WORK/scaledobject.json"
+cp "$TA" "$WORK/triggerauthentication.json"
 
 echo "== k3s $(pin images k3s)"
 docker run -d --name "$NAME" --privileged --tmpfs /run --tmpfs /var/run -v "$WORK":/work:ro \
@@ -111,24 +133,28 @@ kc get nodes | grep -q ' Ready' || fail 'k3s node not Ready'
 
 kc apply --server-side -f /work/keda.yaml >/dev/null
 kc create namespace "$NS" >/dev/null
+kc -n "$NS" create secret generic kafka-tls --from-file=keystore.pem=/work/pki/keystore.pem \
+  --from-file=ca.pem=/work/pki/ca.pem >/dev/null
+kc -n "$NS" create configmap "$CA_CONFIGMAP" --from-file=ca.pem=/work/pki/ca.pem >/dev/null
 kc apply -f /work/workloads.json >/dev/null
 kc -n keda rollout status deploy/keda-operator --timeout=300s
 kc -n keda rollout status deploy/keda-metrics-apiserver --timeout=300s
 kc -n keda rollout status deploy/keda-admission --timeout=300s
 kc -n "$NS" rollout status deploy/kafka --timeout=300s
 kafka() { kc -n "$NS" exec deploy/kafka -- env KAFKA_HEAP_OPTS=-Xmx128m "$@"; }
-kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server localhost:19092 --create --topic "$TOPIC" \
+kafka /opt/kafka/bin/kafka-topics.sh --bootstrap-server "$LOCAL" --create --topic "$TOPIC" \
   --partitions "$PARTITIONS" --replication-factor 1
 commit_to_end() {   # what the recognition group does when it has processed everything
-  kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server localhost:19092 --group "$GROUP" \
+  kafka /opt/kafka/bin/kafka-consumer-groups.sh --bootstrap-server "$LOCAL" --group "$GROUP" \
     --topic "$TOPIC" --reset-offsets --to-latest --execute >/dev/null
 }
 produce() {
   kafka /opt/kafka/bin/kafka-producer-perf-test.sh --topic "$TOPIC" --num-records "$1" \
-    --record-size 64 --throughput -1 --producer-props bootstrap.servers=localhost:19092 \
+    --record-size 64 --throughput -1 --producer-props bootstrap.servers="$LOCAL" \
     partitioner.class=org.apache.kafka.clients.producer.RoundRobinPartitioner >/dev/null
 }
 commit_to_end
+kc -n "$NS" apply -f /work/triggerauthentication.json >/dev/null
 for _ in $(seq 30); do kc -n "$NS" apply -f /work/scaledobject.json >/dev/null 2>&1 && break; sleep 5; done
 for _ in $(seq 60); do
   [ "$(kc -n "$NS" get scaledobject cirrus-recognition -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)" = True ] && break

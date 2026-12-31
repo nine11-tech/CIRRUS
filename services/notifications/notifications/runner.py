@@ -40,8 +40,11 @@ import sqlite3
 import sys
 import time
 
-from . import handlers, store
+from . import handlers, postgres, store
 from .handlers import events, ROOT
+from services import kafka_tls
+from services.observability.context import carrier_headers
+from services.observability.telemetry import safe_drop
 
 sys.path.insert(0, str(ROOT / 'scripts/kafka'))
 import retry  # noqa: E402
@@ -61,9 +64,10 @@ class CommitFailed(RuntimeError):
 
 
 def transient(error):
-    """Failures that can go away by themselves: retry.Transient, or SQLite reporting the
-    database locked or busy (another writer holds it longer than the connection timeout)."""
-    if isinstance(error, retry.Transient):
+    """Failures that can go away by themselves: retry.Transient, SQLite reporting the
+    database locked or busy (another writer holds it longer than the connection timeout), or
+    PostgreSQL refusing a lock in lock_timeout, a serialization failure or a deadlock."""
+    if isinstance(error, retry.Transient) or postgres.transient(error):
         return True
     return isinstance(error, sqlite3.OperationalError) and any(
         word in str(error).lower() for word in ('locked', 'busy'))
@@ -132,7 +136,7 @@ def _errors(on_error):
 
 def producer(kafka, bootstrap, on_error=None):
     return kafka.Producer({'bootstrap.servers': bootstrap, 'acks': 'all', 'enable.idempotence': True, **QUIET,
-                           **_errors(on_error)})
+                           **kafka_tls.client_settings(), **_errors(on_error)})
 
 
 def poll_interval_ms(policy, groups=1):
@@ -153,7 +157,7 @@ def consumer(kafka, bootstrap, group, *, from_beginning=False, on_assigned=None,
     c = kafka.Consumer({'bootstrap.servers': bootstrap, 'group.id': group, 'enable.auto.commit': False,
                         'auto.offset.reset': 'earliest',
                         'max.poll.interval.ms': poll_interval_ms(policy, groups),
-                        **QUIET, **_errors(on_error)})
+                        **QUIET, **kafka_tls.client_settings(), **_errors(on_error)})
 
     def assigned(cons, partitions):
         if from_beginning:  # Replay: re-read everything this group already committed.
@@ -244,7 +248,7 @@ def handle_with_retry(conn, group, message, *, handle, policy, sleep, rand, log,
 
 def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY), idle_seconds=None,
         from_beginning=False, log=print, outbox_retry_seconds=OUTBOX_RETRY_SECONDS, policy=retry.DEFAULT,
-        sleep=time.sleep, rand=random.random, alert=stderr_alert, handle=handlers.handle):
+        sleep=time.sleep, rand=random.random, alert=stderr_alert, handle=handlers.handle, telemetry=None):
     """Consume until no record arrives for `idle_seconds` after every group has its partitions
     (None: forever). Returns how many records ended in each outcome. `handle` is injectable
     so the reliability check can make it fail transiently."""
@@ -275,8 +279,17 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
                 if message.error():
                     raise RuntimeError(f'{group}: consume error {message.error().code()}')
                 last_record = time.monotonic()
+                try:
+                    trace_headers = carrier_headers(message) if telemetry is not None else ()
+                except Exception:
+                    safe_drop(telemetry, 'notifications')
+                    trace_headers = ()
                 retrying = {'policy': policy, 'sleep': sleep, 'rand': rand, 'log': log, 'alert': alert}
-                outcome = handle_with_retry(conn, group, message, handle=handle, **retrying)
+                active_handle = handle
+                if telemetry is not None:
+                    def active_handle(*args, **kwargs):
+                        return handle(*args, **kwargs, telemetry=telemetry, trace_headers=trace_headers)
+                outcome = handle_with_retry(conn, group, message, handle=active_handle, **retrying)
                 handed_off = time.monotonic()
                 trace = ''
                 if outcome.dlq is not None:
@@ -294,19 +307,37 @@ def run(kafka, bootstrap, conn, *, groups=(handlers.DISPATCH, handlers.DELIVERY)
                           f'broker hand-off (DLQ, outbox, commit) took {took:.1f} s')
                 client_errors.recovered()
                 stats[outcome.kind] += 1
-                log(f'group={group} partition={message.partition()} offset={message.offset()} '
-                    f'outcome={outcome.kind}{trace}')
+                if telemetry is None:
+                    log(f'group={group} partition={message.partition()} offset={message.offset()} '
+                        f'outcome={outcome.kind}{trace}')
             if not got_any and time.monotonic() - last_outbox >= outbox_retry_seconds:
                 if store.unpublished(conn):
-                    log(f'outbox retry: sent={publish_outbox(p, conn)}')
+                    sent = publish_outbox(p, conn)
+                    if telemetry is None:
+                        log(f'outbox retry: sent={sent}')
+                    else:
+                        observe_outbox(telemetry, 'retry')
                 last_outbox = time.monotonic()
             if idle_seconds is not None and not got_any and len(assigned) == len(consumers) \
                     and time.monotonic() - last_record >= idle_seconds:
                 pending = len(store.unpublished(conn))
                 if pending:
-                    log(f'stopping with {pending} outbox rows unsent; they are sent on the next start')
+                    if telemetry is None:
+                        log(f'stopping with {pending} outbox rows unsent; they are sent on the next start')
+                    else:
+                        observe_outbox(telemetry, 'failure')
                 return stats
     finally:
         for c in consumers.values():
             c.close()
         p.flush(FLUSH_SECONDS)
+
+
+def observe_outbox(telemetry, outcome):
+    # This signal describes a batch attempt, not a particular recipient/event.
+    try:
+        context = telemetry.context(telemetry.make_id())
+        telemetry.safe_record('kafka.outbox', 'kafka.publish', outcome, context=context,
+                              error_category='delivery')
+    except Exception:
+        safe_drop(telemetry, 'notifications')

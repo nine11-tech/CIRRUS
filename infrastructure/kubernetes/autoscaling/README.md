@@ -29,6 +29,8 @@ scripts/kubernetes/keda_live_check.sh                    # optional, ~8 min, nee
 | `offsetResetPolicy` | `"earliest"` | Same as the consumers (`auto.offset.reset=earliest` in `services/*/runner.py`). Records produced before the group's first commit therefore count as lag. |
 | `bootstrapServersFromEnv` | `KAFKA_BOOTSTRAP_SERVERS` | The address comes from the Deployment's container env, so it is set in one place. |
 | `version` | `"3.9.0"` | The `kafka` scaler (Sarama) otherwise speaks Kafka 1.0 protocol versions. Kafka 4.x removed those versions (KIP-896), so the scaler needs a newer one. |
+| `tls` | `"enable"` | The broker takes TLS only (see the [chart README](../README.md)). KEDA verifies it against the CA and checks its host name. `unsafeSsl` is left at its default, `false`, and the check refuses any other value. |
+| `authenticationRef` | `cirrus-recognition-kafka` | [recognition-kafka-triggerauthentication.yaml](recognition-kafka-triggerauthentication.yaml) gives the scaler `ca` from the chart's Kafka CA ConfigMap (`cirrus-kafka-ca`, key `ca.pem`), through `configMapTargetRef`, and nothing else. There is no client certificate or SASL secret, because the broker asks for neither. |
 
 The trigger type is `kafka`, KEDA's stable Kafka scaler. `apache-kafka` is still marked
 experimental by KEDA.
@@ -55,9 +57,10 @@ process) would fit only one pod. S01-18 and S04-09 must measure the real peak. I
 higher, lower `maxReplicaCount` or raise `pod-memory-mib`: the check recomputes the cap
 from these numbers and fails if the manifest asks for more. **The S03-11 chart must set the
 recognition container's requests and limits to the same values** (`cpu: 1000m`,
-`memory: 1536Mi`) and set `KAFKA_BOOTSTRAP_SERVERS` to a fully qualified Service name (for
-example `kafka.cirrus.svc.cluster.local:19092`). The KEDA operator resolves that value in
-its own `keda` namespace, so a short name would not resolve there.
+`memory: 1536Mi`) and set `KAFKA_BOOTSTRAP_SERVERS` to a fully qualified Service name
+(the chart uses `cirrus-kafka.cirrus.svc.cluster.local:9092`). The KEDA operator resolves
+that value in its own `keda` namespace, so a short name would not resolve there.
+`make k8s-render` checks both against this ScaledObject.
 
 ## What is checked
 
@@ -89,13 +92,169 @@ policy, not proof that a cluster behaves the same way. The live check covers tha
 
 `scripts/kubernetes/keda_live_check.sh` starts one throwaway k3s container (pinned by
 digest), installs the pinned KEDA release manifest with its images rewritten to digests,
-and runs one Kafka broker and a sleeping stand-in for the recognition Deployment. It then
-applies this ScaledObject unchanged and drives the lag by hand: 9, then 120, then all
+and runs one Kafka broker and a sleeping stand-in for the recognition Deployment. The broker
+takes TLS only on the address KEDA reads, from a throwaway CA (`scripts/tls/make-test-ca.sh`).
+It then applies this ScaledObject and its TriggerAuthentication unchanged, and drives the lag by hand: 9, then 120, then all
 offsets committed to the end. Every 5 s it records the replica count and the HPA metric
 to `.local/s03-13/live.json`. It fails if the stand-in scales up under the threshold, if
 the burst does not reach the cap, or if the return to the minimum falls outside the
 expected window. It is not part of `make ci`: it needs network access, about 2 GiB of
-RAM and about 8 minutes.
+RAM and about 8 minutes. The TLS version of the check has not been run yet.
+
+## S03-24 burst evidence
+
+S03-24 (#61) needs a real burst on the designated host: lag rising, Ready replicas
+increasing within the cap, and lag returning to zero with no lost jobs.
+`scripts/checks/burst_evidence.py` (`make burst-check`) checks one capture of that burst
+and, with `--record FILE`, writes the `burst` object of the S04-15 release report
+([release acceptance](../../../docs/operations/release-acceptance.md)). Without
+`--capture` it reads the synthetic
+[fixture](../../../tests/fixtures/autoscaling/burst-capture.json), which proves the checker,
+not a deployment. Exit 0 = PASS, 1 = FAIL, 2 = the capture cannot be read.
+
+A capture is one JSON object, `schema_version` 2, `kind` `cirrus-s03-24-burst-capture`:
+
+| Field | Content |
+| --- | --- |
+| `origin`, `commit`, `host_id` | `designated-host` or `fixture`, the full candidate commit, the sanitized host ID |
+| `plan` | The authorized, bounded workload: `photos`, `rate_per_minute`, `started_at` (UTC), `timeout_seconds` |
+| `scaler` | `topic`, `consumer_group`, `lag_threshold`, `min_replicas`, `max_replicas` as deployed |
+| `samples` | `{at, lag, ready_replicas}` for the `recognition` group on `photo.stored`, from before the first upload through the drain, at most 60 s apart |
+| `accepted` | `{photo_id, at}` for every upload Attendance acknowledged with 201, from the uploader's own record, not from Kafka |
+| `published` | `{photo_id, at}` for every `photo.stored` record of the burst sessions (first one per photo) |
+| `outcomes` | `{photo_id, outcome, at}` for every terminal outcome seen: `completed`, `failed` or `dlq`, repeats included |
+| `finalized_sessions` | Sessions finalized during the burst window. Must be empty |
+| `export_sha256` | SHA-256 of the reviewed P/A export |
+
+It fails unless:
+
+- the scaler is this ScaledObject;
+- the accepted uploads match the plan's count, rate and window;
+- every accepted upload was published to `photo.stored`, and every published photo was
+  accepted. An upload acknowledged but never published by the outbox is a loss;
+- lag starts at 0 with `minReplicaCount` Ready, rises above `lagThreshold`, Ready replicas
+  rise while lag is still queued and never pass `maxReplicaCount`, and lag ends at 0
+  within the timeout;
+- the samples cover the whole workload: the last one is no earlier than the last
+  upload, publication and outcome;
+- every accepted photo has exactly one kind of outcome, `completed`, within the timeout,
+  and no outcome names a photo that wasn't accepted. A repeated `completed` is counted as
+  a duplicate, not a loss;
+- no session was finalized;
+- the export is the tracked golden CSV.
+
+The checker shows that a capture is complete and consistent. It cannot show that the
+capture came from the deployment; the release reviewer confirms that.
+
+### Collecting the capture
+
+`scripts/kubernetes/burst_collect.py` writes the capture on the designated host and then
+runs the checker on it. It needs `kubectl` access to the `cirrus` namespace and only
+reads: `kubectl get` of the `cirrus-recognition` Deployment and ScaledObject, and
+`kubectl exec` of the Kafka CLI tools in `cirrus-kafka-0`. It has no database access, uploads
+nothing, and never sees a photograph.
+
+The accepted uploads come from the uploader, independently of Kafka, in a file passed as
+`--uploads`: `{"uploads": [{"photo_id", "session_id", "at"}, ...]}`, one row per 201
+response, with `photo_id` and `session_id` from the response body and `at` the UTC time
+the response arrived. Every row must name a burst session. The collector does not make
+this file; `scripts/kubernetes/burst_upload.py` sends the photos and writes it. The
+uploader adds `"complete": true` and `"completed_at"` only after its last planned 201, with
+no error and before its deadline. That is its completion signal: the collector does not
+settle before it sees it, and refuses (exit 2) a file without it.
+
+1. Do the golden workflow first and keep its reviewed export (criterion 1 of S03-24).
+2. Create fresh burst sessions that are used for nothing else, and agree the photo count,
+   rate and timeout with the owner of #61.
+3. Make the synthetic photo set. The uploader sends nothing else: every file must be
+   byte-for-byte what `synthesize` writes for its name (faceless grey stripes, no person).
+   Nothing in `.local/` is committed. Not yet shown on the cluster: that recognition reports
+   these faceless photos as `completed`, and that their inference cost builds lag above
+   `lagThreshold` at the agreed rate. Check both in a rehearsal before the evidence run.
+
+   ```sh
+   python3 -B scripts/kubernetes/burst_upload.py synthesize \
+     --out-dir .local/s03-24/photos --count <n> [--width 640 --height 480]
+   ```
+
+   Put the burst teacher's Keystone token in a file only you can read
+   (`chmod 600 .local/s03-24/teacher.token`). It is never passed on the command line and
+   the uploader never prints or writes it.
+4. Start the collector:
+
+   ```sh
+   python3 -B scripts/kubernetes/burst_collect.py --sessions <id>[,<id>...] \
+     --photos <n> --rate <per-minute> --timeout <seconds> --commit <candidate> \
+     --host-id <host> --export <reviewed.csv> --uploads .local/s03-24/uploads.json \
+     --out .local/s03-24/burst-capture.json \
+     --record .local/s03-24/burst-record.json [--tls-ca /etc/kafka/ca/ca.pem]
+   ```
+
+   Use `--tls-ca` once Kafka takes TLS only; the tools then verify the broker against the
+   chart's CA.
+5. When it prints `START UPLOADS`, start the uploader in a second shell with the same
+   sessions, count and rate. Give it a `--deadline` no later than the one the collector
+   prints (`started_at` + `--timeout`), and earlier by the time the queue needs to drain:
+   the outcomes must also arrive within the timeout. Don't finalize the sessions.
+
+   ```sh
+   python3 -B scripts/kubernetes/burst_upload.py upload --base-url https://<attendance-host> \
+     --sessions <id>[,<id>...] --photos <n> --rate <per-minute> \
+     --photo-dir .local/s03-24/photos --auth-file .local/s03-24/teacher.token \
+     --uploads .local/s03-24/uploads.json --deadline <YYYY-MM-DDTHH:MM:SSZ> \
+     [--ca-file <ca.pem>]
+   ```
+
+   It sends exactly `--photos` uploads, one at a time, round-robin over the sessions, and
+   starts each one no sooner than 60/`--rate` seconds after the previous 201 arrived.
+   Upload *n* always has the Idempotency-Key and X-Correlation-ID `burst-<run>-<n>` and the
+   same bytes, so a retry after a network error (up to `--retries`, default 2) recovers the
+   original photo instead of storing a second one. It rewrites `--uploads` after every
+   201, so the file lists every 201 received even if the run stops. Any other status stops
+   the run; so does a network error that the retries don't recover. No upload or retry
+   starts at or after `--deadline`, or with less than 0.25 s left before it (no connection
+   is opened then), and no request runs past it: each attempt has one
+   absolute limit on the monotonic clock (the deadline, or `--request-timeout` from its
+   start if that is sooner) that bounds the whole exchange, from the name lookup and
+   connect through the TLS handshake, the send, the response headers and the body. Before
+   each socket step the timeout is set to the time left, and the response is read in small
+   chunks with the limit checked between them, so a slow connect or a server that trickles
+   bytes cannot stretch a request past the deadline. At the deadline the connection is
+   closed, that photo is not recorded, and the file stays incomplete (the server may still
+   have stored it; the check then fails, as it should). A `--request-timeout` cut short of
+   the deadline is a network error and is retried. The run is refused up front if the
+   paced plan cannot fit before the deadline. A 201 that still arrives after the deadline
+   (for example after a wall-clock step) is recorded, and the run fails. Exit 0 = exactly `--photos` 201s, no error,
+   file marked complete; 1 = an error happened or the deadline was reached, also after a
+   retry recovered (the output says which upload; the file is not marked complete); 2 =
+   bad arguments or inputs, nothing sent. It refuses an
+   existing `--uploads` file. Plain `http` is accepted only to a loopback address (for
+   example through `kubectl port-forward`); otherwise use `https`, verified against
+   `--ca-file` or the system CAs.
+
+Every `--interval` seconds (default 15) it samples the lag of group `recognition` on
+`photo.stored` and the Ready replicas. A partition with no committed offset counts its
+whole log, as the ScaledObject's `offsetResetPolicy: earliest` does. It stops once the
+uploader has marked `--uploads` complete and, after that, lag has risen and stayed at 0
+for `--settle` samples, or at the timeout. So a short drain to 0 while photos are still
+being sent does not end the capture; the final drain is always observed after the last
+upload. If the uploader never marks the file complete, the collector samples to the
+timeout and then exits 2: that burst cannot be checked, so start again with fresh
+sessions. It then reads
+these topics from the beginning, keeping only the burst sessions:
+
+- `photo.stored`: what the Attendance outbox published. A repeated record for the same photo is reported, not
+  counted twice.
+- `recognition.completed`: outcomes. `job_id` is mapped back to the photo the way
+  `services/recognition/worker.py` derives it. `incomplete` is recorded as `failed`.
+- `photo.stored.recognition.dlq`: mapped back by `source_event_id`.
+- `attendance.generated`: finalizations of the burst sessions.
+
+An outcome of a burst session that names no accepted photo is kept, so the check fails. So
+is a DLQ record that names no known `photo.stored` event, if it is inside the capture window
+(from `started_at` to the last sample); one from before or after is unrelated and ignored.
+A DLQ record of a burst photo is kept whatever its time, so a late one fails the timeout rule. Exit codes are the checker's; 2 also means the cluster or the `--uploads` file could not be read.
+Use `--origin fixture` for a rehearsal anywhere else.
 
 ## Pins and vendored files
 

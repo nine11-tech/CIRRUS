@@ -13,6 +13,7 @@ import re
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from services.recognition.image_policy import MAX_PHOTO_BYTES
 from scripts.kafka import retry
+from services import kafka_tls
 from services.recognition.worker import (
     CONSUMER_GROUP,
     PHOTO_TOPIC,
@@ -53,6 +54,7 @@ def consumer_config(bootstrap_servers):
         "enable.auto.commit": False,
         "enable.auto.offset.store": False,
         "max.poll.interval.ms": poll_interval_ms(),
+        **kafka_tls.client_settings(),
     }
 
 
@@ -63,6 +65,7 @@ def producer_config(bootstrap_servers):
         "bootstrap.servers": bootstrap_servers,
         "acks": "all",
         "enable.idempotence": True,
+        **kafka_tls.client_settings(),
     }
 
 
@@ -158,9 +161,13 @@ def main():
     factory_spec = os.environ.get(FACTORY_NAME, "services.recognition.runtime:build")
     factory = load_factory(factory_spec)
     storage, recognize = factory(max_photo_bytes=photo_limit)
+    store = None
+    if os.environ.get("CIRRUS_RECOGNITION_PERSIST_RESULTS") == "1":
+        from services.recognition.__main__ import results_store
+        store = results_store()
     # No inner storage retries: process_message's shared policy is the one retry budget, and
     # poll_interval_ms() sizes the consumer for it.
-    worker = RecognitionWorker(storage, recognize, isolate_inference_errors=True)
+    worker = RecognitionWorker(storage, recognize, result_store=store, isolate_inference_errors=True)
     consumer = Consumer(config)
     producer = Producer(producer_config(bootstrap))
     delivery = KafkaDelivery(producer, consumer)

@@ -1,7 +1,7 @@
 # S03-18 gateway check: Traefik static configuration (file provider, no Kubernetes).
 # Started by `make gateway-check` (scripts/gateway/gateway_check.py) from the pinned image.
 # The entry point timeouts are the ones ../traefik-config.yaml gives the k3s Traefik.
-# Plain HTTP on purpose: TLS on the gateway is S03-17.
+# Plain HTTP on purpose: the gateway certificate is checked separately (../check-tls, S03-17).
 
 [global]
   checkNewVersion = false

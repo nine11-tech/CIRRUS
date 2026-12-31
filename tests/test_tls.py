@@ -418,6 +418,7 @@ class ContextTest(unittest.TestCase):
             error.verify_code = code
             return error
         self.assertEqual(tls_probe.classify(verify_error(62)), 'mismatch')
+        self.assertEqual(tls_probe.classify(verify_error(64)), 'mismatch')  # IP address not in the certificate
         self.assertEqual(tls_probe.classify(verify_error(20)), 'untrusted')
         self.assertEqual(tls_probe.classify(verify_error(10)), 'rejected')  # expired
         self.assertEqual(tls_probe.classify(ssl.SSLError('wrong version number')), 'refused')

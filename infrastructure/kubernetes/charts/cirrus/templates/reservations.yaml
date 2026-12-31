@@ -1,0 +1,17 @@
+{{- /*
+S03-11 capacity held for planned workloads the chart does not render yet (values.yaml,
+reservations). It schedules nothing; make k8s-render adds each entry to its pool's budget.
+*/ -}}
+{{- if .Values.reservations }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cirrus-capacity-reservations
+  labels:
+    {{- include "cirrus.labels" (dict "root" $ "component" "cirrus-capacity-reservations") | nindent 4 }}
+data:
+  {{- range $name, $r := .Values.reservations }}
+  {{ $name }}: {{ printf "pool=%s cpu=%s memory=%s" (required (printf "reservation %s: pool" $name) $r.pool) (required (printf "reservation %s: cpu" $name) $r.cpu) (required (printf "reservation %s: memory" $name) $r.memory) | quote }}
+  {{- end }}
+{{- end }}
