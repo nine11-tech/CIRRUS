@@ -37,7 +37,8 @@ injected synthetic validators, not live Keystone.
 ## API reference
 
 Paths below are relative to `/api/v1/students` and `/api/v1/attendance`.
-Each operation requires `Authorization` and `X-Correlation-ID`. Mutations use
+Each operation requires `Authorization: Bearer <scoped Keystone token>` and
+`X-Correlation-ID`. Mutations use
 `Idempotency-Key`. Required JSON fields are summarized below; optional fields,
 types, bounds, nested objects, examples, headers, and complete response schemas
 are authoritative in [Students OpenAPI](../../contracts/http/v1/students.openapi.json)
@@ -78,7 +79,8 @@ do not confer permission without the corresponding grant.
 The contracts declare error responses 400, 401, 403, 404, 409, 412, 422, 429 and
 503; consult each operation for the schema and do not assume every status is
 emitted by every implementation path. A missing/invalid identity gives 401;
-valid identity without scope gives 403. Invalid headers or bodies give 400.
+valid identity without scope gives 403. Malformed headers or bodies give 400;
+some semantically invalid values give 422 (see each operation).
 An idempotency key replay with the same subject, operation, resource and body
 returns the original response; different content using the same key conflicts
 with 409. A stale expected roster or session revision can give 412; stale or
@@ -179,9 +181,16 @@ Deployment is owned by the authorized integration team on the designated host.
 Use [host readiness](host-readiness.md), [checkpoint deployment](checkpoint2-deploy.md),
 and [release acceptance](release-acceptance.md) for prerequisites, protected
 inputs, image digests and health checks. A successful render or a local test is
-not a deployment result. Confirm `/healthz` and dependent-service readiness
-using the applicable service runbooks; investigate a 503 as a dependency or
-authorization configuration failure without logging credentials.
+not a deployment result. Auth `/healthz` checks liveness only, not Keystone
+or database readiness; the gateway does not expose `/healthz`. Verify each
+service using its applicable readiness and dependency checks. Investigate a
+503 as a dependency or authorization configuration failure without logging
+credentials.
+
+The x1 PostgreSQL release does not enable transport TLS. Encryption at rest
+on the designated host has not been verified. Both remain explicit acceptance
+items in [#59](https://github.com/nine11-tech/CIRRUS/issues/59); do not infer
+these protections from Kafka TLS or gateway HTTPS.
 
 For a stale version, refresh the official roster or session and reconcile the
 current selected result. For 401/403 check identity, project, permission,
