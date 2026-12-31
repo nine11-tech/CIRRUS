@@ -27,6 +27,7 @@ LaTeX/                          LaTeX sources of the report, the guide and the s
 GOOD TO KNOW
 The students are fictional and the responses of the demonstration are scripted.
 Recognition does not identify the students yet.
-The deployment of the application on DevStack is not proven.
+The three-node cluster runs on DevStack, but the application is not installed on it.
+The live test has not run.
 The diagrams show the design, not an observed deployment.
 The demonstration video is not in this archive.

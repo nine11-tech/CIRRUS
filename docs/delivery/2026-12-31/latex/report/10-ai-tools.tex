@@ -5,24 +5,28 @@
 
 The brief allows AI and asks for the prompts for the deployment and for the creation of the storage with Terraform.
 The extracts that we have are in the appendix.
-The project records and the answers received name two tools:
-\textbf{Claude}, from Anthropic, and \textbf{OpenAI Codex}.
+The project records and the answers received name three tools:
+\textbf{Claude}, from Anthropic, and \textbf{OpenAI Codex} and \textbf{ChatGPT}, from OpenAI.
 
 \begin{longtable}{B{0.18}T{0.82}}
 \headrow \head{Tool} & \head{Use found in the project records and the answers} \\ \endhead
 Claude
   & R5: most of R5’s work, from November 22 to December 30 (details below). R1, with Claude Code: REST mode of the interface, local test environment and related fix (R1, December 21, model Opus 5.5). Help with code reviews (R1). French versions of the PowerPoint presentation, of this report and of the guide (R1, December 30). \\*
 OpenAI Codex
-  & Attendance service: code, tests and documentation (\repo{docs/evidence/sprint-3/S03-01.md}{R3}). Preparation of the recovery after a failure (R3, December 28). Rehearsal of the project installation (R3, December 11). Checks and reviews (R1). Local rehearsal, screenshots and English draft of this report (R1, December 30). \\
+  & Attendance service: code, tests and documentation (\repo{docs/evidence/sprint-3/S03-01.md}{R3}). Preparation of the recovery after a failure (R3, December 28). Rehearsal of the project installation (R3, December 11). Checks and reviews (R1). Local rehearsal, screenshots and English draft of this report (R1, December 30). R3 also names privacy and retention, observability, the integration and PostgreSQL tests, and the Sprint 4 work on the restore and the handbook. \\*
+ChatGPT
+  & R3: technical explanations, review assistance, troubleshooting and documentation. \\
 \end{longtable}
 
 On December 31, R1 used Claude to translate the documents into English.
 Numbers, commit IDs, links and limits were compared with the French version.
 Ismail checked the English text and its LaTeX version, with Claude (\href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6573648730}{first review}, \href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6575761480}{second review}).
-Hamza \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8257905207}{checked slides 8 and 9} in the LaTeX source.
+Hamza \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8266117158}{confirmed slides 8 and 9} in the LaTeX source.
 No answer was received from Khalid (slides 4 to 7) and Anass (slides 10 and 11).
 
-Two tasks of R3, \repo{docs/evidence/sprint-3/S03-07.md}{data retention} and \repo{docs/evidence/sprint-3/S03-14.md}{observability}, mention “an OpenAI coding assistant” without naming the product.
+Two tasks of R3, \repo{docs/evidence/sprint-3/S03-07.md}{data retention} and \repo{docs/evidence/sprint-3/S03-14.md}{observability}, mention “an OpenAI coding assistant”.
+Hamza \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8266107733}{answered on December 31}: this assistant is OpenAI Codex.
+Hamza used the test outputs and the review comments to check the changes.
 
 \subsection{Answer from R5}
 
@@ -39,12 +43,12 @@ Ismail used Claude for most of the R5 work:
 \end{itemize}
 
 How Ismail kept control, according to the answer: each change was tested by commands in Linux containers, with the results in each PR. The assistant received no real credentials and no student data.
-It deployed nothing on the designated PC and created no resource on DevStack.
+On December 30, it had deployed nothing on the designated PC and created no resource on DevStack.
 Ismail decided each merge.
 Anass published the images, not the assistant.
 
 \textbf{No answer was received} to the \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8236739421}{question of December 30}:
-Khalid (assistant used on December 5 and 6), Hamza (exact name of the “OpenAI coding assistant”) and Anass (tools used and for what).
+Khalid (assistant used on December 5 and 6) and Anass (tools used and for what).
 
 \textbf{What the records do not say.} They do not name the assistant that received the prompts of December 5, nor the one used for Terraform on December 6.
 They do not give the exact version of Codex.

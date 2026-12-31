@@ -3,8 +3,8 @@
 
 \section{The cloud choices and their justification}
 
-The distribution comes from \repo{docs/decisions/0005-single-host-service-model.md}{architecture decision 0005} and the \repo{infrastructure/architecture/single-host-plan.json}{plan of the machine}.
-This plan is accepted, but it is not deployed yet.
+The distribution comes from \repo{docs/decisions/0005-single-host-service-model.md}{architecture decision 0005} and the \repo{infrastructure/architecture/single-host-plan.json}{plan of the machine}, which is accepted.
+On December 31, its three k3s nodes run on the designated PC (\href{https://github.com/nine11-tech/CIRRUS/issues/57\#issuecomment-8262681379}{output}), without the application.
 
 \subsection{IaaS: the OpenStack infrastructure}
 
@@ -60,6 +60,7 @@ DevStack and system & 9 GiB & 4 \\*
 Protected reserve & 5 GiB & – \\
 \end{longtable}
 
+The three k3s machines have the memory and the processors of this plan (\href{https://github.com/nine11-tech/CIRRUS/issues/57\#issuecomment-8266862248}{output}).
 The plan uses 27 GiB and keeps a margin of 18.71\% (\repo{docs/sprints/S01-18-integration-coordination.md}{coordination of the PC}).
 To save memory, the planned version keeps a single PostgreSQL instance and a single Kafka broker.
 A short retention period in Swift also reduces storage.

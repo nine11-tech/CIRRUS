@@ -8,7 +8,7 @@ A result at one level never proves the next level.
 
 \subsection{Group 1: proven locally}
 
-\note{On our computers or GitHub machines, with synthetic data. The first five rows are about \href{https://github.com/nine11-tech/CIRRUS/pull/218}{PR 218}, which contains the new interface. The tests ran on its commit \sha{7923f8311efc423f0fc795547adf73977abac6d3}; the screenshots and CSV files come from \code{3deb333}, with the same interface code. \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6573994386}{Anass} and \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6569047495}{Ismail} reviewed \code{7923f83} with comments. The current head is \sha{40a473f6477e46d2b74020f04cec7e7d3dcd98c5}. This new commit changes only the acceptance runbook and its test, and waits for their review. The PR is a draft, not approved and not merged. The Sprint 4 merges are frozen by the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8237541636}{decision of December 30}.}
+\note{On our computers or GitHub machines, with synthetic data. The first five rows are about \href{https://github.com/nine11-tech/CIRRUS/pull/218}{PR 218}, which contains the new interface. The tests ran on its commit \sha{7923f8311efc423f0fc795547adf73977abac6d3}; the screenshots and CSV files come from \code{3deb333}, with the same interface code. \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6573994386}{Anass} and \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6569047495}{Ismail} reviewed \code{7923f83} with comments. The current head is \sha{ba048583a483e0253b2db83b33223dfdf92a665e}. The three commits after \code{7923f83} change only the acceptance runbook and its test. Ismail \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6577975323}{approved} \code{dc99674}, the version before the head. Anass \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6578575056}{asked for two corrections} on it. They are in the head, which nobody has reviewed. The PR is not merged. The Sprint 4 merges are frozen by the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8237541636}{decision of December 30}, \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8264917448}{confirmed on December 31}.}
 
 \begin{longtable}{B{0.25}T{0.75}}
 \headrow \head{Check} & \head{Result} \\ \endhead
@@ -80,12 +80,16 @@ It is a technical test, not an accuracy measurement, and this comparison is not 
 \href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8124863284}{Helm installation of the application}, local k3s, December 27
   & \code{helm install} finished in 5 min 20 s. Auth, Students, Attendance and its finalizer, Notifications, the reading part of Recognition, the interface, PostgreSQL and Kafka ready behind the gateway (TLS 1.3, wrong name refused). The digests of the 9 pods equal the pinned versions. The test found the loss of the Kafka topics at restart, fixed by \href{https://github.com/nine11-tech/CIRRUS/pull/210}{PR 210}.
   & A single node, synthetic Keystone, local registry and images built before the published version \code{4615b4d}. The recognition service did not start (no node and no model). No Swift traffic. \\
+\href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8266503941}{Three-node cluster}, DevStack, December 31
+  & The control, general and recognition nodes are \code{Ready}, with the pinned version k3s v1.35.10. The certificates of the gateway and of Kafka are issued, and the Secrets and ConfigMaps \href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8266663867}{are created}.
+  & Output posted by Khalid and checked by Ismail on GitHub, not directly on the cluster. The application is not installed. \\
 \end{longtable}
 
 \subsection{Group 3: not proven on DevStack}
 
 \begin{itemize}
-  \item \textbf{Complete application.} Neither of the two clean installations of the application that our plan requires is proven.
+  \item \textbf{Complete application.} The three-node cluster runs, but the application is not installed on it. Neither of the two clean installations that our plan requires is proven. The live test has not run.
+  \item \textbf{Only reported by Khalid} (\href{https://github.com/nine11-tech/CIRRUS/issues/57\#issuecomment-8265208998}{status}). The 13 images of the release are on their nodes with the right digests, port 443 of the gateway is open only for the test machine, and the Keystone accounts and roles are tested. The posted output is not complete for these points. HTTPS through the gateway is not proven. The removal and the reinstallation of the cluster were not tested.
   \item \textbf{Real workflow.} No complete run, from photo to CSV, on the deployed system.
   \item \textbf{Identification of the students.} The service does not do it yet, neither on DevStack nor locally.
   \item \textbf{Published images.} The published web image contains the old interface. No published image contains the new one.
