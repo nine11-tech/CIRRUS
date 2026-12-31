@@ -160,8 +160,10 @@ class Rehearsal:
         docs = k8s.parse_converted(out)
         images = [c['image'] for doc, name, spec in k8s.workloads(docs) if name == f'cirrus-{SERVICE}'
                   for c in k8s.containers(spec)]
-        if images != [reference]:
-            raise Failed(f'chart renders cirrus-{SERVICE} with {images}, expected [{reference}]')
+        # Every container of the workload must use the released reference: since dev, the
+        # install-secret-files init container runs the service image too.
+        if not images or set(images) != {reference}:
+            raise Failed(f'chart renders cirrus-{SERVICE} with {images}, expected only {reference}')
         problems = k8s.check_resources(docs) + k8s.check_security(docs) + k8s.check_secrets(docs)
         if problems:
             raise Failed('rendered chart: ' + '; '.join(problems))
