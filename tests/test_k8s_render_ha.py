@@ -863,7 +863,8 @@ class WriterChangeTests(unittest.TestCase):
     def test_the_ha_off_cases_fail_closed(self):
         off = [(live, confirm, refusal) for _, live, writer, confirm, refusal in k8s.WRITER_CHANGE_CASES
                if writer is None]
-        name = lambda live: live.get('spec', {}).get('selector', {}).get('app.kubernetes.io/name')
+        def name(live):
+            return live.get('spec', {}).get('selector', {}).get('app.kubernetes.io/name')
         refused = {(name(live), bool(confirm)) for live, confirm, refusal in off if refusal}
         self.assertIn(('cirrus-postgres-standby', False), refused)
         self.assertIn(('cirrus-postgres-standby', True), refused)  # even confirmed
