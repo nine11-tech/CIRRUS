@@ -136,6 +136,10 @@ def pause(args, env):
         time.sleep(60)
     return real(args, env)
 r.command = pause
+# The shared PostgreSQL CI suite may use an unpinned minor version.
+# Keep the production CLI pinned; relax only this test child.
+from functools import partial
+r.rehearse = partial(r.rehearse, require_pinned=False)
 sys.argv = ['rehearsal']
 r.main()
 '''
