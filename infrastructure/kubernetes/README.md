@@ -768,8 +768,8 @@ runbook the API accepted the in-place `cirrus-postgres` patch (same object and c
   Service routing is covered here.
 - **k3s (once, by hand):** `docs/evidence/sprint-3/S03-23-ha-k3s-2026-12-29.md` records a disposable single-node k3s run: a fresh
   install, fence, promote, declare, the refused unfence and the rebuild, with every release Job
-  completing and never two writers in the samples; and x1 to HA through the runbook. Rollback was
-  not run.
+  completing and never two writers in the samples; and x1 to HA through the runbook. A second
+  run checked the writer-change guard against a live API server (10 of 10). Rollback was not run.
 - **Objects the HA tier adds** (`scripts/kubernetes/deploy_objects.py` creates the #61 release's
   objects and skips `ha:`, so these are the operator's for the rehearsal): the Secret
   `cirrus-postgres-replication` (key `password`, the replication login's), the Secret
@@ -791,8 +791,9 @@ runbook the API accepted the in-place `cirrus-postgres` patch (same object and c
     NetworkPolicy. Any pod that can reach it can talk to the controllers.
   - The topic Job's time is not measured. On the k3s run, the install's and the declare's release
     hooks took about 10 minutes each (644 s and 613 s for the whole upgrade), against
-    `kafkaTopics.activeDeadlineSeconds: 900`. The share of the topic Job and the margin were not
-    recorded. Measure them before the real rehearsal.
+    `kafkaTopics.activeDeadlineSeconds: 900`. Most of it looked like the topic Job's sequential JVM
+    runs, but each Job's time and the margin were not recorded. Measure them before the real
+    rehearsal.
   - The writer-change guard needs a live Service (above).
 - **Budget.** `fixtures/values-ha.yaml` is the #206 window: the general-pool applications at 0
   replicas, the finalizer at its one. Data 3,328 MiB, Jobs 768 MiB and the 512 MiB reservation
