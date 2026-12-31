@@ -43,10 +43,15 @@ ROUTED = {
     '/api/v1/recognition/jobs/j-1': 'recognition',
     '/api/v1/recognition/results/r-1': 'recognition',
     '/api/v1/recognition/jobs/' + 'J' * 64: 'recognition',  # the longest contract Id
+    # Teacher UI (S03-24, ingressroutes.yaml): the page and one level of hashed assets.
+    '/': 'teacher-web',
+    '/index.html': 'teacher-web',
+    '/assets/index-AbC_1.js': 'teacher-web',
+    '/assets/index-Zz9.css': 'teacher-web',
 }
 # Paths no rule may match on GET: the gateway itself answers 404 and no backend sees them.
 UNROUTED = (
-    '/', '/api', '/api/v1', '/api/v1/unknown', '/api/v2/auth/me', '/api/v1/authx',
+    '/api', '/api/v1', '/api/v1/unknown', '/api/v2/auth/me', '/api/v1/authx',
     '/api/v1/students-admin', '/healthz', '/api/v1/recognition', '/api/v1/recognition/',
     '/api/v1/recognition/jobsx', '/api/v1/recognition/models', '/api/v1/recognition/resultsx',
     # One ID segment in the contract's Id syntax, nothing deeper (ingressroutes.yaml).
@@ -56,6 +61,9 @@ UNROUTED = (
     # Keystone: only the token path, and not on GET (validation stays closed).
     '/identity', '/identity/v3', '/identity/v3/auth/tokens', '/identity/v3/auth/tokens/x',
     '/identity/v3/auth/tokensx', '/identity/v3/users', '/identity/v3/projects', '/v3/auth/tokens',
+    # Teacher UI: only its files; no MSW worker, no source, no listing, nothing deeper.
+    '/mockServiceWorker.js', '/index.htm', '/src/main.tsx', '/.env', '/package.json', '/assets',
+    '/assets/', '/assets/a/b.js', '/assets/.hidden', '/assets/-x.js', '/favicon.ico',
 )
 IDENTITY_PATH = '/identity/v3/auth/tokens'
 # (method, path): the right path with a method the gateway must refuse (its 404).
@@ -64,6 +72,7 @@ WRONG_METHOD = (
     ('DELETE', '/api/v1/recognition/jobs/j-1'),
     ('HEAD', '/api/v1/recognition/jobs/j-1'),
     ('HEAD', IDENTITY_PATH), ('PATCH', IDENTITY_PATH), ('PUT', IDENTITY_PATH), ('OPTIONS', IDENTITY_PATH),
+    ('POST', '/'), ('PUT', '/index.html'), ('DELETE', '/assets/index-AbC_1.js'), ('OPTIONS', '/'),
 )
 API_LIMIT = 1 * MiB
 # A 10 MiB photo inside a multipart body of up to 10 MiB + 64 KiB (services/attendance).

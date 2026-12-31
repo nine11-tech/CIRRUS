@@ -74,6 +74,56 @@ and that alias is the hostname-mismatch case. The network is `--internal`. The p
 installs confluent-kafka on the default bridge, then moves to the internal network and leaves
 the bridge before any case runs.
 
+## The gateway certificate ([gateway-cert.sh](gateway-cert.sh))
+
+The certificate Traefik serves on `websecure` comes from a separate CA, made on the integration
+host, because it must outlive one test run: the CA lasts 30 days (at most 90), each certificate
+7 days (at most 30). Unlike `make-test-ca.sh`, the CA key is kept, so a certificate can be
+reissued without handing clients a new CA. In return the CA is IP-only and limited to
+`serverAuth`: its name constraints permit the gateway's IP with a full mask (/32 or /128) and
+no DNS name, so a leaked key could sign nothing else that a TLS client accepts. `DNS:` is
+refused, because a DNS constraint is a subtree (a CA for `gateway.example` also signs
+`x.gateway.example`). A constraint list without a DNS entry would leave every DNS name
+permitted, so names under the reserved `invalid.` are permitted and then excluded, which leaves
+none. `tests/test_gateway_tls.py` shows CAs without the entry, or without the exclusion,
+signing `evil.example` and `x.invalid`, and the script's CA refusing certificates signed by
+hand for a DNS name or another address. Deployer steps,
+client trust and `make gateway-tls-check`:
+[infrastructure/kubernetes/gateway/README.md](../../infrastructure/kubernetes/gateway/README.md#gateway-certificate-s03-17).
+
+`tls_probe.classify()` reports an IP address that is not in the certificate (OpenSSL code 64)
+as `mismatch`, like a host name (code 62). Before this change it was `rejected`.
+
+## The Kafka broker certificate ([kafka-cert.sh](kafka-cert.sh))
+
+S03-22's broker certificate for the release chart, made like the gateway's: a CA the operator
+keeps (30 days by default, at most 90), and a broker certificate (7 days, at most 30) issued
+from it into `keystore.pem`. That file is the unencrypted PKCS#8 key followed by the
+certificate, the format of the Secret `cirrus-kafka-tls`. `ca.pem` becomes the ConfigMap
+`cirrus-kafka-ca`. The CA key is never written to the output folder, and folders inside a git
+repository are refused. The names are the chart's own: `cirrus-kafka` (the services' and the
+topic Job's bootstrap), `cirrus-kafka.cirrus.svc.cluster.local` (the recognition worker's and
+KEDA's) and `cirrus-kafka-0.cirrus-kafka.cirrus.svc.cluster.local` (the advertised listener).
+`kafka-cert.sh names` prints them, and `make kafka-cert-check` compares them with the rendered
+chart.
+
+The CA is DNS-only. Its name constraints permit the two subtrees `cirrus-kafka` and
+`cirrus-kafka.cirrus.svc.cluster.local` and exclude every IPv4 and IPv6 address. That has a
+limit: a DNS constraint is a subtree, so the CA could also sign `x.cirrus-kafka` or another
+pod's name such as `cirrus-kafka-1.cirrus-kafka.cirrus.svc.cluster.local`. Those names resolve
+only inside the cluster, to this Service or its pods. A certificate for any other name, for
+another namespace or for an IP address does not verify. `tests/test_kafka_cert.py` signs such
+certificates by hand with the CA key and pins both behaviours.
+
+`make kafka-cert-check` starts the pinned broker with the environment of the rendered
+StatefulSet and the keystore at the chart's path. The services' client (confluent-kafka)
+connects by each name when it trusts `ca.pem`. It is rejected when it trusts a rogue CA or dials
+a name outside the certificate, and refused over plaintext. An impostor serving a rogue CA's
+certificate for the same names is rejected, while `openssl s_client` trusting that rogue CA
+verifies it (the control). The probe needs confluent-kafka: by default it installs it from the
+hashed lock as `make tls-check` does (PyPI once), or `PROBE_IMAGE=<local image>` names an image
+that already has it.
+
 ## The test CA ([make-test-ca.sh](make-test-ca.sh))
 
 ```bash
@@ -148,7 +198,8 @@ client trusts only that CA.
   `ssl.keystore.location`, or it is restarted. The Python services restart when the Secret
   changes, for example through a checksum annotation in the Helm chart.
 - **Gateway (S03-18)**: it terminates external TLS with its own certificate, and it reaches the
-  services over this internal TLS with `client_context()`.
+  services over this internal TLS with `client_context()`. That certificate is built: see the
+  next section.
 
 ## Not covered here
 

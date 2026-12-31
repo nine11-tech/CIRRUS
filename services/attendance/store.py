@@ -49,7 +49,7 @@ def postgres_connector(dsn):
 
 def session_context(db, session_id, *, lock=False):
     query = (
-        "SELECT s.session_id, s.snapshot_id, s.revision, roster.module_id, "
+        "SELECT s.session_id, s.snapshot_id, s.revision, s.created_by, roster.module_id, "
         "roster.roster_version, EXISTS (SELECT 1 FROM attendance.finalizations f "
         "WHERE f.session_id = s.session_id) AS finalized "
         "FROM attendance.sessions s JOIN attendance.roster_snapshots roster "

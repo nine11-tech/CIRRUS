@@ -115,8 +115,12 @@ spec:
               value: none
             - name: KAFKA_SSL_ENDPOINT_IDENTIFICATION_ALGORITHM
               value: https
+            # On the PersistentVolumeClaim (mounted at /var/lib/kafka), in a folder the broker creates.
+            # Not /var/lib/kafka/data: the image declares that path a VOLUME, so containerd mounts a
+            # container-scoped volume over it and every restart starts with no topics (#58 rehearsal).
+            # Not the claim's root either: a file system root holds lost+found, which Kafka refuses.
             - name: KAFKA_LOG_DIRS
-              value: /var/lib/kafka/data
+              value: /var/lib/kafka/kraft
             # Topics come from the S02-11 catalogue (infrastructure/kafka/topics.json), never on demand.
             - name: KAFKA_AUTO_CREATE_TOPICS_ENABLE
               value: "false"

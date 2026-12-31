@@ -4,8 +4,8 @@
 -- privileges. Views run with their owner's. Proven by tests/test_postgresql_attendance_role.py,
 -- which reruns the Attendance PostgreSQL tests with the service connected as this role.
 --
--- Not included: the finalization dispatcher (runtime_main --mode outbox), which needs
--- SELECT and delivery-column UPDATE on attendance.finalization_outbox under its own role.
+-- Not included: the finalization dispatcher (runtime_main --mode outbox), which has its own
+-- role, attendance_finalizer.
 GRANT USAGE ON SCHEMA attendance TO attendance_api;
 GRANT SELECT ON attendance.sessions, attendance.roster_snapshots, attendance.roster_rows,
     attendance.finalizations, attendance.photo_upload_requests, attendance.outbox,
