@@ -212,16 +212,16 @@ layout = "tests"
 tag = "local"
 title = "The local tests pass"
 stats = [
-  ["189", "web unit tests", "Interface code"],
+  ["193", "web unit tests", "Interface code"],
   ["56", "browser tests", "Simulated responses"],
   ["56", "acceptance runner tests", "A tool, not the cloud"],
   ["6 / 6", "images rebuilt", "Same digests"],
 ]
 panels = [
-  ["7 published images", "They contain the old interface."],
+  ["7 published images", "The web image contains the old interface."],
   ["Not measured", "Real burst and recovery after a failure on DevStack."],
 ]
-source = "Local tests of December 30, revision 3deb333 (PR #218, draft, not merged) · images: issue #61"
+source = "Tests of December 31, revision 7923f83 (PR #218, draft, not merged) · images: issue #61"
 
 
 # ===== Slide 13 · Ismail =====
@@ -237,7 +237,7 @@ items = [
   ["Loaded model", "No accepted evidence"],
   ["Rollback", "No demonstration on DevStack"],
 ]
-source = "project status on December 30, 2026 · GitHub issue #37"
+source = "project status on December 31, 2026 · GitHub issue #37"
 partial = "Partial test of December 21 (#37): synthetic image without a face, no Kubernetes, no review, no CSV."
 
 

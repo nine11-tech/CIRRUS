@@ -24,7 +24,7 @@ The source files keep their old names, so that your work does not conflict. Only
 - If `git push` is refused, run `git pull --rebase` and push again.
 - If two people change the same line, pull again and keep both ideas.
 
-Make your changes before **13:00 on December 31**. After that, R1 builds the final files.
+Make your changes before **16:00 on December 31**. After that, R1 builds the final files.
 
 ## Edit, save, see the result
 
@@ -125,11 +125,12 @@ If the download fails, the build shows grey boxes and a warning. If the SHA-256 
 
 ## Two gaps
 
-They are marked in red in the report as "TO COMPLETE". The script of R1 refuses the final ZIP while one mark remains,
+The names are marked in red in the report as "TO COMPLETE". The script of R1 refuses the final ZIP while one mark remains,
 in English or in French ("À COMPLÉTER"):
 
 1. The full names of the five members. R1 adds them in the final files.
-2. The original December 6 Terraform prompts. Paste the real text only. Do not write it again from memory.
+2. The original December 6 Terraform prompts. The report says that they were not found. If you have them, paste the
+   real text only. Do not write it again from memory.
 
 R1 puts the full names in `noms-complets.json`, in the same form as `noms.json`. Git ignores this file, and
 the build uses it on that computer only.

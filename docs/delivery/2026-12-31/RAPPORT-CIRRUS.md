@@ -186,11 +186,11 @@ We separate three levels of proof. A result at one level never proves the next l
 
 ### Group 1: proven locally
 
-*On our computers, with synthetic data. The first five rows are about [PR 218](https://github.com/nine11-tech/CIRRUS/pull/218), revision `3deb333`, which contains the new interface. This PR is a draft: it is not merged, and the Sprint 4 merges are frozen by the [decision of December 30](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636).*
+*On our computers or GitHub machines, with synthetic data. The first five rows are about [PR 218](https://github.com/nine11-tech/CIRRUS/pull/218), which contains the new interface. The tests are for its commit `7923f8311efc423f0fc795547adf73977abac6d3`; the screenshots and CSV files come from `3deb333`, with the same interface code. [Anass](https://github.com/nine11-tech/CIRRUS/pull/218#pullrequestreview-6573994386) and [Ismail](https://github.com/nine11-tech/CIRRUS/pull/218#pullrequestreview-6569047495) reviewed this commit with comments. It is a draft, not approved and not merged. The Sprint 4 merges are frozen by the [decision of December 30](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636).*
 
 | Check | Result |
 |---|---|
-| Web code | 189 unit tests passed. Type check passed. |
+| Web code | 193 unit tests passed. Type check passed. |
 | Workflow in the browser | 56 tests passed with simulated responses, including the refused early export and the retries. |
 | Acceptance tool | 56 tests passed, none skipped. They check the tool, not the cloud. |
 | Screenshots | 11 scenarios and 122 images: light and dark themes, three screen sizes. |
@@ -200,7 +200,7 @@ We separate three levels of proof. A result at one level never proves the next l
 | Model speed, 32 faces | 0.93 photos per second, 1166.5 ms at the 95th percentile: **target missed**. The image is an artificial mosaic. |
 | Reproducible images | Six images (amd64) rebuilt independently from the published version `4615b4d` give the same digests as the published images. The index of the interface is identical ([comparison](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8201506179)). |
 
-The local continuous integration passed after a rerun with Python 3.12, OpenCV and correct file permissions. The web checks in the table used npm 11.19.0. Rerun on December 31 with version 12.2.0, which the project pins, on revision `e593a89` of the same draft, they pass: 193 unit tests, 56 in the browser and 56 for the acceptance tool.
+The local continuous integration passed after a rerun with Python 3.12, OpenCV and correct file permissions. The web checks ran on December 31 with npm 12.2.0, which the project pins: on a GitHub machine at `7923f83` ([run](https://github.com/oubellaismail/CIRRUS/actions/runs/52881327364)) and on our computer at `e593a89`, with the same results.
 
 A small [face comparison experiment](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-08.md) gave six correct matches and two rejected unknowns, from a single synthetic image. It is a technical test, not an accuracy measurement, and this comparison is not integrated into the service.
 
@@ -217,7 +217,7 @@ A small [face comparison experiment](https://github.com/nine11-tech/CIRRUS/tree/
 | [Gateway](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-18.md) and [certificate](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-17-gateway-certificate.md) | 23 correct routing cases, 200 requests shared 100/100. 28 certificate cases as expected. | Example services, local network. |
 | [Kafka TLS](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-22-kafka-tls-k3s-2026-12-23.md), temporary k3s | 11 cases out of 11: plaintext traffic and wrong certificate refused. | Not on DevStack. |
 | [Encryption at rest](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-16.md) | Content encrypted in Swift, no plaintext data on the closed PostgreSQL disk, wrong key refused. | Disposable data and PostgreSQL 16, not version 18.7 of the project. |
-| [Recovery of PostgreSQL and Kafka](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-23.md) | PostgreSQL recovered in about 0.3 s, by manual promotion. Kafka: reading resumed in about 20 s, with three brokers. | A few synthetic rows. The planned version has a single instance of each. |
+| [Recovery of PostgreSQL and Kafka](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-23.md) | PostgreSQL recovered in about 0.3 s, by manual promotion. Kafka, with three brokers: reading resumed in about 20 s in the [first run](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-23.md) and about 34 s in a [later run](https://github.com/nine11-tech/CIRRUS/pull/206#issuecomment-8165175732). | A few synthetic rows. The planned version has a single instance of each. |
 | [High availability option of the Helm chart](https://github.com/nine11-tech/CIRRUS/pull/212), disposable k3s, December 29 | Complete sequence 25/25 and change from the simple version to the HA version 13/13. Isolation of an instance in 2 s. Over 429 samples, never more than one instance accepting writes. | PR not merged, option disabled by default. A single node, not on DevStack, memory not measured. |
 | [Retries and duplicates](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-05.md), temporary Kafka | Duplicates ignored and invalid messages set aside. | Criterion partially met. |
 | [Observability](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-14.md) | Logs, metrics, traces and alerts linked by the same identifier. | Synthetic adapters. |
@@ -226,10 +226,10 @@ A small [face comparison experiment](https://github.com/nine11-tech/CIRRUS/tree/
 
 ### Group 3: not proven on DevStack
 
-- **Complete application.** No deployment of the application is proven, out of the two clean installations required by our plan.
+- **Complete application.** Neither of the two clean installations of the application that our plan requires is proven.
 - **Real workflow.** No complete run, from photo to CSV, on the deployed system.
 - **Identification of the students.** The service does not do it yet, neither on DevStack nor locally.
-- **Published images.** The seven published container images contain the old interface. No published image contains the new one.
+- **Published images.** The published web image contains the old interface. No published image contains the new one.
 - **Loaded model.** The service does not publish the checksum of the files that are really loaded. We have no accepted evidence of the model used at run time.
 - **Burst of photos.** The scaling and the exact count of the jobs remain to be observed.
 - **Security in place.** End-to-end TLS, encryption and automatic deletion of the photos have not been verified with the application. PostgreSQL has no TLS in the current version.
@@ -282,24 +282,22 @@ Evidence: records of [December 5](https://github.com/nine11-tech/CIRRUS/tree/9e6
 8. **Finish the acceptance**: test by an outside person, rehearsal with five speakers, ten-minute video, tested backup copy.
 9. **Obtain the GDPR agreements** before any real data.
 
----
-
 ## 10. Use of AI tools
 
-The brief allows AI and asks for the prompts for the deployment and for the creation of the storage with Terraform. They are in the appendix. The project records and the answers received name two tools: **Claude**, from Anthropic, and **OpenAI Codex**.
+The brief allows AI and asks for the prompts for the deployment and for the creation of the storage with Terraform. The extracts that we have are in the appendix. The project records and the answers received name two tools: **Claude**, from Anthropic, and **OpenAI Codex**.
 
 | Tool | Use found in the project records and the answers |
 |---|---|
 | Claude | R5: most of R5’s work, from November 22 to December 30 (details below). R1, with Claude Code: REST mode of the interface, local test environment and related fix (R1, December 21, model Opus 5.5). Help with code reviews (R1). French versions of the PowerPoint presentation, of this report and of the guide (R1, December 30). |
 | OpenAI Codex | Attendance service: code, tests and documentation ([R3](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-01.md)). Preparation of the recovery after a failure (R3, December 28). Rehearsal of the project installation (R3, December 11). Checks and reviews (R1). Local rehearsal, screenshots and English draft of this report (R1, December 30). |
 
-On December 31, Claude translated the delivery documents from French to English; numbers, commit IDs, links and limits were compared with the French version, and the team must still check its own parts.
+On December 31, R1 used Claude to translate the documents into English. Numbers, commit IDs, links and limits were compared with the French version. Ismail [checked the English text](https://github.com/nine11-tech/CIRRUS/pull/219#pullrequestreview-6573648730). We have no confirmation from the other members.
 
 Two tasks of R3, [data retention](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-07.md) and [observability](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-14.md), mention “an OpenAI coding assistant” without naming the product.
 
 ### Answer from R5
 
-Ismail [answered on December 30](https://github.com/nine11-tech/CIRRUS/issues/75#issuecomment-8237546678). Claude was used for most of R5’s work:
+Ismail [answered on December 30](https://github.com/nine11-tech/CIRRUS/issues/75#issuecomment-8237546678). Ismail used Claude for most of the R5 work:
 
 - **Helm chart and platform**: chart, checks, TLS, gateway, KEDA, wiring of the services, HA option.
 - **Images and deployment**: reproducible images, January 3 kit, check of the image registry, fix of the `--verify` option, publication and rollback.
@@ -308,9 +306,9 @@ Ismail [answered on December 30](https://github.com/nine11-tech/CIRRUS/issues/75
 - **Tests and rehearsals**: tests, mutations, tests on local k3s, rebuild of the published images.
 - **Reviews and texts**: first reviews of the team’s PRs, drafts of Ismail’s PR descriptions and comments. Ismail read and approved each text before it was published.
 
-The control, according to this answer: each change was tested by commands in Linux containers, with the results in each PR. The assistant received no real credentials and no student data. It deployed nothing on the designated PC and created no resource on DevStack. Ismail decided each merge. Anass published the images, not the assistant.
+How Ismail kept control, according to the answer: each change was tested by commands in Linux containers, with the results in each PR. The assistant received no real credentials and no student data. It deployed nothing on the designated PC and created no resource on DevStack. Ismail decided each merge. Anass published the images, not the assistant.
 
-**Waiting for an answer** to the [question of December 30](https://github.com/nine11-tech/CIRRUS/issues/75#issuecomment-8236739421): Khalid (assistant used on December 5 and 6), Hamza (exact name of the “OpenAI coding assistant”) and Anass (tools used and for what).
+**No answer was received** to the [question of December 30](https://github.com/nine11-tech/CIRRUS/issues/75#issuecomment-8236739421): Khalid (assistant used on December 5 and 6), Hamza (exact name of the “OpenAI coding assistant”) and Anass (tools used and for what).
 
 **What the records do not say.** They do not name the assistant that received the prompts of December 5, nor the one used for Terraform on December 6. They do not give the exact version of Codex. No trace of AI use was found for R4, which does not prove that no AI was used.
 
@@ -376,8 +374,8 @@ oki give me the plan for whats next
 
 ### Terraform prompts of December 6
 
-<strong style="color:#c00000">TO COMPLETE</strong>: original text of the prompts used on December 6 to create the Swift containers with Terraform.
+The original prompts of December 6 were not found in the project archive. We asked for them on December 30 and had no answer before this delivery. This part of the brief is not complete.
 
-These prompts are absent from the available archive. The commands and the results are kept in the [Swift module](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/infrastructure/terraform/swift-containers/main.tf) and the [record of December 6](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md), but they do not replace the requested text. We did not reconstruct it.
+The commands and the results are kept in the [Swift module](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/infrastructure/terraform/swift-containers/main.tf) and the [record of December 6](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md), but they do not replace the requested text. We did not reconstruct it.
 
 *The links in this report open the project’s GitHub repository, which is public. No account is needed.*
