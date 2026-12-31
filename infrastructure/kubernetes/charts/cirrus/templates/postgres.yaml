@@ -3,6 +3,10 @@
 {{- if and .enabled (not (include "cirrus.ha" $)) }}
 {{- $component := "cirrus-postgres" }}
 {{- $ctx := dict "root" $ "component" $component }}
+{{- /* #212 review: with HA off this renders cirrus-postgres as the writer, so the same guard as in
+postgres-ha.yaml runs first. After a failover, an upgrade that dropped the ha block would otherwise
+start the former writer on its stale data. */}}
+{{- include "cirrus.postgresWriterChange" (dict "live" (lookup "v1" "Service" $.Release.Namespace "cirrus-postgres") "writer" $component "confirm" $.Values.ha.postgres.confirmWriterChange) }}
 ---
 apiVersion: v1
 kind: ServiceAccount

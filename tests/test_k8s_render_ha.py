@@ -847,6 +847,33 @@ class WriterChangeTests(unittest.TestCase):
         self.assertEqual(k8s.writer_guard_call_problems(moved),
                          ['postgres-ha.yaml must call cirrus.postgresWriterChange before its first object'])
 
+    def x1_template(self):
+        return (ROOT / k8s.CHART / 'templates/postgres.yaml').read_text()
+
+    def test_postgres_with_ha_off_calls_the_same_guard_before_any_object(self):
+        # #212 re-review: after a failover, an upgrade that drops the ha block renders postgres.yaml.
+        self.assertIn(('postgres.yaml', k8s.WRITER_GUARD_CALL_X1), k8s.WRITER_GUARD_CALLS)
+        self.assertEqual(k8s.writer_guard_call_problems(self.x1_template(), 'postgres.yaml',
+                                                        k8s.WRITER_GUARD_CALL_X1), [])
+        self.assertIn('lookup "v1" "Service" $.Release.Namespace "cirrus-postgres"', k8s.WRITER_GUARD_CALL_X1)
+        self.assertIn('"confirm" $.Values.ha.postgres.confirmWriterChange', k8s.WRITER_GUARD_CALL_X1)
+        self.assertIn('{{- $component := "cirrus-postgres" }}', self.x1_template().splitlines())
+
+    def test_postgres_with_ha_off_without_the_call_is_refused(self):
+        text = self.x1_template()
+        call = k8s.WRITER_GUARD_CALL_X1
+        at = text.replace(call + '\n', '').index('\n---\n') + len('\n---\n')
+        for label, broken in (
+                ('removed', text.replace(call + '\n', '')),
+                ('without the live Service', text.replace('(lookup "v1" "Service" $.Release.Namespace "cirrus-postgres")',
+                                                          '(dict)')),
+                ('after the first object', text.replace(call + '\n', '')[:at] + call + '\n'
+                 + text.replace(call + '\n', '')[at:])):
+            with self.subTest(label):
+                self.assertNotEqual(text, broken)
+                problems = k8s.writer_guard_call_problems(broken, 'postgres.yaml', call)
+                self.assertTrue(problems and all(p.startswith('postgres.yaml must call') for p in problems), problems)
+
     def test_the_cases_cover_the_review_case_and_both_directions(self):
         cases = {label: (live, writer, confirm, refusal) for label, live, writer, confirm, refusal
                  in k8s.WRITER_CHANGE_CASES}

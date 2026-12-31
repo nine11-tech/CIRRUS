@@ -693,12 +693,17 @@ login exists. There is no label to apply and no second phase.
 has no `standby.signal`, so the pods cannot tell it from the writer. Values that lose
 `writer: <promoted>` would start it as the writer on its old data, missing every write made since
 the failover, and refuse the promoted member. The chart default is `cirrus-postgres` with
-`fenced: []`. `make ha-postgres-live` runs exactly this on the pinned image.
+`fenced: []`. `make ha-postgres-live` runs exactly this on the pinned image. Values that lose the
+whole `ha:` block (for example an upgrade without `-f values-ha.yaml`) do the same: the chart
+default is `ha.enabled: false`, and the x1 `cirrus-postgres` starts on the former writer's data.
 
-So on a live cluster the HA render refuses a writer change without `confirmWriterChange`.
-`postgres-ha.yaml` reads the live Service `cirrus-postgres` (`lookup`) before Helm changes
+So on a live cluster the render refuses a writer change without `confirmWriterChange`, with HA on
+and with HA off. `postgres-ha.yaml`, and with HA off `postgres.yaml` (whose writer is always
+`cirrus-postgres`), read the live Service `cirrus-postgres` (`lookup`) before Helm changes
 anything, and the error names the writer that Service selects. A Service that selects no member by
-name is refused too. This protects `helm upgrade` and `helm upgrade --dry-run=server` only:
+name is refused too. With HA off, the only way back to x1 after a failover is still to promote
+`cirrus-postgres` back first (see "Rollback to x1" below). This protects `helm upgrade` and
+`helm upgrade --dry-run=server` only:
 
 - Keep every values file with the promoted writer.
 - Until the rebuild, do not render offline and apply the result. `helm template`, `helm lint` and a
@@ -737,6 +742,8 @@ runbook the API accepted the in-place `cirrus-postgres` patch (same object and c
      `helm upgrade`: the brokers start on new claims and the topic Job creates the topics at RF 3.
 - **Rollback to x1**, only while `cirrus-postgres` is the declared writer. After a promotion the x1
   instance would start on the former writer's claim and miss every write since: promote back first.
+  On a live cluster the HA-off render refuses the rollback while the live Service selects another
+  member.
   Quiesce as above, check the HA `cirrus-kafka` StatefulSet's claim retention the same way, and
   delete it (the `kraft-cirrus-kafka-N` claims stay); otherwise `helm upgrade` fails on its immutable
   fields after it has changed other objects. Put back every DSN Secret's x1 value (the copy kept at the

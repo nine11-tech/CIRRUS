@@ -62,8 +62,9 @@ The manifests are then checked:
              not rendered while it is fenced; a replication login Job for fresh and x1 data;
              every PostgreSQL client mounts the CA. From x1: each StatefulSet keeps its immutable
              fields, or is replaced on claims that are not x1's (Kafka). A writer change on a
-             live cluster needs ha.postgres.confirmWriterChange: the helper postgres-ha.yaml calls
-             with the live Service is run on WRITER_CHANGE_CASES (--ha and --self-test)
+             live cluster needs ha.postgres.confirmWriterChange: the helper postgres-ha.yaml and,
+             with HA off, postgres.yaml call with the live Service is run on WRITER_CHANGE_CASES
+             (--ha and --self-test)
 
 --self-test renders bad copies of the fixture (one override each) and passes only if every
 copy is rejected by the expected stage: helm (schema or template) or this check. It does the same
@@ -1729,6 +1730,13 @@ done
 # The call postgres-ha.yaml must make, on a line of its own, before its first object.
 WRITER_GUARD_CALL = ('{{- include "cirrus.postgresWriterChange" (dict "live" (lookup "v1" "Service" '
                      '$.Release.Namespace "cirrus-postgres") "writer" $writer "confirm" $ha.confirmWriterChange) }}')
+# The same guard with HA off (#212 re-review): postgres.yaml declares cirrus-postgres as the writer, so
+# after a failover an upgrade without the ha block is refused instead of starting the former writer.
+WRITER_GUARD_CALL_X1 = ('{{- include "cirrus.postgresWriterChange" (dict "live" (lookup "v1" "Service" '
+                        '$.Release.Namespace "cirrus-postgres") "writer" $component "confirm" '
+                        '$.Values.ha.postgres.confirmWriterChange) }}')
+# Each PostgreSQL template and the call it must make.
+WRITER_GUARD_CALLS = (('postgres-ha.yaml', WRITER_GUARD_CALL), ('postgres.yaml', WRITER_GUARD_CALL_X1))
 
 
 def live_writer_service(name):
@@ -1749,6 +1757,8 @@ WRITER_CHANGE_CASES = (
     ('after the declare: the promoted writer kept', live_writer_service(_STANDBY), _STANDBY, '', None),
     ('the declare step, confirmed', live_writer_service(_PRIMARY), _STANDBY, f'{_PRIMARY} to {_STANDBY}', None),
     ('promoting back, confirmed', live_writer_service(_STANDBY), _PRIMARY, f'{_STANDBY} to {_PRIMARY}', None),
+    # Also the HA-off case (#212 re-review): postgres.yaml makes this call with writer cirrus-postgres
+    # and, unless set, an empty confirmation, so an upgrade that dropped the ha block is refused too.
     ('the review case: values that lost the promoted writer', live_writer_service(_STANDBY), _PRIMARY, '',
      f'selects {_STANDBY} as the writer, but these values declare {_PRIMARY}. '),
     ('the declare step without its confirmation', live_writer_service(_PRIMARY), _STANDBY, '',
@@ -1764,16 +1774,16 @@ WRITER_CHANGE_CASES = (
 )
 
 
-def writer_guard_call_problems(text):
-    """postgres-ha.yaml (its text) calls cirrus.postgresWriterChange with the live Service, on a line
-    of its own (not in a comment), before its first object."""
+def writer_guard_call_problems(text, name='postgres-ha.yaml', call=WRITER_GUARD_CALL):
+    """The template `name` (its text) calls cirrus.postgresWriterChange with the live Service, as
+    `call`, on a line of its own (not in a comment), before its first object."""
     lines = text.splitlines()
-    if WRITER_GUARD_CALL not in lines:
-        return [f'postgres-ha.yaml must call cirrus.postgresWriterChange with the live Service, as '
-                f'{WRITER_GUARD_CALL}, on a line of its own (#212 review)']
+    if call not in lines:
+        return [f'{name} must call cirrus.postgresWriterChange with the live Service, as '
+                f'{call}, on a line of its own (#212 review)']
     first = next((i for i, line in enumerate(lines) if line.strip() == '---'), len(lines))
-    if lines.index(WRITER_GUARD_CALL) > first:
-        return ['postgres-ha.yaml must call cirrus.postgresWriterChange before its first object']
+    if lines.index(call) > first:
+        return [f'{name} must call cirrus.postgresWriterChange before its first object']
     return []
 
 
@@ -1791,8 +1801,11 @@ def writer_change_verdicts(root, cases):
 
 
 def writer_change_problems(root):
-    """Every WRITER_CHANGE_CASES verdict is the expected one, and postgres-ha.yaml calls the helper."""
-    problems = writer_guard_call_problems((Path(root) / CHART / 'templates/postgres-ha.yaml').read_text(encoding='utf-8'))
+    """Every WRITER_CHANGE_CASES verdict is the expected one, and both PostgreSQL templates (HA on and
+    off) call the helper."""
+    problems = [problem for name, call in WRITER_GUARD_CALLS
+                for problem in writer_guard_call_problems(
+                    (Path(root) / CHART / 'templates' / name).read_text(encoding='utf-8'), name, call)]
     try:
         lines = writer_change_verdicts(root, [case[1:4] for case in WRITER_CHANGE_CASES])
     except ValueError as error:
