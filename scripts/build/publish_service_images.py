@@ -6,7 +6,8 @@ teacher-web images. Python 3.12+, standard library.
     python3 -B scripts/build/publish_service_images.py --commit <HEAD> [--registry R] [--tag T]
         push, read back, pin (make publish-service-images)
     python3 -B scripts/build/publish_service_images.py --verify
-        read the pinned digests back, without credentials (after the packages are public)
+        read the pinned digests back, without credentials, with a pull-only token scope
+        (after the packages are public; only publishing asks for pull,push)
     ... [--also migrations] [--also teacher-web]
         include those images in the same run (and in --verify)
 
@@ -348,10 +349,14 @@ class Registry:
     """Just enough of the OCI distribution API to push and read manifests and blobs.
 
     Every request it sends, with or without credentials, goes to the registry's own origin; a
-    token realm on another origin is used only when named exactly in token_urls."""
+    token realm on another origin is used only when named exactly in token_urls.
 
-    def __init__(self, host, plain_http=False, login=None, token_urls=()):
+    Bearer tokens are asked for scope repository:<name>:pull unless push=True: --verify only reads,
+    and GHCR refuses an anonymous token for a pull,push scope even on a public package (#61)."""
+
+    def __init__(self, host, plain_http=False, login=None, token_urls=(), push=False):
         self.host, self.login = host, login
+        self.actions = 'pull,push' if push else 'pull'
         self.base = f'{"http" if plain_http else "https"}://{host}'
         self.origin = origin(self.base)
         if not self.origin:
@@ -387,7 +392,7 @@ class Registry:
         if '?' in realm or '#' in realm or not self.trusted_realm(realm):
             raise RegistryError(f'{self.host}: token realm "{realm}" is not the registry\'s own origin '
                                 f'({self.base}) nor a --token-url; refusing to send credentials to it')
-        query = {'service': fields.get('service', ''), 'scope': f'repository:{repository}:pull,push'}
+        query = {'service': fields.get('service', ''), 'scope': f'repository:{repository}:{self.actions}'}
         request = urllib.request.Request(realm + '?' + urllib.parse.urlencode(query))
         if self.login:
             request.add_header('Authorization', 'Basic ' + base64.b64encode(':'.join(self.login).encode()).decode())
@@ -395,7 +400,11 @@ class Registry:
             with self.opener.open(request, timeout=TIMEOUT) as response:
                 reply = json.loads(response.read())
         except urllib.error.HTTPError as error:
-            raise RegistryError(f'{self.host}: the token service refused ({error.code}); check the credentials')
+            if self.login:
+                raise RegistryError(f'{self.host}: the token service refused ({error.code}) scope '
+                                    f'{self.actions}; check the credentials')
+            raise RegistryError(f'{self.host}: the token service refused ({error.code}) an anonymous {self.actions} '
+                                f'token for {repository}; is the package public?')
         issued = reply.get('token') or reply.get('access_token')
         if not issued:
             raise RegistryError(f'{self.host}: the token service gave no token')
@@ -496,7 +505,7 @@ def planned_references(root, registry, record, tag, local, also=(), web=None):
 def push(root, registry, record, tag, local, also=(), web=None, token_urls=()):
     """{image: reference}, after every index is read back with the local digest."""
     host, namespace = split_registry(registry, local)
-    client = Registry(host, plain_http=local, login=credentials(host), token_urls=token_urls)
+    client = Registry(host, plain_http=local, login=credentials(host), token_urls=token_urls, push=True)
     pinned = {}
     for service, (_, path) in targets(root, record, also, web).items():
         repository = f'{namespace}/cirrus-{service}'
