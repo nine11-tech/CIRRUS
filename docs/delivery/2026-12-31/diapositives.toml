@@ -31,7 +31,7 @@ layout = "journey"
 tag = "demo"
 title = "Le parcours de l’enseignant"
 captions = ["1 · Connexion", "2 · Module autorisé", "3 · Liste officielle figée pour la séance"]
-source = "Captures du 30 décembre 2026, étapes 01, 02 et 05 · révision locale 3deb333"
+source = "Captures du 30 décembre 2026, étapes 01, 02 et 05 · révision 3deb333, PR #218 en brouillon"
 
 
 # ===== Diapositive 3 · Abderrahman =====
@@ -221,7 +221,7 @@ panels = [
   ["7 images publiées", "Elles contiennent l’ancienne interface."],
   ["Non mesuré", "Rafale réelle et reprise après panne sur DevStack."],
 ]
-source = "Tests locaux du 30 décembre, révision 3deb333 (PR #218) · images : ticket #61"
+source = "Tests locaux du 30 décembre, révision 3deb333 (PR #218, brouillon non fusionné) · images : ticket #61"
 
 
 # ===== Diapositive 13 · Ismail =====

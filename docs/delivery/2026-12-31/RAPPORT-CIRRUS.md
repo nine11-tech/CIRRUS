@@ -186,7 +186,7 @@ Nous séparons trois niveaux de preuve. Un résultat d’un niveau ne prouve jam
 
 ### Groupe 1 : prouvé en local
 
-*Sur nos ordinateurs, avec des données synthétiques. Les cinq premières lignes portent sur la révision locale `3deb333`, qui contient la nouvelle interface.*
+*Sur nos ordinateurs, avec des données synthétiques. Les cinq premières lignes portent sur la [PR 218](https://github.com/nine11-tech/CIRRUS/pull/218), révision `3deb333`, qui contient la nouvelle interface. Cette PR est un brouillon : elle n’est pas fusionnée, et les fusions du sprint 4 sont gelées par la [décision du 30 décembre](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8237541636).*
 
 | Vérification | Résultat |
 |---|---|
@@ -200,7 +200,7 @@ Nous séparons trois niveaux de preuve. Un résultat d’un niveau ne prouve jam
 | Vitesse du modèle, 32 visages | 0,93 photo par seconde, 1166,5 ms au 95e centile : **cible manquée**. L’image est une mosaïque fabriquée. |
 | Images reproductibles | Six images (amd64) reconstruites de façon indépendante depuis la version publiée `4615b4d` donnent les mêmes empreintes que les images publiées. L’index de l’interface est identique ([comparaison](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8201506179)). |
 
-L’intégration continue locale a réussi après une relance avec Python 3.12, OpenCV et des droits de fichiers corrects. Les contrôles web ont utilisé npm 11.19.0 : ils n’ont pas été refaits avec la version 12.2.0 fixée par le projet.
+L’intégration continue locale a réussi après une relance avec Python 3.12, OpenCV et des droits de fichiers corrects. Les contrôles web du tableau ont utilisé npm 11.19.0. Refaits le 31 décembre avec la version 12.2.0 fixée par le projet, sur la révision `e593a89` du même brouillon, ils réussissent : 193 tests unitaires, 56 dans le navigateur et 56 pour l’outil de recette.
 
 Une petite [expérience de comparaison de visages](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-08.md) a donné six bonnes correspondances et deux inconnus rejetés, à partir d’une seule image synthétique. C’est un essai technique, pas une mesure de précision, et cette comparaison n’est pas intégrée au service.
 
@@ -286,14 +286,29 @@ Preuves : comptes rendus du [5 décembre](https://github.com/nine11-tech/CIRRUS/
 
 ## 10. Utilisation des outils d’IA
 
-Le sujet autorise l’IA et demande les prompts de déploiement et de création du stockage avec Terraform. Ils sont en annexe. Le groupe a utilisé deux outils : **Claude**, d’Anthropic, avec Claude Code, et **OpenAI Codex**.
+Le sujet autorise l’IA et demande les prompts de déploiement et de création du stockage avec Terraform. Ils sont en annexe. Les dossiers du projet et les réponses reçues nomment deux outils : **Claude**, d’Anthropic, et **OpenAI Codex**.
 
-| Outil | Utilisation relevée dans le dépôt et les dossiers du projet |
+| Outil | Utilisation relevée dans les dossiers du projet et les réponses |
 |---|---|
-| Claude (Claude Code) | Mode REST de l’interface, environnement local de test et correction associée (R1, 21 décembre, modèle Opus 5.5). Fichier des versions et construction d’exemple (R5, 22 novembre). Aide à des relectures de code (R1). Présentation PowerPoint, présent rapport et guide en français (R1, 30 décembre). |
+| Claude | R5 : la plupart de son travail, du 22 novembre au 30 décembre (détail ci-dessous). R1, avec Claude Code : mode REST de l’interface, environnement local de test et correction associée (R1, 21 décembre, modèle Opus 5.5). Aide à des relectures de code (R1). Présentation PowerPoint, présent rapport et guide en français (R1, 30 décembre). |
 | OpenAI Codex | Service Attendance : code, tests et documentation ([R3](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-01.md)). Préparation de la reprise après panne (R3, 28 décembre). Répétition de l’installation du projet (R3, 11 décembre). Vérifications et relectures (R1). Répétition locale, captures et brouillon anglais de ce rapport (R1, 30 décembre). |
 
 Deux tâches de R3, la [conservation des données](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-07.md) et l’[observabilité](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-14.md), citent « un assistant de code OpenAI » sans nommer le produit.
+
+### Réponse de R5
+
+Ismail a [répondu le 30 décembre](https://github.com/nine11-tech/CIRRUS/issues/75#issuecomment-8237546678). Il a utilisé Claude pour la plupart de son travail :
+
+- **Paquet Helm et plateforme** : paquet, contrôles, TLS, passerelle, KEDA, liaison des services, option HA.
+- **Images et déploiement** : images reproductibles, kit du 3 janvier, contrôle du registre des images, correction de l’option `--verify`, publication et retour arrière.
+- **Kafka et services** : sujets et contrôles, Notifications, correction du dossier de Kafka.
+- **Intégration continue et outils** : fichier des versions, profils Compose, contrôles automatiques, contrôle des approbations et outil du point de contrôle.
+- **Tests et répétitions** : tests, mutations, essais sur k3s local, reconstruction des images publiées.
+- **Relectures et textes** : premières relectures des PR de l’équipe, brouillons de ses descriptions de PR et de ses commentaires. Il a lu et approuvé chaque texte avant sa publication.
+
+Son contrôle, selon sa réponse : chaque changement a été testé par des commandes dans des conteneurs Linux, avec les résultats dans chaque PR. L’assistant n’a reçu ni vrais identifiants ni données d’étudiants. Il n’a rien déployé sur le PC désigné et n’a créé aucune ressource sur DevStack. Ismail a décidé chaque fusion. Anass a publié les images, pas l’assistant.
+
+**En attente de réponse** à la [question du 30 décembre](https://github.com/nine11-tech/CIRRUS/issues/75#issuecomment-8236739421) : Khalid (assistant utilisé les 5 et 6 décembre), Hamza (nom exact de l’« assistant de code OpenAI ») et Anass (outils utilisés et pour quoi).
 
 **Ce que les dossiers ne disent pas.** Ils ne nomment pas l’assistant qui a reçu les prompts du 5 décembre, ni celui utilisé pour Terraform le 6 décembre. Ils ne donnent pas la version exacte de Codex. Aucune trace d’utilisation de l’IA n’a été trouvée pour R4, ce qui ne prouve pas une absence d’utilisation.
 
