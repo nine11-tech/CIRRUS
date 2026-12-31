@@ -165,6 +165,12 @@ class Image(unittest.TestCase):
                        'Entrypoint': ['nginx', '-g', 'daemon off;'], 'Cmd': None,
                        'Env': ['PATH=/usr/bin', 'NGINX_VERSION=1.30.6']}}
 
+    def test_loaded_image_id_accepts_both_docker_stores_and_rejects_foreign_content(self):
+        manifest, config = 'sha256:' + 'a' * 64, 'sha256:' + 'b' * 64
+        self.assertTrue(web.loaded_image_matches(config, manifest, config))
+        self.assertTrue(web.loaded_image_matches(manifest, manifest, config))
+        self.assertFalse(web.loaded_image_matches('sha256:' + 'c' * 64, manifest, config))
+
     def problems(self, **config):
         return web.image_config_problems({'Config': {**self.GOOD['Config'], **config}})
 
@@ -314,7 +320,7 @@ class ProjectId(unittest.TestCase):
         problems = web.dist_problems(Dist.make(self), self.project)
         self.assertTrue(any('no JavaScript contains the project ID' in p for p in problems), problems)
 
-    def recorded_build(self, failing=False, rebuild=True, release=True, state=('f' * 40, True)):
+    def recorded_build(self, failing=False, rebuild=True, release=True, state=('f' * 40, True), loaded_id=None):
         """web.build with Docker, BuildKit and the image check replaced: the record logic only."""
         root = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, root)
@@ -339,9 +345,10 @@ class ProjectId(unittest.TestCase):
                 (out / output.split('dest=/out/')[1].split(',')[0]).write_bytes(b'synthetic archive')
 
         def docker(*args, **_):
-            # `image inspect` of the loaded tag gives that platform's config digest; the rest succeed.
-            loaded = [c for p, (_, c) in configs.items() if args[:2] == ('image', 'inspect') and args[-1].endswith(p[6:])]
-            return mock.Mock(returncode=0, stdout=loaded[0] if loaded else '')
+            for platform, (_, config) in configs.items():
+                if args[:2] == ('image', 'inspect') and args[-1].endswith(platform[6:]):
+                    return mock.Mock(returncode=0, stdout=loaded_id(platform, configs) if loaded_id else config)
+            return mock.Mock(returncode=0, stdout='')
         patches = (mock.patch.object(web, 'Builder', Builder), mock.patch.object(web, 'docker', docker),
                    mock.patch.object(web, 'config_problems', lambda *_: []),
                    mock.patch.object(web, 'oci_digests', lambda *_: ('sha256:' + 'a' * 64, configs)),
@@ -365,6 +372,24 @@ class ProjectId(unittest.TestCase):
         self.assertEqual(record['index'], 'sha256:' + 'a' * 64)
         self.assertEqual((record['revision'], self.built), ('f' * 40, ['f' * 40]))
         self.assertEqual(set(record['manifests']), set(web.PLATFORMS))
+
+    def test_release_record_requires_the_loaded_platform_image(self):
+        alternatives = {
+            'manifest': lambda platform, pairs: pairs[platform][0],
+            'index': lambda *_: 'sha256:' + 'a' * 64,
+            'other platform': lambda platform, pairs: next(pair[0] for name, pair in pairs.items() if name != platform),
+            'foreign': lambda *_: 'sha256:' + 'd' * 64,
+        }
+        for source, loaded_id in alternatives.items():
+            with self.subTest(source=source):
+                problems, record = self.recorded_build(loaded_id=loaded_id)
+                if source == 'manifest':
+                    self.assertEqual(problems, [])
+                    self.assertIsNotNone(record)
+                else:
+                    self.assertEqual(len(problems), len(web.PLATFORMS))
+                    self.assertTrue(all('is not the indexed one' in problem for problem in problems), problems)
+                    self.assertIsNone(record)
 
     def test_no_record_without_a_full_passing_rebuild(self):
         # The stale record is removed first, so a publish never trusts an earlier build.
