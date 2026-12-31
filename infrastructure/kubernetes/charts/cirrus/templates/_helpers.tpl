@@ -110,3 +110,34 @@ writer to run the PostgreSQL release Jobs against, so they are not rendered and 
 {{- define "cirrus.postgresWriterUp" -}}
 {{- if not (include "cirrus.ha" .) -}}true{{- else if not (has .Values.ha.postgres.writer .Values.ha.postgres.fenced) -}}true{{- end -}}
 {{- end -}}
+
+{{/* S03-23 (#212 review): refuse a change of the declared PostgreSQL writer that the operator has not
+confirmed. After a failover the former writer still holds its old data without standby.signal, so
+the pods cannot tell it from the writer: values that lose ha.postgres.writer would start it as the
+writer on stale data and refuse the promoted member. Only the live cluster knows which member the
+writer is, so this compares the live Service cirrus-postgres (.live, from lookup: empty when there is
+none, as with `helm template`) with the declared writer (.writer). A change goes through only with
+.confirm (ha.postgres.confirmWriterChange) set to exactly "<live writer> to <declared writer>"; a
+confirmation while the live Service already selects the declared writer is refused too, so it cannot
+stay in a values file and confirm a later change. With no live Service (a fresh install, `helm
+template`, `helm lint`) there is nothing to compare and nothing is refused. Prints nothing.
+scripts/checks/k8s_render.py runs this helper on cases (WRITER_CHANGE_CASES) and checks that
+postgres-ha.yaml calls it before any object. */}}
+{{- define "cirrus.postgresWriterChange" -}}
+{{- $confirm := .confirm | default "" -}}
+{{- $live := "" -}}
+{{- if .live -}}
+{{- $live = get (dig "spec" "selector" (dict) .live) "app.kubernetes.io/name" | default "" -}}
+{{- if not $live -}}
+{{- fail "ha.postgres: the live Service cirrus-postgres selects no member by app.kubernetes.io/name, so the writer it routes to is unknown; check it by hand before any upgrade (README \"HA data tier\")" -}}
+{{- end -}}
+{{- end -}}
+{{- if and $live (ne $live .writer) -}}
+{{- $want := printf "%s to %s" $live .writer -}}
+{{- if ne $confirm $want -}}
+{{- fail (printf "ha.postgres: the live Service cirrus-postgres selects %s as the writer, but these values declare %s. If %s was promoted (README \"Fence and promote\", step 3), set ha.postgres.confirmWriterChange to %q for this upgrade only; otherwise these values have lost the declared writer: set ha.postgres.writer to %s" $live .writer .writer $want $live) -}}
+{{- end -}}
+{{- else if and $live $confirm -}}
+{{- fail (printf "ha.postgres: confirmWriterChange is %q, but the writer does not change (the live Service cirrus-postgres already selects %s); remove it" $confirm $live) -}}
+{{- end -}}
+{{- end -}}

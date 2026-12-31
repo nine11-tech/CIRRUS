@@ -811,8 +811,76 @@ class HaSelfTestTableTests(unittest.TestCase):
         for key in ('replicationFactor', 'minInsyncReplicas', 'maxUnavailable', 'heapOpts', 'probeHeapOpts'):
             self.assertIn(key, off['kafka'])
             self.assertIn(f'    {key}:', values)
-        for key in ('writer', 'fenced', 'replicationUser', 'walKeepSize'):
+        for key in ('writer', 'fenced', 'replicationUser', 'walKeepSize', 'confirmWriterChange'):
             self.assertIn(key, off['postgres'])
+
+
+class WriterChangeTests(unittest.TestCase):
+    """#212 review: after a failover, values that lose the promoted writer must not start the former
+    writer's stale data as the writer. The helper's cases run in the pinned helm image (make
+    k8s-render, k8s_render.py --ha); here the call in postgres-ha.yaml and the case table."""
+
+    def template(self):
+        return (ROOT / k8s.CHART / 'templates/postgres-ha.yaml').read_text()
+
+    def test_postgres_ha_calls_the_guard_with_the_live_service_before_any_object(self):
+        self.assertEqual(k8s.writer_guard_call_problems(self.template()), [])
+        self.assertIn('lookup "v1" "Service" $.Release.Namespace "cirrus-postgres"', k8s.WRITER_GUARD_CALL)
+
+    def test_a_template_without_the_call_is_refused(self):
+        text = self.template()
+        for label, broken in (
+                ('removed', text.replace(k8s.WRITER_GUARD_CALL + '\n', '')),
+                ('in a comment', text.replace(k8s.WRITER_GUARD_CALL, '{{- /* ' + k8s.WRITER_GUARD_CALL[4:-3] + ' */}}')),
+                ('without the live Service', text.replace('(lookup "v1" "Service" $.Release.Namespace "cirrus-postgres")',
+                                                          '(dict)')),
+                ('without the confirmation', text.replace('"confirm" $ha.confirmWriterChange', '"confirm" $writer'))):
+            with self.subTest(label):
+                self.assertNotEqual(text, broken)
+                self.assertTrue(any('must call cirrus.postgresWriterChange' in p
+                                    for p in k8s.writer_guard_call_problems(broken)))
+
+    def test_the_call_after_the_first_object_is_refused(self):
+        text = self.template().replace(k8s.WRITER_GUARD_CALL + '\n', '')
+        at = text.index('\n---\n') + len('\n---\n')
+        moved = text[:at] + k8s.WRITER_GUARD_CALL + '\n' + text[at:]
+        self.assertEqual(k8s.writer_guard_call_problems(moved),
+                         ['postgres-ha.yaml must call cirrus.postgresWriterChange before its first object'])
+
+    def test_the_cases_cover_the_review_case_and_both_directions(self):
+        cases = {label: (live, writer, confirm, refusal) for label, live, writer, confirm, refusal
+                 in k8s.WRITER_CHANGE_CASES}
+        self.assertEqual(len(cases), len(k8s.WRITER_CHANGE_CASES))
+        live, writer, confirm, refusal = cases['the review case: values that lost the promoted writer']
+        self.assertEqual((live['spec']['selector']['app.kubernetes.io/name'], writer, confirm),
+                         ('cirrus-postgres-standby', 'cirrus-postgres', ''))
+        self.assertIn('as the writer, but these values declare cirrus-postgres', refusal)
+        accepted = {(service.get('spec', {}).get('selector', {}).get('app.kubernetes.io/name'), w)
+                    for service, w, c, r in cases.values() if r is None and c}
+        self.assertIn(('cirrus-postgres', 'cirrus-postgres-standby'), accepted)
+        self.assertIn(('cirrus-postgres-standby', 'cirrus-postgres'), accepted)
+        refused = [r for *_, r in cases.values() if r]
+        self.assertTrue(any('does not change' in r for r in refused))
+        self.assertTrue(any('selects no member' in r for r in refused))
+
+    def test_every_refusal_text_is_one_the_helper_can_print(self):
+        helper = (ROOT / k8s.CHART / 'templates/_helpers.tpl').read_text()
+        for fixed in ('as the writer, but these values declare', 'but the writer does not change',
+                      'selects no member by app.kubernetes.io/name'):
+            self.assertIn(fixed, helper)
+
+    def test_the_confirmation_values_match_the_schema(self):
+        schema = json.loads((ROOT / k8s.CHART / 'values.schema.json').read_text())
+        allowed = schema['properties']['ha']['properties']['postgres']['properties']['confirmWriterChange']['enum']
+        for _, _, _, confirm, _ in k8s.WRITER_CHANGE_CASES:
+            self.assertIn(confirm, allowed)
+        self.assertEqual(set(allowed), {'', 'cirrus-postgres to cirrus-postgres-standby',
+                                        'cirrus-postgres-standby to cirrus-postgres'})
+
+    @unittest.skipUnless(shutil.which('docker') and os.environ.get('CIRRUS_K8S_RENDER_DOCKER') == '1',
+                         'set CIRRUS_K8S_RENDER_DOCKER=1 (Docker, the pinned helm image): make k8s-render runs it')
+    def test_the_helper_on_every_case_in_the_pinned_helm_image(self):
+        self.assertEqual(k8s.writer_change_problems(ROOT), [])
 
 
 if __name__ == '__main__':

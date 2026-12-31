@@ -31,6 +31,8 @@ failover has run on Kubernetes or on a real host.
 {{- if not (has $writer $members) }}
 {{- fail "ha.postgres: writer must be one of the members" }}
 {{- end }}
+{{- /* Before Helm changes anything: a writer change must be confirmed (#212 review; _helpers.tpl). */}}
+{{- include "cirrus.postgresWriterChange" (dict "live" (lookup "v1" "Service" $.Release.Namespace "cirrus-postgres") "writer" $writer "confirm" $ha.confirmWriterChange) }}
 {{- $ctx := dict "root" $ "component" "cirrus-postgres" }}
 ---
 # The HA settings: client authentication (TLS only on the network), read by both members, and

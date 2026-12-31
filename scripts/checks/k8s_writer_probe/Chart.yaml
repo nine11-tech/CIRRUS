@@ -1,0 +1,9 @@
+apiVersion: v2
+name: k8s-writer-probe
+description: >-
+  S03-23 (#212 review) helper for make k8s-render. The release chart's _helpers.tpl is copied in
+  beside probe.yaml, which calls cirrus.postgresWriterChange with a case's live Service, declared
+  writer and confirmation, so the helper postgres-ha.yaml calls is run as is on each case. It runs
+  only inside the pinned helm container; it is never installed.
+type: application
+version: 0.1.0

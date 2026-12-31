@@ -61,7 +61,9 @@ The manifests are then checked:
              TLS-only pg_hba, a verified replication link, one PDB; Jobs that verify the writer,
              not rendered while it is fenced; a replication login Job for fresh and x1 data;
              every PostgreSQL client mounts the CA. From x1: each StatefulSet keeps its immutable
-             fields, or is replaced on claims that are not x1's (Kafka)
+             fields, or is replaced on claims that are not x1's (Kafka). A writer change on a
+             live cluster needs ha.postgres.confirmWriterChange: the helper postgres-ha.yaml calls
+             with the live Service is run on WRITER_CHANGE_CASES (--ha and --self-test)
 
 --self-test renders bad copies of the fixture (one override each) and passes only if every
 copy is rejected by the expected stage: helm (schema or template) or this check. It does the same
@@ -94,6 +96,8 @@ HA_VALUES = f'{FIXTURES}/values-ha.yaml'
 # The S03-19 HA settings (JSON): replicationFactor and minInsyncReplicas the HA chart must use.
 HA_DATA = 'infrastructure/kubernetes/ha-data/values.yaml'
 CONVERTER = 'scripts/checks/k8s_yaml2json'
+# S03-23 (#212 review): runs the chart's cirrus.postgresWriterChange helper on WRITER_CHANGE_CASES.
+WRITER_PROBE = 'scripts/checks/k8s_writer_probe'
 MANIFEST = 'infrastructure/versions.toml'
 PLAN = 'infrastructure/architecture/single-host-plan.json'
 TOPICS = 'infrastructure/kafka/topics.json'
@@ -1680,18 +1684,15 @@ def check_manifests(root, docs, release=False):
 
 # --- helm in a container ------------------------------------------------------------------
 
-def helm(root, values=VALUES, override=None):
-    """(exit status, stdout, stderr) of lint + template + convert in the pinned helm image."""
-    manifest = load_manifest(root)
-    image = manifest['images']['helm']['target']
+def helm_container(root, script, args, text):
+    """(exit status, stdout, stderr) of `script` (sh, with args) in the pinned helm image: no network,
+    the root mounted read-only, text on stdin."""
+    image = load_manifest(root)['images']['helm']['target']
     command = ['docker', 'run', '--rm', '-i', '--network', 'none', '--read-only', '--cap-drop', 'ALL',
                '--security-opt', 'no-new-privileges', '--user', '65534:65534',
                '--tmpfs', '/tmp:rw,size=64m', '-v', f'{Path(root).resolve()}:/src:ro', '-w', '/src',
-               '--entrypoint', 'sh', image, '-c', HELM_SCRIPT, 'helm',
-               CHART, values, CONVERTER, NAMESPACE, kube_version(manifest)]
+               '--entrypoint', 'sh', image, '-c', script, 'helm', *args]
     try:
-        # override: a dict (sent as JSON) or a values file's own YAML text, piped in as is.
-        text = override if isinstance(override, str) else json.dumps(override or {})
         result = subprocess.run(command, input=text, capture_output=True,
                                 text=True, check=False, timeout=TIMEOUT)
     except FileNotFoundError:
@@ -1699,6 +1700,109 @@ def helm(root, values=VALUES, override=None):
     except subprocess.TimeoutExpired:
         return 124, '', f'timed out after {TIMEOUT} s'
     return result.returncode, result.stdout, result.stderr
+
+
+def helm(root, values=VALUES, override=None):
+    """(exit status, stdout, stderr) of lint + template + convert in the pinned helm image."""
+    # override: a dict (sent as JSON) or a values file's own YAML text, piped in as is.
+    text = override if isinstance(override, str) else json.dumps(override or {})
+    return helm_container(root, HELM_SCRIPT, (CHART, values, CONVERTER, NAMESPACE, kube_version(load_manifest(root))),
+                          text)
+
+
+# --- S03-23 (#212 review): a writer change must be confirmed ------------------------------
+
+# One case per line of stdin (values JSON); prints "ok" or "refused <message>" per case.
+WRITER_PROBE_SCRIPT = r'''set -eu
+export HELM_CACHE_HOME=/tmp/helm/cache HELM_CONFIG_HOME=/tmp/helm/config HELM_DATA_HOME=/tmp/helm/data
+mkdir -p /tmp/probe
+cp -R "$2/." /tmp/probe/
+cp "$1/templates/_helpers.tpl" /tmp/probe/templates/_helpers.tpl
+while IFS= read -r case; do
+  if out=$(printf '%s\n' "$case" | helm template probe /tmp/probe -f - 2>&1); then
+    echo ok
+  else
+    printf 'refused %s\n' "$(printf '%s' "$out" | tr '\n' ' ')"
+  fi
+done
+'''
+# The call postgres-ha.yaml must make, on a line of its own, before its first object.
+WRITER_GUARD_CALL = ('{{- include "cirrus.postgresWriterChange" (dict "live" (lookup "v1" "Service" '
+                     '$.Release.Namespace "cirrus-postgres") "writer" $writer "confirm" $ha.confirmWriterChange) }}')
+
+
+def live_writer_service(name):
+    """The live Service cirrus-postgres as lookup returns it, selecting member `name`."""
+    return {'apiVersion': 'v1', 'kind': 'Service', 'metadata': {'name': POSTGRES_WRITER, 'namespace': NAMESPACE},
+            'spec': {'clusterIP': 'None', 'selector': {'app.kubernetes.io/name': name,
+                                                       'app.kubernetes.io/instance': 'cirrus'}}}
+
+
+_PRIMARY, _STANDBY = 'cirrus-postgres', 'cirrus-postgres-standby'
+# (label, live Service or {} for none, declared writer, confirmWriterChange, None if accepted or the
+# text the refusal must contain).
+WRITER_CHANGE_CASES = (
+    ('no live Service (fresh install, helm template, helm lint)', {}, _PRIMARY, '', None),
+    ('no live Service, the standby declared', {}, _STANDBY, '', None),
+    ('no live Service, a confirmation (nothing to compare)', {}, _STANDBY, f'{_PRIMARY} to {_STANDBY}', None),
+    ('a routine upgrade: the live writer declared again', live_writer_service(_PRIMARY), _PRIMARY, '', None),
+    ('after the declare: the promoted writer kept', live_writer_service(_STANDBY), _STANDBY, '', None),
+    ('the declare step, confirmed', live_writer_service(_PRIMARY), _STANDBY, f'{_PRIMARY} to {_STANDBY}', None),
+    ('promoting back, confirmed', live_writer_service(_STANDBY), _PRIMARY, f'{_STANDBY} to {_PRIMARY}', None),
+    ('the review case: values that lost the promoted writer', live_writer_service(_STANDBY), _PRIMARY, '',
+     f'selects {_STANDBY} as the writer, but these values declare {_PRIMARY}. '),
+    ('the declare step without its confirmation', live_writer_service(_PRIMARY), _STANDBY, '',
+     f'selects {_PRIMARY} as the writer, but these values declare {_STANDBY}. '),
+    ('a change with the other direction confirmed', live_writer_service(_STANDBY), _PRIMARY,
+     f'{_PRIMARY} to {_STANDBY}', f'selects {_STANDBY} as the writer, but these values declare {_PRIMARY}. '),
+    ('a confirmation left in after the declare', live_writer_service(_STANDBY), _STANDBY,
+     f'{_PRIMARY} to {_STANDBY}', 'but the writer does not change'),
+    ('a live Service that selects no member by name', {'spec': {'selector': {'app': 'postgres'}}}, _PRIMARY, '',
+     'selects no member by app.kubernetes.io/name'),
+    ('a live Service without a selector', {'metadata': {'name': POSTGRES_WRITER}, 'spec': {}}, _PRIMARY, '',
+     'selects no member by app.kubernetes.io/name'),
+)
+
+
+def writer_guard_call_problems(text):
+    """postgres-ha.yaml (its text) calls cirrus.postgresWriterChange with the live Service, on a line
+    of its own (not in a comment), before its first object."""
+    lines = text.splitlines()
+    if WRITER_GUARD_CALL not in lines:
+        return [f'postgres-ha.yaml must call cirrus.postgresWriterChange with the live Service, as '
+                f'{WRITER_GUARD_CALL}, on a line of its own (#212 review)']
+    first = next((i for i, line in enumerate(lines) if line.strip() == '---'), len(lines))
+    if lines.index(WRITER_GUARD_CALL) > first:
+        return ['postgres-ha.yaml must call cirrus.postgresWriterChange before its first object']
+    return []
+
+
+def writer_change_verdicts(root, cases):
+    """cirrus.postgresWriterChange, from the chart's own _helpers.tpl, run in the pinned helm image on
+    each (live Service or {}, declared writer, confirmation): 'ok' or 'refused <message>' per case."""
+    text = ''.join(json.dumps({'live': live, 'writer': writer, 'confirm': confirm}) + '\n'
+                   for live, writer, confirm in cases)
+    status, out, err = helm_container(root, WRITER_PROBE_SCRIPT, (CHART, WRITER_PROBE), text)
+    lines = out.splitlines()
+    if status or len(lines) != len(cases):
+        raise ValueError(f'writer-change probe (exit {status}, {len(lines)} of {len(cases)} cases): '
+                         f'{err.strip()[-2000:]}')
+    return lines
+
+
+def writer_change_problems(root):
+    """Every WRITER_CHANGE_CASES verdict is the expected one, and postgres-ha.yaml calls the helper."""
+    problems = writer_guard_call_problems((Path(root) / CHART / 'templates/postgres-ha.yaml').read_text(encoding='utf-8'))
+    try:
+        lines = writer_change_verdicts(root, [case[1:4] for case in WRITER_CHANGE_CASES])
+    except ValueError as error:
+        return problems + [str(error)]
+    for (label, _, _, _, refusal), line in zip(WRITER_CHANGE_CASES, lines):
+        if refusal is None and line != 'ok':
+            problems.append(f'writer change "{label}" was refused: {line[:600]}')
+        elif refusal is not None and not (line.startswith('refused ') and refusal in line):
+            problems.append(f'writer change "{label}" was not refused for "{refusal}": {line[:600]}')
+    return problems
 
 
 def render_and_check(root, values=VALUES, override=None, release=False):
@@ -2185,6 +2289,9 @@ HA_ACCEPTED = (
      {'ha': {'postgres': {'writer': 'cirrus-postgres-standby', 'fenced': ['cirrus-postgres']}}}),
     ('HA after the rebuild: the standby the writer, both members up',
      {'ha': {'postgres': {'writer': 'cirrus-postgres-standby'}}}),
+    ('HA declare step with its confirmation (no live cluster here, so nothing to compare)',
+     {'ha': {'postgres': {'writer': 'cirrus-postgres-standby', 'fenced': ['cirrus-postgres'],
+                          'confirmWriterChange': 'cirrus-postgres to cirrus-postgres-standby'}}}),
 )
 HA_MUTATIONS = (
     ('HA replication factor below ha-data', 'check', 'KAFKA_DEFAULT_REPLICATION_FACTOR is 2, must be 3',
@@ -2214,6 +2321,8 @@ HA_MUTATIONS = (
     ('HA PostgreSQL without its CA', 'helm', '/ha/postgres/tls', {'ha': {'postgres': {'tls': {'ca': None}}}}),
     ('HA replication login not a role name', 'helm', '/ha/postgres/replicationUser',
      {'ha': {'postgres': {'replicationUser': 'Cirrus Replication'}}}),
+    ('HA writer change confirmed with a free-form value', 'helm', '/ha/postgres/confirmWriterChange',
+     {'ha': {'postgres': {'confirmWriterChange': 'yes'}}}),
     ('HA window with the applications back', 'check', 'pool general: memory limits',
      {'services': {'attendance': {'replicas': 3}}}),
 )
@@ -2222,7 +2331,8 @@ HA_OFF_VALUES = {'ha': {'enabled': False,
                         'kafka': {'replicationFactor': 2, 'minInsyncReplicas': 1, 'maxUnavailable': 2,
                                   'heapOpts': '-Xmx1m', 'probeHeapOpts': '-Xmx1m'},
                         'postgres': {'writer': 'cirrus-postgres-standby', 'fenced': ['cirrus-postgres'],
-                                     'replicationUser': 'other', 'minAvailable': 1, 'walKeepSize': '1MB'}}}
+                                     'replicationUser': 'other', 'minAvailable': 1, 'walKeepSize': '1MB',
+                                     'confirmWriterChange': 'cirrus-postgres to cirrus-postgres-standby'}}}
 
 
 def rendered(root, values=VALUES, override=None):
@@ -2259,6 +2369,10 @@ def ha_self_test(root):
                             f'(expected {expected}): {found[0][:500]}')
         else:
             print(f'  rejected as expected ({stage}): {label}')
+    found = writer_change_problems(root)
+    problems += found
+    if not found:
+        print(f'  writer change: {len(WRITER_CHANGE_CASES)} cases accepted or refused as expected')
     problems += [f'x1 to HA: {problem}' for problem in transition_problems(root)]
     plain, off = helm(root), helm(root, override=HA_OFF_VALUES)
     if plain[0] or off[0] or plain[1] != off[1]:
@@ -2304,6 +2418,7 @@ def main(argv=None):
     problems += found
     if args.ha:
         problems += [f'x1 to HA: {problem}' for problem in transition_problems(root, args.values)]
+        problems += writer_change_problems(root)
     if args.self_test:
         problems += self_test(root)
     print('\n'.join(problems) if problems else

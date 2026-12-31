@@ -84,7 +84,7 @@
         },
         "postgres": {
           "type": "object",
-          "required": ["writer", "fenced", "replicationUser", "replicationPasswordRef", "tls", "maxWalSenders",
+          "required": ["writer", "fenced", "confirmWriterChange", "replicationUser", "replicationPasswordRef", "tls", "maxWalSenders",
                        "walKeepSize", "minAvailable", "resources"],
           "additionalProperties": false,
           "properties": {
@@ -94,6 +94,10 @@
               "maxItems": 1,
               "uniqueItems": true,
               "items": {"type": "string", "enum": ["cirrus-postgres", "cirrus-postgres-standby"]}
+            },
+            "confirmWriterChange": {
+              "type": "string",
+              "enum": ["", "cirrus-postgres to cirrus-postgres-standby", "cirrus-postgres-standby to cirrus-postgres"]
             },
             "replicationUser": {"type": "string", "pattern": "^[a-z_][a-z0-9_]{0,62}$"},
             "replicationPasswordRef": {"$ref": "#/definitions/keyReference"},

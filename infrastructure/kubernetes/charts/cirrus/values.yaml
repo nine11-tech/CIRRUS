@@ -647,6 +647,11 @@ ha:
     # At most one. While the writer is fenced the PostgreSQL release Jobs are not rendered (no
     # writer to run them against), so `helm upgrade` cannot wait on them.
     fenced: []
+    # The declare step only (README "Fence and promote", step 4): "<live writer> to <declared writer>",
+    # for example "cirrus-postgres to cirrus-postgres-standby". On a live cluster the render refuses a
+    # writer change without it (old data would start as the writer after values lose the writer),
+    # and refuses it set when the writer does not change, so remove it after that upgrade.
+    confirmWriterChange: ""
     # Physical replication login, provisioned by the cirrus-postgres-replication-login Job on
     # a fresh or an existing cluster. Its password is an existing Secret's key; the chart never
     # creates it.

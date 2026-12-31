@@ -1,0 +1,2 @@
+{{- include "cirrus.postgresWriterChange" (dict "live" .Values.live "writer" .Values.writer "confirm" .Values.confirm) }}
+# accepted

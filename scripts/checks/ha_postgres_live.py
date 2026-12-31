@@ -22,6 +22,13 @@ with a throwaway CA and generated passwords, as the chart's paths and users lay 
             data; after the writer is stopped (fenced) and the standby promoted, the render with
             the standby declared the writer passes the new writer and the old member's clone
             refuses the former writer's data.
+  rotation  with the standby streaming, the login Job sets a new password: the standby's next
+            reconnect is refused and it stops streaming; restarted (README), it streams again.
+  review    #212's case: after the promotion and a write on the new writer, both members start
+            again with the default values: the former writer starts as the writer on its old data
+            (without that write) and the promoted member is refused, so the pod scripts cannot
+            tell. The chart's cirrus.postgresWriterChange (k8s_render, the pinned helm image) then
+            refuses those values against a live Service that selects the promoted member.
 
 This is not Kubernetes: no StatefulSet, Service, Helm hook or k3s is involved, and nothing here is
 evidence of a failover on a real host.
@@ -397,6 +404,34 @@ def run(results):
         wal = live.psql(writer, "SELECT ssl FROM pg_stat_replication r JOIN pg_stat_ssl s USING (pid)", bootstrap)
         expect(results, 'the replication link is TLS', wal == 't', wal)
 
+        print('a password rotation with the standby running (#212 review):')
+        rotated = secrets.token_urlsafe(24)
+        job = live.login_job(render, 'login-rotate-running', password=rotated)
+        live.psql(writer, 'SELECT pg_terminate_backend(pid) FROM pg_stat_replication', bootstrap)
+        deadline = time.monotonic() + 30
+        logs = ''
+        while time.monotonic() < deadline:
+            time.sleep(2)
+            out = docker('logs', standby, check=False)
+            logs = out.stdout + out.stderr
+            if 'password authentication failed' in logs and not live.probe(standby, render, STANDBY):
+                break
+        expect(results, 'after a rotation the running standby keeps its old passfile: its next reconnect is '
+                        'refused and it stops streaming', job.returncode == 0 and 'password authentication failed'
+               in logs and not live.probe(standby, render, STANDBY), (job.stdout + job.stderr + logs)[-400:])
+        live.replication = rotated
+        docker('rm', '-f', standby)
+        live.containers.remove(standby)
+        standby = live.member(render, STANDBY, standby_data, 'standby-restarted')
+        deadline = time.monotonic() + 60
+        while isinstance(standby, str) and time.monotonic() < deadline and not live.probe(standby, render, STANDBY):
+            time.sleep(1)
+        expect(results, 'restarting the standby (README) installs the new password: it streams again on its data',
+               isinstance(standby, str) and live.probe(standby, render, STANDBY),
+               '' if isinstance(standby, str) else standby.get('log', '')[-400:])
+        if not isinstance(standby, str):
+            raise Failure('the restarted standby did not start')
+
         print('the Attendance finalizer over TLS:')
         finalizer_pw = secrets.token_urlsafe(24)
         live.psql(writer, f"CREATE ROLE attendance_finalizer LOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT "
@@ -423,6 +458,29 @@ def run(results):
         expect(results, "the former writer's clone refuses its own data (no second writer)",
                isinstance(rebuilt, dict) and rebuilt['exit'] == 3 and 'former writer' in rebuilt['log'],
                str(rebuilt)[-400:])
+
+        print('the review case: values that lose the promoted writer (#212 review):')
+        live.psql(standby, "INSERT INTO live_check VALUES ('after-failover')", bootstrap)
+        docker('stop', standby)
+        stale = live.member(render, WRITER, data, 'stale-writer')
+        notes = live.psql(stale, "SELECT string_agg(note, ',' ORDER BY note) FROM live_check", bootstrap) \
+            if isinstance(stale, str) else None
+        expect(results, 'the pod scripts alone cannot tell: with the default values the former writer starts '
+                        'as the writer on its old data, without the write made after the failover',
+               isinstance(stale, str) and notes == 'from-x1' and live.probe(stale, render, WRITER),
+               str(notes if isinstance(stale, str) else stale)[-400:])
+        if isinstance(stale, str):
+            docker('stop', stale)
+        refused = live.member(render, STANDBY, standby_data, 'promoted-refused')
+        expect(results, '... and the promoted member, which holds that write, is refused as a former writer',
+               isinstance(refused, dict) and refused['exit'] == 3 and 'former writer' in refused['log'],
+               str(refused)[-400:])
+        verdicts = k8s.writer_change_verdicts(ROOT, [(k8s.live_writer_service(STANDBY), WRITER, ''),
+                                                     (k8s.live_writer_service(STANDBY), STANDBY, '')])
+        expect(results, 'so the render refuses those values while the live Service selects the promoted member, '
+                        'and accepts the values that keep it',
+               verdicts[0].startswith('refused ') and f'but these values declare {WRITER}. ' in verdicts[0]
+               and verdicts[1] == 'ok', ' | '.join(verdicts)[-600:])
 
         print('fresh data:')
         docker('rm', '-f', standby)
