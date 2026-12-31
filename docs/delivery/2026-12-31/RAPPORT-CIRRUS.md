@@ -293,6 +293,8 @@ The brief allows AI and asks for the prompts for the deployment and for the crea
 | Claude | R5: most of R5’s work, from November 22 to December 30 (details below). R1, with Claude Code: REST mode of the interface, local test environment and related fix (R1, December 21, model Opus 5.5). Help with code reviews (R1). French versions of the PowerPoint presentation, of this report and of the guide (R1, December 30). |
 | OpenAI Codex | Attendance service: code, tests and documentation ([R3](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-01.md)). Preparation of the recovery after a failure (R3, December 28). Rehearsal of the project installation (R3, December 11). Checks and reviews (R1). Local rehearsal, screenshots and English draft of this report (R1, December 30). |
 
+On December 31, Claude translated the delivery documents from French to English; numbers, commit IDs, links and limits were compared with the French version, and the team must still check its own parts.
+
 Two tasks of R3, [data retention](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-07.md) and [observability](https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/docs/evidence/sprint-3/S03-14.md), mention “an OpenAI coding assistant” without naming the product.
 
 ### Answer from R5
