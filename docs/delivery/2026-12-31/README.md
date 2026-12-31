@@ -139,4 +139,4 @@ If the download fails, the build shows grey boxes and a warning. If the SHA-256 
 
 R1 keeps the private data in files that Git ignores: `noms-complets.json` for the names, `latex/private.tex` for the
 school, the university and the supervisor (see [private-example.tex](latex/private-example.tex)), and
-`latex/logos/university.png` and `latex/logos/school.png`.
+`latex/logos/banner.png` for the logo.

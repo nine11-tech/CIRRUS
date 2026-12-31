@@ -62,10 +62,11 @@
 \IfFileExists{private-names.tex}{\input{private-names.tex}}{}
 \IfFileExists{private.tex}{\input{private.tex}}{}
 
-% \logofile{university} shows logos/university.png or .pdf when the file is there, or nothing.
-\newcommand{\logofile}[2][16mm]{%
-  \IfFileExists{logos/#2.pdf}{\includegraphics[height=#1]{logos/#2.pdf}}{%
-  \IfFileExists{logos/#2.png}{\includegraphics[height=#1]{logos/#2.png}}{}}}
+% \banner{width}{other text} shows logos/banner.png, complete and centred.
+% Without the file, as in the public build, it shows the other text.
+\newcommand{\bannerfile}{logos/banner.png}
+\newcommand{\banner}[2]{%
+  \IfFileExists{\bannerfile}{{\centering\includegraphics[width=#1]{\bannerfile}\par}}{#2}}
 
 % ---- Text commands ----------------------------------------------------------
 \newcommand{\code}[1]{{\upshape\ttfamily #1}}

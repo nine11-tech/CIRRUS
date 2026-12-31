@@ -69,10 +69,8 @@
 % ---- Cover page of the report: \coverpage{Mini-project report} ---------------
 \newcommand{\coverpage}[1]{%
   \begin{titlepage}\color{darkblue}\centering
-    \begin{minipage}[c][28mm][c]{0.48\linewidth}\raggedright
-      \logofile[24mm]{university}\par\smallskip\universityname\end{minipage}\hfill
-    \begin{minipage}[c][28mm][c]{0.48\linewidth}\raggedleft
-      \logofile[24mm]{school}\par\smallskip\schoolname\end{minipage}
+    \begin{minipage}[c][28mm][c]{\linewidth}
+      \banner{80mm}{\universityname\hfill\schoolname}\end{minipage}
     \par\vspace{20mm}
     {\Large\color{darkblue}\coursename\par}
     \vspace{3mm}{\large #1\par}
