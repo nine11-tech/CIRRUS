@@ -22,10 +22,11 @@ field and must not be supplied to the acceptance runner.
   or `Y=<full SHA>`, and its revision/namespace UID match the witness record;
 - all eleven controller-owned workloads are ready and have stable identities,
   spec image references, digest-bearing image IDs and supported Linux platforms;
-- live image digests and references equal Y's pins, without filling them from
-  configuration; the gateway uses its separate `k3s_reference`;
-- recognition model files are mounted read-only, stable across observations,
-  and match the selected model lock;
+- release pins are present, and complete observed live image digests and
+  references are retained without filling them from configuration; the gateway
+  uses its separate `k3s_reference` for comparison;
+- recognition model files are mounted read-only and stable across observations;
+  the selected model lock is valid and comparison retains any observed mismatch;
 - the current recognition container has the expected worker/factory settings
   and its current-container startup log contains the partition-assignment
   message emitted after the model factory returns;
@@ -35,7 +36,8 @@ field and must not be supplied to the acceptance runner.
 The report has an `evidence` section recording limitations, observed release
 identity, witness-record SHA-256 and startup-log hashes. Raw logs, credentials,
 photos and embeddings are not copied into it. Retain the original witness
-record with the evidence. This tool validates the attestation's shape and its
+record with the evidence: its checksum is over the exact file bytes, including
+whitespace and final newline, not reserialized JSON. This tool validates the attestation's shape and its
 consistency with observations; it does not authenticate the two people or
 independently verify the linked human statement.
 
@@ -48,6 +50,20 @@ The report does not establish recognition accuracy, workflow/burst success,
 encryption or HA.
 
 ## Record the actual witnessed installation
+
+The witnessed install must set the release description at installation time:
+
+```sh
+helm --kube-context "$CIRRUS_CONTEXT" install cirrus \
+  infrastructure/kubernetes/charts/cirrus --namespace cirrus \
+  -f "$PRIVATE/values-release.yaml" --timeout 20m \
+  --description "Y=$CIRRUS_Y_SHA"
+```
+
+Run this from the verified clean Y checkout with the full approved Y SHA.
+Without the flag Helm records `Install complete`, which this collector refuses.
+An upgrade to repair the description creates a new revision and requires a new
+witness record. Do not run an extra installation just to generate evidence.
 
 After the real installation, have the operator and a different witness record
 the clean Y checkout, actual namespace UID and Helm revision. Keep the record
@@ -95,8 +111,19 @@ python3 -B scripts/checks/runtime_provenance_report.py \
   --context "$CIRRUS_CONTEXT" --checkout "$CIRRUS_Y_CHECKOUT" \
   --commit-sha "$CIRRUS_Y_SHA" --witness-record "$CIRRUS_WITNESS_JSON" \
   --installation-id "$CIRRUS_INSTALLATION_ID" --run-id "$CIRRUS_RUN_ID" \
-  --output "$CIRRUS_EVIDENCE_DIR/runtime-provenance.json"
+  --output "$CIRRUS_EVIDENCE_DIR/runtime-provenance-$CIRRUS_RUN_ID.json"
 ```
+
+Complete, stable wrong image/reference/model values are written as observed,
+with mismatch fields in `evidence.observedMismatches`. The runner then returns
+`failed` with `image_digest_mismatch`, `image_reference_mismatch` or
+`model_checksum_mismatch`. Collector exit 0 means collection succeeded, not
+that the deployment matches. Missing, unreadable or unstable observations still
+refuse to write and remain blocked. Never copy expected pins into observations.
+
+Known checkout, Helm-description, image-pin, model-lock and installation
+refusals have distinct fixed stderr messages. Unexpected errors remain generic;
+raw command output and exception details are never printed.
 
 The output is written through a same-directory mode-0600 temporary file,
 flushed and fsynced before `os.replace`. Failed observations write no report;
@@ -145,3 +172,12 @@ one pure-validator check used system Node 22.22.2; it is not the pinned
 Node 24.21.0 runner/browser acceptance run. Without `CIRRUS_RUNNER_MODULE`,
 that interoperability test is explicitly skipped. No full CI or live
 Kubernetes/Helm collection is claimed by these results.
+
+The later 31 December follow-up passed 84 focused tests across the observations,
+report and release-acceptance modules, including the actual Y validator extracted
+from `ae45818cf5fcca7cc5d3bc69c3498864c1ecdc1c` (matching Git blob identity).
+The interop cases cover a valid report and observed digest, reference and model
+mismatches classified as failed. System Node 22 was used only for this pure
+validator check, not browser acceptance. Secret scanning, documentation/link
+validation and whitespace checks passed. Remaining review hardening, live
+permissions, witness observations and real runner execution are not claimed.

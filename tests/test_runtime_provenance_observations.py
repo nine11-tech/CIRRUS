@@ -139,8 +139,13 @@ class ControllerSelection(unittest.TestCase):
             select_controller_pods(changed, [self.pod], [self.replicaset])
         changed["kind"] = "StatefulSet"
         changed["status"].update(currentRevision="old", updateRevision="new")
-        with self.assertRaises(ObservationError):
-            select_controller_pods(changed, [self.pod])
+        owned = deepcopy(self.pod)
+        owned["metadata"]["ownerReferences"] = [
+            {"kind": "StatefulSet", "uid": "deployment-uid", "controller": True}]
+        with self.assertRaisesRegex(ObservationError, "statefulset revision"):
+            select_controller_pods(changed, [owned])
+        changed["status"]["updateRevision"] = "old"
+        self.assertEqual(select_controller_pods(changed, [owned]), [owned])
         foreign = deepcopy(self.pod)
         foreign["metadata"]["namespace"] = "other"
         with self.assertRaises(ObservationError):

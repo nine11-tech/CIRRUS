@@ -32,6 +32,22 @@ PINS = {"auth": "cirrus-auth", "students": "cirrus-students", "attendance": "cir
 LIMITATIONS = ["Witness identity and the installation event are human attestations, not independently authenticated by this tool.",
                "Stable model-file hashes and the worker startup log are indirect evidence; they do not prove exact bytes in memory.",
                "This runtime report does not establish all brief requirements or a successful workflow/burst run."]
+SAFE_REFUSALS = {
+    "deployment checkout is not clean": "deployment checkout is not clean",
+    "deployment checkout does not match Y": "deployment checkout does not match Y",
+    "deployment checkout must be the repository root": "deployment checkout must be the repository root",
+    "a full checkout is required": "a full checkout is required",
+    "cannot verify the deployment checkout": "cannot verify the deployment checkout",
+    "Helm release is not deployed with the expected Y description":
+        "Helm release must be deployed with description Y=<full approved Y SHA>",
+    "cannot read the Helm release": "cannot read the Helm release; check context and namespace permissions",
+    "witness record does not match the observed installation": "witness record does not match the observed installation",
+    "observed runtime image differs from the release pin": "observed runtime image differs from the release pin",
+    "model observation changed or differs from the lock": "model observation changed or differs from the lock",
+    "installation changed during collection": "installation changed during collection",
+    "worker startup observation is missing": "worker startup observation is missing",
+    "report must be outside the deployment checkout": "report must be outside the deployment checkout",
+}
 
 
 def require(condition, message):
@@ -51,9 +67,14 @@ def utc(value):
 
 
 def git(checkout, *args):
+    # Caller Git overrides must not redirect observations to another repository
+    # or hide changes through an alternate index/work tree.
+    environment = {key: value for key, value in os.environ.items()
+                   if not key.startswith("GIT_")}
+    environment["GIT_NO_LAZY_FETCH"] = "1"
     result = subprocess.run(["git", "--no-replace-objects", "-C", str(checkout), *args],
                             capture_output=True, check=False, timeout=30,
-                            env={**os.environ, "GIT_NO_LAZY_FETCH": "1"})
+                            env=environment)
     require(result.returncode == 0, "cannot verify the deployment checkout")
     return result.stdout.decode("utf-8").strip()
 
@@ -140,14 +161,17 @@ def check_pins(checkout, images):
     pins = tomllib.loads((checkout / "infrastructure/versions.toml").read_text())["images"]
     require(len(images) == len(PINS) and {image["workload"] for image in images} == set(PINS),
             "runtime workload set is incomplete")
+    mismatches = []
     for image in images:
         pin = pins[PINS[image["workload"]]]
         match = observations.IMAGE_ID.fullmatch(pin.get("current", ""))
         reference = pin.get("k3s_reference") if image["workload"] == "gateway" else pin.get("current")
         require(match and match.group(1) != "sha256:" + "0" * 64 and reference,
                 "a release image is not pinned")
-        require(image["digest"] == match.group(1) and image["reference"] == reference,
-                "observed runtime image differs from the release pin")
+        for field, expected in (("digest", match.group(1)), ("reference", reference)):
+            if image[field] != expected:
+                mismatches.append({"workload": image["workload"], "field": field})
+    return mismatches
 
 
 def brief_requirement_fields(checkout):
@@ -179,7 +203,9 @@ def worker_startup(reader, pods):
     return logs
 
 
-def collect_report(reader, checkout, witness, *, commit, installation_id, run_id, now=None):
+def collect_report(reader, checkout, witness, *, witness_bytes, commit, installation_id, run_id, now=None):
+    require(isinstance(witness_bytes, bytes) and json.loads(witness_bytes) == witness,
+            "witness bytes do not match the parsed record")
     require(all(isinstance(value, str) and IDENT.fullmatch(value) for value in (installation_id, run_id)),
             "invalid run or installation identifier")
     now = now or datetime.now(timezone.utc)
@@ -199,8 +225,9 @@ def collect_report(reader, checkout, witness, *, commit, installation_id, run_id
     after = observations._image_snapshot(reader)
     images = observations._compare_image_snapshots(before, after)
     observations._require_stable_model_mounts(middle, after)
-    require(models_before == models_after == checked_models(checkout), "model observation changed or differs from the lock")
-    check_pins(checkout, images)
+    require(models_before == models_after, "model observation changed during collection")
+    expected_models = checked_models(checkout)
+    image_mismatches = check_pins(checkout, images)
     require(release_identity(reader.helm_status(), commit) == release_before
             and reader.get("namespace", name="cirrus")["metadata"]["uid"] == namespace_before,
             "installation changed during collection")
@@ -211,8 +238,11 @@ def collect_report(reader, checkout, witness, *, commit, installation_id, run_id
             "models": [{"id": ident, "sha256": models_after[ident]} for ident in sorted(models_after)],
             "images": images, "evidence": {"method": "witnessed-install-and-model-file-startup-observations",
                 "limitations": LIMITATIONS, "helm": release_before, "namespaceUid": namespace_before,
-                "witnessRecordSha256": hashlib.sha256(json.dumps(witness, sort_keys=True).encode()).hexdigest(),
-                "workerStartup": startup, "briefRequirementFields": brief_requirement_fields(checkout)}}
+                "witnessRecordSha256": hashlib.sha256(witness_bytes).hexdigest(),
+                "workerStartup": startup, "briefRequirementFields": brief_requirement_fields(checkout),
+                "observedMismatches": {"images": image_mismatches,
+                    "models": [ident for ident in sorted(models_after)
+                               if models_after[ident] != expected_models[ident]]}}}
 
 
 def write_report(path, report):
@@ -246,10 +276,18 @@ def main(argv=None):
     args = parser.parse_args(argv)
     try:
         require(not args.output.resolve().is_relative_to(args.checkout.resolve()), "report must be outside the deployment checkout")
-        witness = json.loads(args.witness_record.read_bytes())
-        report = collect_report(RuntimeReader(args.context), args.checkout, witness, commit=args.commit_sha,
+        witness_bytes = args.witness_record.read_bytes()
+        witness = json.loads(witness_bytes)
+        report = collect_report(RuntimeReader(args.context), args.checkout, witness,
+                                witness_bytes=witness_bytes, commit=args.commit_sha,
                                 installation_id=args.installation_id, run_id=args.run_id)
         write_report(args.output, report)
+    except Error as exc:
+        # Only fixed, reviewed messages may leave the process; do not expose
+        # arbitrary exception text, Kubernetes output, paths or credentials.
+        reason = SAFE_REFUSALS.get(str(exc), "incomplete, invalid or unstable observations")
+        print(f"FAIL: {reason}; no report accepted", file=sys.stderr)
+        return 1
     except Exception:
         print("FAIL: incomplete, invalid or unstable observations; no report accepted", file=sys.stderr)
         return 1

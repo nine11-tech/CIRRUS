@@ -3,6 +3,7 @@
 from copy import deepcopy
 from datetime import datetime, timezone
 import io
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -21,6 +22,16 @@ REFERENCE = "example/worker:tag@" + DIGEST
 
 
 class ReportTests(unittest.TestCase):
+    def test_git_observations_ignore_inherited_repository_overrides(self):
+        overrides = {"GIT_DIR": "/does-not-exist", "GIT_WORK_TREE": "/wrong-tree",
+                     "GIT_INDEX_FILE": "/wrong-index", "GIT_CONFIG_COUNT": "1",
+                     "GIT_CONFIG_KEY_0": "core.bare", "GIT_CONFIG_VALUE_0": "true"}
+        with mock.patch.dict(os.environ, overrides):
+            self.assertEqual(report.checkout_identity(self.checkout, self.commit), self.checkout)
+            (self.checkout / "untracked.txt").write_text("synthetic modification")
+            with self.assertRaisesRegex(report.Error, "not clean"):
+                report.checkout_identity(self.checkout, self.commit)
+
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
@@ -90,7 +101,21 @@ class ReportTests(unittest.TestCase):
 
     def collect(self):
         return report.collect_report(self.reader, self.checkout, self.witness, commit=self.commit,
+                                     witness_bytes=json.dumps(self.witness, indent=2).encode() + b"\n",
                                      installation_id="synthetic-install", run_id="synthetic-run", now=NOW)
+
+    def test_witness_checksum_matches_exact_retained_bytes(self):
+        retained = json.dumps(self.witness, indent=2).encode() + b"\n"
+        value = self.collect()
+        self.assertEqual(value["evidence"]["witnessRecordSha256"], hashlib.sha256(retained).hexdigest())
+        self.assertNotEqual(hashlib.sha256(retained).hexdigest(),
+                            hashlib.sha256(json.dumps(self.witness, sort_keys=True).encode()).hexdigest())
+
+    def test_different_witness_bytes_are_rejected(self):
+        with self.assertRaisesRegex(report.Error, "witness bytes"):
+            report.collect_report(self.reader, self.checkout, self.witness, witness_bytes=b"{}",
+                                  commit=self.commit, installation_id="synthetic-install",
+                                  run_id="synthetic-run", now=NOW)
 
     def test_complete_synthetic_report_discloses_the_indirect_evidence(self):
         value = self.collect()
@@ -114,7 +139,7 @@ class ReportTests(unittest.TestCase):
             self.collect()
 
     def test_witness_must_match_the_observed_installation(self):
-        for field, changed in (("commitSha", "f" * 40), ("namespaceUid", "other"), ("helmRevision", True),
+        for field, changed in (("commitSha", "f" * 40), ("namespaceUid", "other"), ("helmRevision", True), ("helmRevision", 2),
                                ("context", "other"), ("installationId", "other"), ("cleanCheckout", False),
                                ("witness", "synthetic-operator"), ("witnessedAt", "2027-01-01T00:00:00Z"),
                                ("evidenceReference", "https://example.invalid/not-a-witness")):
@@ -126,11 +151,16 @@ class ReportTests(unittest.TestCase):
                 self.witness = original
 
     def test_missing_witness_field_and_invalid_identifiers_are_rejected(self):
+        self.witness["extra"] = "unexpected"
+        with self.assertRaisesRegex(report.Error, "invalid installation witness"):
+            self.collect()
+        del self.witness["extra"]
         del self.witness["witness"]
         with self.assertRaises(report.Error):
             self.collect()
         with self.assertRaises(report.Error):
             report.collect_report(self.reader, self.checkout, {}, commit=self.commit,
+                                  witness_bytes=b"{}",
                                   installation_id="bad id", run_id="synthetic", now=NOW)
 
     def test_release_must_be_deployed_and_describe_y(self):
@@ -159,20 +189,72 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(report.Error, "model factory"):
             self.collect()
 
-    def test_missing_worker_startup_or_mismatched_model_lock_is_rejected(self):
+    def test_missing_worker_startup_is_rejected_but_stable_wrong_models_are_reported(self):
         with mock.patch.object(self.reader, "startup_log", side_effect=report.Error("missing")), self.assertRaises(report.Error):
             self.collect()
-        with mock.patch.object(report, "checked_models", return_value={key: "c" * 64 for key in report.observations.MODEL_FILES}), \
-                self.assertRaisesRegex(report.Error, "differs from the lock"):
-            self.collect()
+        with mock.patch.object(report, "checked_models", return_value={key: "c" * 64 for key in report.observations.MODEL_FILES}):
+            value = self.collect()
+        self.assertEqual({item["sha256"] for item in value["models"]}, {"a" * 64})
+        self.assertEqual(set(value["evidence"]["observedMismatches"]["models"]), set(report.observations.MODEL_FILES))
 
-    def test_observed_image_reference_and_digest_must_match_the_clean_release(self):
+    def test_observed_image_reference_and_digest_mismatches_are_reported(self):
         value = self.collect()
         for field, changed in (("reference", "foreign/image@" + DIGEST), ("digest", "sha256:" + "c" * 64)):
             invalid = deepcopy(value["images"])
             invalid[0][field] = changed
-            with self.subTest(field=field), self.assertRaisesRegex(report.Error, "differs from the release"):
-                report.check_pins(self.checkout, invalid)
+            with self.subTest(field=field):
+                self.assertEqual(report.check_pins(self.checkout, invalid),
+                                 [{"workload": invalid[0]["workload"], "field": field}])
+
+    def test_collect_preserves_complete_wrong_image_observations(self):
+        images = self.collect()["images"]
+        images[0]["digest"] = "sha256:" + "c" * 64
+        images[0]["image"] = "foreign/image@" + images[0]["digest"]
+        with mock.patch.object(report.observations, "_compare_image_snapshots", return_value=images):
+            value = self.collect()
+        self.assertEqual(value["images"][0], images[0])
+        self.assertIn({"workload": images[0]["workload"], "field": "digest"},
+                      value["evidence"]["observedMismatches"]["images"])
+
+    def test_collect_calls_pin_validation_and_reports_changed_expected_digest(self):
+        path = self.checkout / "infrastructure/versions.toml"
+        path.write_text(path.read_text().replace(DIGEST, "sha256:" + "c" * 64))
+        self.git("add", ".")
+        self.git("-c", "user.name=Synthetic Tester", "-c", "user.email=synthetic@example.invalid",
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "changed synthetic pins")
+        self.commit = self.git("rev-parse", "HEAD")
+        self.witness["commitSha"] = self.commit
+        value = self.collect()
+        self.assertEqual(len(value["evidence"]["observedMismatches"]["images"]), 22)
+        self.assertEqual({entry["digest"] for entry in value["images"]}, {DIGEST})
+
+    def test_gateway_reference_is_independent_of_current_reference(self):
+        images = self.collect()["images"]
+        gateway = next(item for item in images if item["workload"] == "gateway")
+        gateway["reference"] = "different/gateway@" + DIGEST
+        path = self.checkout / "infrastructure/versions.toml"
+        path.write_text(path.read_text().replace(f'k3s_reference = "{REFERENCE}"',
+                                               f'k3s_reference = "{gateway["reference"]}"'))
+        self.assertEqual(report.check_pins(self.checkout, images), [])
+
+    def test_subdirectory_and_shallow_repository_are_refused(self):
+        with self.assertRaisesRegex(report.Error, "repository root"):
+            report.checkout_identity(self.checkout / "infrastructure", self.commit)
+        shallow = self.folder / "shallow"
+        subprocess.run(["git", "clone", "-q", "--depth=1", self.checkout.as_uri(), str(shallow)], check=True)
+        with self.assertRaisesRegex(report.Error, "full checkout"):
+            report.checkout_identity(shallow, self.commit)
+
+    def test_final_checkout_recheck_refuses_a_change_during_collection(self):
+        original = self.reader.startup_log
+
+        def mutate(*args):
+            (self.checkout / "new-file").write_text("synthetic change")
+            return original(*args)
+
+        with mock.patch.object(self.reader, "startup_log", side_effect=mutate), \
+                self.assertRaisesRegex(report.Error, "not clean"):
+            self.collect()
 
     def test_atomic_output_keeps_old_file_when_replace_fails(self):
         path = self.folder / "report.json"
@@ -229,24 +311,66 @@ class ReportTests(unittest.TestCase):
         self.assertNotIn("Traceback", stderr.getvalue())
         self.assertEqual(output.read_text(), "previous")
 
+    def test_cli_distinguishes_safe_refusals_without_publishing_unknown_errors(self):
+        output = self.folder / "report.json"
+        output.write_text("previous")
+        witness = self.folder / "witness.json"
+        witness.write_text(json.dumps(self.witness))
+        args = ["--context", self.reader.context, "--checkout", str(self.checkout),
+                "--witness-record", str(witness), "--commit-sha", self.commit,
+                "--installation-id", "synthetic-install", "--run-id", "synthetic-run",
+                "--output", str(output)]
+        for message, expected in report.SAFE_REFUSALS.items():
+            with self.subTest(reason=message):
+                stderr, stdout = io.StringIO(), io.StringIO()
+                with mock.patch.object(report, "collect_report", side_effect=report.Error(message)), \
+                        redirect_stderr(stderr), redirect_stdout(stdout):
+                    self.assertEqual(report.main(args), 1)
+                self.assertIn(expected, stderr.getvalue())
+                self.assertEqual(stdout.getvalue(), "")
+                self.assertEqual(output.read_text(), "previous")
+        stderr = io.StringIO()
+        with mock.patch.object(report, "collect_report", side_effect=report.Error("private marker\nraw output")), \
+                redirect_stderr(stderr):
+            self.assertEqual(report.main(args), 1)
+        self.assertNotIn("private marker", stderr.getvalue())
+
     @unittest.skipUnless(os.environ.get("CIRRUS_RUNNER_MODULE"), "set the reviewed #179 runner module path for interop")
     def test_report_is_accepted_by_the_actual_reviewed_runner_validator(self):
         configured = {"models": {"selected": [{"id": ident, "sha256": "a" * 64}
                                                for ident in report.observations.MODEL_FILES]},
                       "images": {"entries": [{"id": key, "current": REFERENCE, "k3sReference": REFERENCE}
                                              for key in set(report.PINS.values())]}}
-        payload = {"report": self.collect(), "configured": configured, "commit": self.commit}
+        complete = self.collect()
+        cases = [(complete, "ok", None)]
+        for field, changed, reason in (("digest", "sha256:" + "c" * 64, "image_digest_mismatch"),
+                                       ("reference", "foreign/image@" + DIGEST, "image_reference_mismatch")):
+            images = deepcopy(complete["images"])
+            images[0][field] = changed
+            if field == "digest":
+                images[0]["image"] = "foreign/image@" + changed
+            with mock.patch.object(report.observations, "_compare_image_snapshots", return_value=images):
+                cases.append((self.collect(), "failed", reason))
+        with mock.patch.object(report.observations, "_current_model_files",
+                               return_value={key: "c" * 64 for key in report.observations.MODEL_FILES}):
+            cases.append((self.collect(), "failed", "model_checksum_mismatch"))
         script = """import { pathToFileURL } from 'node:url';
 import { readFileSync } from 'node:fs';
 const { validateProvenance } = await import(pathToFileURL(process.argv[1]));
 const input = JSON.parse(readFileSync(0, 'utf8'));
 const result = validateProvenance(input.report, input.configured, input.commit,
   { requiredWorkloads: input.report.images.map(x => x.workload), now: Date.parse(input.report.collectedAt) });
-if (result.status !== 'ok') { console.error(JSON.stringify(result)); process.exit(1); }
+if (result.status !== input.expectedStatus || (input.expectedReason && result.reason !== input.expectedReason)) {
+  console.error(JSON.stringify(result)); process.exit(1);
+}
 """
-        result = subprocess.run(["node", "--input-type=module", "-e", script, os.environ["CIRRUS_RUNNER_MODULE"]],
-                                input=json.dumps(payload), capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
+        for value, status, reason in cases:
+            with self.subTest(status=status, reason=reason):
+                payload = {"report": value, "configured": configured, "commit": self.commit,
+                           "expectedStatus": status, "expectedReason": reason}
+                result = subprocess.run(["node", "--input-type=module", "-e", script, os.environ["CIRRUS_RUNNER_MODULE"]],
+                                        input=json.dumps(payload), capture_output=True, text=True)
+                self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class ReaderBoundaryTests(unittest.TestCase):
@@ -261,6 +385,10 @@ class ReaderBoundaryTests(unittest.TestCase):
                 self.assertRaises(report.Error) as error:
             report.RuntimeReader("synthetic-lab").startup_log("worker-a", "2026-12-31T08:00:00Z")
         self.assertNotIn("private", str(error.exception))
+        with mock.patch.object(report.subprocess, "run",
+                               return_value=subprocess.CompletedProcess([], 0, b"ordinary log without assignment", b"")), \
+                self.assertRaisesRegex(report.Error, "startup observation"):
+            report.RuntimeReader("synthetic-lab").startup_log("worker-a", "2026-12-31T08:00:00Z")
 
 
 class BriefBundleTests(unittest.TestCase):
