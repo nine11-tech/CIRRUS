@@ -72,7 +72,8 @@ class ReportTests(unittest.TestCase):
                 self.helm_reads += 1
                 return {"name": "cirrus", "namespace": "cirrus",
                         "version": 2 if self.change_release and self.helm_reads > 1 else 1,
-                        "info": {"status": "deployed", "description": "Y=" + outer.commit}}
+                        "info": {"status": "deployed", "description": "Y=" + outer.commit,
+                                 "last_deployed": "2026-12-31T07:59:00Z"}}
 
             def startup_log(self, pod_name, started_at):
                 report.utc(started_at)
@@ -149,6 +150,31 @@ class ReportTests(unittest.TestCase):
                 with self.assertRaises(report.Error):
                     self.collect()
                 self.witness = original
+
+    def test_witness_time_is_bound_to_helm_installation(self):
+        for timestamp in ("2026-12-31T07:58:59Z", "2026-12-31T08:29:01Z"):
+            with self.subTest(timestamp=timestamp):
+                self.witness["witnessedAt"] = timestamp
+                with self.assertRaisesRegex(report.Error, "installation window"):
+                    self.collect()
+        self.witness["witnessedAt"] = "2026-12-31T08:29:00Z"
+        self.assertEqual(self.collect()["evidence"]["helm"]["lastDeployed"], "2026-12-31T07:59:00Z")
+
+    def test_helm_timestamp_requires_timezone_and_positive_revision(self):
+        valid = self.reader.helm_status()
+        for timestamp in (None, "2026-12-31T07:59:00", "not a date", "2026-99-31T07:59:00Z"):
+            with self.subTest(timestamp=timestamp):
+                changed = deepcopy(valid)
+                changed["info"]["last_deployed"] = timestamp
+                with self.assertRaisesRegex(report.Error, "timestamp"):
+                    report.release_identity(changed, self.commit)
+        valid["info"]["last_deployed"] = "2026-12-31T08:59:00+01:00"
+        self.assertEqual(report.release_identity(valid, self.commit)["lastDeployed"], "2026-12-31T07:59:00Z")
+        for revision in (0, -1, True):
+            with self.subTest(revision=revision):
+                valid["version"] = revision
+                with self.assertRaisesRegex(report.Error, "revision"):
+                    report.release_identity(valid, self.commit)
 
     def test_missing_witness_field_and_invalid_identifiers_are_rejected(self):
         self.witness["extra"] = "unexpected"
@@ -255,6 +281,53 @@ class ReportTests(unittest.TestCase):
         with mock.patch.object(self.reader, "startup_log", side_effect=mutate), \
                 self.assertRaisesRegex(report.Error, "not clean"):
             self.collect()
+
+    def test_worker_entrypoint_overrides_are_refused(self):
+        snapshot = report.observations._image_snapshot(self.reader)
+        pods = snapshot["recognition"][1]
+        for field, changed in (("envFrom", [{"secretRef": {"name": "unexpected"}}]),
+                               ("args", ["--other"]), ("command", ["other-worker"])):
+            with self.subTest(field=field):
+                modified = deepcopy(pods)
+                modified[0]["spec"]["containers"][0][field] = changed
+                with self.assertRaises(report.Error):
+                    report.worker_startup(self.reader, modified)
+
+    def test_selected_model_set_and_unsafe_output_directory_are_refused(self):
+        path = self.checkout / "services/recognition/experiments/models.lock.json"
+        lock = json.loads(path.read_bytes())
+        lock["selected"] = ["sface-fp32"]
+        path.write_text(json.dumps(lock))
+        with self.assertRaisesRegex(report.Error, "selected model set"):
+            report.checked_models(self.checkout)
+        target = self.folder / "shared"
+        target.mkdir(mode=0o777)
+        target.chmod(0o777)
+        with self.assertRaisesRegex(report.Error, "not writable by others"):
+            report.write_report(target / "report.json", {})
+
+    def test_only_middle_snapshot_change_is_refused(self):
+        snapshot = report.observations._image_snapshot(self.reader)
+        for change in ("container", "mount"):
+            with self.subTest(change=change):
+                middle = deepcopy(snapshot)
+                worker = middle["recognition"][1][0]
+                if change == "container":
+                    worker["status"]["containerStatuses"][0]["containerID"] = "containerd://changed"
+                else:
+                    worker["spec"]["volumes"][0]["persistentVolumeClaim"]["claimName"] = "other-models"
+                with mock.patch.object(report.observations, "_image_snapshot", side_effect=[snapshot, middle, snapshot]), \
+                        self.assertRaises(report.Error):
+                    self.collect()
+
+    def test_cli_rejects_output_inside_checkout_before_collection(self):
+        with mock.patch.object(report, "collect_report") as collect, redirect_stderr(io.StringIO()):
+            result = report.main(["--context", "synthetic", "--checkout", str(self.checkout),
+                                  "--witness-record", str(self.folder / "absent.json"),
+                                  "--commit-sha", self.commit, "--installation-id", "install",
+                                  "--run-id", "run", "--output", str(self.checkout / "report.json")])
+        self.assertEqual(result, 1)
+        collect.assert_not_called()
 
     def test_atomic_output_keeps_old_file_when_replace_fails(self):
         path = self.folder / "report.json"

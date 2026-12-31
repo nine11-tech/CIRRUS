@@ -93,6 +93,13 @@ is 40 lowercase hexadecimal characters, and times are UTC ending in `Z`.
 Record the real revision instead of assuming the template's `1`. A later
 release change requires new corresponding witnessed evidence.
 
+The draft now requires Helm's timezone-bearing `info.last_deployed` and bounds
+`witnessedAt` to the following 30 minutes (the documented 20-minute install
+timeout plus 10 minutes to record completion). This is a proposed collector
+policy for peer review, not independent authentication of the witness. Record
+the actual observation time, never adjust it merely to pass. An installation
+outside that window needs a reviewed policy decision, not a fabricated time.
+
 ## Collect and validate
 
 Run from the separately reviewed tool checkout, with `kubectl` and `helm`
@@ -181,3 +188,10 @@ mismatches classified as failed. System Node 22 was used only for this pure
 validator check, not browser acceptance. Secret scanning, documentation/link
 validation and whitespace checks passed. Remaining review hardening, live
 permissions, witness observations and real runner execution are not claimed.
+
+The next local hardening batch passed 63 report/observation tests, including Y
+interop, witness-to-Helm time binding, intermediate-only changes, worker startup
+overrides, unsafe output locations, selected-model set, replica hash agreement
+and the remote file-change guard. This does not claim mutation-testing all
+reviewer mutants or live runtime acceptance. The 30-minute time policy remains
+proposed for review.

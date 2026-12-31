@@ -24,6 +24,7 @@ Error = observations.ObservationError
 IDENT = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
 COMMIT = re.compile(r"[a-f0-9]{40}\Z")
 STARTUP = "Recognition consumer joined its group and received a partition assignment"
+WITNESS_WINDOW_SECONDS = 30 * 60
 PINS = {"auth": "cirrus-auth", "students": "cirrus-students", "attendance": "cirrus-attendance",
         "attendance-finalizer": "cirrus-attendance", "notifications": "cirrus-notifications",
         "recognition": "cirrus-recognition", "recognition-api": "cirrus-recognition",
@@ -42,10 +43,13 @@ SAFE_REFUSALS = {
         "Helm release must be deployed with description Y=<full approved Y SHA>",
     "cannot read the Helm release": "cannot read the Helm release; check context and namespace permissions",
     "witness record does not match the observed installation": "witness record does not match the observed installation",
-    "observed runtime image differs from the release pin": "observed runtime image differs from the release pin",
-    "model observation changed or differs from the lock": "model observation changed or differs from the lock",
+    "model observation changed during collection": "model observation changed during collection",
+    "Helm installation timestamp is missing or invalid": "Helm installation timestamp is missing or invalid",
+    "unexpected selected model set": "unexpected selected model set",
     "installation changed during collection": "installation changed during collection",
     "worker startup observation is missing": "worker startup observation is missing",
+    "witness time is outside the observed Helm installation window":
+        "witness time must be within 30 minutes after Helm last_deployed",
     "report must be outside the deployment checkout": "report must be outside the deployment checkout",
 }
 
@@ -120,11 +124,19 @@ def release_identity(value, commit):
             "Helm release is not deployed with the expected Y description")
     revision = value.get("version")
     require(type(revision) is int and revision > 0, "Helm release revision is missing")
+    deployed = info.get("last_deployed")
+    require(isinstance(deployed, str) and re.fullmatch(
+        r"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})", deployed),
+        "Helm installation timestamp is missing or invalid")
+    try:
+        deployed_at = datetime.fromisoformat(deployed.replace("Z", "+00:00")).astimezone(timezone.utc)
+    except ValueError as exc:
+        raise Error("Helm installation timestamp is missing or invalid") from exc
     return {"name": "cirrus", "namespace": "cirrus", "revision": revision,
-            "description": info["description"]}
+            "description": info["description"], "lastDeployed": deployed_at.isoformat().replace("+00:00", "Z")}
 
 
-def witness_record(value, *, commit, installation_id, context, namespace_uid, revision, now):
+def witness_record(value, *, commit, installation_id, context, namespace_uid, revision, deployed_at, now):
     fields = {"schemaVersion", "kind", "commitSha", "installationId", "context", "namespaceUid",
               "helmRevision", "witnessedAt", "operator", "witness", "cleanCheckout", "evidenceReference"}
     require(isinstance(value, dict) and set(value) == fields, "invalid installation witness record")
@@ -136,6 +148,8 @@ def witness_record(value, *, commit, installation_id, context, namespace_uid, re
             "witness record does not match the observed installation")
     require(value["cleanCheckout"] is True and utc(value["witnessedAt"]) <= now,
             "witness record must describe a past clean-checkout installation")
+    require(0 <= (utc(value["witnessedAt"]) - utc(deployed_at)).total_seconds() <= WITNESS_WINDOW_SECONDS,
+            "witness time is outside the observed Helm installation window")
     require(all(isinstance(value[key], str) and IDENT.fullmatch(value[key]) for key in ("operator", "witness"))
             and value["operator"] != value["witness"], "a distinct human witness is required")
     reference = value["evidenceReference"]
@@ -214,7 +228,8 @@ def collect_report(reader, checkout, witness, *, witness_bytes, commit, installa
     namespace_before = reader.get("namespace", name="cirrus")["metadata"]["uid"]
     require(isinstance(namespace_before, str) and namespace_before, "missing namespace UID")
     witness_record(witness, commit=commit, installation_id=installation_id, context=reader.context,
-                   namespace_uid=namespace_before, revision=release_before["revision"], now=now)
+                   namespace_uid=namespace_before, revision=release_before["revision"],
+                   deployed_at=release_before["lastDeployed"], now=now)
     before = observations._image_snapshot(reader)
     models_before = observations._current_model_files(reader, before)
     startup = worker_startup(reader, before["recognition"][1])

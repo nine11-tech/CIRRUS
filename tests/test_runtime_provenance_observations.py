@@ -303,6 +303,37 @@ class ModelFileObservations(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(ObservationError):
                 model_cache_path(changed)
 
+    def test_replica_model_hash_disagreement_is_refused(self):
+        from scripts.checks.runtime_provenance_observations import _current_model_files
+
+        first, second = self.worker(), self.worker()
+        first["metadata"].update(namespace="cirrus", name="worker-a")
+        second["metadata"].update(namespace="cirrus", name="worker-b")
+        reader = mock.Mock()
+        reader.model_file_hashes.side_effect = [dict.fromkeys(MODEL_FILES, "a" * 64),
+                                                dict.fromkeys(MODEL_FILES, "b" * 64)]
+        with self.assertRaisesRegex(ObservationError, "replica model files disagree"):
+            _current_model_files(reader, {"recognition": (None, [first, second], None)})
+
+    def test_remote_hash_fstat_change_is_refused(self):
+        real_run = subprocess.run
+        with tempfile.TemporaryDirectory() as folder:
+            for name in MODEL_FILES.values():
+                (Path(folder) / name).write_bytes(b"synthetic model")
+
+            def fake_kubectl(command, **kwargs):
+                index = command.index("-c", command.index("--") + 1)
+                harness = ("import os,types\noriginal=os.fstat\ncalls=0\n"
+                           "def changed(fd):\n global calls\n calls+=1\n value=original(fd)\n"
+                           " return types.SimpleNamespace(st_mode=value.st_mode,st_size=value.st_size,"
+                           "st_ino=value.st_ino,st_mtime_ns=value.st_mtime_ns+(calls%2))\n"
+                           "os.fstat=changed\n")
+                return real_run([sys.executable, "-I", "-c", harness + command[index + 1], command[index + 2]], **kwargs)
+
+            with mock.patch("subprocess.run", side_effect=fake_kubectl), \
+                    self.assertRaisesRegex(ObservationError, "model file observation failed"):
+                KubectlReader("lab").model_file_hashes("cirrus", "worker-a", folder)
+
     def test_diagnostics_refuse_changed_model_mount(self):
         from scripts.checks.runtime_provenance_observations import _require_stable_model_mounts
 
