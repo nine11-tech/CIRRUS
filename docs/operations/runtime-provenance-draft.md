@@ -89,8 +89,12 @@ comment on #61:
 }
 ```
 
-The identifiers permit 1–128 letters, digits, `.`, `_`, `:` and `-`. The commit
-is 40 lowercase hexadecimal characters, and times are UTC ending in `Z`.
+The identifiers permit 1–128 letters, digits, `.`, `_`, `:` and `-`:
+`operator` and `witness` are bare GitHub logins, without `@`. The commit is 40
+lowercase hexadecimal characters, and `witnessedAt` is UTC ending in `Z`.
+`helmLastDeployed` is the exception: copy it character for character,
+fraction and offset included, even when it ends in `+00:00` or `+01:00` instead
+of `Z`. Helm prints it with the offset of the machine that ran the install.
 Record the real revision instead of assuming the template's `1`. A later
 release change requires new corresponding witnessed evidence.
 
@@ -106,8 +110,16 @@ helm --kube-context "$CIRRUS_CONTEXT" status cirrus -n cirrus -o json \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["info"]["last_deployed"])'
 ```
 
-`witnessedAt` is recorded separately: the UTC time the witness saw the install
-command return. It must not be before `last_deployed`, and it has no upper bound.
+`witnessedAt` is recorded separately. With a live witness it is the UTC time the
+witness saw the install command return. With a witness who follows on GitHub, as
+agreed for #58, it is the UTC time the witness confirmed the posted install
+evidence there. Either way it must not be before `last_deployed`, must not be in
+the future, and has no upper bound. In the GitHub case the operator supplies
+`helmLastDeployed` from the single-value command, and the witness checks it
+against the posted output; it is then an operator observation that the witness
+attests, part of the human-attestation limitation above, not a value the
+witness observed live. `evidenceReference` must be a comment on #61: post the
+installation event there, not only on #58, or the collector refuses it.
 This is a proposed collector policy for peer review, not independent
 authentication of the witness. Record the actual observation time, never adjust
 it merely to pass.

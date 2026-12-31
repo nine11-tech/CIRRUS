@@ -79,7 +79,10 @@ def git(checkout, *args):
     environment = {key: value for key, value in os.environ.items()
                    if not key.startswith("GIT_")}
     environment["GIT_NO_LAZY_FETCH"] = "1"
-    result = subprocess.run(["git", "--no-replace-objects", "-C", str(checkout), *args],
+    # Repository-local config can also hide changes: an fsmonitor hook can report "nothing
+    # changed" and the untracked cache can skip a scan. Observe without either.
+    result = subprocess.run(["git", "--no-replace-objects", "-c", "core.fsmonitor=false",
+                             "-c", "core.untrackedCache=false", "-C", str(checkout), *args],
                             capture_output=True, check=False, timeout=30,
                             env=environment)
     require(result.returncode == 0, "cannot verify the deployment checkout")

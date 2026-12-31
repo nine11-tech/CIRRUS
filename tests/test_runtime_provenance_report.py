@@ -166,6 +166,15 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(report.Error, "Helm last_deployed"):
             self.collect()
 
+    def test_witness_in_the_same_second_as_a_nanosecond_last_deployed_is_accepted(self):
+        raw = "2026-12-31T07:59:00.987654321+00:00"
+        status = self.reader.helm_status()
+        status["info"]["last_deployed"] = raw
+        self.witness["helmLastDeployed"] = raw
+        self.witness["witnessedAt"] = "2026-12-31T07:59:00Z"
+        with mock.patch.object(self.reader, "helm_status", return_value=status):
+            self.assertEqual(self.collect()["evidence"]["helm"]["lastDeployed"], "2026-12-31T07:59:00.987654Z")
+
     def test_witness_copies_helm_nanosecond_timestamp_exactly(self):
         raw = "2026-12-31T07:59:00.123456789Z"
         status = self.reader.helm_status()
@@ -305,6 +314,28 @@ class ReportTests(unittest.TestCase):
                 self.git("checkout", "--", str(tracked))
         report.checkout_identity(self.checkout, commit)
 
+    def test_fsmonitor_hook_cannot_hide_a_chart_edit(self):
+        chart = self.checkout / "infrastructure/kubernetes/charts"
+        chart.mkdir(parents=True, exist_ok=True)
+        tracked = chart / "Chart.yaml"
+        tracked.write_text("name: cirrus\n")
+        self.git("add", str(tracked))
+        self.git("-c", "user.name=Synthetic Tester", "-c", "user.email=synthetic@example.invalid",
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "synthetic chart")
+        commit = self.git("rev-parse", "HEAD")
+        hook = self.folder / "fsmonitor-quiet"
+        hook.write_text("#!/bin/sh\nexit 0\n")  # protocol v1: no output means "nothing changed"
+        hook.chmod(0o700)
+        self.git("config", "core.fsmonitor", str(hook))
+        self.git("config", "core.fsmonitorHookVersion", "1")
+        self.git("update-index", "--fsmonitor")  # writes the fsmonitor index extension
+        self.git("status", "--porcelain")
+        tracked.write_text("name: changed\n")
+        if self.git("status", "--porcelain"):
+            self.skipTest("this git did not trust the fsmonitor hook")
+        with self.assertRaisesRegex(report.Error, "not clean"):
+            report.checkout_identity(self.checkout, commit)
+
     def test_subdirectory_and_shallow_repository_are_refused(self):
         with self.assertRaisesRegex(report.Error, "repository root"):
             report.checkout_identity(self.checkout / "infrastructure", self.commit)
@@ -363,9 +394,11 @@ class ReportTests(unittest.TestCase):
                     self.collect()
 
     def test_cli_rejects_output_inside_checkout_before_collection(self):
+        witness = self.folder / "witness.json"
+        witness.write_text(json.dumps(self.witness))
         with mock.patch.object(report, "collect_report") as collect, redirect_stderr(io.StringIO()):
             result = report.main(["--context", "synthetic", "--checkout", str(self.checkout),
-                                  "--witness-record", str(self.folder / "absent.json"),
+                                  "--witness-record", str(witness),
                                   "--commit-sha", self.commit, "--installation-id", "install",
                                   "--run-id", "run", "--output", str(self.checkout / "report.json")])
         self.assertEqual(result, 1)
