@@ -5,6 +5,11 @@ export const authMePath = "/api/v1/auth/me";
 export const studentsModulesPath = "/api/v1/students/modules";
 export const currentRosterSuffix = "/rosters/current";
 
+/** Teacher screens run only for a teacher-only identity: any other role means a privileged token reached the page. */
+export function isTeacherOnly(identity: Pick<ScopedIdentity, "roles">): boolean {
+  return identity.roles.length > 0 && identity.roles.every((role) => role === "teacher");
+}
+
 export interface ScopedIdentity {
   readonly subjectId: string;
   readonly projectId: string;
@@ -98,10 +103,20 @@ export function readCurrentOfficialRoster(value: unknown, requestedModuleId: str
     value, "current roster", "module_id", "snapshot_id", "roster_version", "source_id",
     "captured_at", "students", "official", "current",
   );
-  const moduleId = id(roster.module_id, "module_id");
-  if (moduleId !== requestedModuleId || roster.official !== true || roster.current !== true) {
+  if (roster.official !== true || roster.current !== true) {
     throw new DecodeError("Expected the requested module's current official roster.");
   }
+  return readRosterFields(roster, requestedModuleId);
+}
+
+export function readSnapshot(value: unknown, requestedModuleId: string) {
+  return readRosterFields(fields(value, "snapshot", "module_id", "snapshot_id", "roster_version",
+    "source_id", "captured_at", "students"), requestedModuleId);
+}
+
+function readRosterFields(roster: Record<string, unknown>, requestedModuleId: string): CurrentOfficialRoster {
+  const moduleId = id(roster.module_id, "module_id");
+  if (moduleId !== requestedModuleId) throw new DecodeError("Unexpected roster module.");
   const version = roster.roster_version;
   if (typeof version !== "number" || !Number.isSafeInteger(version) || version < 1) {
     throw new DecodeError("Invalid roster_version.");
@@ -125,3 +140,5 @@ export function isNotFoundError(value: unknown, correlation: string): boolean {
   const error = fields(value, "API error", "code", "correlation_id");
   return error.code === "not_found" && error.correlation_id === correlation;
 }
+
+export { fields as exactFields, id as readContractId, captureTimestamp as readContractTimestamp };

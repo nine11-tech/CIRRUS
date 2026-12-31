@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { setupServer } from "msw/node";
 import { createDemoClient } from "../src/api/demo-client.js";
 import { object } from "../src/api/demo-contract.js";
-import { authMePath, studentsModulesPath } from "../src/api/teacher-setup-contract.js";
+import { authMePath, isTeacherOnly, studentsModulesPath } from "../src/api/teacher-setup-contract.js";
 import type { DemoApiResponse } from "../src/api/types.js";
 import { createAttendanceState } from "../src/mocks/attendance-state.js";
 import { exampleOfficialRoster, loadSyntheticFixtures } from "../src/mocks/fixtures.js";
@@ -204,5 +204,17 @@ describe("contract-shaped teacher setup reads", () => {
       });
     }
     expect(value(await api.currentOfficialRoster(moduleId)).students).toHaveLength(6);
+  });
+});
+
+describe("R1 audit privileged identity exclusion (A22)", () => {
+  const identity = (roles: ("teacher" | "admin" | "worker")[]) =>
+    ({ subjectId: "synthetic-teacher", projectId: "synthetic-project", roles, moduleIds: [moduleId] });
+
+  it("accepts only a teacher-only identity", () => {
+    expect(isTeacherOnly(identity(["teacher"]))).toBe(true);
+    for (const roles of [["teacher", "admin"], ["admin", "teacher"], ["teacher", "worker"], ["admin"], ["worker"], []] as const) {
+      expect(isTeacherOnly(identity([...roles]))).toBe(false);
+    }
   });
 });

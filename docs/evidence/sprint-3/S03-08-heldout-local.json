@@ -1,0 +1,239 @@
+{
+  "issue": "S03-08",
+  "evaluator_sha256": "def60a353ee93ae1ce43279a9982807fad56c1e8aae55521e00d62e46b499c5f",
+  "fixture_sha256": "10db72029a45217eae734af51abf54a3b501db07f7b80a13fa94626eec63b2ee",
+  "model_provenance": {
+    "issue": "S02-09",
+    "target": "CPU",
+    "runtime": {
+      "numpy": "2.2.6",
+      "opencv-python-headless": "4.12.0.88"
+    },
+    "architecture": "aarch64",
+    "python": "3.12.3",
+    "runner_sha256": "968faec3deb9ebeef6f3639e8a523b149a145bab0cf1a50773762195541a5200",
+    "verifier_sha256": "f622c4c16a31111de4956133764f8e74b2f50f8a03e5978ca96190d9d1ef3c8f",
+    "model_lock_sha256": "5404fd19eb9f551095117288db75addc52d9cc9686655f64b35ba94780d19b73",
+    "dependency_lock_sha256": "92b50990e29198d14b0f0c4a1a8fde4be4727799aa41933ddf7ec05555a958c6",
+    "models": [
+      {
+        "id": "sface-fp32",
+        "repository": "opencv/face_recognition_sface",
+        "revision": "3d7082438a6e4551e840c9b2bb60b71e8da4b524",
+        "sha256": "0ba9fbfa01b5270c96627c4ef784da859931e02f04419c829e83484087c34e79",
+        "license": "Apache-2.0"
+      },
+      {
+        "id": "yunet-fp32",
+        "repository": "opencv/face_detection_yunet",
+        "revision": "3cc26e7f1014a5ee5d74a42acee58bafc9d0a310",
+        "sha256": "8f2383e4dd3cfbb4553ea8718107fc0423210dc964f9f4280604804ed2552fa4",
+        "license": "MIT"
+      }
+    ],
+    "similarity_metric": "cosine",
+    "similarity_threshold": 0.5,
+    "threshold_status": "uncalibrated experiment parameter",
+    "detection_threshold": 0.9,
+    "nms_threshold": 0.3
+  },
+  "variant_sha256": {
+    "original": "ac235622776eb33c81d36729d79e9ab09ac050f63878429d20dfc0bdfdc6a742",
+    "bright": "aa9743449898fdc81f642b88689ab1424052e01680617d4b63eacbed7aa910a9",
+    "dark": "98bcdf81daf11a573f075457b14de271a7d35c1e0d4d7e8f07384c3111ca689f",
+    "blur": "9d18a1b0a43a24ff423e95c170f7501b1058a058725ff82113c7cadf005844fc"
+  },
+  "dataset": {
+    "fixture_images": 1,
+    "fictional_identities": 4,
+    "variants": [
+      "original",
+      "bright",
+      "dark",
+      "blur"
+    ],
+    "total_face_observations": 16
+  },
+  "latency_ms": {
+    "samples": 4,
+    "mean_ms": 214.27919500001735,
+    "p50_ms": 198.63882200024818,
+    "p95_ms": 267.6438609996694
+  },
+  "threshold": {
+    "selected": {
+      "threshold": 0.6211654752009403,
+      "false_matches": 0,
+      "misses": 0
+    },
+    "tradeoff": [
+      {
+        "threshold": -1.0,
+        "false_matches": 6,
+        "misses": 0
+      },
+      {
+        "threshold": 0.12476616901228477,
+        "false_matches": 5,
+        "misses": 0
+      },
+      {
+        "threshold": 0.16643870593573223,
+        "false_matches": 4,
+        "misses": 0
+      },
+      {
+        "threshold": 0.20383325487777235,
+        "false_matches": 3,
+        "misses": 0
+      },
+      {
+        "threshold": 0.22412865372221047,
+        "false_matches": 2,
+        "misses": 0
+      },
+      {
+        "threshold": 0.24697633508285066,
+        "false_matches": 1,
+        "misses": 0
+      },
+      {
+        "threshold": 0.6211654752009403,
+        "false_matches": 0,
+        "misses": 0
+      },
+      {
+        "threshold": 0.9924048264602633,
+        "false_matches": 0,
+        "misses": 1
+      },
+      {
+        "threshold": 0.9941866417032126,
+        "false_matches": 0,
+        "misses": 2
+      },
+      {
+        "threshold": 1.0,
+        "false_matches": 0,
+        "misses": 3
+      }
+    ]
+  },
+  "matching": {
+    "gallery_identities": 3,
+    "unknown_identities": 1,
+    "unknown_queries": 2,
+    "correct_unknown_rejections": 2,
+    "calibration_variants": [
+      "original",
+      "bright"
+    ],
+    "evaluation_variants": [
+      "dark",
+      "blur"
+    ],
+    "calibration_genuine_pairs": 3,
+    "calibration_impostor_pairs": 6,
+    "evaluation_queries": 8,
+    "correct_matches": 6,
+    "false_matches": 0,
+    "misses": 0,
+    "top1_errors": 0,
+    "query_results": [
+      {
+        "expected_identity": 0,
+        "predicted_identity": 0,
+        "top1_identity": 0,
+        "score": 0.987684154765299,
+        "accepted": true,
+        "correct": true,
+        "false_match": false,
+        "miss": false,
+        "correct_rejection": false
+      },
+      {
+        "expected_identity": 1,
+        "predicted_identity": 1,
+        "top1_identity": 1,
+        "score": 0.9880125988415561,
+        "accepted": true,
+        "correct": true,
+        "false_match": false,
+        "miss": false,
+        "correct_rejection": false
+      },
+      {
+        "expected_identity": 2,
+        "predicted_identity": 2,
+        "top1_identity": 2,
+        "score": 0.9900475431986948,
+        "accepted": true,
+        "correct": true,
+        "false_match": false,
+        "miss": false,
+        "correct_rejection": false
+      },
+      {
+        "expected_identity": null,
+        "predicted_identity": null,
+        "top1_identity": 2,
+        "score": 0.33043382127259385,
+        "accepted": false,
+        "correct": false,
+        "false_match": false,
+        "miss": false,
+        "correct_rejection": true
+      },
+      {
+        "expected_identity": 0,
+        "predicted_identity": 0,
+        "top1_identity": 0,
+        "score": 0.9682920775923896,
+        "accepted": true,
+        "correct": true,
+        "false_match": false,
+        "miss": false,
+        "correct_rejection": false
+      },
+      {
+        "expected_identity": 1,
+        "predicted_identity": 1,
+        "top1_identity": 1,
+        "score": 0.9726144932432267,
+        "accepted": true,
+        "correct": true,
+        "false_match": false,
+        "miss": false,
+        "correct_rejection": false
+      },
+      {
+        "expected_identity": 2,
+        "predicted_identity": 2,
+        "top1_identity": 2,
+        "score": 0.9763148798770844,
+        "accepted": true,
+        "correct": true,
+        "false_match": false,
+        "miss": false,
+        "correct_rejection": false
+      },
+      {
+        "expected_identity": null,
+        "predicted_identity": null,
+        "top1_identity": 2,
+        "score": 0.3304975590109871,
+        "accepted": false,
+        "correct": false,
+        "false_match": false,
+        "miss": false,
+        "correct_rejection": true
+      }
+    ]
+  },
+  "limitations": [
+    "One synthetic group image; every variant shares source pixels",
+    "Identity labels are left-to-right positions, not real identities",
+    "Unknown holdout uses one fictional position only when at least three faces exist",
+    "Results cannot establish classroom accuracy, demographic bias safety, or a production threshold"
+  ]
+}

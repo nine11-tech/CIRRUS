@@ -90,6 +90,36 @@ class ConsumerTests(unittest.TestCase):
         self.assertFalse(result["enable.auto.offset.store"])
         self.assertEqual(result["auto.offset.reset"], "earliest")
 
+    def test_config_sets_the_poll_interval_from_the_one_retry_budget(self):
+        import math
+        from scripts.kafka import retry
+        from services.recognition import consumer
+        # 4 attempts that may each block 40 s on a Swift read, 37.2 s of waits at the top of the
+        # jitter, then the 10 s publish and a 30 s inference allowance, with 50 % headroom.
+        worst = 4 * 40 + 37.2 + 10 + 30
+        self.assertEqual(consumer_config("127.0.0.1:9092")["max.poll.interval.ms"], math.ceil(worst * 1.5 * 1000))
+        # The longest policy RetryPolicy allows (10 attempts, waits up to its 120 s cap) still
+        # fits under the 30 min limit, so no valid policy is refused here.
+        slow = retry.RetryPolicy(max_attempts=10, base_seconds=1, factor=2, max_seconds=12)
+        longest = 10 * 40 + slow.worst_case_wait() + 10 + 30
+        self.assertEqual(consumer.poll_interval_ms(slow), math.ceil(longest * 1.5 * 1000))
+        self.assertLessEqual(consumer.poll_interval_ms(slow), retry.MAX_POLL_INTERVAL_MS)
+
+    def test_main_builds_the_worker_without_inner_storage_retries(self):
+        import sys
+        from unittest.mock import patch
+        from services.recognition import consumer
+        seen = {}
+        fake_kafka = SimpleNamespace(Consumer=lambda config: SimpleNamespace(close=lambda: None),
+                                     Producer=lambda config: SimpleNamespace(flush=lambda timeout: 0))
+        env = {consumer.BOOTSTRAP_NAME: "127.0.0.1:9092", consumer.PHOTO_LIMIT_NAME: str(consumer.MAX_PHOTO_BYTES)}
+        with patch.dict(sys.modules, {"confluent_kafka": fake_kafka}), patch.dict("os.environ", env), \
+                patch.object(consumer, "load_factory", lambda spec: lambda **_: (object(), lambda image: "completed")), \
+                patch.object(consumer, "run_consumer", lambda c, d, worker: seen.setdefault("worker", worker)):
+            consumer.main()
+        self.assertEqual(seen["worker"].retry_delays, ())
+        self.assertTrue(seen["worker"].isolate_inference_errors)
+
     def test_config_requires_explicit_bootstrap_servers(self):
         for value in (None, "", " broker:9092"):
             with self.subTest(value=value), self.assertRaises(ValueError):

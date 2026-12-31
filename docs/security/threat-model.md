@@ -51,3 +51,14 @@ remain requirements for the future upload and recognition implementation.
 Partial-failure coverage here is sequential and in-memory. Recovery across process
 restarts, concurrent workers and real PostgreSQL/Swift operations requires durable
 scope metadata and reconciliation in the integration implementation.
+
+S03-07 now provides durable synthetic retention intents, owner-local PostgreSQL
+transactions, concurrent-worker serialization and safe replay after unconfirmed
+commits. Dedicated worker identity, project, permission, private container and
+object-version checks guard the maintenance path. Registered keys cannot be
+retargeted/reused through metadata. An API-absence observation is committed with
+metadata cleanup; headers, clocks or transport errors alone cannot prove erasure.
+See [ADR 0006](../decisions/0006-synthetic-retention.md) and the
+[tests/evidence](../evidence/sprint-3/S03-07.md). Live Swift/Keystone, replica/disk
+reaping, backup/restore erasure, recognition-derived data, in-flight jobs and
+privileged out-of-band object rewrites remain outside the verified evidence.

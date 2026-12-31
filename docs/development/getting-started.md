@@ -48,11 +48,21 @@ Local containers: `make up-data`, `make up-events` or `make up-full` start a rol
 broker from the pinned image; it needs Docker and the Kafka client lock (`tests/kafka/requirements.lock`) installed in the venv.
 `make storage-kafka-ai-check` (S02-14) replays a synthetic upload from stub storage through the same kind of throwaway broker
 to a stub recognizer ([tests/integration](../../tests/integration/README.md)); its offline twin runs in `make test`.
+`make kafka-reliability-check` (S03-05) replays duplicates, poison records and transient failures through the notifications
+groups and the recognition stand-in on a throwaway broker; it also has an offline twin in `make test`.
+
+## API gateway check (S03-18)
+[infrastructure/kubernetes/gateway/README.md](../../infrastructure/kubernetes/gateway/README.md) records the exposure decision
+(floating IP + the k3s Traefik ingress, not Octavia) and the routes. `make gateway-check` runs the pinned Traefik in front of two
+sample backends in containers: routing, body limits, timeouts, load distribution, failover and rejoin. It needs only Docker.
 
 ## TLS in transit (S03-17)
 `make tls-check` starts an HTTPS sample service, Kafka and PostgreSQL with TLS only, using a throwaway test CA. It then proves
 that verified clients connect, while untrusted certificates, wrong hostnames and plaintext are refused. It needs only Docker;
 see [scripts/tls/README.md](../../scripts/tls/README.md) for the design and the settings services should reuse.
+`make gateway-tls-check` runs the pinned Traefik with the gateway's default `TLSStore`: a client that trusts only the CIRRUS
+gateway CA refuses Traefik's self-signed default and accepts the certificate from `scripts/tls/gateway-cert.sh` by IP. The CA is
+IP-only: the client refuses the gateway by name, and refuses a certificate signed by hand for a DNS name. Nothing listens on :80. The deployer steps are in the gateway README, "Gateway certificate (S03-17)".
 
 make clean removes Python caches only. .env and local credentials remain ignored. Inspect git diff before every commit.
 
