@@ -80,6 +80,7 @@ comment on #61:
   "context": "REPLACE_WITH_EXPLICIT_CONTEXT",
   "namespaceUid": "REPLACE_WITH_OBSERVED_NAMESPACE_UID",
   "helmRevision": 1,
+  "helmLastDeployed": "REPLACE_WITH_HELM_INFO_LAST_DEPLOYED_EXACTLY_AS_PRINTED",
   "witnessedAt": "REPLACE_WITH_OBSERVED_UTC_TIMESTAMP",
   "operator": "REPLACE_WITH_OPERATOR_LOGIN",
   "witness": "REPLACE_WITH_DIFFERENT_WITNESS_LOGIN",
@@ -93,12 +94,29 @@ is 40 lowercase hexadecimal characters, and times are UTC ending in `Z`.
 Record the real revision instead of assuming the template's `1`. A later
 release change requires new corresponding witnessed evidence.
 
-The draft now requires Helm's timezone-bearing `info.last_deployed` and bounds
-`witnessedAt` to the following 30 minutes (the documented 20-minute install
-timeout plus 10 minutes to record completion). This is a proposed collector
-policy for peer review, not independent authentication of the witness. Record
-the actual observation time, never adjust it merely to pass. An installation
-outside that window needs a reviewed policy decision, not a fabricated time.
+The record is bound to the observed installation by value, not by a time
+window: Y runs three post-install Jobs one after the other, and a valid install
+can take longer than any fixed window. `helmLastDeployed` must equal Helm's
+timezone-bearing `info.last_deployed` exactly as Helm prints it, alongside the
+revision, namespace UID and Y. Show only that value on a shared screen, because
+the full status JSON can contain private values:
+
+```sh
+helm --kube-context "$CIRRUS_CONTEXT" status cirrus -n cirrus -o json \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["info"]["last_deployed"])'
+```
+
+`witnessedAt` is recorded separately: the UTC time the witness saw the install
+command return. It must not be before `last_deployed`, and it has no upper bound.
+This is a proposed collector policy for peer review, not independent
+authentication of the witness. Record the actual observation time, never adjust
+it merely to pass.
+
+The collector also refuses a chart that Helm would render differently from the
+verified commit while Git status looks clean: any file under
+`infrastructure/kubernetes/charts` that Git ignores, and any tracked file marked
+`skip-worktree` or `assume-unchanged` (`git ls-files -v` shows a letter other
+than `H`).
 
 ## Collect and validate
 
@@ -193,5 +211,6 @@ The next local hardening batch passed 63 report/observation tests, including Y
 interop, witness-to-Helm time binding, intermediate-only changes, worker startup
 overrides, unsafe output locations, selected-model set, replica hash agreement
 and the remote file-change guard. This does not claim mutation-testing all
-reviewer mutants or live runtime acceptance. The 30-minute time policy remains
-proposed for review.
+reviewer mutants or live runtime acceptance. The 30-minute window was then
+replaced by the `helmLastDeployed` value binding above, after review on #215 and
+#58 found that a valid install can take longer.

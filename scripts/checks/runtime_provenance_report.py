@@ -24,7 +24,6 @@ Error = observations.ObservationError
 IDENT = re.compile(r"[A-Za-z0-9._:-]{1,128}\Z")
 COMMIT = re.compile(r"[a-f0-9]{40}\Z")
 STARTUP = "Recognition consumer joined its group and received a partition assignment"
-WITNESS_WINDOW_SECONDS = 30 * 60
 PINS = {"auth": "cirrus-auth", "students": "cirrus-students", "attendance": "cirrus-attendance",
         "attendance-finalizer": "cirrus-attendance", "notifications": "cirrus-notifications",
         "recognition": "cirrus-recognition", "recognition-api": "cirrus-recognition",
@@ -48,8 +47,12 @@ SAFE_REFUSALS = {
     "unexpected selected model set": "unexpected selected model set",
     "installation changed during collection": "installation changed during collection",
     "worker startup observation is missing": "worker startup observation is missing",
-    "witness time is outside the observed Helm installation window":
-        "witness time must be within 30 minutes after Helm last_deployed",
+    "witness time is before the observed Helm installation":
+        "witnessedAt must not be before Helm last_deployed",
+    "witness record does not match Helm last_deployed":
+        "helmLastDeployed must equal Helm info.last_deployed exactly as printed",
+    "deployment chart has ignored or hidden changes":
+        "deployment chart has ignored files or Git-hidden changes",
     "report must be outside the deployment checkout": "report must be outside the deployment checkout",
 }
 
@@ -92,6 +95,12 @@ def checkout_identity(checkout, commit):
     require(git(checkout, "rev-parse", "HEAD") == commit, "deployment checkout does not match Y")
     require(not git(checkout, "status", "--porcelain", "--untracked-files=normal"),
             "deployment checkout is not clean")
+    # Helm renders every file under the chart, including ones Git ignores, and Git status
+    # hides edits to files marked skip-worktree or assume-unchanged (ls-files -v: not "H").
+    require(not git(checkout, "status", "--porcelain", "--ignored", "--untracked-files=all", "--",
+                    "infrastructure/kubernetes/charts")
+            and all(line.startswith("H ") for line in git(checkout, "ls-files", "-v").splitlines()),
+            "deployment chart has ignored or hidden changes")
     return checkout
 
 
@@ -133,12 +142,15 @@ def release_identity(value, commit):
     except ValueError as exc:
         raise Error("Helm installation timestamp is missing or invalid") from exc
     return {"name": "cirrus", "namespace": "cirrus", "revision": revision,
-            "description": info["description"], "lastDeployed": deployed_at.isoformat().replace("+00:00", "Z")}
+            "description": info["description"], "lastDeployed": deployed_at.isoformat().replace("+00:00", "Z"),
+            "lastDeployedRaw": deployed}
 
 
-def witness_record(value, *, commit, installation_id, context, namespace_uid, revision, deployed_at, now):
+def witness_record(value, *, commit, installation_id, context, namespace_uid, revision, deployed_at,
+                   deployed_raw, now):
     fields = {"schemaVersion", "kind", "commitSha", "installationId", "context", "namespaceUid",
-              "helmRevision", "witnessedAt", "operator", "witness", "cleanCheckout", "evidenceReference"}
+              "helmRevision", "helmLastDeployed", "witnessedAt", "operator", "witness", "cleanCheckout",
+              "evidenceReference"}
     require(isinstance(value, dict) and set(value) == fields, "invalid installation witness record")
     require(type(value["schemaVersion"]) is int and value["schemaVersion"] == 1
             and value["kind"] == "cirrus.witnessed-install", "invalid witness schema")
@@ -148,8 +160,12 @@ def witness_record(value, *, commit, installation_id, context, namespace_uid, re
             "witness record does not match the observed installation")
     require(value["cleanCheckout"] is True and utc(value["witnessedAt"]) <= now,
             "witness record must describe a past clean-checkout installation")
-    require(0 <= (utc(value["witnessedAt"]) - utc(deployed_at)).total_seconds() <= WITNESS_WINDOW_SECONDS,
-            "witness time is outside the observed Helm installation window")
+    # Bound to the observed installation by value, not by a time window: post-install Jobs can
+    # run longer than any fixed window. witnessedAt records when the operator saw it complete.
+    require(isinstance(value["helmLastDeployed"], str) and value["helmLastDeployed"] == deployed_raw,
+            "witness record does not match Helm last_deployed")
+    require(utc(value["witnessedAt"]) >= utc(deployed_at).replace(microsecond=0),
+            "witness time is before the observed Helm installation")
     require(all(isinstance(value[key], str) and IDENT.fullmatch(value[key]) for key in ("operator", "witness"))
             and value["operator"] != value["witness"], "a distinct human witness is required")
     reference = value["evidenceReference"]
@@ -229,7 +245,8 @@ def collect_report(reader, checkout, witness, *, witness_bytes, commit, installa
     require(isinstance(namespace_before, str) and namespace_before, "missing namespace UID")
     witness_record(witness, commit=commit, installation_id=installation_id, context=reader.context,
                    namespace_uid=namespace_before, revision=release_before["revision"],
-                   deployed_at=release_before["lastDeployed"], now=now)
+                   deployed_at=release_before["lastDeployed"], deployed_raw=release_before["lastDeployedRaw"],
+                   now=now)
     before = observations._image_snapshot(reader)
     models_before = observations._current_model_files(reader, before)
     startup = worker_startup(reader, before["recognition"][1])
@@ -252,7 +269,9 @@ def collect_report(reader, checkout, witness, *, witness_bytes, commit, installa
             "installationId": installation_id, "commitSha": commit,
             "models": [{"id": ident, "sha256": models_after[ident]} for ident in sorted(models_after)],
             "images": images, "evidence": {"method": "witnessed-install-and-model-file-startup-observations",
-                "limitations": LIMITATIONS, "helm": release_before, "namespaceUid": namespace_before,
+                "limitations": LIMITATIONS,
+                "helm": {key: value for key, value in release_before.items() if key != "lastDeployedRaw"},
+                "namespaceUid": namespace_before,
                 "witnessRecordSha256": hashlib.sha256(witness_bytes).hexdigest(),
                 "workerStartup": startup, "briefRequirementFields": brief_requirement_fields(checkout),
                 "observedMismatches": {"images": image_mismatches,

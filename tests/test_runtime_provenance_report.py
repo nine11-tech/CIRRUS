@@ -92,7 +92,8 @@ class ReportTests(unittest.TestCase):
         self.reader = Reader()
         self.witness = {"schemaVersion": 1, "kind": "cirrus.witnessed-install", "commitSha": self.commit,
                         "installationId": "synthetic-install", "context": self.reader.context,
-                        "namespaceUid": "namespace-a", "helmRevision": 1, "witnessedAt": "2026-12-31T08:00:00Z",
+                        "namespaceUid": "namespace-a", "helmRevision": 1, "helmLastDeployed": "2026-12-31T07:59:00Z",
+                        "witnessedAt": "2026-12-31T08:00:00Z",
                         "operator": "synthetic-operator", "witness": "synthetic-witness", "cleanCheckout": True,
                         "evidenceReference": "https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-123"}
 
@@ -143,6 +144,7 @@ class ReportTests(unittest.TestCase):
         for field, changed in (("commitSha", "f" * 40), ("namespaceUid", "other"), ("helmRevision", True), ("helmRevision", 2),
                                ("context", "other"), ("installationId", "other"), ("cleanCheckout", False),
                                ("witness", "synthetic-operator"), ("witnessedAt", "2027-01-01T00:00:00Z"),
+                               ("helmLastDeployed", "2026-12-31T07:59:01Z"), ("helmLastDeployed", None),
                                ("evidenceReference", "https://example.invalid/not-a-witness")):
             with self.subTest(field=field):
                 original = deepcopy(self.witness)
@@ -151,14 +153,26 @@ class ReportTests(unittest.TestCase):
                     self.collect()
                 self.witness = original
 
-    def test_witness_time_is_bound_to_helm_installation(self):
-        for timestamp in ("2026-12-31T07:58:59Z", "2026-12-31T08:29:01Z"):
-            with self.subTest(timestamp=timestamp):
-                self.witness["witnessedAt"] = timestamp
-                with self.assertRaisesRegex(report.Error, "installation window"):
-                    self.collect()
-        self.witness["witnessedAt"] = "2026-12-31T08:29:00Z"
-        self.assertEqual(self.collect()["evidence"]["helm"]["lastDeployed"], "2026-12-31T07:59:00Z")
+    def test_witness_is_bound_to_helm_last_deployed_without_a_time_window(self):
+        self.witness["witnessedAt"] = "2026-12-31T07:58:59Z"
+        with self.assertRaisesRegex(report.Error, "before the observed Helm installation"):
+            self.collect()
+        # Post-install Jobs can run past any fixed window: a late but correct record is accepted.
+        self.witness["witnessedAt"] = "2026-12-31T08:58:00Z"
+        value = self.collect()
+        self.assertEqual(value["evidence"]["helm"]["lastDeployed"], "2026-12-31T07:59:00Z")
+        self.assertNotIn("lastDeployedRaw", value["evidence"]["helm"])
+        self.witness["helmLastDeployed"] = "2026-12-31T07:59:00.000Z"
+        with self.assertRaisesRegex(report.Error, "Helm last_deployed"):
+            self.collect()
+
+    def test_witness_copies_helm_nanosecond_timestamp_exactly(self):
+        raw = "2026-12-31T07:59:00.123456789Z"
+        status = self.reader.helm_status()
+        status["info"]["last_deployed"] = raw
+        self.witness["helmLastDeployed"] = raw
+        with mock.patch.object(self.reader, "helm_status", return_value=status):
+            self.assertEqual(self.collect()["evidence"]["helm"]["lastDeployed"], "2026-12-31T07:59:00.123456Z")
 
     def test_helm_timestamp_requires_timezone_and_positive_revision(self):
         valid = self.reader.helm_status()
@@ -190,11 +204,11 @@ class ReportTests(unittest.TestCase):
                                   installation_id="bad id", run_id="synthetic", now=NOW)
 
     def test_release_must_be_deployed_and_describe_y(self):
-        for info in ({"status": "failed", "description": self.commit},
-                     {"status": "deployed", "description": "not Y"}):
+        for info in ({"status": "failed", "description": self.commit, "last_deployed": "2026-12-31T07:59:00Z"},
+                     {"status": "deployed", "description": "not Y", "last_deployed": "2026-12-31T07:59:00Z"}):
             with self.subTest(info=info), mock.patch.object(self.reader, "helm_status",
                     return_value={"name": "cirrus", "namespace": "cirrus", "version": 1, "info": info}), \
-                    self.assertRaises(report.Error):
+                    self.assertRaisesRegex(report.Error, "expected Y description"):
                 self.collect()
 
     def test_release_or_namespace_changes_during_collection_are_rejected(self):
@@ -262,6 +276,34 @@ class ReportTests(unittest.TestCase):
         path.write_text(path.read_text().replace(f'k3s_reference = "{REFERENCE}"',
                                                f'k3s_reference = "{gateway["reference"]}"'))
         self.assertEqual(report.check_pins(self.checkout, images), [])
+
+    def test_ignored_and_git_hidden_chart_changes_are_refused(self):
+        chart = self.checkout / "infrastructure/kubernetes/charts"
+        chart.mkdir(parents=True, exist_ok=True)
+        tracked = chart / "synthetic-template.yaml"
+        tracked.write_text("kind: ConfigMap\n")
+        self.git("add", "-f", str(tracked))
+        self.git("-c", "user.name=Synthetic Tester", "-c", "user.email=synthetic@example.invalid",
+                 "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "synthetic chart")
+        commit = self.git("rev-parse", "HEAD")
+        report.checkout_identity(self.checkout, commit)
+        ignored = chart / "extra.log"
+        (self.checkout / ".git/info/exclude").write_text("*.log\n")
+        ignored.write_text("kind: Secret\n")
+        self.assertEqual(self.git("status", "--porcelain"), "")
+        with self.assertRaisesRegex(report.Error, "ignored or hidden"):
+            report.checkout_identity(self.checkout, commit)
+        ignored.unlink()
+        for flag in ("--skip-worktree", "--assume-unchanged"):
+            with self.subTest(flag=flag):
+                self.git("update-index", flag, str(tracked))
+                tracked.write_text("kind: Secret\n")
+                self.assertEqual(self.git("status", "--porcelain"), "")
+                with self.assertRaisesRegex(report.Error, "ignored or hidden"):
+                    report.checkout_identity(self.checkout, commit)
+                self.git("update-index", flag.replace("--", "--no-"), str(tracked))
+                self.git("checkout", "--", str(tracked))
+        report.checkout_identity(self.checkout, commit)
 
     def test_subdirectory_and_shallow_repository_are_refused(self):
         with self.assertRaisesRegex(report.Error, "repository root"):
