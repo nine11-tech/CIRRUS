@@ -148,16 +148,19 @@
   },
   "prompt_archive": {
     "sanitized_operator_commands_included": true,
-    "relevant_user_prompt_excerpts_included": true,
+    "relevant_user_prompt_excerpts_included": false,
+    "s02_17_december_5_excerpts_included": true,
+    "s02_18_december_6_original_prompts_recovered": false,
     "reconstructed_prompt_intent_included": true,
-    "reconstructed_prompt_label": "reconstructed after the fact; not verbatim",
+    "reconstructed_prompt_label": "S02-17 context reconstructed after the fact; not verbatim and not S02-18 Terraform prompts",
     "complete_chat_transcript_included": false,
     "prompt_log_file": "S02-18-prompt-log-2026-12-06.md",
     "complete_transcript_or_internal_model_prompts_published": false
   },
   "acceptance": {
     "terraform_live_apply_and_privacy_checks": "demonstrated",
-    "prompt_archive_interpretation": "sanitized_operator_commands_published; verbatim conversational transcript not captured",
+    "prompt_archive_interpretation": "Terraform operator commands recorded; archived December 5 excerpts belong to S02-17; December 6 original Terraform prompts not recovered",
+    "later_issue_36_disposition": "closed with explicit missing-prompt deviation; https://github.com/nine11-tech/CIRRUS/issues/36#issuecomment-7853784396",
     "reviewer_acceptance": "pending",
     "close_issue_36": false
   },

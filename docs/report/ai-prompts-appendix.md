@@ -2,10 +2,13 @@
 
 This report appendix indexes genuine 5 December S02-17 deployment-session
 excerpts preserved in the prompt archive published with S02-18 evidence PR #131.
-The archive's filename does not make these S02-18 Terraform prompts. It does not invent a detailed Terraform prompt or
+The archive's filename does not make these S02-18 Terraform prompts.
+It does not invent a detailed Terraform prompt or
 claim to reproduce the complete conversation. S02-18 evidence was merged through
-PR #131; issue #36 remains open. Final S04-14 acceptance is therefore pending
-review of this appendix and the prerequisite's acceptance.
+PR #131. Issue #36 was subsequently closed with an
+[explicit prompt-provenance deviation](https://github.com/nine11-tech/CIRRUS/issues/36#issuecomment-7853784396),
+not recovery of the missing prompts. Final S04-14 acceptance remains pending
+review of this appendix and its separately recorded provenance limitations.
 
 ## What was actually asked
 
@@ -55,8 +58,12 @@ For network/image, the report distinguishes the saved pre-apply plan and
 subsequent state observations from historical apply output that was not retained.
 It also discloses the shell-dependent image-cache path and the same-context
 no-change result. This appendix does not claim a context-independent repeatable
-clean deployment. Follow-up #134 is merged, but its migration into the live
-module remains unverified; merged source is not proof of a live apply.
+clean deployment. The later
+[cache reconciliation accepted through merged #151](https://github.com/nine11-tech/CIRRUS/blob/19830c304dfbb2050e45b2bd49075d8ad36e22e6/docs/evidence/sprint-2/S02-18-cache-reconciliation-2026-12-08.md#executed-safeguards-and-results)
+records the 8 December owner-authorized, saved-plan apply of only #134's
+cache-path change, preserved resource IDs/checksum and a subsequent no-change
+plan. It supersedes the earlier unverified-live-migration statement, but does
+not recover the original 6 December prompts or prove a clean-host rebuild.
 
 ## Provenance and exclusions
 

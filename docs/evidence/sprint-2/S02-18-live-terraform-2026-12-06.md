@@ -154,9 +154,10 @@ as four intended application stores: only `cirrus-photos` and
 
 ## Sanitized operator-input archive
 
-The exact user-request excerpts that framed the live integration session are
-preserved in [S02-18-prompt-log-2026-12-06.md](S02-18-prompt-log-2026-12-06.md).
-That conversation record is distinct from the shell commands below; it does
+The recoverable 5 December S02-17 user-request excerpts are preserved in
+[S02-18-prompt-log-2026-12-06.md](S02-18-prompt-log-2026-12-06.md).
+They are not the original prompts for this 6 December Terraform run, which
+were not recovered. That archive is distinct from the shell commands below; it does
 not include system/developer instructions, model reasoning, or credentials.
 
 The following command sequence records the actual reproducible Terraform inputs
@@ -194,9 +195,12 @@ timed clean-host rebuild. S02-19 remains untested: no synthetic upload-to-Swift,
 Kafka dispatch, recognition-worker consumption, completion event, or PostgreSQL
 object-reference verification was performed here.
 
-The prompt log contains the exact relevant user-request excerpts recoverable
-from the conversation. Generic follow-ups such as “continue” are not represented
-as a complete transcript; the log now also includes a separately labeled
-after-the-fact reconstruction of the request intent. The command sequence above
-remains the reproducible operator record. No credentials, private keys,
+The prompt log contains exact 5 December S02-17 excerpts and separately labelled
+reconstructed context, neither of which recovers the 6 December Terraform
+prompts. The command sequence above remains the reproducible technical operator
+record, not conversational provenance. The later
+[accepted #36 deviation](https://github.com/nine11-tech/CIRRUS/issues/36#issuecomment-7853784396)
+records technical acceptance without claiming those original prompts were found.
+The earlier acceptance-state statements above describe this report's original
+boundary, not the current GitHub issue status. No credentials, private keys,
 Terraform state, or raw service logs are included.
