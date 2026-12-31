@@ -3,18 +3,51 @@
 **The report, the teacher guide and the slides are in English, and LaTeX is their only source.** The files are in the folder
 [latex](latex).
 
-## Ask for a change
+## Team rule
 
-**Write a comment on [pull request 219](https://github.com/nine11-tech/CIRRUS/pull/219). Please do not commit.** R1 makes the
-change. Use this format:
+**Everyone commits directly to the branch `docs/final-delivery-1231`.** No new branch, no new pull request and no review.
+
+- Always pull before you change something, and keep the commits of the others.
+- Never force push. If `git push` is refused, run `git pull --rebase` and push again.
+- If two people change the same line, keep both ideas.
+- Change your own part. For another part, ask its owner first.
+
+R1 makes the final files when the project work is finished.
+
+## Change one slide
+
+On the GitHub website:
+
+1. Open [latex/slides](https://github.com/nine11-tech/CIRRUS/tree/docs/final-delivery-1231/docs/delivery/2026-12-31/latex/slides)
+   and choose your slide, for example `slide-07.tex`. The owner is on the first line.
+2. Click the pencil button and change the text between the braces `{ }`. Keep the braces and the commands that
+   start with `\`.
+3. Click **Commit changes**, choose **Commit directly to the `docs/final-delivery-1231` branch**, and commit.
+4. Look at the result: see "See the files" below.
+
+The report works the same way: one file per section in [latex/report](latex/report).
+
+On a PC:
+
+```sh
+git switch docs/final-delivery-1231
+git pull --rebase
+# edit the files, then:
+git add docs/delivery/2026-12-31
+git commit -m "Say what you changed"
+git pull --rebase
+git push
+```
+
+In LaTeX, these characters need a `\` before them: `% & # _ $`. For example, `50\%` and `PR \#218`.
+
+## Or write a comment
+
+You can also write a comment on [pull request 219](https://github.com/nine11-tech/CIRRUS/pull/219), and R1 makes the change:
 
 > Slide 8: replace "old text" with "new text". Proof: link
 
-- Ask only for changes to your own part.
-- Every result needs a proof link.
-- If your slides are correct, write "Slides X to Y are OK".
-
-R1 makes the final files when the project work is finished.
+If your slides are correct, write "Slides X to Y are OK".
 
 ## See the files
 
@@ -24,6 +57,7 @@ R1 makes the final files when the project work is finished.
 
 A red build means that something needs a change. The build page says what, for example
 "Slide 7 R2: text or picture too high", or the file and the line of a LaTeX error.
+If you cannot fix it, write a comment on pull request 219.
 
 ## Build on your PC
 
@@ -53,8 +87,6 @@ the place of the pictures. The build on your PC fills this folder.
 | [captures.json](captures.json) | The link and the SHA-256 of the screenshots |
 
 The PowerPoint is made from the PDF, with one picture per slide. Its text changes only in the LaTeX file.
-
-In LaTeX, these characters need a `\` before them: `% & # _ $`. For example, `50\%` and `PR \#218`.
 
 ## Who checks what
 
