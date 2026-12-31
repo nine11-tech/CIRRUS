@@ -1,0 +1,35 @@
+% CIRRUS slides, Beamer 16:9. One file per slide in slides/. Change the text there.
+% The outline and the last slide have no number, so slides 1 to 14 keep their numbers and owners.
+\documentclass[aspectratio=169,10pt,xcolor=table]{beamer}
+\usepackage{cirrus-style}
+
+\begin{document}
+\input{slides/slide-01}       % R1, title
+\input{slides/outline}        % no number
+
+\slidesection{1}              % Workflow
+\input{slides/slide-02}       % R1
+\input{slides/slide-03}       % R1
+
+\slidesection{2}              % Architecture
+\input{slides/slide-04}       % R2
+\input{slides/slide-05}       % R2
+\input{slides/slide-06}       % R2
+\input{slides/slide-07}       % R2
+
+\slidesection{3}              % Data and security
+\input{slides/slide-08}       % R3
+\input{slides/slide-09}       % R3
+
+\slidesection{4}              % Recognition
+\input{slides/slide-10}       % R4
+\input{slides/slide-11}       % R4
+
+\slidesection{5}              % Tests and status
+\input{slides/slide-12}       % R5
+\input{slides/slide-13}       % R5
+\input{slides/slide-14}       % R5
+
+\slidesection{0}
+\input{slides/thanks}         % no number
+\end{document}

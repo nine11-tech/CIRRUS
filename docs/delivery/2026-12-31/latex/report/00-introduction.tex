@@ -1,0 +1,39 @@
+% An attendance sheet checked by the teacher
+% Checked by: R1
+
+\plainsection{An attendance sheet checked by the teacher}
+
+CIRRUS helps a teacher prepare the attendance sheet from a photo of the class.
+The teacher chooses a module and a session, sends the photo, checks the results, then exports one decision per student:
+\textbf{P} (present) or \textbf{A} (absent).
+The official roster stays the reference.
+A face that is missing or detected twice decides nothing: the teacher always makes the decision.
+
+\textbf{Status on December 31, 2026: local demonstration with synthetic data.} The demonstration runs in the browser, with fictional students and scripted responses.
+It produces six rows in the official order: four present and two absent.
+Three limits must be known from the start:
+
+\begin{itemize}
+  \item \textbf{Recognition does not identify the students yet.} The service finds faces, but it reports them all as “unknown”. The names visible in the demonstration are scripted.
+  \item \textbf{The deployment of the application on DevStack is not proven.}
+  \item \textbf{PostgreSQL has no TLS in the current version.} Kafka is configured with TLS.
+\end{itemize}
+
+% Final export of the synthetic demonstration
+\screenshot[height=56mm]{17-export-success}{0 120 1440 1000}
+
+\subsection{The team}
+
+\begin{longtable}{B{0.32}T{0.68}}
+\headrow \head{Member} & \head{Responsibility} \\ \endhead
+R1 · \fullname{1} & Product, teacher interface, coordination and acceptance \\*
+R2 · \fullname{2} & DevStack, OpenStack, Terraform and infrastructure evidence \\*
+R3 · \fullname{3} & Backend, PostgreSQL and attendance records \\*
+R4 · \fullname{4} & Recognition, evaluation and protection of biometric data \\*
+R5 · \fullname{5} & Platform, Kafka, automation and quality checks \\
+\end{longtable}
+
+\namesnote
+
+Details:
+\repo{docs/sprints/S01-01-scope-and-work-packages.md}{work packages}, \repo{docs/sprints/S01-15-registration-and-calendar.md}{registration of group 5}.

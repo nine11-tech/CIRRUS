@@ -1,4 +1,16 @@
-# Rebuilt files, screenshots and full names stay out of Git.
+# Rebuilt files and pictures stay out of Git.
 build/
 captures/
+latex/screenshots/
+latex/*.pdf
+latex/*.aux
+latex/*.log
+latex/*.nav
+latex/*.out
+latex/*.snm
+latex/*.toc
+# Private data: full names, school, supervisor and logos.
 noms-complets.json
+latex/private.tex
+latex/private-names.tex
+latex/logos/

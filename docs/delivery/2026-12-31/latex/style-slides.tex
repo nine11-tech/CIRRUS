@@ -1,0 +1,85 @@
+% Part of the shared style for the Beamer slides (16:9).
+\hypersetup{pdftitle={CIRRUS · Group 5 · Local synthetic demonstration},pdfauthor={CIRRUS, Group 5},pdflang={en-US}}
+\setbeamertemplate{navigation symbols}{}
+\setbeamersize{text margin left=8mm,text margin right=8mm}
+\setbeamercolor{normal text}{fg=ink}
+\setbeamercolor{structure}{fg=navy}
+\setbeamercolor{frametitle}{fg=navy}
+\setbeamertemplate{itemize item}{\color{accent}\raisebox{0.2ex}{\footnotesize$\bullet$}}
+\setlength{\leftmargini}{3.5mm}
+
+% ---- One line before each slide ---------------------------------------------
+% \slideinfo{number}{owner 1 to 5}{status label}{source}
+\newcommand{\slidenumber}{}\newcommand{\slideowner}{}\newcommand{\slidelabel}{}\newcommand{\slidesource}{}
+\newcommand{\slideinfo}[4]{%
+  \typeout{CIRRUS-SLIDE #1 R#2}%
+  \renewcommand{\slidenumber}{#1}\renewcommand{\slideowner}{#2}%
+  \renewcommand{\slidelabel}{#3}\renewcommand{\slidesource}{#4}}
+% The outline and the last slide have no number.
+\newcommand{\slidewithoutnumber}[1]{%
+  \typeout{CIRRUS-SLIDE #1}%
+  \renewcommand{\slidenumber}{}\renewcommand{\slideowner}{}%
+  \renewcommand{\slidelabel}{}\renewcommand{\slidesource}{}}
+
+% ---- Top: progress in the sections -------------------------------------------
+\newcounter{part@now}
+\newcommand{\slidesection}[1]{\setcounter{part@now}{#1}}
+\newcommand{\progressitem}[2]{%
+  \ifnum\value{part@now}=#1 \colorbox{accent}{\strut\,\textcolor{white}{\bfseries #2}\,}%
+  \else\textcolor{white!75!navy}{\strut\,#2\,}\fi}
+\setbeamertemplate{headline}{%
+  \begin{beamercolorbox}[wd=\paperwidth,ht=4.4mm,dp=1.6mm,leftskip=8mm,rightskip=8mm]{progress}%
+    \tiny\progressitem{1}{Workflow}\hfill\progressitem{2}{Architecture}\hfill
+    \progressitem{3}{Data and security}\hfill\progressitem{4}{Recognition}\hfill\progressitem{5}{Tests and status}%
+  \end{beamercolorbox}}
+\setbeamercolor{progress}{bg=navy,fg=white}
+
+% ---- Title of the slide, with the status label on the right --------------------
+\setbeamertemplate{frametitle}{%
+  \vspace{2.2mm}\hbox to\textwidth{{\large\bfseries\insertframetitle\strut}\hfill
+  \ifdefempty{\slidelabel}{}{\setlength{\fboxsep}{1.4mm}\raisebox{0.3mm}{\fcolorbox{accent}{accentlight}{\tiny\bfseries\color{ink}\slidelabel}}}}%
+  \vspace{-1.5mm}{\color{accent}\rule{14mm}{1.2pt}}\vspace{-1mm}}
+
+% ---- Bottom: source and speaker, then project, school and number ----------------
+\setbeamercolor{bottom}{bg=navy,fg=white}
+\setbeamertemplate{footline}{%
+  \ifdefempty{\slidesource}{}{%
+    \hbox to\paperwidth{\hspace{8mm}\tiny\color{ink!80}Source: \slidesource\hfill
+      \textbf{R\slideowner{} · \fullname{\slideowner}}\hspace{8mm}}\vspace{1.2mm}}
+  \begin{beamercolorbox}[wd=\paperwidth,ht=3.6mm,dp=1.6mm,leftskip=8mm,rightskip=8mm]{bottom}%
+    \tiny\makebox[40mm][l]{CIRRUS · \groupname}\hfill\footerschool\hfill
+    \makebox[40mm][r]{\ifdefempty{\slidenumber}{}{\slidenumber{} / 14}}%
+  \end{beamercolorbox}}
+
+% ---- Boxes ----------------------------------------------------------------------
+% \begin{cards}{3} ... \end{cards} : boxes side by side, with the same height.
+% \card[style]{title}{text}   \stat[style]{number}{text}   \statnote{number}{text}{small text}
+% Styles: plain, blue (light blue), strong (dark blue), warn (accent colour).
+\tcbset{
+  cardbase/.style={enhanced,boxrule=0.5pt,arc=1mm,left=2mm,right=2mm,top=1.3mm,bottom=1.3mm,
+                   before upper=\raggedright,fontupper=\small\color{ink},
+                   before skip=1mm,after skip=2mm},
+  plain/.style={colback=greylight,colframe=line},
+  blue/.style={colback=bluelight,colframe=navy!45},
+  strong/.style={colback=navy,colframe=navy,fontupper=\small\color{white}},
+  warn/.style={colback=accentlight,colframe=accent},
+}
+\newenvironment{cards}[1]%
+  {\begin{tcbraster}[raster columns=#1,raster equal height,raster column skip=2.5mm,raster row skip=2.5mm,
+                     raster before skip=1mm,raster after skip=2.5mm]}%
+  {\end{tcbraster}}
+% \bigcards before the boxes gives a larger text, for a slide with little text.
+\newcommand{\cardtext}{\footnotesize}
+\newcommand{\bigcards}{\renewcommand{\cardtext}{\small}}
+\newcommand{\card}[3][plain]{\begin{tcolorbox}[cardbase,#1]{\bfseries #2\par}\vspace{0.6mm}{\cardtext #3\par}\end{tcolorbox}}
+\newcommand{\stat}[3][blue]{\begin{tcolorbox}[cardbase,#1]{\LARGE\bfseries #2\par}\vspace{0.8mm}{\cardtext #3\par}\end{tcolorbox}}
+\newcommand{\statnote}[3]{\begin{tcolorbox}[cardbase,blue,space to upper,segmentation hidden,middle=0mm]{\LARGE\bfseries #1\par}\vspace{0.8mm}{\cardtext #2\par}\tcblower{\scriptsize\color{ink!80}#3\par}\end{tcolorbox}}
+% \strip[style]{text} : one box on the whole width.
+\newcommand{\strip}[2][plain]{\begin{tcolorbox}[cardbase,#1,before skip=1mm,after skip=1.5mm]{\footnotesize #2\par}\end{tcolorbox}}
+
+% ---- Pictures and tables ----------------------------------------------------------
+\newcommand{\screenshot}[3][width=\linewidth]{\pictureonly[#1]{#2}{#3}}
+\newcommand{\piccaption}[1]{{\scriptsize\bfseries #1\par}}
+\newcommand{\headrow}{\rowcolor{navy}}
+\newcommand{\head}[1]{\textcolor{white}{\bfseries #1}}
+\renewcommand{\arraystretch}{1.35}

@@ -1,0 +1,25 @@
+% 6. Check each face and each student
+% Checked by: R1
+
+\section{Check each face and each student}
+
+% Review screen before the decisions
+\screenshot[height=96mm]{11-detection-review}{0 0 1440 1461}
+
+\textbf{The faces, in Detection flags.} Assign each face to a student or choose \textbf{Exclude detection}, with a reason.
+In the example:
+
+\begin{longtable}{B{0.3}T{0.7}}
+\headrow \head{Face} & \head{Decision in the scenario} \\ \endhead
+face-known & SYN-001 \\*
+face-duplicate & SYN-001: same student, only one row \\*
+face-unknown & SYN-002, identity checked by hand \\*
+face-ambiguous & SYN-005, and not SYN-004 \\
+\end{longtable}
+
+\textbf{The students, in Individual attendance decisions.} Choose \textbf{Present} or \textbf{Absent} for each one and write a reason.
+Each absence also needs a confirmation box.
+A face that is missing from the photo does not prove an absence: in the example, SYN-003 is not detected, but a roll call confirms that this student is present.
+
+To finish, fill in \textbf{Session review reason} and click \textbf{Review final decisions}.
+If a field is missing, the application shows \textbf{Complete the review} and blocks the next step.

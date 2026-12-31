@@ -1,0 +1,22 @@
+% Slide 10. Owner: R4, Anass.
+\slideinfo{10}{4}{SYNTHETIC DEMO · SCRIPTED RESPONSES}
+  {Screenshot 11 · code of the recognition service}
+\begin{frame}[t]{Does it recognize the students? Not yet}
+  \begin{minipage}[t]{0.59\linewidth}\vspace{0pt}
+    \piccaption{Review screen with scripted results}\vspace{0.6mm}
+    \screenshot[width=0.99\linewidth]{11-detection-review}{296 884 1366 1249}
+    \par\vspace{1.5mm}
+    \begin{cards}{3}
+      \card{Duplicate}{\scriptsize SYN-001 suggested twice}
+      \card{Unknown}{\scriptsize No student suggested}
+      \card{Ambiguous}{\scriptsize SYN-004 or SYN-005}
+    \end{cards}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.38\linewidth}\vspace{0pt}
+    \begin{cards}{1}
+      \card[blue]{In the demo}{The suggested names are written in advance.}
+      \card[blue]{In the real worker}{It finds the faces. Each face stays “unknown”.}
+      \card[warn]{What is missing}{The comparison with the enrolled students.}
+    \end{cards}
+  \end{minipage}
+\end{frame}

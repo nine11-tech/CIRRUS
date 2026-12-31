@@ -1,0 +1,30 @@
+% Main tables of the students and attendance schemas (report, section 3).
+\begin{tikzpicture}[x=1.62cm,y=1.3cm,font=\scriptsize]
+  \begin{scope}[every node/.append style={ours,minimum height=0.62cm}]
+    \node (students) at (1.07,0.51)  {students};
+    \node (modules)  at (1.07,1.61)  {modules};
+    \node (enrol)    at (3.19,1.25)  {enrollments};
+    \node (refobj)   at (3.19,0.45)  {reference\_objects\\(Swift reference)};
+    \node (ssnap)    at (3.19,2.00)  {roster\_snapshots};
+    \node (srows)    at (5.36,2.00)  {roster\_rows\\(official order)};
+    \node (asnap)    at (1.07,3.75)  {roster\_snapshots\\(immutable copy)};
+    \node (sessions) at (3.19,3.75)  {sessions};
+    \node (photo)    at (5.36,3.35)  {photo\_objects\\(Swift reference)};
+    \node (recog)    at (5.36,4.15)  {recognition\_results};
+    \node (prop)     at (7.31,3.35)  {proposals\\(P or empty)};
+    \node (flags)    at (7.31,4.15)  {review\_flags};
+    \node (reviews)  at (7.31,4.90)  {reviews};
+    \node (decis)    at (9.20,4.05)  {review\_decisions\\(P or A + reason)};
+    \node (final)    at (9.20,4.90)  {finalizations\\(one per session)};
+  \end{scope}
+  \foreach \a/\b in {students/enrol, students/refobj, modules/enrol, modules/ssnap, ssnap/srows,
+                     asnap/sessions, sessions/photo, sessions/recog, recog/prop, recog/flags,
+                     recog/reviews, reviews/decis, reviews/final}
+    \draw[flow] (\a.east) -- (\b.west);
+  \begin{scope}[on background layer]
+    \node[box,fill=bluelight,fit=(students)(refobj)(ssnap)(srows),inner sep=6pt,
+          label={[font=\small\bfseries,anchor=south]above:students schema}] {};
+    \node[box,fill=accentlight,draw=accent,fit=(asnap)(photo)(decis)(final),inner sep=6pt,
+          label={[font=\small\bfseries,anchor=south]above:attendance schema}] {};
+  \end{scope}
+\end{tikzpicture}

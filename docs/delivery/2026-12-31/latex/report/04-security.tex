@@ -1,0 +1,38 @@
+% 4. Security and GDPR
+% Checked by: Anass, and Hamza for retention
+
+\section{Security and GDPR}
+
+\begin{longtable}{B{0.17}T{0.41}T{0.42}}
+\headrow \head{Topic} & \head{What exists} & \head{What is missing} \\ \endhead
+Access
+  & Rights per module, checked with Keystone on each request. Separate accounts for the teacher, the roster administrator and the services (\repo{docs/decisions/0008-access-rights.md}{decision 0008}).
+  & The effective rights, the refusal between projects and the revocation have not been verified on the deployed application. Decision 0008 is still waiting for a review. \\*
+Recognition results
+  & Reading limited to the teachers of the module.
+  & A teacher can read the results of a colleague in the same module. The limit to the owner of the session remains to be done (\href{https://github.com/nine11-tech/CIRRUS/issues/198}{issue 198}). \\*
+Transport
+  & Kafka is configured with TLS. The gateway was tested with its certificate.
+  & \textbf{PostgreSQL has no TLS in the current version.} The refusal of plaintext traffic by the gateway, the database and Kafka is not proven on DevStack. \\*
+Storage
+  & The encryption of Swift and of a PostgreSQL disk was tested separately (\repo{docs/evidence/sprint-3/S03-16.md}{test}).
+  & No evidence of data that is encrypted, then read again by an authorized account, on the real system. \\*
+Secrets
+  & Secrets kept outside Git, with an automatic check of the repository.
+  & The backup copy of the lab’s certificate authority has not been verified. \\
+\end{longtable}
+
+\subsection{Biometric data}
+
+A class photo and a face embedding are very sensitive data.
+Our rules are in the \repo{docs/security/privacy.md}{privacy document} and the \repo{docs/security/threat-model.md}{threat model}:
+
+\begin{itemize}
+  \item \textbf{Synthetic data only.} No real student, no real class photo.
+  \item \textbf{Minimization.} No image and no face embedding in Kafka or in the logs.
+  \item \textbf{Human decision.} The machine proposes, the teacher decides.
+  \item \textbf{Limited retention.} Swift deletes the object on a set date. The database is cleaned only after it is observed that the object is gone (\repo{docs/evidence/sprint-3/S03-07.md}{28 tests}). This does not prove physical erasure or the erasure of backups.
+\end{itemize}
+
+\textbf{We do not claim that CIRRUS complies with the GDPR.} Before any real photo, the following are missing: the agreement of the institution, a legal basis or explicit consent, the name of the data controller, the retention periods, the exercise of the rights of access and erasure, the study of whether an impact assessment is needed, and a roll call solution without biometrics.
+As long as these points are missing, the use of real data stays blocked.

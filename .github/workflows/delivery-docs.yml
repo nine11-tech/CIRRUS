@@ -19,7 +19,7 @@ jobs:
         with:
           persist-credentials: false
       - name: Build the PDF and PowerPoint files
-        run: bash docs/delivery/2026-12-31/construire.sh --docker
+        run: bash docs/delivery/2026-12-31/build.sh
       - name: Upload the files
         # Also after a problem, to show the slide that needs a shorter text.
         if: always()

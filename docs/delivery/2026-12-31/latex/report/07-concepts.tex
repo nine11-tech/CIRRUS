@@ -1,0 +1,21 @@
+% 7. Answer to the requested concepts
+% Checked by: R1
+
+\section{Answer to the requested concepts}
+
+\begin{longtable}{B{0.28}T{0.42}T{0.3}}
+\headrow \head{Concept from the \repo{docs/source/requirements.txt}{brief}} & \head{What we did} & \head{Level of proof} \\ \endhead
+Microservices & Five services, REST contracts and events & Local, then partial tests \\
+OpenStack base & Six services verified on DevStack & Isolated test \\
+Docker and Kubernetes & Seven published images and a Helm chart & Partial installation, local k3s \\
+IaaS, PaaS, SaaS & Choices justified in section 2 & Design \\
+Swift storage & Private containers, separate access, expiry & Isolated tests \\
+PostgreSQL & Four schemas, migrations and audit & Local \\
+Kafka & Four topics, each with an error queue & Isolated tests \\
+Autoscaling & KEDA, from 1 to 3 instances & Isolated test \\
+High availability & Recovery of PostgreSQL and Kafka tested separately & Isolated test, a single PC \\
+Security and GDPR & Keystone, secrets, partial TLS, data rules & Partial, no compliance claimed \\
+Observability & Logs, metrics, traces, alerts & Synthetic data \\
+CI/CD & Automatic checks and built images & Automatic deployment not proven \\
+Costs & Sizing and limited retention & Real costs not measured \\
+\end{longtable}

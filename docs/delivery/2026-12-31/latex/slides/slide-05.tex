@@ -1,0 +1,24 @@
+% Slide 5. Owner: R2, Khalid.
+\slideinfo{5}{2}{TARGET DESIGN · NOT OBSERVED}
+  {Simplified deployment diagram · resource plan of the project (S01-18)}
+\begin{frame}[t]{The proposed topology on a single PC}
+  \tcbset{layer/.style={cardbase,before skip=1mm,after skip=1mm,top=0.8mm,bottom=0.8mm}}
+  \begin{tcolorbox}[layer,plain]
+    {\footnotesize\textbf{1 physical PC}\hfill\colorbox{navy}{\color{white}\scriptsize\bfseries SaaS · Teacher web interface}}
+    \begin{tcolorbox}[layer,colback=white,colframe=line]
+      {\footnotesize\bfseries Ubuntu VM with DevStack\par}
+      \begin{tcolorbox}[layer,blue]
+        {\footnotesize\bfseries Self-managed PaaS · k3s on 3 Nova VMs\par}\vspace{0.5mm}
+        \begin{cards}{3}
+          \card{\large 4 GiB}{\textbf{Control}\\k3s server}
+          \card{\large 6 GiB}{\textbf{General}\\1 PostgreSQL and 1 Kafka, with the web services}
+          \card{\large 8 GiB}{\textbf{Recognition}\\Worker, 3 replicas at most}
+        \end{cards}
+      \end{tcolorbox}
+      \begin{tcolorbox}[layer,strong]
+        \centering{\scriptsize\bfseries IaaS · Keystone · Nova · Neutron · Glance · Heat · Swift}
+      \end{tcolorbox}
+    \end{tcolorbox}
+  \end{tcolorbox}
+  \strip[warn]{\textbf{A single PC: if it fails, everything stops. High availability not demonstrated.}}
+\end{frame}

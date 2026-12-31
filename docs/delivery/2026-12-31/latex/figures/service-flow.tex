@@ -1,0 +1,27 @@
+% Target flow of the five services (report, section 1). Move a box: change its (x,y).
+\begin{tikzpicture}[x=1.4cm,y=1.35cm,font=\footnotesize]
+  \begin{scope}[every node/.append style={minimum width=2.2cm,minimum height=0.95cm}]
+    \node[human] (web)  at (0.8,2.05)  {Teacher\\web interface};
+    \node[ours]  (auth) at (0.8,3.55)  {Auth};
+    \node[store] (ks)   at (3.9,3.55)  {Keystone\\(identities)};
+    \node[human] (at)   at (3.9,2.05)  {Attendance\\(human review)};
+    \node[ours]  (st)   at (3.9,0.35)  {Students};
+    \node[event] (ka)   at (7.3,3.55)  {Kafka\\(events)};
+    \node[store] (sw)   at (7.3,2.05)  {Swift\\(private photos)};
+    \node[store] (pg)   at (7.3,0.35)  {PostgreSQL\\(one schema per service)};
+    \node[ours]  (no)   at (11.1,3.55) {Notifications};
+    \node[ours]  (re)   at (11.1,2.05) {Recognition};
+  \end{scope}
+  \draw[flow] (web) -- node[flowlabel] {sign-in} (auth);
+  \draw[flow] (auth) -- node[flowlabel] {checks} (ks);
+  \draw[flow,{Stealth[length=1.6mm]}-{Stealth[length=1.6mm]}] (web) -- node[flowlabel] {photo,\\review, CSV} (at);
+  \draw[flow] (at) -- node[flowlabel] {official roster} (st);
+  \draw[flow] (at) -- node[flowlabel] {photo} (sw);
+  \draw[flow] (at) -- node[flowlabel] {reference} (ka);
+  \draw[flow] (ka) -- node[flowlabel] {attendance.generated} (no);
+  \draw[flow] (ka) -- node[flowlabel] {photo.stored} (re);
+  \draw[flow] (sw) -- node[flowlabel] {read} (re);
+  \draw[flow] (st) -- (pg);
+  \draw[flow] (re) -- node[flowlabel] {results} (pg);
+  \draw[flow] (at) -- node[flowlabel] {attendance, audit} (pg);
+\end{tikzpicture}

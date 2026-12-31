@@ -1,0 +1,70 @@
+% 2. The cloud choices and their justification
+% Checked by: Khalid
+
+\section{The cloud choices and their justification}
+
+The distribution comes from \repo{docs/decisions/0005-single-host-service-model.md}{architecture decision 0005} and the \repo{infrastructure/architecture/single-host-plan.json}{plan of the machine}.
+This plan is accepted, but it is not deployed yet.
+
+\subsection{IaaS: the OpenStack infrastructure}
+
+\begin{longtable}{B{0.27}T{0.73}}
+\headrow \head{Component} & \head{Why this choice} \\ \endhead
+Keystone & A single source for users, roles and projects. We avoid a second identity system. \\*
+Nova & Three virtual machines separate the control plane, the general services and recognition. \\*
+Neutron & Private networks and security groups to limit access. \\*
+Glance & A common and controlled Ubuntu image for the machines. \\*
+Swift & Storage of the photos, which are large, outside the database, with private access and expiry. \\*
+Heat & Description of all the virtual machines in a single template. \\
+\end{longtable}
+
+Terraform is not a service for the user: it is the tool that describes and creates this infrastructure.
+Each resource has a single owner:
+Terraform manages the networks, the security groups, the Swift containers and the call to Heat.
+Heat manages the machines.
+Kubernetes manages the applications.
+
+\subsection{PaaS: a platform managed by the team}
+
+\begin{longtable}{B{0.27}T{0.73}}
+\headrow \head{Component} & \head{Why this choice} \\ \endhead
+Docker and Kubernetes (k3s)
+  & Versions pinned in images. Kubernetes places the containers and restarts those that fail. k3s is suitable for a small machine. \\*
+Helm & Describes a complete version of the application. \\*
+PostgreSQL & Transactions, uniqueness and history for structured data. \\*
+Kafka & Separates the sending of the photo from its processing, and absorbs peaks. \\*
+KEDA & Adds or removes recognition instances according to the lag in Kafka, from one to three. \\*
+Traefik & HTTPS entry point and distribution of requests. \\*
+Observability & Logs, metrics, traces and alerts in the same place. \\
+\end{longtable}
+
+We speak of a “PaaS-like” platform: it provides the same services, but the team installs and maintains it.
+It is not a PaaS managed by a provider.
+
+\subsection{SaaS: the application for the teacher}
+
+The web interface and the five services form the SaaS part.
+The teacher uses a browser and receives a CSV, without managing any infrastructure.
+This is the intended model: we do not claim that a service is hosted and available today.
+
+\subsection{Sizing and costs}
+
+Everything must fit on a single PC with 64 GiB, in a virtual machine with 34 GiB and 12 virtual processors.
+
+\begin{longtable}{B{0.5}T{0.2}T{0.3}}
+\headrow \head{Element} & \head{Memory} & \head{Virtual processors} \\ \endhead
+k3s control machine & 4 GiB & 2 \\*
+Machine for the general services, PostgreSQL and Kafka & 6 GiB & 2 \\*
+Recognition machine & 8 GiB & 4 \\*
+DevStack and system & 9 GiB & 4 \\*
+Protected reserve & 5 GiB & – \\
+\end{longtable}
+
+The plan uses 27 GiB and keeps a margin of 18.71\% (\repo{docs/sprints/S01-18-integration-coordination.md}{coordination of the PC}).
+To save memory, the planned version keeps a single PostgreSQL instance and a single Kafka broker.
+A short retention period in Swift also reduces storage.
+The real costs, the memory peaks and the recovery times on this PC have not been measured.
+
+\textbf{Two deliberate choices.} We preferred a floating IP with Traefik to Octavia.
+The Octavia machines do not fit in the memory plan and bring no resilience on a single PC (\repo{docs/evidence/sprint-3/S03-18.md}{decision and tests}).
+And because everything relies on a single PC, a failure of this PC stops everything: this project cannot demonstrate hardware high availability (\repo{docs/decisions/0002-local-cloud.md}{decision 0002}).

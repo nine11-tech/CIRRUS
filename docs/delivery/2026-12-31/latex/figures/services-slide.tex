@@ -1,0 +1,27 @@
+% Five services and their data (slide 4). Move a box: change its (x,y).
+\begin{tikzpicture}[x=1.24cm,y=0.97cm,font=\fontsize{6.6}{7.6}\selectfont,line width=0.4pt]
+  \node[human] (web)  at (0.8,3.1)   {Web interface\\HTTPS gateway};
+  \node[ours]  (auth) at (3.8,4.25)  {Auth};
+  \node[store] (ks)   at (6.85,4.25) {Keystone};
+  \node[ours]  (st)   at (6.85,3.5)  {Students};
+  \node[human] (at)   at (3.8,2.6)   {Attendance\\human review};
+  \node[store] (sw)   at (6.85,2.6)  {Swift\\private photos};
+  \node[store] (pg)   at (10.6,3.0)  {PostgreSQL\\separate schemas};
+  \node[event] (ka)   at (6.85,0.95) {Kafka\\events};
+  \node[ours]  (re)   at (10.6,1.4)  {Recognition};
+  \node[ours]  (no)   at (10.6,0.6)  {Notifications};
+  \draw[flow] (web) -- (auth);
+  \draw[flow] (auth) -- (ks);
+  \draw[flow] (web.10) -- node[flowlabel,above,pos=0.45] {photo / review} (at.160);
+  \draw[flow] (at.188) to[bend left=14] node[flowlabel,below] {CSV} (web.320);
+  \draw[flow] (at) -- node[flowlabel,above,pos=0.4] {official roster} (st.west);
+  \draw[flow] (at) -- node[flowlabel] {storage} (sw);
+  \draw[flow] (st) -- (pg);
+  \draw[flow] (at.340) .. controls (6.2,1.45) and (8.6,1.45) .. node[flowlabel,pos=0.55] {attendance} (pg.215);
+  \draw[flow] (at) -- node[flowlabel] {reference / end} (ka);
+  \draw[flow] (at.250) .. controls (4.4,-0.35) and (8.2,-0.35) .. node[flowlabel,pos=0.5] {result read over REST} (re.200);
+  \draw[flow] (ka) -- node[flowlabel,pos=0.35] {photo.stored} (re);
+  \draw[flow] (ka) -- node[flowlabel,pos=0.55] {attendance.generated} (no);
+  \draw[flow] (re) -- node[flowlabel,pos=0.6] {read} (sw);
+  \draw[flow] (re) -- node[flowlabel] {results} (pg);
+\end{tikzpicture}

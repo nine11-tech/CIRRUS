@@ -1,0 +1,53 @@
+% 10. Use of AI tools
+% Checked by: R1, and each member for their own tools
+
+\section{Use of AI tools}
+
+The brief allows AI and asks for the prompts for the deployment and for the creation of the storage with Terraform.
+The extracts that we have are in the appendix.
+The project records and the answers received name two tools:
+\textbf{Claude}, from Anthropic, and \textbf{OpenAI Codex}.
+
+\begin{longtable}{B{0.18}T{0.82}}
+\headrow \head{Tool} & \head{Use found in the project records and the answers} \\ \endhead
+Claude
+  & R5: most of R5’s work, from November 22 to December 30 (details below). R1, with Claude Code: REST mode of the interface, local test environment and related fix (R1, December 21, model Opus 5.5). Help with code reviews (R1). French versions of the PowerPoint presentation, of this report and of the guide (R1, December 30). \\*
+OpenAI Codex
+  & Attendance service: code, tests and documentation (\repo{docs/evidence/sprint-3/S03-01.md}{R3}). Preparation of the recovery after a failure (R3, December 28). Rehearsal of the project installation (R3, December 11). Checks and reviews (R1). Local rehearsal, screenshots and English draft of this report (R1, December 30). \\
+\end{longtable}
+
+On December 31, R1 used Claude to translate the documents into English.
+Numbers, commit IDs, links and limits were compared with the French version.
+Ismail \href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6573648730}{checked the English text}.
+We have no confirmation from the other members.
+
+Two tasks of R3, \repo{docs/evidence/sprint-3/S03-07.md}{data retention} and \repo{docs/evidence/sprint-3/S03-14.md}{observability}, mention “an OpenAI coding assistant” without naming the product.
+
+\subsection{Answer from R5}
+
+Ismail \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8237546678}{answered on December 30}.
+Ismail used Claude for most of the R5 work:
+
+\begin{itemize}
+  \item \textbf{Helm chart and platform}: chart, checks, TLS, gateway, KEDA, wiring of the services, HA option.
+  \item \textbf{Images and deployment}: reproducible images, January 3 kit, check of the image registry, fix of the \code{-{}-verify} option, publication and rollback.
+  \item \textbf{Kafka and services}: topics and checks, Notifications, fix of the Kafka directory.
+  \item \textbf{Continuous integration and tools}: version file, Compose profiles, automatic checks, approval check and checkpoint tool.
+  \item \textbf{Tests and rehearsals}: tests, mutations, tests on local k3s, rebuild of the published images.
+  \item \textbf{Reviews and texts}: first reviews of the team’s PRs, drafts of Ismail’s PR descriptions and comments. Ismail read and approved each text before it was published.
+\end{itemize}
+
+How Ismail kept control, according to the answer: each change was tested by commands in Linux containers, with the results in each PR. The assistant received no real credentials and no student data.
+It deployed nothing on the designated PC and created no resource on DevStack.
+Ismail decided each merge.
+Anass published the images, not the assistant.
+
+\textbf{No answer was received} to the \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8236739421}{question of December 30}:
+Khalid (assistant used on December 5 and 6), Hamza (exact name of the “OpenAI coding assistant”) and Anass (tools used and for what).
+
+\textbf{What the records do not say.} They do not name the assistant that received the prompts of December 5, nor the one used for Terraform on December 6.
+They do not give the exact version of Codex.
+No trace of AI use was found for R4, which does not prove that no AI was used.
+
+\textbf{What the AI did not do.} The preparation of this report and of the demonstration deployed nothing and created no Swift resource.
+The versions recorded for the test of December 6 are Terraform 1.17.1 and the OpenStack provider 3.4.0.

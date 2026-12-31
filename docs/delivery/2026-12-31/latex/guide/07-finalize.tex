@@ -1,0 +1,24 @@
+% 7. Finalize and download the CSV
+% Checked by: R1
+
+\section{Finalize and download the CSV}
+
+\begin{enumerate}
+  \item Compare the total and the order with the table below. To correct something, click \textbf{Back to review}.
+  \item If everything is right, click \textbf{Finalize attendance}, write a reason in \textbf{Finalization reason}, then click \textbf{Confirm finalization}. The sheet can no longer be changed.
+  \item Click \textbf{Download finalized attendance CSV}.
+  \item Check the file: one row per student, in the official order, with P or A.
+  \item Click \textbf{Sign out}. \textbf{Reset demo} resets the demonstration.
+\end{enumerate}
+
+% Confirmation of the finalization
+\screenshot[height=48mm]{15-finalization-dialog}{440 350 1000 650}
+
+\begin{longtable}{B{0.28}T{0.12}T{0.12}T{0.12}T{0.12}T{0.12}T{0.12}}
+\headrow \head{Official order} & \head{1} & \head{2} & \head{3} & \head{4} & \head{5} & \head{6} \\ \endhead
+Fictional student & SYN-003 & SYN-001 & SYN-006 & SYN-002 & SYN-005 & SYN-004 \\*
+Decision & P & P & A & P & P & A \\
+\end{longtable}
+
+Expected total: four present and two absent.
+A detection never marks a student absent automatically.

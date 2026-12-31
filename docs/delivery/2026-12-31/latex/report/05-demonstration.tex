@@ -1,0 +1,25 @@
+% 5. The demonstration
+% Checked by: R1
+
+\section{The demonstration}
+
+The demonstration follows a fictional session with six students.
+The scenario deliberately contains a face detected twice, an unknown face, an ambiguous case and a student who is not detected.
+
+% Total before the finalization in the synthetic demonstration
+\screenshot[height=56mm]{14-finalization}{0 380 1440 1000}
+
+\begin{longtable}{B{0.28}T{0.12}T{0.12}T{0.12}T{0.12}T{0.12}T{0.12}}
+\headrow \head{Official order} & \head{1} & \head{2} & \head{3} & \head{4} & \head{5} & \head{6} \\ \endhead
+Fictional student & SYN-003 & SYN-001 & SYN-006 & SYN-002 & SYN-005 & SYN-004 \\*
+Decision & P & P & A & P & P & A \\
+\end{longtable}
+
+The workflow also shows the refusals.
+An invalid file is rejected.
+An incomplete review blocks the finalization, and the export is impossible before the validation.
+The decisions of the scenario are in the \repo{tests/fixtures/attendance/review-decisions.json}{reference file}.
+
+The full instructions are in the document \textbf{TEACHER-GUIDE.pdf}.
+The gallery \textbf{UI/index.html} shows all the steps in pictures, without a connection to the cloud.
+The interface is in English.

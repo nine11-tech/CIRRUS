@@ -15,12 +15,14 @@ The gallery shows a recorded rehearsal. It does not contact the cloud.
 
 CONTENTS
 CIRRUS-report.pdf               Mini-project report
-CIRRUS-slides.pptx              Presentation
+CIRRUS-slides.pptx              Presentation, one picture per slide
+CIRRUS-slides.pdf               The same slides, with text and sharp diagrams
 TEACHER-GUIDE.pdf               Teacher guide
 UI/index.html                   Gallery of 122 screenshots
 UI/csv/                         Six synthetic CSV exports, identical
 UI/SHA256SUMS                   Checksums of the screenshots and the CSV files
 Architecture/                   Diagrams of the target design
+LaTeX/                          LaTeX sources of the report, the guide and the slides
 
 GOOD TO KNOW
 The students are fictional and the responses of the demonstration are scripted.

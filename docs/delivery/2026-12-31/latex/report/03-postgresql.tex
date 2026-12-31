@@ -1,0 +1,37 @@
+% 3. The PostgreSQL schema
+% Checked by: Hamza
+
+\section{The PostgreSQL schema}
+
+Each service owns its schema.
+There are no foreign keys and no direct writes between services.
+The full schema is in the \repo{docs/architecture/postgresql-schema.md}{technical documentation} and in the \repo{database/migrations}{SQL migrations}.
+
+% Main tables of the students and attendance schemas
+\diagram{database-schema}
+
+\note{Main tables only. The official roster goes from students to attendance over REST, without an SQL link. The recognition and notifications schemas are not drawn.}
+
+\begin{longtable}{B{0.2}T{0.8}}
+\headrow \head{Schema} & \head{Content} \\ \endhead
+students
+  & Students, modules, enrollments, versioned official rosters and Swift references of the reference photos. \\*
+attendance
+  & Frozen copy of the roster, sessions, photo references, flags, reviews, decisions, finalization and audit. \\*
+recognition & Jobs and detailed results of the analysis. \\*
+notifications & Events received and sent, to avoid duplicates. \\
+\end{longtable}
+
+\subsection{The rules that the database protects}
+
+\begin{itemize}
+  \item \textbf{No photo in PostgreSQL.} There is no column for the bytes of an image. The database keeps the container, the identifier of the object and its checksum.
+  \item \textbf{The official order is kept.} Each row has a position. The CSV follows this position, not the order of the faces.
+  \item \textbf{Never an automatic absence.} A proposal is P or stays empty. An A needs a human decision with a reason.
+  \item \textbf{Only one finalization per session.} A result that arrives after the finalization is refused.
+  \item \textbf{A trace of each decision.} The register keeps who decided, when and why.
+\end{itemize}
+
+A concurrency error was found during the tests: a late result could pass with an old view of the data.
+The fix forces the transactions to meet on the row of the session.
+Tests with real concurrent transactions cover it (\repo{docs/architecture/postgresql-schema.md}{explanation}).

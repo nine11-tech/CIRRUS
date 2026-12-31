@@ -1,0 +1,97 @@
+% 6. Results
+% Checked by: Ismail for tests and platform, Khalid for infrastructure
+
+\section{Results}
+
+We separate three levels of proof.
+A result at one level never proves the next level.
+
+\subsection{Group 1: proven locally}
+
+\note{On our computers or GitHub machines, with synthetic data. The first five rows are about \href{https://github.com/nine11-tech/CIRRUS/pull/218}{PR 218}, which contains the new interface. The tests are for its commit \sha{7923f8311efc423f0fc795547adf73977abac6d3}; the screenshots and CSV files come from \code{3deb333}, with the same interface code. \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6573994386}{Anass} and \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6569047495}{Ismail} reviewed this commit with comments. It is a draft, not approved and not merged. The Sprint 4 merges are frozen by the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8237541636}{decision of December 30}.}
+
+\begin{longtable}{B{0.25}T{0.75}}
+\headrow \head{Check} & \head{Result} \\ \endhead
+Web code & 193 unit tests passed. Type check passed. \\
+Workflow in the browser
+  & 56 tests passed with simulated responses, including the refused early export and the retries. \\
+Acceptance tool & 56 tests passed, none skipped. They check the tool, not the cloud. \\
+Screenshots & 11 scenarios and 122 images: light and dark themes, three screen sizes. \\
+CSV export
+  & Six files of 235 bytes, identical to the \repo{tests/fixtures/attendance/expected-reviewed.csv}{expected CSV}. \\
+Three HTTP services together
+  & Students, the reading part of Recognition, and Attendance produce the expected CSV with a real isolated PostgreSQL. Access to Swift, to the identity and to the results goes through test adapters (\repo{docs/evidence/sprint-3/S03-10.md}{partial evidence}). \\
+Model speed, 2 faces
+  & 8.20 photos per second, 127.8 ms at the 95th percentile: provisional target met (\href{https://github.com/nine11-tech/CIRRUS/pull/143}{PR 143, not merged}). \\
+Model speed, 32 faces
+  & 0.93 photos per second, 1166.5 ms at the 95th percentile: \textbf{target missed}. The image is an artificial mosaic. \\
+Reproducible images
+  & Six images (amd64) rebuilt independently from the published version \code{4615b4d} give the same digests as the published images. The index of the interface is identical (\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8201506179}{comparison}). \\
+\end{longtable}
+
+The local continuous integration passed after a rerun with Python 3.12, OpenCV and correct file permissions.
+The web checks ran on December 31 with npm 12.2.0, which the project pins: on a GitHub machine at \code{7923f83} (\href{https://github.com/oubellaismail/CIRRUS/actions/runs/52881327364}{run}) and on our computer at \code{e593a89}, with the same results.
+
+A small \repo{docs/evidence/sprint-3/S03-08.md}{face comparison experiment} gave six correct matches and two rejected unknowns, from a single synthetic image.
+It is a technical test, not an accuracy measurement, and this comparison is not integrated into the service.
+
+\subsection{Group 2: proven in an isolated test}
+
+\note{A part of the system, tested alone. Some tests used the real DevStack, but never the complete application.}
+
+\begin{longtable}{B{0.24}T{0.45}T{0.31}}
+\headrow \head{Test} & \head{Result} & \head{Limit} \\ \endhead
+\repo{docs/evidence/sprint-2/S02-17-live-run-2026-12-05.md}{OpenStack services}, DevStack, December 5
+  & Keystone, Nova, Neutron, Glance, Swift and Heat respond. A small virtual machine started. Anonymous access to Swift refused.
+  & Not a clean reinstallation. \\
+\repo{docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md}{Terraform}, DevStack, December 6
+  & Two private Swift containers created. Second apply: no change. Six network and image resources present.
+  & No machine and no application. \\
+\href{https://github.com/nine11-tech/CIRRUS/issues/37\#issuecomment-7916655218}{Photo, Swift, Kafka, recognition}, DevStack, December 21
+  & A synthetic image went through the real Keystone and Swift, then through Kafka and the recognition service. Only one event of each type and no message in error. Forbidden access correctly refused.
+  & Kafka and PostgreSQL were temporary. Image without a face, so an “incomplete” result was expected. No Kubernetes, no review and no CSV. \\
+\repo{docs/evidence/sprint-3/S03-13.md}{Scaling with the load}, temporary k3s
+  & Lag of 120 messages: from 1 to 3 instances, then back to 1 after 171 s.
+  & An idle program replaced recognition. \\
+\repo{docs/evidence/sprint-3/S03-18.md}{Gateway} and \repo{docs/evidence/sprint-3/S03-17-gateway-certificate.md}{certificate}
+  & 23 correct routing cases, 200 requests shared 100/100. 28 certificate cases as expected.
+  & Example services, local network. \\
+\repo{docs/evidence/sprint-3/S03-22-kafka-tls-k3s-2026-12-23.md}{Kafka TLS}, temporary k3s
+  & 11 cases out of 11: plaintext traffic and wrong certificate refused.
+  & Not on DevStack. \\
+\repo{docs/evidence/sprint-3/S03-16.md}{Encryption at rest}
+  & Content encrypted in Swift, no plaintext data on the closed PostgreSQL disk, wrong key refused.
+  & Disposable data and PostgreSQL 16, not version 18.7 of the project. \\
+\repo{docs/evidence/sprint-3/S03-23.md}{Recovery of PostgreSQL and Kafka}
+  & PostgreSQL recovered in about 0.3 s, by manual promotion. Kafka, with three brokers: reading resumed in about 20 s in the \repo{docs/evidence/sprint-3/S03-23.md}{first run} and about 34 s in a \href{https://github.com/nine11-tech/CIRRUS/pull/206\#issuecomment-8165175732}{later run}.
+  & A few synthetic rows. The planned version has a single instance of each. \\
+\href{https://github.com/nine11-tech/CIRRUS/pull/212}{High availability option of the Helm chart}, disposable k3s, December 29
+  & Complete sequence 25/25 and change from the simple version to the HA version 13/13. Isolation of an instance in 2 s. Over 429 samples, never more than one instance accepting writes.
+  & PR not merged, option disabled by default. A single node, not on DevStack, memory not measured. \\
+\repo{docs/evidence/sprint-3/S03-05.md}{Retries and duplicates}, temporary Kafka
+  & Duplicates ignored and invalid messages set aside.
+  & Criterion partially met. \\
+\repo{docs/evidence/sprint-3/S03-14.md}{Observability}
+  & Logs, metrics, traces and alerts linked by the same identifier.
+  & Synthetic adapters. \\
+\repo{docs/evidence/sprint-3/S03-21.md}{Helm installation}, local k3s, December 23
+  & PostgreSQL, Kafka and the gateway worked.
+  & \textbf{None of the five services started} during this test. \\
+\href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8124863284}{Helm installation of the application}, local k3s, December 27
+  & \code{helm install} finished in 5 min 20 s. Auth, Students, Attendance and its finalizer, Notifications, the reading part of Recognition, the interface, PostgreSQL and Kafka ready behind the gateway (TLS 1.3, wrong name refused). The digests of the 9 pods equal the pinned versions. The test found the loss of the Kafka topics at restart, fixed by \href{https://github.com/nine11-tech/CIRRUS/pull/210}{PR 210}.
+  & A single node, synthetic Keystone, local registry and images built before the published version \code{4615b4d}. The recognition service did not start (no node and no model). No Swift traffic. \\
+\end{longtable}
+
+\subsection{Group 3: not proven on DevStack}
+
+\begin{itemize}
+  \item \textbf{Complete application.} Neither of the two clean installations of the application that our plan requires is proven.
+  \item \textbf{Real workflow.} No complete run, from photo to CSV, on the deployed system.
+  \item \textbf{Identification of the students.} The service does not do it yet, neither on DevStack nor locally.
+  \item \textbf{Published images.} The published web image contains the old interface. No published image contains the new one.
+  \item \textbf{Loaded model.} The service does not publish the checksum of the files that are really loaded. We have no accepted evidence of the model used at run time.
+  \item \textbf{Burst of photos.} The scaling and the exact count of the jobs remain to be observed.
+  \item \textbf{Security in place.} End-to-end TLS, encryption and automatic deletion of the photos have not been verified with the application. PostgreSQL has no TLS in the current version.
+  \item \textbf{Failures and rollback.} No test on the designated PC.
+  \item \textbf{Final acceptance.} Still missing: the final performance targets, the workflow done by an outside person, the rehearsal with five speakers, the video and the test of the backup copy.
+\end{itemize}
