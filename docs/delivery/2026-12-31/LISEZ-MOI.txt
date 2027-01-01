@@ -33,6 +33,7 @@ The teacher workflow passed there on January 1, 2027, from photo to CSV,
 with synthetic data. The first run failed at the photo upload. The second run
 passed after the storage access rules were set by hand.
 This run used the old interface. The pictures show the new one, locally.
-The burst of photos and a clean reinstallation are not proven.
+In a burst rehearsal, 30 photos gave 30 results and nothing was lost.
+The automatic scaling and a clean reinstallation are not proven.
 The diagrams show the design, not a record of the deployed system.
 The demonstration video is not in this archive.

@@ -12,7 +12,7 @@ IaaS, PaaS, SaaS & Choices justified in section 2 & Design \\
 Swift storage & Private containers, separate access, expiry & Isolated tests, one DevStack run \\
 PostgreSQL & Four schemas, migrations and audit & Local, one DevStack run \\
 Kafka & Four topics, each with an error queue & Isolated tests, one DevStack run \\
-Autoscaling & KEDA, from 1 to 3 instances & Isolated test only \\
+Autoscaling & KEDA, from 1 to 3 instances & Isolated test, not on DevStack \\
 High availability & Recovery of PostgreSQL and Kafka tested separately & Isolated test, a single PC \\
 Security and GDPR & Keystone, secrets, partial TLS, data rules & Partial, no compliance claimed \\
 Observability & Logs, metrics, traces, alerts & Synthetic data \\
