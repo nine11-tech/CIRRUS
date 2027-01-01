@@ -44,10 +44,12 @@ It writes nothing and exits 2 on any of these:
 - a missing or unknown requirement, or a missing or extra field;
 - a status other than `observed` or `not_observed`;
 - an empty observation, or one over 600 characters;
-- an observation that contains a 32-character hex ID or an IPv4 address. Public evidence carries
-  no Keystone IDs or addresses, so describe them instead;
-- an evidence path that is absolute, leaves the folder, goes through a symbolic link, is not a
-  regular file, or is listed twice;
+- a 32-character hex ID or an IPv4 address in an observation, the run ID, the host ID, the
+  artifact ID, the output name or an evidence path. Public evidence carries no Keystone IDs or
+  addresses, so describe them instead;
+- an evidence path that is absolute, has a `.` or `..` segment, goes through a symbolic link, is
+  not a regular file, or is listed twice;
+- an evidence root that does not exist, or an evidence file that cannot be read;
 - an output file that already exists. One record is written per run.
 
 A `not_observed` requirement is recorded as it is, and the collector then exits 1. The S04-15

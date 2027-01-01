@@ -31,13 +31,13 @@ class BriefObservationTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
-    def run_cli(self, manifest, output="collector.json"):
+    def run_cli(self, manifest, output="collector.json", root=None, artifact_id="collector-run-1"):
         path = Path(self.tmp.name) / "manifest.json"
         path.write_text(json.dumps(manifest))
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
-            code = collector.main([str(path), "--evidence-root", str(self.root), "--output", output,
-                                   "--artifact-id", "collector-run-1"])
+            code = collector.main([str(path), "--evidence-root", str(root or self.root), "--output", output,
+                                   "--artifact-id", artifact_id])
         return code, out.getvalue(), err.getvalue()
 
     def refused(self, manifest, message):
@@ -93,6 +93,7 @@ class BriefObservationTests(unittest.TestCase):
             (("observation",), "x" * 601, "longer than 600"),
             (("observation",), "project 0123456789abcdef0123456789abcdef", "32-character hex ID"),
             (("observation",), "served on 172.24.4.34", "IPv4 address"),
+            (("observation",), "served on 172.24.4.34.", "IPv4 address"),
             (("evidence",), [], "no evidence file"),
             (("evidence",), ["logs/run.txt", "logs/run.txt"], "twice"),
             (("evidence",), ["logs/none.txt"], "does not exist"),
@@ -141,6 +142,43 @@ class BriefObservationTests(unittest.TestCase):
                 code, _, err = self.run_cli(self.manifest, output)
                 self.assertEqual(code, 2)
                 self.assertIn("directly in the evidence folder", err)
+
+    def test_missing_evidence_root_is_a_refusal(self):
+        code, out, err = self.run_cli(self.manifest, root=Path(self.tmp.name) / "absent")
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("FAIL:", err)
+        self.assertNotIn("Traceback", err)
+
+    @unittest.skipIf(os.geteuid() == 0, "root reads files whatever their mode")
+    def test_unreadable_evidence_is_a_refusal(self):
+        (self.root / "logs" / "run.txt").chmod(0)
+        self.refused(self.manifest, "FAIL:")
+
+    def test_private_values_outside_the_observation_are_refused(self):
+        hex_id = "0123456789abcdef0123456789abcdef"
+        for key in ("run_id", "host_id"):
+            with self.subTest(key=key):
+                manifest = copy.deepcopy(self.manifest)
+                manifest[key] = hex_id
+                self.refused(manifest, "32-character hex ID")
+        (self.root / "logs" / f"{hex_id}.txt").write_text("synthetic\n")
+        (self.root / "logs" / "10.0.0.5.txt").write_text("synthetic\n")
+        for name, kind in ((f"logs/{hex_id}.txt", "32-character hex ID"), ("logs/10.0.0.5.txt", "IPv4 address")):
+            with self.subTest(evidence=name):
+                manifest = copy.deepcopy(self.manifest)
+                manifest["observations"]["autoscaling"]["evidence"] = [name]
+                self.refused(manifest, kind)
+        code, out, err = self.run_cli(self.manifest, artifact_id=hex_id)
+        self.assertEqual((code, out), (2, ""))
+        self.assertIn("artifact ID contains a 32-character hex ID", err)
+        self.assertFalse((self.root / "collector.json").exists())
+
+    def test_dot_segment_cannot_list_a_file_twice(self):
+        for evidence in (["logs/run.txt", "logs/./run.txt"], ["./logs/run.txt"], ["logs/run.txt/."]):
+            with self.subTest(evidence=evidence):
+                manifest = copy.deepcopy(self.manifest)
+                manifest["observations"]["autoscaling"]["evidence"] = evidence
+                self.refused(manifest, "plain path")
 
 
 if __name__ == "__main__":

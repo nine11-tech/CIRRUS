@@ -29,7 +29,8 @@ LIVE_ORIGIN = "designated-host"
 # Public evidence must not carry Keystone IDs or addresses (team rule on #61).
 PRIVATE_VALUES = (
     (re.compile(r"(?<![0-9a-fA-F])[0-9a-fA-F]{32}(?![0-9a-fA-F])"), "a 32-character hex ID"),
-    (re.compile(r"(?<![0-9.])(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?![0-9.])"), "an IPv4 address"),
+    # A trailing "." is allowed ("on 10.0.0.5." or "10.0.0.5.txt"); a fifth number is not.
+    (re.compile(r"(?<![0-9])(?<![0-9]\.)(?:[0-9]{1,3}\.){3}[0-9]{1,3}(?!\.?[0-9])"), "an IPv4 address"),
 )
 
 
@@ -56,12 +57,16 @@ def match(value, pattern, label):
     return value
 
 
+def public(value, label):
+    for pattern, kind in PRIVATE_VALUES:
+        require(not pattern.search(value), f"{label} contains {kind}; describe it without the value")
+    return value
+
+
 def observation_note(value, label):
     require(isinstance(value, str) and value.strip(), f"{label} must contain an observation")
     require(len(value) <= MAX_NOTE, f"{label} is longer than {MAX_NOTE} characters")
-    for pattern, kind in PRIVATE_VALUES:
-        require(not pattern.search(value), f"{label} contains {kind}; describe it without the value")
-    return value.strip()
+    return public(value, label).strip()
 
 
 def requirements(policy_path):
@@ -73,18 +78,22 @@ def requirements(policy_path):
 
 def evidence_file(root, relative, label):
     require(isinstance(relative, str) and re.fullmatch(PATH, relative), f"invalid {label}")
-    path = PurePosixPath(relative)
-    require(not path.is_absolute() and ".." not in path.parts and "." not in path.parts,
+    # Check the raw segments: PurePosixPath drops "." and would hide a duplicate name.
+    require(not {".", ".."} & set(relative.split("/")),
             f"{label} must be a plain path inside the evidence folder")
+    public(relative, label)
     current = root
-    for part in path.parts:
+    for part in PurePosixPath(relative).parts:
         current = current / part
         info = os.lstat(current) if os.path.lexists(current) else None
         require(info is not None, f"{label} does not exist")
         require(not stat.S_ISLNK(info.st_mode), f"{label} goes through a symbolic link")
     require(stat.S_ISREG(info.st_mode), f"{label} is not a regular file")
+    # O_NOFOLLOW and fstat: a link swapped in after the lstat checks is not followed.
+    descriptor = os.open(current, os.O_RDONLY | os.O_NOFOLLOW)
+    require(stat.S_ISREG(os.fstat(descriptor).st_mode), f"{label} is not a regular file")
     digest = hashlib.sha256()
-    with open(current, "rb") as handle:
+    with os.fdopen(descriptor, "rb") as handle:
         for block in iter(lambda: handle.read(1 << 20), b""):
             digest.update(block)
     return digest.hexdigest()
@@ -94,8 +103,8 @@ def collect(manifest, root, expected):
     fields(manifest, "manifest", "schema_version run_id host_id commit observations")
     require(type(manifest["schema_version"]) is int and manifest["schema_version"] == 1,
             "unsupported manifest schema version")
-    match(manifest["run_id"], IDENT, "run ID")
-    match(manifest["host_id"], IDENT, "host ID")
+    public(match(manifest["run_id"], IDENT, "run ID"), "run ID")
+    public(match(manifest["host_id"], IDENT, "host ID"), "host ID")
     match(manifest["commit"], COMMIT, "commit")
     observations = manifest["observations"]
     require(isinstance(observations, dict), "observations must be an object")
@@ -128,9 +137,10 @@ def main(argv=None):
     try:
         root = args.evidence_root.resolve(strict=True)
         require(root.is_dir(), "the evidence root is not a folder")
-        match(args.artifact_id, IDENT, "artifact ID")
+        public(match(args.artifact_id, IDENT, "artifact ID"), "artifact ID")
         require(re.fullmatch(r"[A-Za-z0-9_.-]+", args.output) and args.output not in (".", ".."),
                 "the output must be a file name directly in the evidence folder")
+        public(args.output, "the output name")
         output = PurePosixPath(args.output)
         target = root / output.name
         require(not os.path.lexists(target), "the output already exists; collect into a new file")
@@ -147,6 +157,10 @@ def main(argv=None):
             handle.write(data)
     except ManifestError as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
+        return 2
+    except OSError as exc:
+        # A missing root or an unreadable file is a refusal, never exit 1 (not observed).
+        print(f"FAIL: {exc.strerror or 'operating system error'}: {exc.filename or 'a file'}", file=sys.stderr)
         return 2
     not_observed = sorted(item for item, value in record.items() if value["status"] != "observed")
     fragment = {
