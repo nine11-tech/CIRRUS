@@ -102,9 +102,9 @@ from the repository root.
 | Command | Expected result |
 | --- | --- |
 | `npm run typecheck` | Both TypeScript configurations pass. |
-| `npm run test:unit` | 156 tests pass across 7 files, including the REST client contract tests. |
+| `npm run test:unit` | 193 tests pass across 9 files, including the REST client contract tests. |
 | `npm run build` | Vite writes `dist/`. The existing JavaScript chunk-size warning is non-fatal. |
-| `npm run test:e2e` | 45 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
+| `npm run test:e2e` | 56 tests pass. The script rebuilds and Playwright starts and stops the production preview at `http://127.0.0.1:4173`. The main teacher test checks the suggested filename and compares the actual browser download byte-for-byte with the golden CSV. |
 
 ## 4. Launch and walk through the synthetic session
 
@@ -192,6 +192,30 @@ usual runtime selection.
   confirmation, and finalization requires a separate reason. If the export
   differs, check that you compared the new download and used the mixed sample
   and all fixture decisions in official-roster order.
+
+## Acceptance report contract (v1)
+
+Run `npm run test:acceptance` from `apps/web` for the positive fixture and
+`npm run test:acceptance -- --flip-pa` for the negative check. Read the new
+JSON report at `.local/acceptance/report.json` from the repository root or
+at the supplied `--report` path.
+
+For a failed `--flip-pa` run (`fault == "flip_pa"`), detection requires all
+three conditions:
+
+- `result.reason == "csv_mismatch"`
+- `csv.exactMatch == false`
+- `csv.downloadedSha256` is a valid SHA-256 digest different from `csv.expectedSha256`.
+
+Exit code 1 alone proves nothing about detection. A browser startup failure
+can also exit 1 with `fixture_check_failed` and a null comparison.
+
+Failed runs keep available Playwright traces and screenshots under
+`.local/acceptance/playwright-*/results/`, even with a custom report path.
+The runner prints the directory on failure and removes its own scratch
+directory on success. Keep diagnostics local.
+
+Ismail's pinned hosted web job (#155) will cover these checks after the freeze.
 
 ## Classroom photo mock
 

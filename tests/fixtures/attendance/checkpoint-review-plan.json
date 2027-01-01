@@ -1,0 +1,41 @@
+{
+  "module_id": "synthetic-module",
+  "reason": "Synthetic review: every decision was made by the teacher, not by recognition",
+  "finalization_reason": "Synthetic teacher authorizes the reviewed roster for export",
+  "decisions": [
+    {
+      "student_id": "SYN-003",
+      "status": "P",
+      "reason": "Present: entered by the teacher for the synthetic run"
+    },
+    {
+      "student_id": "SYN-001",
+      "status": "P",
+      "reason": "Present: entered by the teacher for the synthetic run"
+    },
+    {
+      "student_id": "SYN-006",
+      "status": "A",
+      "reason": "Absent: entered by the teacher for the synthetic run"
+    },
+    {
+      "student_id": "SYN-002",
+      "status": "P",
+      "reason": "Present: entered by the teacher for the synthetic run"
+    },
+    {
+      "student_id": "SYN-005",
+      "status": "P",
+      "reason": "Present: entered by the teacher for the synthetic run"
+    },
+    {
+      "student_id": "SYN-004",
+      "status": "A",
+      "reason": "Absent: entered by the teacher for the synthetic run"
+    }
+  ],
+  "default_resolution": {
+    "student_id": null,
+    "reason": "Generated face, not linked to a student"
+  }
+}
