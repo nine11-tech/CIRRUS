@@ -72,24 +72,6 @@ single-link file the service owns, as its credential loaders require. */ -}}
 set -eu; umask 0377{{ range $env, $ref := . }}; rm -f /run/cirrus/secrets/{{ lower $env }}; cat /run/cirrus/secret-sources/{{ lower $env }}/value > /run/cirrus/secrets/{{ lower $env }}{{ end }}
 {{- end -}}
 
-{{- define "cirrus.env" -}}
-{{- $component := .component -}}
-{{- range $name, $value := .env }}
-{{- if regexMatch "(?i)(password|passwd|secret|token|credential|api_?key|private_?key)" $name }}
-{{- fail (printf "%s: env %s looks like a credential; reference a Secret through secretEnv" $component $name) }}
-{{- end }}
-- name: {{ $name }}
-  value: {{ $value | toString | quote }}
-{{- end }}
-{{- range $name, $ref := .secretEnv }}
-- name: {{ $name }}
-  valueFrom:
-    secretKeyRef:
-      name: {{ required (printf "%s: secretEnv %s needs the Secret name" $component $name) $ref.name }}
-      key: {{ required (printf "%s: secretEnv %s needs the Secret key" $component $name) $ref.key }}
-{{- end }}
-{{- end -}}
-
 {{- define "cirrus.postgresCaMount" -}}
 - name: postgres-ca
   mountPath: /etc/cirrus/postgres-ca
@@ -112,4 +94,22 @@ set -eu; umask 0377{{ range $env, $ref := . }}; rm -f /run/cirrus/secrets/{{ low
   value: /etc/cirrus/postgres-ca/ca.crt
 - name: PGGSSENCMODE
   value: disable
+{{- end -}}
+
+{{- define "cirrus.env" -}}
+{{- $component := .component -}}
+{{- range $name, $value := .env }}
+{{- if regexMatch "(?i)(password|passwd|secret|token|credential|api_?key|private_?key)" $name }}
+{{- fail (printf "%s: env %s looks like a credential; reference a Secret through secretEnv" $component $name) }}
+{{- end }}
+- name: {{ $name }}
+  value: {{ $value | toString | quote }}
+{{- end }}
+{{- range $name, $ref := .secretEnv }}
+- name: {{ $name }}
+  valueFrom:
+    secretKeyRef:
+      name: {{ required (printf "%s: secretEnv %s needs the Secret name" $component $name) $ref.name }}
+      key: {{ required (printf "%s: secretEnv %s needs the Secret key" $component $name) $ref.key }}
+{{- end }}
 {{- end -}}

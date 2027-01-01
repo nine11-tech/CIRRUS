@@ -179,7 +179,7 @@
     },
     "postgres": {
       "type": "object",
-      "required": ["enabled", "image", "pool", "database", "user", "superuserPasswordRef", "uid", "storage", "resources"],
+      "required": ["enabled", "tls", "image", "pool", "database", "user", "superuserPasswordRef", "uid", "storage", "resources"],
       "properties": {
         "enabled": {"type": "boolean"},
         "image": {"$ref": "#/definitions/image"},

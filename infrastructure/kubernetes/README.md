@@ -746,9 +746,16 @@ In the release namespace, create a TLS Secret containing `tls.crt` and `tls.key`
 and a ConfigMap with the issuing CA in `ca.crt`. Set
 `postgres.tls.enabled=true`, `postgres.tls.serverSecret` and
 `postgres.tls.caConfigMap` in the release override. Keep the private key and DSNs
-outside Git. The server key is mounted read-only, root-owned and group-readable
-by the PostgreSQL pod. Replace the Secret and restart the StatefulSet when
-rotating the server key or certificate.
+outside Git. Only the init container mounts the two Secret fields. It copies
+them as the PostgreSQL user into a memory-backed volume with mode 0400 per
+file. The server mounts the copies read-only at `/run/cirrus/secrets`. Replace
+the Secret and restart the StatefulSet when rotating the server key or certificate.
+
+This switch requires `postgres.enabled=true`. The chart rejects combining it
+with `ha.enabled=true`. The HA tier in #212 has its own TLS settings. Keep
+the single-instance switch off for HA. Neither setting changes the running
+checkpoint Y. Provision the additional TLS Secret and CA ConfigMap separately
+from the default deployment kit before enabling the single-instance switch.
 
 Before enabling the listener, configure every database service DSN Secret
 with `host=cirrus-postgres sslmode=verify-full gssencmode=disable
@@ -758,6 +765,15 @@ file. The migrations and role setup Jobs get the equivalent libpq settings
 from the chart. The server admits TCP only through TLS and SCRAM, for both
 IPv4 and IPv6. The filesystem Unix socket remains local to the server pod.
 Coordinate enabling server and client settings in one maintenance window.
+Check all six service DSNs privately. Helm only sees the references to them.
+
+For an offline rehearsal, run `make k8s-render` to check the baseline and
+the [TLS overlay](fixtures/values-postgres-tls.yaml), then
+`python3 -B scripts/checks/postgres_tls_check.py` with Docker. The latter
+runs the rendered installer and PostgreSQL entrypoint as the pod user on
+empty tmpfs with synthetic credentials and no external network. It checks
+file ownership, TLS negotiation, plaintext refusal and wrong-host and
+wrong-CA failures. It cannot verify Kubernetes mounts or the real host.
 
 From an authorized client with a scoped synthetic login, confirm a connection
 using the CA and DNS name and query
