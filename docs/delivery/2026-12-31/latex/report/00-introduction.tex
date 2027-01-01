@@ -10,21 +10,20 @@ The official roster stays the reference.
 A face that is missing or detected twice decides nothing: the teacher always makes the decision.
 
 \textbf{Status on January 1, 2027: one complete run on DevStack, with synthetic data.} The teacher workflow passed from the photo to the CSV (\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269942506}{output}).
-The demonstration in this archive is separate. It runs in the browser, with fictional students and scripted responses.
-It produces six rows in the official order: four present and two absent.
+The archive also has two demonstrations of the new interface: a video made on DevStack, and a local gallery with scripted responses.
+Both give six rows in the official order: four present and two absent.
 Three limits must be known from the start:
 
 \begin{itemize}
-  \item \textbf{Recognition does not identify the students yet.} The service finds faces, but it reports them all as “unknown”. On DevStack, it found two faces and matched none. The names visible in the demonstration are scripted.
+  \item \textbf{Recognition does not identify the students yet.} The service finds faces, but it reports them all as “unknown”. On DevStack, it found two faces and matched none. The names suggested in the local gallery are scripted.
   \item \textbf{The proof on DevStack is partial.} The application was installed once. The first teacher run failed, and the second passed after a manual correction (section 6). The automatic scaling and a clean reinstallation are not proven.
   \item \textbf{PostgreSQL has no TLS in the current version.} Kafka is configured with TLS.
 \end{itemize}
 
-% Final export of the synthetic demonstration
-% NEW UI PICTURES: this picture is the local demonstration. Change it only after a run of the new interface on DevStack, with proof.
-\screenshot[height=56mm]{17-export-success}{0 120 1440 1000}
+% Final export of the demonstration on DevStack
+\screenshot[height=56mm]{devstack-11-csv-export}{0 0 1440 900}
 
-\note{Local demonstration, with the new interface of PR 218. The run on DevStack used the old interface.}
+\note{Demonstration on DevStack, January 1, 2027, with the new interface of PR 218. This is not the acceptance run, which used the old interface. The identifiers are hidden.}
 
 \subsection{The team}
 
