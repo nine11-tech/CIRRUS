@@ -189,17 +189,63 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm run test:unit
-      # S04-07: the runner tests need Git and Python 3, both on the hosted runner.
-      # Skipped only before the runner lands; once it exists its tests must exist too.
-      - name: Acceptance runner tests
+      # S04-07: the runner tests need Git, Python 3, OpenSSL, Chromium and certutil. The
+      # pinned Playwright image has the first four; certutil comes from libnss3-tools at the
+      # image's own libnss3 version, checksum-verified (infrastructure/versions.toml,
+      # ci.libnss3-tools). Skipped only before the runner lands; once it exists its tests
+      # must exist too.
+      - name: Fetch checksum-pinned certutil (libnss3-tools 2:3.98-1ubuntu0.3)
         if: hashFiles('apps/web/scripts/run-acceptance.mjs') != ''
+        run: |
+          set -euo pipefail
+          arch="$(dpkg --print-architecture)"
+          case "$arch" in
+            amd64) deb_sha256=0bb7919188cb21d3bfba5d45b5aa45848aa61b92ced34ff3f8ecda7b92d788c0 ;;
+            arm64) deb_sha256=f6f1f244dcf90322f2c8733589c35ee0c66f647ea065b1ac9f5452afe110c4dd ;;
+            *) echo "::error::no libnss3-tools pin for $arch"; exit 1 ;;
+          esac
+          curl --fail --silent --show-error --location \
+            "https://launchpad.net/ubuntu/+archive/primary/+files/libnss3-tools_3.98-1ubuntu0.3_${arch}.deb" \
+            --output "$RUNNER_TEMP/libnss3-tools.deb"
+          printf '%s  %s\n' "$deb_sha256" "$RUNNER_TEMP/libnss3-tools.deb" | sha256sum --check
+          dpkg-deb --extract "$RUNNER_TEMP/libnss3-tools.deb" "$RUNNER_TEMP/nss-tools"
+          mkdir "$RUNNER_TEMP/acceptance"
+      - name: Acceptance runner tests in the pinned Playwright image
+        if: hashFiles('apps/web/scripts/run-acceptance.mjs') != ''
+        # Same container as the browser tests below. CIRRUS_ACCEPTANCE_REQUIRE_TLS_TOOLS=1
+        # turns a missing certutil or Chromium into a failure, and the TAP summary must show
+        # no skipped or todo tests: the runner tests have no intentional skips.
         run: |
           set -euo pipefail
           if [ ! -f scripts/run-acceptance.test.mjs ]; then
             echo "::error file=apps/web/scripts/run-acceptance.test.mjs::run-acceptance.mjs exists but its tests are missing"
             exit 1
           fi
-          node --test scripts/run-acceptance.test.mjs
+          node_home="$(dirname "$(dirname "$(command -v node)")")"
+          docker run --rm --shm-size=1g --user "$(id -u):$(id -g)" \
+            --cap-drop ALL --cap-add SYS_CHROOT --security-opt no-new-privileges \
+            --security-opt "seccomp=$GITHUB_WORKSPACE/.github/seccomp/playwright-chromium.json" \
+            --env CI=true --env HOME=/tmp/home \
+            --env PATH=/opt/node/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin \
+            --env CIRRUS_CERTUTIL_PATH=/opt/nss-tools/usr/bin/certutil \
+            --env CIRRUS_ACCEPTANCE_REQUIRE_TLS_TOOLS=1 \
+            --volume "$node_home:/opt/node:ro" \
+            --volume "$RUNNER_TEMP/nss-tools:/opt/nss-tools:ro" \
+            --volume "$RUNNER_TEMP/acceptance:/results" \
+            --volume "$GITHUB_WORKSPACE:/work" --workdir /work/apps/web \
+            "$PLAYWRIGHT_IMAGE" \
+            sh -c 'test "$(dpkg-query --show --showformat="\${Version}" libnss3)" = 2:3.98-1ubuntu0.3 &&
+              node --test --test-reporter=spec --test-reporter-destination=stdout \
+                --test-reporter=tap --test-reporter-destination=/results/runner.tap scripts/run-acceptance.test.mjs'
+          summary="$(grep -E '^# (tests|pass|fail|cancelled|skipped|todo) [0-9]+$' "$RUNNER_TEMP/acceptance/runner.tap")"
+          echo "$summary"
+          for line in '# fail 0' '# cancelled 0' '# skipped 0' '# todo 0'; do
+            if ! grep -qxF -- "$line" <<<"$summary"; then
+              echo "::error file=apps/web/scripts/run-acceptance.test.mjs::acceptance runner tests: expected '$line'"
+              exit 1
+            fi
+          done
+          grep -qxE '# tests [1-9][0-9]*' <<<"$summary"
       - name: Browser tests in the pinned Playwright image
         # Node 24.21.0 and npm 12.2.0 from setup-node are mounted read-only; Chromium comes
         # from the image. The runner's UID owns the workspace, so the tests run as that UID,

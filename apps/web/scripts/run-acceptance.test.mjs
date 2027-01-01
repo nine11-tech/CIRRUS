@@ -824,9 +824,21 @@ function makeIpOnlyCa(directory, name, address) {
 
 const certutilMissing = spawnSync(process.env.CIRRUS_CERTUTIL_PATH || "certutil", ["-H"]).error !== undefined;
 const chromiumMissing = !existsSync(process.env.CIRRUS_CHROMIUM_PATH || chromium.executablePath());
+const tlsToolsMissing = [certutilMissing && "certutil is not installed", chromiumMissing && "Chromium is not installed"]
+  .filter(Boolean);
+// CI sets CIRRUS_ACCEPTANCE_REQUIRE_TLS_TOOLS=1: there the TLS test never skips, so a missing tool fails the run.
+const tlsToolsRequired = process.env.CIRRUS_ACCEPTANCE_REQUIRE_TLS_TOOLS === "1";
+const tlsSkip = ({ required, missing }) => (!required && missing.length > 0 ? missing.join("; ") : false);
+
+test("TLS: where CIRRUS_ACCEPTANCE_REQUIRE_TLS_TOOLS=1, a missing certutil or Chromium fails instead of skipping", () => {
+  assert.equal(tlsSkip({ required: false, missing: ["certutil is not installed"] }), "certutil is not installed");
+  assert.equal(tlsSkip({ required: true, missing: ["certutil is not installed", "Chromium is not installed"] }), false);
+  assert.equal(tlsSkip({ required: false, missing: [] }), false);
+  if (tlsToolsRequired) assert.deepEqual(tlsToolsMissing, [], "CI must provide certutil and Chromium to the runner tests");
+});
 
 test("TLS: Node and Chromium each verify an IP-only CA, and refuse a wrong CA and a wrong address", {
-  skip: (certutilMissing && "certutil is not installed") || (chromiumMissing && "Chromium is not installed"),
+  skip: tlsSkip({ required: tlsToolsRequired, missing: tlsToolsMissing }),
 }, async () => {
   await withDirectory(async (directory) => {
     const gateway = makeIpOnlyCa(directory, "gateway-ca", "127.0.0.1");
