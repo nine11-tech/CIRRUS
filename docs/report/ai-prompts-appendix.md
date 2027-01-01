@@ -7,9 +7,10 @@ It does not invent a detailed Terraform prompt or
 claim to reproduce the complete conversation. S02-18 evidence was merged through
 PR #131. Issue #36 was subsequently closed with an
 [explicit prompt-provenance deviation](https://github.com/nine11-tech/CIRRUS/issues/36#issuecomment-7853784396),
-not recovery of the missing prompts. On 1 January 2027 the inputs of the 6 December
-Terraform runs were found in the operator's local session records. They are quoted in
-"Inputs of the 6 December Terraform runs" below. Final S04-14 acceptance remains pending
+not recovery of the missing prompts. On 1 January 2027 the operator reported the inputs
+of the 6 December Terraform runs from private local session records. They are quoted in
+"Inputs of the 6 December Terraform runs" below, which says which items the committed
+evidence confirms. Final S04-14 acceptance remains pending
 review of this appendix and its separately recorded provenance limitations.
 
 ## What was actually asked
@@ -44,12 +45,14 @@ prompts: validate and plan, apply the inspected saved plan, then re-apply to
 check idempotency. These commands are not presented as text the user typed to
 the assistant.
 
-### Inputs of the 6 December Terraform runs (recovered 1 January 2027)
+### Inputs of the 6 December Terraform runs (operator-reported, 1 January 2027)
 
 The S02-18 runs (apply at 02:39:50 UTC on 6 December) were driven by one assistant
 **goal**: a standing task that the assistant pursues on its own, asking the operator when
 it needs something. The operator's local session records of 5 and 6 December contain
-these inputs. No other operator prompt of those two days mentions Terraform.
+these inputs. According to those records, no other operator prompt of those two days
+mentions Terraform. The search of 18 December (#36) looked for a Terraform prompt and found
+none. There was none: the run followed a goal and short answers.
 
 1. **2026-12-05 18:57:56 UTC, operator prompt:** “oki give me the plan for whats next”
 2. **2026-12-05 19:02:20 UTC, goal set by the operator:** the assistant's answer to prompt 1
@@ -67,12 +70,22 @@ these inputs. No other operator prompt of those two days mentions Terraform.
    - 2026-12-06 02:04:44 UTC: the Windows `Get-Volume` reading (110,555,688,960 bytes free)
      and “NO i want to complete all my task as soon as possible”
 
-The VM's private address is masked. These are the genuine inputs. There was no separate,
-detailed Terraform prompt, and none is reconstructed here. The commands in the S02-18 live
-report are what the assistant ran under this goal.
-Source of every item in this section: the operator's local session records, read on
-1 January 2027; the records themselves stay private. Whether this completes the
-Terraform-prompt part of S04-14 AC1 is for the reviewers to decide on #75.
+The VM's private address is masked. No Terraform prompt is reconstructed here. The
+commands in the S02-18 live report are what the assistant ran under this goal.
+
+**Source of each item.** All of them come from the operator's local session records, read on
+1 January 2027. The records stay private, so reviewers have not seen them.
+- **Also in committed evidence:**
+  - prompt 1 appears word for word, with the same time, in the
+    [archive](../evidence/sprint-2/S02-18-prompt-log-2026-12-06.md) (committed on 6 December);
+  - the `Get-Volume` value (110,555,688,960 bytes) and the apply time (02:39:50 UTC) match
+    the [live report](../evidence/sprint-2/S02-18-live-terraform-2026-12-06.md) and its JSON;
+  - "At least 100 GiB free" matches the 100 GiB floor of both readiness checks.
+- **Operator-reported only:** the goal text, the 00:09:59 answers, the 02:04:44 sentence, and
+  the statement that no other prompt of those days mentions Terraform.
+
+Whether this completes the Terraform-prompt part of S04-14 AC1 is for the reviewers to
+decide on #75.
 
 For Swift, the report records the approved `cirrus-photos` and
 `cirrus-references` containers, private ACLs, anonymous GET denial and a no-change

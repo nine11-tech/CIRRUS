@@ -151,6 +151,7 @@
     "relevant_user_prompt_excerpts_included": false,
     "s02_17_december_5_excerpts_included": true,
     "s02_18_december_6_original_prompts_recovered": false,
+    "december_6_inputs_operator_reported_2027_01_01": "a goal and short answers, reported by the operator from private local session records; quoted in docs/report/ai-prompts-appendix.md; not in the committed archive",
     "reconstructed_prompt_intent_included": true,
     "reconstructed_prompt_label": "S02-17 context reconstructed after the fact; not verbatim and not S02-18 Terraform prompts",
     "complete_chat_transcript_included": false,

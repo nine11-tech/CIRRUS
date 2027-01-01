@@ -160,6 +160,13 @@ They are not the original prompts for this 6 December Terraform run, which
 were not recovered. That archive is distinct from the shell commands below; it does
 not include system/developer instructions, model reasoning, or credentials.
 
+**Later note (1 January 2027):** the operator reported the inputs of the 6 December
+runs from private local session records. They are a goal and short answers, not a
+separate Terraform prompt. The appendix quotes them and says which items the committed
+evidence confirms: [Inputs of the 6 December Terraform runs](../../report/ai-prompts-appendix.md#inputs-of-the-6-december-terraform-runs-operator-reported-1-january-2027).
+They are not in this committed archive. The statements above are kept as the record of
+what was known before.
+
 The following command sequence records the actual reproducible Terraform inputs
 and gates used. The cloud profile name is safe to identify; its credential values
 and the `clouds.yaml` contents are intentionally excluded.
