@@ -1,6 +1,6 @@
-.PHONY: postgresql-restore-check ha-postgresql ha-attendance ha-kafka setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
+.PHONY: postgresql-restore-check ha-postgresql ha-attendance ha-kafka ha-postgres-live setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
-	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-tls-check gateway-config \
+	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render release-rehearsal gateway-check gateway-tls-check gateway-config \
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
 	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check burst-check tls-check observability-check \
 	web-image-config web-image web-image-release service-images-config service-images publish-service-images \
@@ -52,6 +52,8 @@ ha-attendance:
 	python3 -B -m scripts.checks.s03_23_attendance_rehearsal
 ha-kafka:
 	python3 -B scripts/checks/ha_kafka.py
+ha-postgres-live:
+	python3 -B scripts/checks/ha_postgres_live.py
 ci:
 	python3 scripts/checks/ci_gate.py
 ci-fixtures:
@@ -73,6 +75,11 @@ autoscaling-check:
 	python3 -B scripts/checks/recognition_autoscaling.py --schema
 keda-live-check:
 	bash scripts/kubernetes/keda_live_check.sh
+.PHONY: replica-recovery-check replica-recovery-live
+replica-recovery-check:
+	python3 -B scripts/checks/replica_recovery.py --schema
+replica-recovery-live:
+	python3 -B scripts/kubernetes/replica_recovery_live.py
 burst-check:
 	python3 -B scripts/checks/burst_evidence.py
 # Run as root (sudo). PYTHON names the interpreter with the Kafka client (e.g. .venv/bin/python);
@@ -144,6 +151,8 @@ release-service-images:
 	python3 -B scripts/build/publish_service_images.py --commit "$(COMMIT)"$(foreach image,$(ALSO), --also $(image))
 observability-check:
 	python3 -B -m scripts.observability.rehearsal
+release-rehearsal:
+	python3 -B scripts/release/rehearse.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 up-data up-events up-full:

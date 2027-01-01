@@ -1,0 +1,54 @@
+{
+  "apiVersion": "keda.sh/v1alpha1",
+  "kind": "ScaledObject",
+  "metadata": {
+    "name": "cirrus-replica-sample",
+    "labels": {
+      "app.kubernetes.io/name": "replica-sample",
+      "app.kubernetes.io/part-of": "cirrus",
+      "app.kubernetes.io/component": "autoscaling"
+    },
+    "annotations": {
+      "replica-recovery.cirrus/evidence": "S04-02",
+      "replica-recovery.cirrus/bounds-from": "infrastructure/kubernetes/autoscaling/recognition-scaledobject.yaml"
+    }
+  },
+  "spec": {
+    "scaleTargetRef": {
+      "apiVersion": "apps/v1",
+      "kind": "Deployment",
+      "name": "cirrus-replica-sample"
+    },
+    "minReplicaCount": 1,
+    "maxReplicaCount": 3,
+    "pollingInterval": 15,
+    "cooldownPeriod": 300,
+    "advanced": {
+      "restoreToOriginalReplicaCount": false,
+      "horizontalPodAutoscalerConfig": {
+        "behavior": {
+          "scaleUp": {
+            "stabilizationWindowSeconds": 0,
+            "selectPolicy": "Max",
+            "policies": [{"type": "Pods", "value": 2, "periodSeconds": 15}]
+          },
+          "scaleDown": {
+            "stabilizationWindowSeconds": 120,
+            "selectPolicy": "Max",
+            "policies": [{"type": "Pods", "value": 1, "periodSeconds": 60}]
+          }
+        }
+      }
+    },
+    "triggers": [
+      {
+        "type": "kubernetes-workload",
+        "name": "synthetic-load-pods",
+        "metadata": {
+          "podSelector": "replica-recovery.cirrus/role=load",
+          "value": "1"
+        }
+      }
+    ]
+  }
+}
