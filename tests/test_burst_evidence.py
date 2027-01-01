@@ -187,6 +187,80 @@ class BurstEvidenceTests(unittest.TestCase):
         self.assertEqual(problems, [])
         self.assertEqual((summary['duplicates'], record['completed_jobs']), (2, 36))
 
+    # Faceless synthetic photos: the worker publishes "incomplete" (no face found) for each one.
+    def faceless(self, outcome='incomplete'):
+        self.capture['plan']['expected_outcome'] = 'incomplete'
+        self.capture['outcomes'] = [dict(o, outcome=outcome) for o in self.capture['outcomes']]
+
+    def test_a_faceless_burst_passes_when_the_plan_expects_incomplete(self):
+        self.faceless()
+        problems, record, summary = burst.check(self.capture)
+        self.assertEqual(problems, [])
+        self.assertEqual((summary['expected'], summary['completed'], summary['incomplete'], summary['lost'],
+                          summary['failed_or_dlq']), ('incomplete', 0, 36, 0, 0))
+        self.assertEqual((record['submitted_jobs'], record['completed_jobs'], record['lost_jobs']), (36, 36, 0))
+
+    def test_the_faceless_record_passes_the_release_verifier(self):
+        self.faceless()
+        record = burst.check(self.capture)[1]
+        report = json.loads(COMPLETE_REPORT.read_text(encoding='utf-8'))
+        report['burst'] = record
+        with tempfile.TemporaryDirectory(prefix='cirrus-burst-test-') as folder:
+            path = Path(folder) / 'report.json'
+            path.write_text(json.dumps(report), encoding='utf-8')
+            run = subprocess.run([sys.executable, str(RELEASE_CLI), '--mode', 'fixture', '--report', str(path)],
+                                 cwd=burst.ROOT, capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
+
+    def test_incomplete_outcomes_fail_when_the_plan_expects_completed(self):
+        # The rehearsal of #61: faceless photos checked against the default plan.
+        self.capture['outcomes'] = [dict(o, outcome='incomplete') for o in self.capture['outcomes']]
+        self.assertFails('36 photo(s) ended "incomplete"; the plan expects "completed" for every photo')
+        self.assertEqual(burst.check(self.capture)[2]['incomplete'], 36)
+        self.assertIsNone(burst.check(self.capture)[1])
+
+    def test_one_incomplete_photo_fails_a_completed_plan(self):
+        self.capture['outcomes'] = [dict(o, outcome='incomplete') if o['photo_id'] == 'burst-photo-07' else o
+                                    for o in self.capture['outcomes']]
+        self.assertFails('1 photo(s) ended "incomplete"; the plan expects "completed" for every photo, '
+                         'e.g. burst-photo-07')
+
+    def test_a_completed_photo_fails_a_faceless_plan(self):
+        self.faceless()
+        self.capture['outcomes'] = [dict(o, outcome='completed') if o['photo_id'] == 'burst-photo-11' else o
+                                    for o in self.capture['outcomes']]
+        self.assertFails('1 photo(s) ended "completed"; the plan expects "incomplete" for every photo, '
+                         'e.g. burst-photo-11')
+
+    def test_failures_and_losses_still_fail_a_faceless_plan(self):
+        cases = (
+            ('dlq', '1 photo(s) failed or went to the DLQ, e.g. burst-photo-30'),
+            ('failed', '1 photo(s) failed or went to the DLQ, e.g. burst-photo-30'),
+            (None, '1 accepted photo(s) have no terminal outcome (lost), e.g. burst-photo-30'),
+        )
+        for outcome, message in cases:
+            with self.subTest(outcome=outcome):
+                self.capture = capture()
+                self.faceless()
+                rows = self.capture['outcomes']
+                self.capture['outcomes'] = ([o for o in rows if o['photo_id'] != 'burst-photo-30'] if outcome is None
+                                            else [dict(o, outcome=outcome) if o['photo_id'] == 'burst-photo-30'
+                                                  else o for o in rows])
+                self.assertFails(message)
+                self.assertIsNone(burst.check(self.capture)[1])
+
+    def test_incomplete_and_completed_for_one_photo_conflict(self):
+        self.faceless()
+        self.capture['outcomes'].append({'photo_id': 'burst-photo-03', 'outcome': 'completed',
+                                         'at': '2030-01-03T19:02:00Z'})
+        self.assertFails('1 photo(s) have conflicting outcomes, e.g. burst-photo-03')
+
+    def test_a_faceless_plan_still_needs_lag_above_the_threshold(self):
+        self.faceless()
+        for s in self.capture['samples']:
+            s['lag'] = min(s['lag'], 1)
+        self.assertFails('lag never rose above the threshold 10; not a burst')
+
     def test_an_automatic_finalization_fails(self):
         self.capture['finalized_sessions'] = ['burst-session-1']
         self.assertFails('finalization must wait for a human reviewer')
@@ -205,6 +279,8 @@ class BurstEvidenceTests(unittest.TestCase):
             (('samples', 0, 'lag'), -1, 'samples[0].lag must be at least 0'),
             (('samples', 0, 'lag'), True, 'samples[0].lag must be int'),
             (('outcomes', 0, 'outcome'), 'done', 'outcomes[0].outcome must be one of'),
+            (('plan', 'expected_outcome'), 'failed', 'plan.expected_outcome must be one of completed, incomplete'),
+            (('plan', 'expected_outcome'), 'dlq', 'plan.expected_outcome must be one of completed, incomplete'),
             (('accepted', 0, 'photo_id'), 'a b', 'accepted[0].photo_id must be a plain identifier'),
         )
         for path, value, message in cases:

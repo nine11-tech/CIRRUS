@@ -117,12 +117,12 @@ A capture is one JSON object, `schema_version` 2, `kind` `cirrus-s03-24-burst-ca
 | Field | Content |
 | --- | --- |
 | `origin`, `commit`, `host_id` | `designated-host` or `fixture`, the full candidate commit, the sanitized host ID |
-| `plan` | The authorized, bounded workload: `photos`, `rate_per_minute`, `started_at` (UTC), `timeout_seconds` |
+| `plan` | The authorized, bounded workload: `photos`, `rate_per_minute`, `started_at` (UTC), `timeout_seconds`, and optionally `expected_outcome` (`completed`, the default, or `incomplete`) |
 | `scaler` | `topic`, `consumer_group`, `lag_threshold`, `min_replicas`, `max_replicas` as deployed |
 | `samples` | `{at, lag, ready_replicas}` for the `recognition` group on `photo.stored`, from before the first upload through the drain, at most 60 s apart |
 | `accepted` | `{photo_id, at}` for every upload Attendance acknowledged with 201, from the uploader's own record, not from Kafka |
 | `published` | `{photo_id, at}` for every `photo.stored` record of the burst sessions (first one per photo) |
-| `outcomes` | `{photo_id, outcome, at}` for every terminal outcome seen: `completed`, `failed` or `dlq`, repeats included |
+| `outcomes` | `{photo_id, outcome, at}` for every terminal outcome seen: `completed`, `incomplete`, `failed` or `dlq`, repeats included |
 | `finalized_sessions` | Sessions finalized during the burst window. Must be empty |
 | `export_sha256` | SHA-256 of the reviewed P/A export |
 
@@ -137,11 +137,19 @@ It fails unless:
   within the timeout;
 - the samples cover the whole workload: the last one is no earlier than the last
   upload, publication and outcome;
-- every accepted photo has exactly one kind of outcome, `completed`, within the timeout,
-  and no outcome names a photo that wasn't accepted. A repeated `completed` is counted as
-  a duplicate, not a loss;
+- every accepted photo has exactly one kind of outcome within the timeout, and it is the
+  plan's `expected_outcome`; no photo failed or went to the DLQ, and no outcome names a
+  photo that wasn't accepted. A repeated outcome is counted as a duplicate, not a loss;
 - no session was finalized;
 - the export is the tracked golden CSV.
+
+`expected_outcome` is `completed` unless the plan sets `incomplete`. Recognition publishes
+`incomplete` for a photo in which it finds no face (`services/recognition/runtime.py`),
+and the uploader sends only faceless synthetic photos, so a burst of them expects
+`incomplete`. That burst shows queueing, scaling, drain and per-photo accounting: every
+photo was processed once, none failed, none was lost. It does not show recognition
+accuracy; the golden workflow covers that. In the release `burst` record, `completed_jobs`
+counts the jobs that reached the expected outcome; the capture keeps which one it was.
 
 The checker shows that a capture is complete and consistent. It cannot show that the
 capture came from the deployment; the release reviewer confirms that.
@@ -168,9 +176,12 @@ settle before it sees it, and refuses (exit 2) a file without it.
    rate and timeout with the owner of #61.
 3. Make the synthetic photo set. The uploader sends nothing else: every file must be
    byte-for-byte what `synthesize` writes for its name (faceless grey stripes, no person).
-   Nothing in `.local/` is committed. Not yet shown on the cluster: that recognition reports
-   these faceless photos as `completed`, and that their inference cost builds lag above
-   `lagThreshold` at the agreed rate. Check both in a rehearsal before the evidence run.
+   Nothing in `.local/` is committed. Recognition reports these faceless photos as
+   `incomplete` (the #61 rehearsal saw that for all 30), so collect with
+   `--expected-outcome incomplete`. Not yet shown on the cluster: that their inference cost
+   builds lag above `lagThreshold` at the agreed rate. The face detector runs at the full
+   frame size, so larger photos take longer; check the size and rate in a rehearsal before
+   the evidence run.
 
    ```sh
    python3 -B scripts/kubernetes/burst_upload.py synthesize \
@@ -186,7 +197,7 @@ settle before it sees it, and refuses (exit 2) a file without it.
    python3 -B scripts/kubernetes/burst_collect.py --sessions <id>[,<id>...] \
      --photos <n> --rate <per-minute> --timeout <seconds> --commit <candidate> \
      --host-id <host> --export <reviewed.csv> --uploads .local/s03-24/uploads.json \
-     --out .local/s03-24/burst-capture.json \
+     --out .local/s03-24/burst-capture.json --expected-outcome incomplete \
      --record .local/s03-24/burst-record.json [--tls-ca /etc/kafka/ca/ca.pem]
    ```
 
@@ -246,7 +257,8 @@ these topics from the beginning, keeping only the burst sessions:
 - `photo.stored`: what the Attendance outbox published. A repeated record for the same photo is reported, not
   counted twice.
 - `recognition.completed`: outcomes. `job_id` is mapped back to the photo the way
-  `services/recognition/worker.py` derives it. `incomplete` is recorded as `failed`.
+  `services/recognition/worker.py` derives it. The outcome is recorded as published
+  (`completed`, `incomplete` or `failed`); the checker compares it with `--expected-outcome`.
 - `photo.stored.recognition.dlq`: mapped back by `source_event_id`.
 - `attendance.generated`: finalizations of the burst sessions.
 

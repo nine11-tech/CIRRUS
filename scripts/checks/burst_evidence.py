@@ -19,8 +19,11 @@ The checker fails unless:
     rise while lag is still queued, never pass the cap, and lag is back to zero inside the timeout;
   - the samples cover the whole workload: the last one is no earlier than the last upload,
     publication and outcome;
-  - every accepted photo has exactly one terminal outcome kind, it is "completed", and no outcome
-    names a photo that was not accepted (repeats of the same outcome are counted as duplicates);
+  - every accepted photo has exactly one terminal outcome kind, it is the plan's expected outcome
+    ("completed" unless the plan says "incomplete"), no photo failed or went to the DLQ, and no
+    outcome names a photo that was not accepted (repeats of the same outcome are counted as
+    duplicates). "incomplete" is what services/recognition/runtime.py publishes for a photo in
+    which it finds no face, so a plan of faceless synthetic photos expects it;
   - no session was finalized during the burst (finalization stays with a human reviewer);
   - the export SHA-256 is the tracked golden CSV.
 
@@ -45,7 +48,10 @@ CAPTURE = ROOT / 'tests/fixtures/autoscaling/burst-capture.json'
 KIND = 'cirrus-s03-24-burst-capture'
 SCHEMA_VERSION = 2
 ORIGINS = ('fixture', 'designated-host')
-OUTCOMES = ('completed', 'failed', 'dlq')
+OUTCOMES = ('completed', 'incomplete', 'failed', 'dlq')
+# The terminal outcome a plan may expect for every photo. "incomplete" is the worker's outcome for a
+# photo without a face (services/recognition/runtime.py); burst_upload.py synthesizes only those.
+EXPECTED_OUTCOMES = ('completed', 'incomplete')
 # A gap longer than this between two samples could hide a replica count above the cap or a
 # lag that never drained; four HPA syncs of 15 s.
 MAX_SAMPLE_GAP = timedelta(seconds=60)
@@ -122,7 +128,10 @@ def read(capture):
     plan = {'photos': count(plan['photos'], 'plan.photos', 1),
             'rate_per_minute': count(plan['rate_per_minute'], 'plan.rate_per_minute', 1),
             'started_at': moment(plan['started_at'], 'plan.started_at'),
-            'timeout': timedelta(seconds=count(plan['timeout_seconds'], 'plan.timeout_seconds', 1))}
+            'timeout': timedelta(seconds=count(plan['timeout_seconds'], 'plan.timeout_seconds', 1)),
+            'expected': plan.get('expected_outcome', 'completed')}
+    if plan['expected'] not in EXPECTED_OUTCOMES:
+        raise Unreadable(f'plan.expected_outcome must be one of {", ".join(EXPECTED_OUTCOMES)}')
     scaler = fields(capture['scaler'], 'scaler',
                     'topic consumer_group lag_threshold min_replicas max_replicas')
     samples = []
@@ -238,13 +247,21 @@ def check(capture, scaler_reviewed=None, golden=None):
     failed = [p for p in ids if p not in conflicting and {o for o, _ in seen.get(p, [])} & {'failed', 'dlq'}]
     late = [p for p in ids if any(w > end for _, w in seen.get(p, []))]
     duplicates = sum(len(v) - 1 for p, v in seen.items() if p in ids and p not in conflicting)
-    completed = [p for p in dict.fromkeys(ids) if p in seen and p not in conflicting and p not in failed]
+    # One outcome kind per photo here; which kind it is decides whether it matches the plan.
+    settled = {p: seen[p][0][0] for p in dict.fromkeys(ids)
+               if p in seen and p not in conflicting and p not in failed}
+    expected = plan['expected']
+    processed = [p for p, outcome in settled.items() if outcome == expected]
+    unexpected = [p for p, outcome in settled.items() if outcome != expected]
     if lost:
         problems.append(f'{len(lost)} accepted photo(s) have no terminal outcome (lost), e.g. {lost[0]}')
     if conflicting:
         problems.append(f'{len(conflicting)} photo(s) have conflicting outcomes, e.g. {conflicting[0]}')
     if failed:
         problems.append(f'{len(failed)} photo(s) failed or went to the DLQ, e.g. {failed[0]}')
+    if unexpected:
+        problems.append(f'{len(unexpected)} photo(s) ended "{settled[unexpected[0]]}"; the plan expects '
+                        f'"{expected}" for every photo, e.g. {unexpected[0]}')
     if late:
         problems.append(f'{len(late)} outcome(s) arrived after the timeout, e.g. {late[0]}')
 
@@ -254,13 +271,17 @@ def check(capture, scaler_reviewed=None, golden=None):
     if capture['export_sha256'] != golden:
         problems.append('the reviewed export SHA-256 is not the golden CSV')
 
-    summary = {'submitted': len(ids), 'completed': len(completed), 'lost': len(lost),
+    summary = {'submitted': len(ids), 'expected': expected,
+               'completed': sum(o == 'completed' for o in settled.values()),
+               'incomplete': sum(o == 'incomplete' for o in settled.values()), 'lost': len(lost),
                'failed_or_dlq': len(failed), 'duplicates': duplicates, 'peak_lag': max(lags),
                'peak_ready': max(ready), 'cap': cap, 'threshold': threshold}
     if problems:
         return problems, None, summary
+    # The release record's completed_jobs counts jobs that reached the plan's expected terminal
+    # outcome; on PASS that is every submitted job. The capture keeps which outcome it was.
     record = {'export_sha256': capture['export_sha256'], 'replica_cap': cap,
-              'submitted_jobs': len(ids), 'completed_jobs': len(completed), 'lost_jobs': len(lost),
+              'submitted_jobs': len(ids), 'completed_jobs': len(processed), 'lost_jobs': len(lost),
               'samples': [{'lag': lag, 'replicas': n} for lag, n in zip(lags, ready)]}
     return [], record, summary
 

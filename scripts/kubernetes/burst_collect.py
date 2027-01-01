@@ -2,7 +2,8 @@
 
     python3 -B scripts/kubernetes/burst_collect.py --sessions S1,S2 --photos 36 --rate 60 \
         --timeout 600 --commit SHA --host-id HOST --export reviewed.csv --uploads uploads.json \
-        --out capture.json [--namespace cirrus] [--tls-ca /etc/kafka/ca/ca.pem] [--record burst.json]
+        --out capture.json [--expected-outcome completed|incomplete] [--namespace cirrus] \
+        [--tls-ca /etc/kafka/ca/ca.pem] [--record burst.json]
 
 1. Samples consumer-group lag of `recognition` on photo.stored (kafka-consumer-groups in the broker
    pod) and Ready replicas of the cirrus-recognition Deployment every --interval seconds.
@@ -236,8 +237,8 @@ def reconcile(sessions, stored, results, dlq, generated, started_at, ended_at):
             continue
         job = str(payload.get('job_id'))
         photo = by_job.get(job, f'unknown-job-{job[:16]}')
-        # The checker knows completed, failed and dlq; an incomplete result is not completed either.
-        outcome = 'failed' if payload.get('outcome') == 'incomplete' else payload.get('outcome')
+        # Kept as published: the checker compares it with the plan's expected outcome.
+        outcome = payload.get('outcome')
         outcomes.append({'photo_id': photo, 'outcome': outcome, 'at': utc(from_ms(ms))})
     for ms, event in dlq:
         source = event.get('payload', {}).get('source_event_id')
@@ -309,7 +310,7 @@ def collect(args, cluster, clock=time.time, sleep=time.sleep, say=print):
         'schema_version': burst_evidence.SCHEMA_VERSION, 'kind': burst_evidence.KIND, 'origin': args.origin,
         'commit': args.commit, 'host_id': args.host_id,
         'plan': {'photos': args.photos, 'rate_per_minute': args.rate, 'started_at': utc(started_at),
-                 'timeout_seconds': args.timeout},
+                 'timeout_seconds': args.timeout, 'expected_outcome': args.expected_outcome},
         'scaler': scaler, 'samples': samples, 'accepted': accepted, 'published': published,
         'outcomes': outcomes,
         'finalized_sessions': finalized, 'export_sha256': sha256(args.export.read_bytes()).hexdigest(),
@@ -323,6 +324,9 @@ def parse_args(argv=None):
     parser.add_argument('--photos', required=True, type=int, help='authorized photo count')
     parser.add_argument('--rate', required=True, type=int, help='authorized uploads per minute')
     parser.add_argument('--timeout', required=True, type=int, help='seconds from start to drain')
+    parser.add_argument('--expected-outcome', choices=burst_evidence.EXPECTED_OUTCOMES, default='completed',
+                        help='terminal outcome every photo must reach: "incomplete" for the faceless photos '
+                             'of burst_upload.py synthesize (the worker finds no face in them)')
     parser.add_argument('--commit', required=True, help='full candidate commit')
     parser.add_argument('--host-id', required=True, help='sanitized designated host ID')
     parser.add_argument('--origin', choices=burst_evidence.ORIGINS, default='designated-host',
