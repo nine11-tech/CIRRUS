@@ -142,6 +142,14 @@ evidence = "S01-14, S01-18"
 owner = "R5"
 status = "candidate"
 
+[build.libnss3-tools]
+current = "2:3.98-1ubuntu0.3"
+target = "2:3.98-1ubuntu0.3"
+note = "certutil for the acceptance runner's TLS test in CI, from launchpad.net/ubuntu/+archive/primary/+files/libnss3-tools_3.98-1ubuntu0.3_<arch>.deb. Same version as libnss3 in images.playwright. SHA-256 amd64 0bb7919188cb21d3bfba5d45b5aa45848aa61b92ced34ff3f8ecda7b92d788c0 (matches the signed noble-updates index and Launchpad), arm64 f6f1f244dcf90322f2c8733589c35ee0c66f647ea065b1ac9f5452afe110c4dd (Launchpad metadata)."
+evidence = "#155, S04-07"
+owner = "R5"
+status = "candidate"
+
 # --- Container images: always tag + digest ------------------------------------
 
 [images.python]
@@ -381,14 +389,6 @@ note = "v7.1.0; Node 24.21.0 for the apps/web job. Release at least two weeks ol
 evidence = "#133, #153"
 owner = "R5"
 status = "approved"
-
-[ci.libnss3-tools]
-current = "2:3.98-1ubuntu0.3"
-target = "2:3.98-1ubuntu0.3"
-note = "certutil for the acceptance runner's TLS test in CI, from launchpad.net/ubuntu/+archive/primary/+files/libnss3-tools_3.98-1ubuntu0.3_<arch>.deb. Same version as libnss3 in images.playwright. SHA-256 amd64 0bb7919188cb21d3bfba5d45b5aa45848aa61b92ced34ff3f8ecda7b92d788c0 (matches the signed noble-updates index and Launchpad), arm64 f6f1f244dcf90322f2c8733589c35ee0c66f647ea065b1ac9f5452afe110c4dd (Launchpad metadata)."
-evidence = "#155, S04-07"
-owner = "R5"
-status = "candidate"
 
 # --- Python dependency locks (hashes required) --------------------------------
 

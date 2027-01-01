@@ -192,7 +192,7 @@ jobs:
       # S04-07: the runner tests need Git, Python 3, OpenSSL, Chromium and certutil. The
       # pinned Playwright image has the first four; certutil comes from libnss3-tools at the
       # image's own libnss3 version, checksum-verified (infrastructure/versions.toml,
-      # ci.libnss3-tools). Skipped only before the runner lands; once it exists its tests
+      # build.libnss3-tools). Skipped only before the runner lands; once it exists its tests
       # must exist too.
       - name: Fetch checksum-pinned certutil (libnss3-tools 2:3.98-1ubuntu0.3)
         if: hashFiles('apps/web/scripts/run-acceptance.mjs') != ''
