@@ -118,7 +118,7 @@ It is a technical test, not an accuracy measurement, and this comparison is not 
   \item \textbf{Clean reinstallation.} Our plan requires two clean installations. The application was installed once. Removal and reinstallation were not tested.
   \item \textbf{New interface.} It worked with the services on DevStack in a demonstration (section 5), but it is not installed there. No published image contains it.
   \item \textbf{Loaded model.} The service does not publish the checksum of the files that are really loaded.
-  \item \textbf{Security in place.} PostgreSQL has no TLS in the current version. Encryption at rest and automatic deletion of the photos have not been verified with the application.
+  \item \textbf{Security in place.} PostgreSQL has no TLS in the current version. \textbf{Encryption at rest is not enabled on the deployed version}: no Swift encryption middleware and no encrypted PostgreSQL storage (\href{https://github.com/nine11-tech/CIRRUS/issues/53\#issuecomment-8287940994}{checked on January 1}). It is planned for the reinstallation after the defense (\href{https://github.com/nine11-tech/CIRRUS/issues/53\#issuecomment-8288416289}{decision}). Automatic deletion of the photos has not been verified with the application.
   \item \textbf{Failures and rollback.} Only a restart of Kafka was tested on the designated PC.
   \item \textbf{Final acceptance.} Still missing: the final performance targets, the workflow done by an outside person, the rehearsal with five speakers, a 10-minute video (this one lasts 3 min 22 s) and the test of the backup copy.
 \end{itemize}
