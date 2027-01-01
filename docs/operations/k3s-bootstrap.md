@@ -97,6 +97,63 @@ The root/config destinations are fixed in normal CLI execution. The Python
 function's alternate root and injected command runner exist for isolated tests.
 The tests do not execute a k3s binary or host systemctl.
 
+## Host and node fixes found on the S03 DevStack
+
+The S03 cluster for candidate Y (#57, December 31, 2026) needed three changes by hand before
+its images pulled and its clocks agreed. They are not made by this bootstrap or by Heat. Make
+them again on any new cluster on the same kind of host, and record each one with its rollback.
+@khalidfaqir found and applied them; the values here are placeholders.
+
+**1. MTU routes on the DevStack host (required, not persistent).**
+- **Why:** the host's outer NAT (VMware) sends full 1500-byte packets without the DF bit,
+  whatever MSS the guest asks for. The guest network's MTU is 1442, and OVN doesn't fragment,
+  so any reply that fills a full packet is dropped. Image pulls (KEDA) and sign-ins stall at
+  random ([#57](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8262336732)).
+  A host route with `mtu 1442` makes the host fragment those packets on `br-ex`
+  ([fix and results](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8262681379)).
+- **How**, on the DevStack host as root, for the router's external IP, and again for the
+  gateway floating IP once it is attached (a guest with a floating IP sends from it):
+
+  ```sh
+  ip route get <router external IP>      # must show "dev br-ex": the host routes this traffic
+  ip route add <router external IP>/32 dev br-ex src <br-ex address> mtu 1442
+  ip route add <gateway floating IP>/32 dev br-ex src <br-ex address> mtu 1442
+  ip route show dev br-ex | grep 'mtu 1442'
+  ```
+- **Not persistent:** a DevStack reboot drops both routes. Add them again first, before
+  anything else runs.
+- **Rollback:** `ip route del <IP>/32` for each route.
+
+**2. DNS timeouts on the two workers.**
+- **Why:** the first lookup through the host's NAT resolver can take up to about 9 s. With the
+  default resolver timeout, pulls failed on lookups (`Try again`).
+- **How:** on the general and recognition workers, before the first image pull,
+  `/etc/resolv.conf` becomes a static copy of the systemd-resolved stub with
+  `options timeout:15 attempts:3` added. The stub's cache is kept. The control node keeps the
+  stub symlink, because it pulls only bundled images.
+- **Check:** `grep '^options' /etc/resolv.conf` shows `timeout:15 attempts:3`.
+- **Rollback:** `ln -sf ../run/systemd/resolve/stub-resolv.conf /etc/resolv.conf`.
+
+**3. Time sync on all three nodes.**
+- **Why:** the node clocks had drifted from the operator's by minutes, and the evidence times
+  must agree ([#58](https://github.com/nine11-tech/CIRRUS/issues/58#issuecomment-8267054559)).
+- **How:** `/etc/systemd/timesyncd.conf.d/cirrus-s03.conf` with `[Time]` and
+  `PollIntervalMaxSec=64`, then `systemctl restart systemd-timesyncd`. Do it before the
+  install, while nothing runs on the cluster.
+- **Check:** on each node, `timedatectl show -p NTPSynchronized` gives `yes`, and the node is
+  within 1 s of the operator's machine.
+- **Rollback:** remove the file and restart `systemd-timesyncd`.
+
+**Not part of the fix:** a ghcr.io `hosts.toml` (`Connection: close`) was also installed on the
+three nodes before k3s started. It did not fix the stalls (the MTU route did), and it is
+recorded as unproven. Don't install it on a new cluster unless a run shows it is needed.
+
+The network rules of the run (the router and floating IP allowlist on the host, the security
+group and the 443 rules) are in #57 and in
+[checkpoint2-deploy.md](checkpoint2-deploy.md), step 5 ("The client path"). The list of what to
+remove after the defense is on
+[#57](https://github.com/nine11-tech/CIRRUS/issues/57#issuecomment-8285828249).
+
 ## Health and acceptance
 
 Collect `sudo k3s kubectl get nodes -o json` from the control guest after all three
