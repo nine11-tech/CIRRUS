@@ -54,23 +54,27 @@ making a request. There is no cleanup/delete method. The attendance-uploader
 instance is the only actor allowed to call `upload` or `inspect`; server-side
 Keystone access rules must still enforce the same boundary.
 
-The byte limit is an explicit deployment input, not a newly guessed upload-policy
-default. A reader instance can fetch only its configured container, normally
-`cirrus-photos`; it has no upload/delete operation. A Swift storage HTTP 401
-clears the cached token, re-authenticates once with the same application
-credential, and retries the request once. A second storage 401 or any storage
-403 raises the fatal `ServiceAuthenticationRequired` error, deliberately outside
-`SwiftAdapterError`. A 401/403 from Keystone while acquiring the application
-credential is also fatal. The error escapes `handle`/`process_message` without a
-result, DLQ publish, receipt or source-offset commit. The runnable consumer
-converts it to exit code 2 and closes its Kafka consumer in `finally`; that
-process does not reuse the failed adapter. Its supervisor must restart only
+The byte limit is an explicit deployment input, not a newly guessed
+upload-policy default. A reader instance can fetch only its configured
+container, normally `cirrus-photos`; it has no upload/delete operation. A Swift
+storage HTTP 401 clears the cached token, re-authenticates once with the same
+application credential, and retries the request once. A second storage 401 or
+any storage 403 raises the fatal `ServiceAuthenticationRequired` error,
+deliberately outside `SwiftAdapterError`. A 401/403 from Keystone while
+acquiring the application credential is also fatal. So is a Keystone token whose
+project, role or method does not match, or whose body cannot be parsed: the
+cached token is cleared and `ServiceAuthenticationRequired` is raised. A
+Keystone reply that is not 200/201, or has no `X-Subject-Token`, stays a
+retryable `SwiftTransportError`. The error escapes `handle`/`process_message`
+without a result, DLQ publish, receipt or source-offset commit. The runnable
+consumer converts it to exit code 2 and closes its Kafka consumer in `finally`;
+that process does not reuse the failed adapter. Its supervisor must restart only
 after the credential/policy issue is resolved. Do not catch-and-continue or
 commit this error. No password or anonymous fallback exists. The injected local
-adapter remains for deterministic tests.
-The scoped-access integration test exercises the production adapter with the
-actual worker `process_message` boundary and synthetic Keystone/Swift responses.
-It does not prove deployed service authentication.
+adapter remains for deterministic tests. The scoped-access integration test
+exercises the production adapter with the actual worker `process_message`
+boundary and synthetic Keystone/Swift responses. It does not prove deployed
+service authentication.
 
 ## Server-side enforcement and owner handoff
 

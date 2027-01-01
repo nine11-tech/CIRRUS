@@ -37,8 +37,10 @@ record is acknowledged and commits the source offset only after that output
 confirmation. A Swift storage HTTP 401 causes one token re-authentication and
 one request retry; a second 401 or any Swift 403 is fatal and leaves the source
 offset uncommitted. A Keystone 401/403 while obtaining the application token is
-also fatal. The runnable consumer exits with code 2 and closes the Kafka
-consumer, so the failed adapter is not reused in-process.
+also fatal, and so is a token whose project, role or method does not match or
+whose body cannot be parsed; a Keystone reply that is not 200/201 or has no
+`X-Subject-Token` stays retryable. The runnable consumer exits with code 2 and
+closes the Kafka consumer, so the failed adapter is not reused in-process.
 
 SAIO `v1tempauth` rehearsal credentials and DevStack Keystone application
 credentials are separate schemas and providers. All Swift/Keystone endpoints

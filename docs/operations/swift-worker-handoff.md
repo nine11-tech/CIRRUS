@@ -54,7 +54,10 @@ The credential JSON has exactly these fields:
 The shared adapter requires the application-credential auth method and expected
 project and role. A storage HTTP 401 clears the cached token, re-authenticates
 once with the same application credential, and retries the request once. A
-second 401 is fatal; any storage HTTP 403 is immediately fatal. Fatal auth
+second 401 is fatal; any storage HTTP 403 is immediately fatal. A Keystone
+401/403 is fatal, and so is a token whose project, role or method does not match
+or whose body cannot be parsed: the cached token is cleared. A Keystone reply
+that is not 200/201, or has no `X-Subject-Token`, stays retryable. Fatal auth
 failures escape message processing without a result, DLQ publish, receipt or
 source-offset commit. Transient transport errors are retryable. The consumer
 converts `ServiceAuthenticationRequired` to exit code 2 and closes the Kafka
