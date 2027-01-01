@@ -33,7 +33,7 @@ Recognition does not identify the students yet.
 The application was installed once on DevStack, on three nodes.
 The teacher workflow passed there on January 1, 2027, from photo to CSV,
 with synthetic data. The first run failed at the photo upload. The second run
-passed after the storage access rules were set by hand.
+passed after the storage access lists were set by hand.
 This run used the old interface, which is the installed one.
 The video shows a separate demonstration on January 1: the new interface,
 built on another machine, with the real services on DevStack.

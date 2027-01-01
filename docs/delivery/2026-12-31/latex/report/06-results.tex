@@ -99,15 +99,15 @@ It is a technical test, not an accuracy measurement, and this comparison is not 
   & Indirect evidence, not the bytes in memory. Tool from PR 215, not merged. Two host settings are lost at a reboot. \\
 \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269769303}{Teacher workflow, first run}, January 1, 01:03 UTC
   & \textbf{Failed} at the photo upload. Sign-in, roster and session passed, then Swift refused the photo (error 403).
-  & Access step missing in the deployment document. Khalid then \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269897082}{set the access rules by hand}. \\
+  & Access step missing in the deployment document. Khalid then \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269897082}{set the container ACLs by hand}. \\
 \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269942506}{Teacher workflow, second run}, January 1, 01:17 UTC
   & \textbf{Passed}, from the photo to the CSV: 10 checks out of 10. The CSV is the same as the expected file, byte for byte.
   & Review decisions prepared in advance. 2 faces found, 0 matched. Old interface. \\
 \end{longtable}
 
-\textbf{Accepted result.} On January 1, Anass \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8287577537}{accepted} the teacher workflow and the exact CSV match. Issue 61 stays open as partial, because the scaling proof is deferred to a future version.
+\textbf{Accepted result.} On January 1, Anass accepted the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8287577537}{teacher workflow and the exact CSV match}, and the \href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8287595195}{Helm deployment} (S03-21) with its documented deviations. Issue 61 stays partial: the scaling proof is deferred.
 
-\textbf{Accepted deviations.} Anass \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8280219312}{accepted} two manual changes for this run: the Swift access rules and the reset of the temporary roster password (\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8285827721}{full record}).
+\textbf{Accepted deviations.} Anass \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8280219312}{accepted} two manual changes for this run: the Swift container access lists (ACLs) and the reset of the temporary roster password (\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8285827721}{full record}).
 
 \textbf{Not proven on DevStack:}
 
