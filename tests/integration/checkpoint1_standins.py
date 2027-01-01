@@ -50,17 +50,24 @@ from infrastructure.swift import local_adapter  # noqa: E402
 swift = s14.swift
 
 
-# The S02-14 upload stand-in catches the errors of its own copy of the local Swift adapter and
-# the S02-12 worker those of infrastructure.swift.local_adapter, so storage errors are both.
-class Denied(swift.AccessDenied, local_adapter.AccessDenied):
+def _bases(name):
+    """The S02-14 upload stand-in catches the errors of the local Swift adapter it imports and
+    the S02-12 worker those of infrastructure.swift.local_adapter, so a storage error is both.
+    Since S04-03 they are the same module (one copy, so the worker knows the stub's errors);
+    a class cannot list one base twice."""
+    first, second = getattr(swift, name), getattr(local_adapter, name)
+    return (first,) if first is second else (first, second)
+
+
+class Denied(*_bases('AccessDenied')):
     pass
 
 
-class NotFound(swift.ObjectNotFound, local_adapter.ObjectNotFound):
+class NotFound(*_bases('ObjectNotFound')):
     pass
 
 
-class Conflict(swift.ObjectConflict, local_adapter.ObjectConflict):
+class Conflict(*_bases('ObjectConflict')):
     pass
 
 OBJECT_PATH = re.compile(r'^/v1/AUTH_[A-Za-z0-9_]+/([A-Za-z0-9][A-Za-z0-9._-]{0,127})(?:/([A-Za-z0-9][A-Za-z0-9._-]{0,127}))?$')

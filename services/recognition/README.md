@@ -15,8 +15,12 @@ counts as transient, because Swift is eventually consistent. Permanent failures 
 the limit, an invalid reference, an expired retention, access refused) go to the DLQ after one
 attempt. The consumer has no inner storage retries, and `consumer_config` sizes
 `max.poll.interval.ms` for the shared policy. A same-photo
-conflict still goes to the DLQ as `schema_invalid`. The job receipts are still in memory, one per worker
-process: durable shared receipts (needed before running several replicas) and final model
+conflict still goes to the DLQ as `schema_invalid`. Since S04-03 it logs each retry and each DLQ
+hand-off with its trace, and raises an `ALERT` when storage recovers after failed reads, when
+storage outlasts every retry, when the broker confirms a DLQ record (never before), or when a
+broker hand-off takes 5 s or more ([evidence](../../docs/evidence/sprint-4/S04-03.md)). The job receipts are still in memory, one per worker
+process (a crash after publishing a result and before the commit recognizes the photo again,
+with the same `result_id` and `job_id`): durable shared receipts (needed before running several replicas) and final model
 selection remain planned; YuNet and SFace are
 provisional CPU baseline candidates.
 
