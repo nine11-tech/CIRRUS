@@ -17,6 +17,7 @@ cluster or real values yet.
 | --- | --- | --- |
 | The CIRRUS project ID: every service's project, and the Keystone service project of all four (Auth, Students, Attendance, Recognition API) too, one CIRRUS project in DevStack (decision on #209, to confirm by @khalidfaqir) | @khalidfaqir, privately | step 2 (`ids.json`), step 4 (values) |
 | Keystone user IDs of the Attendance and Recognition service users | @khalidfaqir, privately | step 2 |
+| Keystone user IDs of the Swift upload and read users (the owners of those two application credentials) | @khalidfaqir, privately | step 3 (Swift ACLs) |
 | Application credentials (validation, Swift uploader and reader, Recognition service user) | @khalidfaqir, privately | step 3 |
 | Swift project, storage URL, container; DevStack CA bundle | @khalidfaqir, privately | steps 3 and 4 |
 | Floating IP (#57), and the gateway certificate from it (#200) | @khalidfaqir; certificate by @oubellaismail | steps 3 and 4 |
@@ -200,13 +201,17 @@ upload user too, because the uploader reads each write back with `HEAD`. A Swift
 allows `DELETE`, as checkpoint1.md notes.
 
 Only a Swift account owner (`admin` or `member` on the CIRRUS project) can set ACLs. If the cloud
-admin has no role there, it gets `member` for this step only, recorded in the audit log before
-and after, and loses it as soon as the check passes. The token goes in a header file in
-`$PRIVATE`, never on a command line, and no ID is posted:
+admin has no role there, it gets `member` for this step only, and loses it as soon as the check
+passes. The change is audited like every other Keystone change of the run: a `PLANNED` entry for
+`swift.container.set_acl` before the role is added, and a `SUCCESS` (or failure) entry after it
+is removed, in the same audit log as the January 1 fix. The token goes in a header file in
+`$PRIVATE`, never on a command line, and is revoked before the file is removed. No ID is posted:
 
 ```bash
-# P, UP and RD: the project, upload user and read user IDs, read from $PRIVATE
-# S: the Swift storage URL from step 4 (.../v1/AUTH_<project>); CA: the DevStack CA bundle
+# P, UP and RD: the project, upload user and read user IDs, read from $PRIVATE (inputs table)
+# S: the Swift storage URL from the inputs table (.../v1/AUTH_<project>); CA: the DevStack CA bundle
+# K: the Keystone v3 URL (ends in /v3)
+# audit: write the PLANNED entry for swift.container.set_acl now
 openstack role add --user <cloud admin> --project "$P" member
 H="$PRIVATE/swift-owner.hdr"; (umask 077; printf 'X-Auth-Token: %s\n' \
     "$(openstack --os-project-id "$P" token issue -f value -c id)" > "$H")
@@ -215,14 +220,21 @@ curl -sS --cacert "$CA" -o /dev/null -w 'POST %{http_code}\n' -X POST -H @"$H" \
 curl -sS --cacert "$CA" -I -H @"$H" "$S/cirrus-photos" | grep -i '^x-container-\(read\|write\):' \
     | sed "s/$P/<project>/g; s/$UP/<upload user>/g; s/$RD/<read user>/g"
 curl -sS --cacert "$CA" -o /dev/null -w 'anonymous GET %{http_code}\n' "$S/cirrus-photos"
-rm -f -- "$H"
+# Revoke the owner token: it authenticates itself and names itself as the subject
+(umask 077; sed 's/^X-Auth-Token:/X-Subject-Token:/' "$H" > "$H.subject")
+curl -sS --cacert "$CA" -o /dev/null -w 'token revoke %{http_code}\n' -X DELETE -H @"$H" \
+    -H @"$H.subject" "$K/auth/tokens"
+rm -f -- "$H" "$H.subject"
 openstack role remove --user <cloud admin> --project "$P" member
 openstack role assignment list --user <cloud admin> --project "$P" -f value | wc -l
+# audit: write the SUCCESS entry for swift.container.set_acl now (or the failure, with the output)
 ```
 
 Expected: `POST 204`; the `HEAD` shows exactly the two headers of the table, with the IDs masked;
-`anonymous GET 401` (or `403`); and `0` role assignments at the end. Anything else stops the
-deployment: remove the temporary role, and post the output with the IDs masked.
+`anonymous GET 401` (or `403`); `token revoke 204`; and `0` role assignments at the end. Anything
+else stops the deployment: remove the temporary role, and post the output with the IDs masked. A
+failed revoke alone is not a stop: the token then expires at its normal time, and the output says
+so.
 
 ## 4. Release values
 
