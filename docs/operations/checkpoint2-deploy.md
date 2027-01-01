@@ -172,6 +172,58 @@ KEDA has not yet been installed on the real k3s
 
 The recognition model claim is filled as the chart README describes ("The recognition model").
 
+### Swift container ACLs on `cirrus-photos`
+
+Attendance writes each photo with the uploader credential, and the Recognition worker reads it
+with the reader credential. DevStack's Swift has `operator_roles = admin,member`, so the roles
+`cirrus-swift-uploader` and `cirrus-swift-reader` give no access by themselves. They reach the
+container only through its ACLs (the Identities table in
+[checkpoint1.md](checkpoint1.md#identities)). A new container has both ACLs empty, and the first
+upload then gets `403` on `PUT`. That happened in the January 1 run of candidate Y, where the
+ACLs were then set by hand and @nine11-tech accepted it as a deviation
+([#61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8269769303),
+[fix](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8269897082),
+[decision 3](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8280219312)).
+
+Set them on `cirrus-photos` only, with no other container, user or role changed. The entries use
+the S02-02 form (`infrastructure/terraform/swift-containers/variables.tf`): compact Keystone IDs,
+never names, and never a `.r:` or `.rlistings` entry.
+
+| Header | Value |
+| --- | --- |
+| `X-Container-Write` | `<project>:<upload user>` |
+| `X-Container-Read` | `<project>:<upload user>,<project>:<read user>` |
+
+`<project>` is the CIRRUS project ID. `<upload user>` and `<read user>` are the IDs of the users
+that own the uploader and reader application credentials from step 3. The read ACL names the
+upload user too, because the uploader reads each write back with `HEAD`. A Swift write ACL also
+allows `DELETE`, as checkpoint1.md notes.
+
+Only a Swift account owner (`admin` or `member` on the CIRRUS project) can set ACLs. If the cloud
+admin has no role there, it gets `member` for this step only, recorded in the audit log before
+and after, and loses it as soon as the check passes. The token goes in a header file in
+`$PRIVATE`, never on a command line, and no ID is posted:
+
+```bash
+# P, UP and RD: the project, upload user and read user IDs, read from $PRIVATE
+# S: the Swift storage URL from step 4 (.../v1/AUTH_<project>); CA: the DevStack CA bundle
+openstack role add --user <cloud admin> --project "$P" member
+H="$PRIVATE/swift-owner.hdr"; (umask 077; printf 'X-Auth-Token: %s\n' \
+    "$(openstack --os-project-id "$P" token issue -f value -c id)" > "$H")
+curl -sS --cacert "$CA" -o /dev/null -w 'POST %{http_code}\n' -X POST -H @"$H" \
+    -H "X-Container-Write: $P:$UP" -H "X-Container-Read: $P:$UP,$P:$RD" "$S/cirrus-photos"
+curl -sS --cacert "$CA" -I -H @"$H" "$S/cirrus-photos" | grep -i '^x-container-\(read\|write\):' \
+    | sed "s/$P/<project>/g; s/$UP/<upload user>/g; s/$RD/<read user>/g"
+curl -sS --cacert "$CA" -o /dev/null -w 'anonymous GET %{http_code}\n' "$S/cirrus-photos"
+rm -f -- "$H"
+openstack role remove --user <cloud admin> --project "$P" member
+openstack role assignment list --user <cloud admin> --project "$P" -f value | wc -l
+```
+
+Expected: `POST 204`; the `HEAD` shows exactly the two headers of the table, with the IDs masked;
+`anonymous GET 401` (or `403`); and `0` role assignments at the end. Anything else stops the
+deployment: remove the temporary role, and post the output with the IDs masked.
+
 ## 4. Release values
 
 ```bash
@@ -270,6 +322,10 @@ Offline, with synthetic inputs and the pinned images:
 - `make test`: every validation rule of `deploy_objects.py` and `service_scopes.py` has a
   failing case (tests/test_deploy_objects.py). The service map is read by the Students,
   Attendance and Recognition validators themselves.
+
+The Swift ACL step has no offline test. On January 1 the ACLs were set by hand with the same
+headers and checks, from the operator's own script, not from this text
+([#61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8269897082)).
 
 Not proved: the real cluster, the real IDs and credentials, the published digests, the floating
 IP and its certificate, the retention, the public GHCR packages and the uncalibrated threshold.
