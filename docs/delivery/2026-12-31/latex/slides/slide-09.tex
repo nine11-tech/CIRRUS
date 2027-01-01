@@ -16,14 +16,14 @@
       \item Local: rights per module, with a simulated Keystone
       \item DevStack: real sign-in over HTTPS
     \end{itemize}}
-    \card{In the current release}{\begin{itemize}
+    \card{In the installed version}{\begin{itemize}
       \item Kafka: TLS configured
       \item PostgreSQL: no TLS
     \end{itemize}}
     \card{\statepart{Still to prove}}{\begin{itemize}
       \item Refusal of plaintext traffic by Kafka
       \item Deletion of the photos
-      \item Reading limited to the owner (\#198)
+      \item Owner-only reading: in \code{dev}, not installed (\#198)
     \end{itemize}}
   \end{cards}
 \end{frame}
