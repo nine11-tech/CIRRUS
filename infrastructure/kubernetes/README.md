@@ -921,6 +921,13 @@ Docker. It mutates manifests one rule at a time, for the rules values cannot rea
 example privileged containers, hostPath, a rendered Secret, `envFrom`, a plaintext or
 `0.0.0.0` controller listener, TLS 1.1, or one `kafka-topics.sh` run without TLS).
 
+## Release and rollback (S04-01)
+
+[scripts/release/release.py](../../scripts/release/release.py) releases one service as a Git
+commit plus an image digest and writes the values overlay for this chart. `rollback` restores
+the previous digest. `make release-rehearsal` rehearses both with a sample image and a stub
+target. See the [runbook](../../docs/operations/release-rollback.md).
+
 ## Not yet
 
 - The hook Jobs on k3s: the measurements above ran in plain containers, not a cluster.

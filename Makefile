@@ -1,6 +1,6 @@
 .PHONY: postgresql-restore-check ha-postgresql ha-attendance ha-kafka ha-postgres-live setup preflight heat-template architecture-plan devstack-config lint pins swift-contract \
 	network-image-plan swift-container-plan test test-postgresql validate ci ci-fixtures sample-repro kafka-check \
-	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render gateway-check gateway-tls-check gateway-config \
+	notifications-check devstack-bootstrap-check devstack-bootstrap storage-kafka-ai-check kafka-reliability-check k8s-render release-rehearsal gateway-check gateway-tls-check gateway-config \
 	checkpoint1 checkpoint1-swift checkpoint1-real checkpoint1-devstack clean up-data up-events up-full down smoke-data \
 	smoke-events smoke-full check-kafka-host autoscaling-check keda-live-check burst-check tls-check observability-check \
 	web-image-config web-image web-image-release service-images-config service-images publish-service-images \
@@ -146,6 +146,8 @@ release-service-images:
 	python3 -B scripts/build/publish_service_images.py --commit "$(COMMIT)"$(foreach image,$(ALSO), --also $(image))
 observability-check:
 	python3 -B -m scripts.observability.rehearsal
+release-rehearsal:
+	python3 -B scripts/release/rehearse.py
 sample-repro:
 	bash scripts/build/reproducible-sample.sh
 up-data up-events up-full:
