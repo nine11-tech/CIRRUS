@@ -706,6 +706,59 @@ class BuilderOptions(unittest.TestCase):
             self.assertEqual(calls, [], revision)
 
 
+class LoadedBuildImages(unittest.TestCase):
+    def test_release_record_requires_matching_loaded_images(self):
+        platforms = images.PLATFORMS
+        pairs = {platform: ('sha256:' + str(i + 1) * 64, 'sha256:' + str(i + 3) * 64)
+                 for i, platform in enumerate(platforms)}
+        index = 'sha256:' + 'a' * 64
+        for source in ('manifest', 'config', 'index', 'other platform', 'foreign'):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                out = root / images.OUT
+                out.mkdir(parents=True)
+                builder = unittest.mock.MagicMock()
+                builder.__enter__.return_value = builder
+                builder.out, builder.image = out, 'synthetic-buildkit'
+
+                def build_archive(service, requested_platforms, output, revision, no_cache=False):
+                    name = output.split('dest=/out/')[1].split(',')[0]
+                    (out / name).write_bytes(b'synthetic archive')
+
+                def docker(*args, **kwargs):
+                    if args[:2] != ('image', 'inspect'):
+                        return unittest.mock.Mock(returncode=0, stdout='')
+                    platform = 'linux/' + args[-1].rsplit('-', 1)[1]
+                    manifest, config = pairs[platform]
+                    loaded = {
+                        'manifest': manifest,
+                        'config': config,
+                        'index': index,
+                        'other platform': next(pair[0] for name, pair in pairs.items() if name != platform),
+                        'foreign': 'sha256:' + 'b' * 64,
+                    }[source]
+                    return unittest.mock.Mock(stdout=json.dumps([{'Id': loaded, 'Size': 123}]))
+
+                builder.build.side_effect = build_archive
+                with unittest.mock.patch.multiple(
+                    images, Builder=unittest.mock.Mock(return_value=builder), docker=docker,
+                    config_problems=lambda *_: [], migrations_config_problems=lambda *_: [],
+                    source_revision=lambda *_: REVISION, source_state=lambda *_: (REVISION, True),
+                    oci_labels=lambda *_: {p: {images.REVISION_LABEL: REVISION} for p in platforms},
+                    oci_digests=lambda *_: (index, pairs), check_image=lambda *_: [],
+                    check_migrations_image=lambda *_, **__: [],
+                ), unittest.mock.patch('sys.stdout', new_callable=io.StringIO):
+                    problems = images.build(root, rebuild=True, also=('migrations',))
+                record = out / images.RECORD
+                if source in ('manifest', 'config'):
+                    self.assertEqual(problems, [])
+                    self.assertTrue(record.is_file())
+                else:
+                    self.assertEqual(len(problems), (len(images.SERVICES) + 1) * len(platforms))
+                    self.assertTrue(all('is not the indexed one' in problem for problem in problems), problems)
+                    self.assertFalse(record.exists())
+
+
 class OciLabels(unittest.TestCase):
     """The label is read from each platform config of the OCI index that would be published."""
 

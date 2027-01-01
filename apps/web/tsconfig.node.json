@@ -11,6 +11,7 @@
     "vitest.config.ts",
     "playwright.config.ts",
     "playwright.rest.config.ts",
+    "playwright.deployment.config.ts",
     "tests/**/*.ts",
     "e2e/**/*.ts"
   ]
