@@ -7,7 +7,9 @@ It does not invent a detailed Terraform prompt or
 claim to reproduce the complete conversation. S02-18 evidence was merged through
 PR #131. Issue #36 was subsequently closed with an
 [explicit prompt-provenance deviation](https://github.com/nine11-tech/CIRRUS/issues/36#issuecomment-7853784396),
-not recovery of the missing prompts. Final S04-14 acceptance remains pending
+not recovery of the missing prompts. On 1 January 2027 the inputs of the 6 December
+Terraform runs were found in the operator's local session records. They are quoted in
+"Inputs of the 6 December Terraform runs" below. Final S04-14 acceptance remains pending
 review of this appendix and its separately recorded provenance limitations.
 
 ## What was actually asked
@@ -40,13 +42,37 @@ silently substitute the current branch for that recorded execution revision.
 The S02-18 live report records the actual operator-command sequence separately from user
 prompts: validate and plan, apply the inspected saved plan, then re-apply to
 check idempotency. These commands are not presented as text the user typed to
-the assistant. **The prompts behind S02-18's 6 December Terraform runs were not
-captured in the available committed archive.** The six 5 December excerpts above
-do not fill that gap. No Terraform-specific conversational prompt is reconstructed
-here as a quotation. Genuine 6 December excerpts need recoverable source records
-before they can be added; neither commands nor reconstructed intent substitute
-for them. S04-14 AC1 remains incomplete for the Terraform-prompt portion, and
-issue #75 remains pending, independently of the technical provisioning results.
+the assistant.
+
+### Inputs of the 6 December Terraform runs (recovered 1 January 2027)
+
+The S02-18 runs (apply at 02:39:50 UTC on 6 December) were driven by one assistant
+**goal**: a standing task that the assistant pursues on its own, asking the operator when
+it needs something. The operator's local session records of 5 and 6 December contain
+these inputs. No other operator prompt of those two days mentions Terraform.
+
+1. **2026-12-05 18:57:56 UTC, operator prompt:** “oki give me the plan for whats next”
+2. **2026-12-05 19:02:20 UTC, goal set by the operator:** the assistant's answer to prompt 1
+   (its plan) became the goal. **The wording is the assistant's; the decision to run it is the
+   operator's.** Its Terraform items, verbatim:
+   > **Prepare S02-18 — #36: real Terraform execution.** Verify the current modules,
+   > tool/provider versions, scoped credentials and protected state location. Review plans
+   > for private Swift containers, the network/security groups and a checksummed Glance image.
+   >
+   > **Apply and verify Terraform.** Create the approved resources, confirm private storage
+   > and denied anonymous access, then run Terraform again to prove there are no unexpected
+   > changes. Save sanitized evidence and the actual prompts used.
+3. **Operator answers to the assistant's questions during the run:**
+   - 2026-12-06 00:09:59 UTC: “On at `<VM IP>`” and “At least 100 GiB free”
+   - 2026-12-06 02:04:44 UTC: the Windows `Get-Volume` reading (110,555,688,960 bytes free)
+     and “NO i want to complete all my task as soon as possible”
+
+The VM's private address is masked. These are the genuine inputs. There was no separate,
+detailed Terraform prompt, and none is reconstructed here. The commands in the S02-18 live
+report are what the assistant ran under this goal.
+Source of every item in this section: the operator's local session records, read on
+1 January 2027; the records themselves stay private. Whether this completes the
+Terraform-prompt part of S04-14 AC1 is for the reviewers to decide on #75.
 
 For Swift, the report records the approved `cirrus-photos` and
 `cirrus-references` containers, private ACLs, anonymous GET denial and a no-change
@@ -63,7 +89,7 @@ clean deployment. The later
 records the 8 December owner-authorized, saved-plan apply of only #134's
 cache-path change, preserved resource IDs/checksum and a subsequent no-change
 plan. It supersedes the earlier unverified-live-migration statement, but does
-not recover the original 6 December prompts or prove a clean-host rebuild.
+not prove a clean-host rebuild. The 6 December inputs are in the section above.
 
 ## Provenance and exclusions
 
