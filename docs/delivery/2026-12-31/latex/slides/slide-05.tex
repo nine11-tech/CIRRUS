@@ -1,13 +1,13 @@
 % Slide 5. Owner: R2, Khalid.
-\slideinfo[statepartly]{5}{2}{3 NODES READY · APPLICATION NOT INSTALLED}
-\begin{frame}[t]{The proposed topology on a single PC}
+\slideinfo[statepartly]{5}{2}{INSTALLED ONCE ON DEVSTACK}
+\begin{frame}[t]{The topology on a single PC}
   \tcbset{layer/.style={cardbase,before skip=1mm,after skip=1mm,top=0.8mm,bottom=0.8mm}}
   \begin{tcolorbox}[layer,blue]
     {\footnotesize\textbf{1 physical PC}\hfill\colorbox{mainblue}{\color{white}\scriptsize\bfseries SaaS · Teacher web interface}}
     \begin{tcolorbox}[layer,colback=white,colframe=mainblue]
       {\footnotesize\bfseries Ubuntu VM with DevStack\par}
       \begin{tcolorbox}[layer,blue]
-        {\footnotesize\bfseries Self-managed PaaS · k3s on 3 Nova VMs, Ready on December 31 (\#57)\par}\vspace{0.5mm}
+        {\footnotesize\bfseries Self-managed PaaS · k3s on 3 Nova VMs, application installed on December 31 (\#61)\par}\vspace{0.5mm}
         \begin{cards}{3}
           \card[plain]{\large 4 GiB}{\textbf{Control}\\k3s server}
           \card[plain]{\large 6 GiB}{\textbf{General}\\1 PostgreSQL and 1 Kafka, with the web services}

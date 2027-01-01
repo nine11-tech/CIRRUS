@@ -5,14 +5,14 @@
 
 \begin{longtable}{B{0.28}T{0.42}T{0.3}}
 \headrow \head{Concept from the \repo{docs/source/requirements.txt}{brief}} & \head{What we did} & \head{Level of proof} \\ \endhead
-Microservices & Five services, REST contracts and events & Local, then partial tests \\
+Microservices & Five services, REST contracts and events & Local, one DevStack run \\
 OpenStack base & Six services verified on DevStack & Isolated test \\
-Docker and Kubernetes & Seven published images and a Helm chart & Partial installation, local k3s. Three nodes on DevStack, without the application \\
+Docker and Kubernetes & Seven published images and a Helm chart & Installed once on DevStack \\
 IaaS, PaaS, SaaS & Choices justified in section 2 & Design \\
-Swift storage & Private containers, separate access, expiry & Isolated tests \\
-PostgreSQL & Four schemas, migrations and audit & Local \\
-Kafka & Four topics, each with an error queue & Isolated tests \\
-Autoscaling & KEDA, from 1 to 3 instances & Isolated test \\
+Swift storage & Private containers, separate access, expiry & Isolated tests, one DevStack run \\
+PostgreSQL & Four schemas, migrations and audit & Local, one DevStack run \\
+Kafka & Four topics, each with an error queue & Isolated tests, one DevStack run \\
+Autoscaling & KEDA, from 1 to 3 instances & Isolated test only \\
 High availability & Recovery of PostgreSQL and Kafka tested separately & Isolated test, a single PC \\
 Security and GDPR & Keystone, secrets, partial TLS, data rules & Partial, no compliance claimed \\
 Observability & Logs, metrics, traces, alerts & Synthetic data \\

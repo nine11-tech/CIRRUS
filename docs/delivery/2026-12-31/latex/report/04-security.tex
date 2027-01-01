@@ -6,14 +6,14 @@
 \begin{longtable}{B{0.17}T{0.41}T{0.42}}
 \headrow \head{Topic} & \head{What exists} & \head{What is missing} \\ \endhead
 Access
-  & Rights per module, checked with Keystone on each request. Separate accounts for the teacher, the roster administrator and the services (\repo{docs/decisions/0008-access-rights.md}{decision 0008}).
-  & The effective rights, the refusal between projects and the revocation have not been verified on the deployed application. Decision 0008 is still waiting for a review. \\*
+  & Rights per module, checked with Keystone on each request. Separate accounts for the teacher, the roster administrator and the services (\repo{docs/decisions/0008-access-rights.md}{decision 0008}). On DevStack, real teacher sign-in and sign-out (\href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8268103288}{output}).
+  & The refusal between projects and the refusal of a revoked token have not been verified on the deployed application. Decision 0008 is still waiting for a review. \\*
 Recognition results
   & Reading limited to the teachers of the module.
   & A teacher can read the results of a colleague in the same module. The limit to the owner of the session remains to be done (\href{https://github.com/nine11-tech/CIRRUS/issues/198}{issue 198}). \\*
 Transport
-  & Kafka is configured with TLS. The gateway was tested with its certificate.
-  & \textbf{PostgreSQL has no TLS in the current version.} The refusal of plaintext traffic by the gateway, the database and Kafka is not proven on DevStack. \\*
+  & Kafka is configured with TLS. On DevStack, verified TLS 1.3 at the gateway, without plain HTTP (\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8268424473}{output}).
+  & \textbf{PostgreSQL has no TLS in the current version.} The refusal of plaintext traffic by Kafka is not proven on DevStack. \\*
 Storage
   & The encryption of Swift and of a PostgreSQL disk was tested separately (\repo{docs/evidence/sprint-3/S03-16.md}{test}).
   & No evidence of data that is encrypted, then read again by an authorized account, on the real system. \\*

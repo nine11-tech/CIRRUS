@@ -1,25 +1,27 @@
 % Slide 13. Owner: R5, Ismail.
-\slideinfo[statemissing]{13}{5}{NOT PROVEN}
-\begin{frame}[t]{The DevStack deployment is not proven}
+% BURST RESULT: change the row "Still not proven" when the burst has run, with the link in section 6 of the report.
+\slideinfo[statepartly]{13}{5}{PARTLY PROVEN}
+\begin{frame}[t]{One complete run passed on DevStack}
   \vspace{3mm}
   \begin{minipage}[c]{0.33\linewidth}
-    \begin{tcolorbox}[cardbase,blue,top=12mm,bottom=12mm]
-      \centering{\Huge\bfseries 0 / 2\par}\vspace{2mm}{\small clean deployments validated\par}
+    \begin{tcolorbox}[cardbase,blue,top=10mm,bottom=10mm]
+      \centering{\Huge\bfseries 10 / 10\par}\vspace{2mm}{\small checks passed, from photo to CSV\par}
     \end{tcolorbox}
   \end{minipage}\hfill
   \begin{minipage}[c]{0.64\linewidth}
-    \small\renewcommand{\arraystretch}{2.25}\rowcolors{1}{lightblue}{white}
+    \small\renewcommand{\arraystretch}{1.7}\rowcolors{1}{lightblue}{white}
     \begin{tabular}{@{\hspace{2mm}}>{\bfseries}p{28mm}p{56mm}}
-      Designated PC & Three k3s nodes Ready (\#57) \\
-      Application   & Not installed, no run from photo to CSV \\
-      Loaded model  & No accepted evidence \\
-      Rollback      & No demonstration on DevStack \\
+      Installation     & Done once, on three k3s nodes (\#61) \\
+      CSV              & Same as the expected file, byte for byte \\
+      Identification   & 2 faces found, 0 matched \\
+      Images, models   & Match the pins, indirect evidence \\
+      \statebad{Not proven} & Burst, reinstallation, rollback \\
     \end{tabular}
   \end{minipage}
 
-  \vspace{4mm}
-  \strip{\small Partial test of December 21 (\#37): synthetic image without a face, no Kubernetes, no review, no CSV.}
+  \vspace{2.5mm}
+  \strip{\small The first run failed: Swift refused the photo (403). The access rules were then set by hand.}
 
   \vspace{2mm}
-  {\small Status on December 31: the live test has not run\par}
+  {\small Status on January 1, 2027. Synthetic data, old interface from the published image.\par}
 \end{frame}

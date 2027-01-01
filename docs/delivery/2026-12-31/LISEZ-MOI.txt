@@ -1,4 +1,4 @@
-CIRRUS | Group 5 | December 31, 2026
+CIRRUS | Group 5 | January 1, 2027
 Local demonstration with synthetic data
 
 WHERE TO START
@@ -11,7 +11,8 @@ WHERE TO START
 USING THE GALLERY
 The arrows change the step. The menus change the theme and the screen size.
 A click on a picture opens the original. The interface is in English.
-The gallery shows a recorded rehearsal. It does not contact the cloud.
+The gallery shows a recorded rehearsal of the new interface.
+It does not contact the cloud.
 
 CONTENTS
 CIRRUS-report.pdf               Mini-project report
@@ -27,7 +28,11 @@ LaTeX/                          LaTeX sources of the report, the guide and the s
 GOOD TO KNOW
 The students are fictional and the responses of the demonstration are scripted.
 Recognition does not identify the students yet.
-The three-node cluster runs on DevStack, but the application is not installed on it.
-The live test has not run.
-The diagrams show the design, not an observed deployment.
+The application was installed once on DevStack, on three nodes.
+The teacher workflow passed there on January 1, 2027, from photo to CSV,
+with synthetic data. The first run failed at the photo upload. The second run
+passed after the storage access rules were set by hand.
+This run used the old interface. The pictures show the new one, locally.
+The burst of photos and a clean reinstallation are not proven.
+The diagrams show the design, not a record of the deployed system.
 The demonstration video is not in this archive.

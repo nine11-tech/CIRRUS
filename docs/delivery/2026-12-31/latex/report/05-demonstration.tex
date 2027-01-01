@@ -7,7 +7,7 @@ The demonstration follows a fictional session with six students.
 The scenario deliberately contains a face detected twice, an unknown face, an ambiguous case and a student who is not detected.
 
 % Total before the finalization in the synthetic demonstration
-\screenshot[height=56mm]{14-finalization}{0 380 1440 1000}
+\screenshot[height=46mm]{14-finalization}{0 380 1440 1000}
 
 \begin{longtable}{B{0.28}T{0.12}T{0.12}T{0.12}T{0.12}T{0.12}T{0.12}}
 \headrow \head{Official order} & \head{1} & \head{2} & \head{3} & \head{4} & \head{5} & \head{6} \\ \endhead
@@ -21,6 +21,9 @@ An incomplete review blocks the finalization, and the export is impossible befor
 The decisions of the scenario are in the \repo{tests/fixtures/attendance/review-decisions.json}{reference file}.
 
 \textbf{Sources of the slides.} The screenshots on the slides are from December 30, 2026, at revision \code{3deb333} of \href{https://github.com/nine11-tech/CIRRUS/pull/218}{PR 218}.
+They show the new interface in the local demonstration, like all the interface pictures of the report, the guide and the gallery.
+No picture shows the run on DevStack, which used the old interface.
+% NEW UI PICTURES: update these two sentences if pictures of a DevStack run are added.
 Slide 2 shows steps 01, 02 and 05, slide 3 shows steps 13 and 17, slide 9 shows step 12 with its 21 errors, slide 10 shows step 11 and slide 14 shows step 17.
 The TLS status on slide 9 comes from the Helm configuration of \repo{infrastructure/kubernetes/charts/cirrus/templates/kafka.yaml}{Kafka} and \repo{infrastructure/kubernetes/charts/cirrus/templates/postgres.yaml}{PostgreSQL}.
 The model speed on slide 11 was measured on a local computer, not on the designated PC.
