@@ -8,7 +8,7 @@ A result at one level never proves the next level.
 
 \subsection{Group 1: proven locally}
 
-\note{On our computers or GitHub machines, with synthetic data. The first five rows are about \href{https://github.com/nine11-tech/CIRRUS/pull/218}{PR 218}, which contains the new interface. The tests ran on its commit \sha{7923f8311efc423f0fc795547adf73977abac6d3}; the screenshots and CSV files come from \code{3deb333}, with the same interface code. \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6573994386}{Anass} and \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6569047495}{Ismail} reviewed \code{7923f83} with comments. The current head is \sha{ba048583a483e0253b2db83b33223dfdf92a665e}. The three commits after \code{7923f83} change only the acceptance runbook and its test. Anass \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6578575056}{asked for two corrections} on \code{dc99674}, the version before the head. They are in the head, which \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6579364207}{Ismail} and \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6584709629}{Anass} approved. The PR is not merged. The Sprint 4 merges are frozen by the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8237541636}{decision of December 30}, \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8264917448}{confirmed on December 31}.}
+\note{On our computers or GitHub machines, with synthetic data. The first five rows are about \href{https://github.com/nine11-tech/CIRRUS/pull/218}{PR 218}, which contains the new interface. The tests ran on its commit \sha{7923f8311efc423f0fc795547adf73977abac6d3}; the screenshots and CSV files come from \code{3deb333}, with the same interface code. \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6573994386}{Anass} and \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6569047495}{Ismail} reviewed \code{7923f83} with comments. Its last commit is \sha{ba048583a483e0253b2db83b33223dfdf92a665e}. The three commits after \code{7923f83} change only the acceptance runbook and its test. Anass \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6578575056}{asked for two corrections} on \code{dc99674}, the version before the last. They are in the last commit, which \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6579364207}{Ismail} and \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6584709629}{Anass} approved. The PR was merged on January 1, 2027, after the merge freeze \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8287726716}{was lifted}.}
 
 \begin{longtable}{B{0.25}T{0.75}}
 \headrow \head{Check} & \head{Result} \\ \endhead
@@ -22,7 +22,7 @@ CSV export
 Three HTTP services together
   & Students, the reading part of Recognition, and Attendance produce the expected CSV with a real isolated PostgreSQL. Access to Swift, to the identity and to the results goes through test adapters (\repo{docs/evidence/sprint-3/S03-10.md}{partial evidence}). \\
 Model speed, 2 faces
-  & 8.20 photos per second, 127.8 ms at the 95th percentile: provisional target met (\href{https://github.com/nine11-tech/CIRRUS/pull/143}{PR 143, not merged}). \\
+  & 8.20 photos per second, 127.8 ms at the 95th percentile: provisional target met (\href{https://github.com/nine11-tech/CIRRUS/pull/143}{PR 143}, merged on January 1, 2027). \\
 Model speed, 32 faces
   & 0.93 photos per second, 1166.5 ms at the 95th percentile: \textbf{target missed}. The image is an artificial mosaic. \\
 Reproducible images
@@ -67,7 +67,7 @@ It is a technical test, not an accuracy measurement, and this comparison is not 
   & A few synthetic rows. The planned version has a single instance of each. \\
 \href{https://github.com/nine11-tech/CIRRUS/pull/212}{High availability option of the Helm chart}, disposable k3s, December 29
   & Complete sequence 25/25 and change from the simple version to the HA version 13/13. Isolation of an instance in 2 s. Over 429 samples, never more than one instance accepting writes.
-  & PR not merged, option disabled by default. A single node, not on DevStack, memory not measured. \\
+  & PR still open on January 1, 2027, option disabled by default. A single node, not on DevStack, memory not measured. \\
 \repo{docs/evidence/sprint-3/S03-05.md}{Retries and duplicates}, temporary Kafka
   & Duplicates ignored and invalid messages set aside.
   & Criterion partially met. \\
@@ -96,7 +96,7 @@ It is a technical test, not an accuracy measurement, and this comparison is not 
   & A single installation. The gateway objects were applied separately. \\
 \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8268424473}{Health and versions}, December 31
   & HTTPS through the gateway verified. The Kafka topics stay after a restart. The running images and the two models match the pinned versions.
-  & Indirect evidence, not the bytes in memory. Tool from PR 215, not merged. Two host settings are lost at a reboot. \\
+  & Indirect evidence, not the bytes in memory. Tool from PR 215, still open on January 1, 2027. Two host settings are lost at a reboot. \\
 \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269769303}{Teacher workflow, first run}, January 1, 01:03 UTC
   & \textbf{Failed} at the photo upload. Sign-in, roster and session passed, then Swift refused the photo (error 403).
   & Access step missing in the deployment document. Khalid then \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269897082}{set the container ACLs by hand}. \\
@@ -105,7 +105,7 @@ It is a technical test, not an accuracy measurement, and this comparison is not 
   & Review decisions prepared in advance. 2 faces found, 0 matched. Old interface. \\
 \end{longtable}
 
-\textbf{Accepted result.} On January 1, Anass accepted the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8287577537}{teacher workflow and the exact CSV match}, and the \href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8287595195}{Helm deployment} (S03-21) with its documented deviations. Issue 61 stays partial: the scaling proof is deferred.
+\textbf{Accepted result.} On January 1, Anass accepted the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8287577537}{teacher workflow, the exact CSV match} and the \href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8287595195}{Helm deployment} (S03-21) with its documented deviations. \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8287726716}{Issue 61 is closed} as partial: the scaling proof moved to \href{https://github.com/nine11-tech/CIRRUS/issues/63}{issue 63}.
 
 \textbf{Accepted deviations.} Anass \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8280219312}{accepted} two manual changes for this run: the Swift container access lists (ACLs) and the reset of the temporary roster password (\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8285827721}{full record}).
 
@@ -113,7 +113,7 @@ It is a technical test, not an accuracy measurement, and this comparison is not 
 
 \begin{itemize}
   \item \textbf{Identification of the students.} The service does not do it yet, neither on DevStack nor locally. A correct CSV does not prove it.
-  \item \textbf{Automatic scaling.} Three burst rehearsals ran on January 1, with photos without a face. The \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8270431724}{first} stopped, because the test tool did not accept “incomplete” results. In the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8280867049}{second}, 30 photos gave 30 results: nothing lost, failed or duplicated. At most one job waited, so one instance was enough. The \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8286291020}{third} stopped after 2 of 120 photos (error 429), because the installed version accepts one upload at a time. KEDA \href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8269992135}{reads the queue correctly}, but it never had to add an instance. The final burst was deferred, so this part (S03-24) is partial.
+  \item \textbf{Automatic scaling.} Three burst rehearsals ran on January 1, with photos without a face. The \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8270431724}{first} stopped, because the test tool did not accept “incomplete” results. In the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8280867049}{second}, 30 photos gave 30 results: nothing lost, failed or duplicated. At most one job waited, so one instance was enough. The \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8286291020}{third} stopped after 2 of 120 photos (error 429), because the installed version accepts one upload at a time. KEDA \href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8269992135}{reads the queue correctly}, but it never had to add an instance. The final burst did not run: S03-24 is partial.
   \item \textbf{Memory of recognition.} Known risk: in a \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8281010229}{local measurement}, a photo of 4096 × 4096 pixels reached the limit of 1536 MiB. The service could then stop and restart in a loop. The runs on DevStack used smaller photos.
   \item \textbf{Clean reinstallation.} Our plan requires two clean installations. The application was installed once. Removal and reinstallation were not tested.
   \item \textbf{New interface.} It worked with the services on DevStack in a demonstration (section 5), but it is not installed there. No published image contains it.
