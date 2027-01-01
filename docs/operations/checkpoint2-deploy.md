@@ -2,8 +2,10 @@
 
 This is the order for the release inputs of [#61](https://github.com/nine11-tech/CIRRUS/issues/61):
 the Kafka certificate, the Keystone service map, every Secret and ConfigMap in namespace `cirrus`,
-and the release values. It stops at `helm install`. The acceptance run after it is in the
-[S04-18 runbook (#158)](https://github.com/nine11-tech/CIRRUS/pull/158), not repeated here.
+and the release values. It stops after `helm install` and the gateway objects. The acceptance
+run after it is in the [S04-18 runbook (#158)](https://github.com/nine11-tech/CIRRUS/pull/158),
+not repeated here. The host and node fixes the cluster needs first are in
+[k3s-bootstrap.md](k3s-bootstrap.md#host-and-node-fixes-found-on-the-s03-devstack).
 
 Every step runs on the designated integration PC, from a clean clone of the deployed commit.
 Keep every input in one private folder outside the clone, for example `$PRIVATE`
@@ -208,6 +210,58 @@ As the chart README says: no `--wait`, no `--atomic`, a long timeout.
 helm --kube-context <context> install cirrus infrastructure/kubernetes/charts/cirrus \
     --namespace cirrus -f "$PRIVATE/values-release.yaml" --timeout 20m
 ```
+
+### The gateway objects
+
+The chart doesn't render the gateway: `services.*.ingress` is `enabled: false`, so
+`helm install` creates no route, TLS store or middleware. Apply the five files of
+[`infrastructure/kubernetes/gateway/`](../../infrastructure/kubernetes/gateway/README.md)
+unchanged, from the same clone, right after the install. Step 3 already created what they use:
+the Secret `cirrus-gateway-tls`, the ConfigMap `cirrus-keystone-ca` and the ExternalName
+`cirrus-keystone`. The four files in `cirrus` come first. The `HelmChartConfig` in `kube-system`
+comes last, because it restarts Traefik once. This step was missing for candidate Y: the same
+files were applied by hand on December 31 and recorded as a deviation
+([#58](https://github.com/nine11-tech/CIRRUS/issues/58#issuecomment-8267962866),
+[output](https://github.com/nine11-tech/CIRRUS/issues/58#issuecomment-8268081753)).
+
+```bash
+K="kubectl --context <context>"; G=infrastructure/kubernetes/gateway
+make gateway-config
+$K apply --dry-run=server -f $G/middlewares.yaml -f $G/tlsstore.yaml -f $G/ingressroutes.yaml \
+    -f $G/ingress.yaml -f $G/traefik-config.yaml
+$K -n kube-system get deploy traefik -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+$K apply -f $G/middlewares.yaml && $K apply -f $G/tlsstore.yaml && $K apply -f $G/ingressroutes.yaml \
+    && $K apply -f $G/ingress.yaml && $K apply -f $G/traefik-config.yaml
+$K -n kube-system rollout status deploy/traefik --timeout=300s
+$K -n kube-system get deploy traefik -o jsonpath='{.spec.template.spec.containers[0].image}{"\n"}'
+$K -n kube-system get svc traefik -o jsonpath='{range .spec.ports[*]}{.name}:{.port} {end}{"\n"}'
+$K -n cirrus get tlsstores,serverstransports,middlewares,ingressroutes,ingress
+$K -n kube-system logs deploy/traefik --since=3m | grep -iE 'level=error|"level":"error"|ERR '
+```
+
+Expected:
+- `make gateway-config` and the server dry run pass.
+- The same Traefik image before and after.
+- The Service has only `websecure:443`.
+- 1 TLSStore, 2 ServersTransports, 2 Middlewares, 3 IngressRoutes and 2 Ingresses.
+- No error line from Traefik. A line about `cirrus-keystone`, or about a missing Secret or
+  ConfigMap, is a stop.
+
+Then, from the runner, with the gateway CA:
+- TLS verifies with the CA and the floating IP (`openssl s_client -CAfile … -verify_ip …
+  -verify_return_error` gives `Verify return code: 0 (ok)`).
+- `/` gives 200, `/api/v1/recognition/healthz` and an unknown path give 404, and an empty
+  `POST` to `/identity/v3/auth/tokens` gives Keystone's own 400 (not 500, 502 or 503).
+- Plain HTTP on port 80 has no listener.
+
+**Known gap:** the chart's Services don't carry the `api-transport` annotation
+(`traefik.ingress.kubernetes.io/service.serverstransport`, an open S03-11 item). So the API
+routes use Traefik's default backend timeouts, not the 5 s dial and 30 s response timeouts.
+Don't annotate the Helm-owned Services by hand: the live objects would then differ from the
+release.
+
+**Rollback:** `kubectl delete -f` the five files in reverse order. Deleting the `HelmChartConfig`
+restores the default k3s Traefik.
 
 Before the acceptance run, restart the broker once and check that the topics survive. The chart
 sets `KAFKA_LOG_DIRS` to `/var/lib/kafka/kraft`, on the broker's claim
