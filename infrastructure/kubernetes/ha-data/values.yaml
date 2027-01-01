@@ -21,6 +21,7 @@
   },
   "kafka": {
     "image": "apache/kafka:4.3.2@sha256:852a0d49fc4e656b022e7f23785411802c9a088c78a7c5e39f33969de9c227a7",
+    "heapOpts": "-Xmx384m",
     "replicas": 3,
     "replicationFactor": 3,
     "minInsyncReplicas": 2,
@@ -32,7 +33,7 @@
       },
       "limits": {
         "cpu": "1",
-        "memory": "1536Mi"
+        "memory": "768Mi"
       }
     }
   },

@@ -133,8 +133,13 @@ CIRRUS_REGISTRY_PASSWORD`), so the values stay out of the command line.
 
 `--local-registry --registry localhost/nine11-tech` is the dry run: plain HTTP to a loopback
 registry (the pinned `images.registry`, run on port 80 because the pin rule allows no registry
-port in a reference). `--verify` reads every pinned digest back without credentials, which only
-passes once the packages are public.
+port in a reference). `--verify` reads every pinned digest back without credentials, asking the
+token service for a `pull`-only scope (GHCR refuses an anonymous `pull,push` token even for a
+public package; only publishing asks for `push`). It fetches manifests, never layers, and only
+passes once the packages are public: a refused token or manifest read is a FAIL, exit 1. The dry run's own `make pins` step refuses its localhost
+pins unless `CIRRUS_LOCAL_RELEASE_REGISTRY=localhost/nine11-tech` is exported for that shell: a
+release pins the CIRRUS images only to `ghcr.io/nine11-tech`
+([release images](../kubernetes/README.md#why-it-is-built-this-way), `scripts/checks/release_registry.py`).
 
 #### The migrations and teacher-web images (opt-in)
 

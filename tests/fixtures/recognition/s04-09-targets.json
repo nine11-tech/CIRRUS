@@ -1,0 +1,19 @@
+{
+  "issue": "S04-09",
+  "warmup_per_workload": 5,
+  "samples_per_workload": 50,
+  "targets": {
+    "two_face": {
+      "fixture": "checksum-pinned fictional two-face PNG",
+      "min_photos_per_second": 1.0,
+      "max_p95_latency_ms": 1000.0
+    },
+    "class_sized": {
+      "fixture": "4x4 tiled fictional two-face PNG, resized to 3548x1774, expected 32 faces",
+      "expected_faces": 32,
+      "min_photos_per_second": 1.0,
+      "max_p95_latency_ms": 1000.0
+    }
+  },
+  "basis": "Provisional target per photo based on the one-second-per-class-photo planning estimate in PR #124; team acceptance pending. Each workload is reported separately."
+}

@@ -51,6 +51,31 @@ placeholder only under `fixtures/`, and `--release` rejects it. The chart has no
 service image, so a release must set every one. When a service image is built, its owner sets
 `target` and `status` and drops `placeholder`.
 
+**Release images come only from `ghcr.io/nine11-tech`.** Once pinned, each of the seven CIRRUS
+images (`cirrus-auth`, `-students`, `-recognition`, `-attendance`, `-notifications`,
+`-migrations`, `-teacher-web`) must be exactly
+`ghcr.io/nine11-tech/cirrus-<name>[:<tag>]@sha256:<64 hex>`
+([release_registry.py](../../scripts/checks/release_registry.py)). `make pins` checks it for
+`target` (unless `tbd`) and for `current` when it is a reference, and `k8s_render.py --release`
+checks it for every rendered container, so the release values check, which renders through
+it, refuses a filled values file whose CIRRUS images are elsewhere. Another host, `localhost`,
+no host, `docker.io`, another organization, upper case, a trailing `/` or a lookalike host
+such as `ghcr.io.evil` is refused. Placeholders and third-party images keep their own rules.
+
+*Local dry run only:* the publish dry run (`publish_service_images.py --local-registry
+--registry localhost/nine11-tech`) pins to the loopback registry, and its `make pins` step
+fails on those pins unless you opt in for that shell, with the exact registry:
+
+```bash
+export CIRRUS_LOCAL_RELEASE_REGISTRY=localhost/nine11-tech   # dry run only; unset afterwards
+```
+
+Only a loopback host (`localhost`, `127.0.0.1`, `[::1]`, optional port) is accepted; any other
+value fails the check. `make pins` prints a `NOTE:` line while it is set. It is never set by
+default, never in CI, and never for candidate X or Y: a dry run's pins are thrown away, not
+committed. Without this check (before it lands), confirm by hand that every `cirrus-*` pin in
+`infrastructure/versions.toml` and the filled values file starts with `ghcr.io/nine11-tech/`.
+
 **Every container has requests and limits, sized to the VM budget.** The schema requires CPU
 and memory for both. The check sums memory limits × replicas per pool and fails if the sum
 exceeds the VM's RAM in
