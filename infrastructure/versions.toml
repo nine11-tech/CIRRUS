@@ -203,8 +203,8 @@ status = "approved"
 [images.registry]
 current = "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
 target = "registry:2.8.3@sha256:a3d8aaa63ed8681a604f1dea0aa03f100d5895b6a58ace528858a7b332415373"
-note = "Local registry for the dry run of make publish-service-images (scripts/build/publish_service_images.py). Test tool only, never deployed."
-evidence = "#61"
+note = "Local registry for the dry run of make publish-service-images (scripts/build/publish_service_images.py) and for make release-rehearsal (scripts/release/rehearse.py). Test tool only, never deployed."
+evidence = "#61, S04-01"
 owner = "R5"
 status = "candidate"
 
@@ -303,6 +303,9 @@ status = "tbd"
 [images.traefik]
 current = "traefik:v3.7.15@sha256:0f6150202bc1fed72a7bd2107460eaa510e5b8a905f3fdb5b84f2c8619c33368"
 target = "traefik:v3.7.15@sha256:0f6150202bc1fed72a7bd2107460eaa510e5b8a905f3fdb5b84f2c8619c33368"
+# k3s deploys the gateway itself, by tag and from its own mirror. This is the exact image in that pod's
+# spec. The S04-07 runner requires it, and requires the digest above in the pod's imageID.
+k3s_reference = "rancher/mirrored-library-traefik:3.7.15"
 note = "API gateway: the Traefik that k3s v1.35.10+k3s1 bundles (chart v40.x); used by make gateway-check. Multi-arch."
 evidence = "S03-18"
 owner = "R5"
@@ -319,7 +322,7 @@ status = "candidate"
 [images.k3s]
 current = "rancher/k3s:v1.35.10-k3s1@sha256:8262ca99a558dca0c0437443421986480b2359f9118f2371359f88a41514522f"
 target = "rancher/k3s:v1.35.10-k3s1@sha256:8262ca99a558dca0c0437443421986480b2359f9118f2371359f88a41514522f"
-note = "Same release as kubernetes.k3s; used only by the optional S03-13 live autoscaling check."
+note = "Same release as kubernetes.k3s; used only by the optional S03-13 and S04-02 live checks."
 evidence = "S03-13, #89"
 owner = "R5"
 status = "candidate"

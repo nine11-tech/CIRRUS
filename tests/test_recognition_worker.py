@@ -8,7 +8,8 @@ import zlib
 from scripts.kafka import events
 from infrastructure.swift.local_adapter import (AccessDenied, InvalidObject, ObjectNotFound, RetentionExpired,
                                                 SwiftAdapterError)
-from infrastructure.swift.http_adapter import SwiftObjectMissing, SwiftObjectTooLarge, SwiftTransportError
+from infrastructure.swift.http_adapter import (KeystoneApplicationCredentialProvider, SwiftObjectAdapter,
+                                                SwiftObjectMissing, SwiftObjectTooLarge, SwiftTransportError)
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from services.recognition.worker import (
     DeliveryNotConfirmed,
@@ -18,6 +19,7 @@ from services.recognition.worker import (
     process_message,
 )
 from tests.integration.storage_kafka_ai import FakeBroker, recognition_worker_factory, replay
+from tests.test_swift_http_adapter import Opener, Response
 
 
 BINDING = {"session_id": "synthetic-session", "module_id": "synthetic-module",
@@ -162,6 +164,30 @@ class RecognitionWorkerTests(unittest.TestCase):
         dlq = json.loads(decision.records[0][2])
         self.assertEqual(dlq["correlation_id"], "synthetic-correlation")
         self.assertEqual(dlq["payload"]["failure_code"], "dependency_unavailable")
+
+    def test_invalid_keystone_scope_stops_before_publish_or_commit(self):
+        project = "a" * 32
+        for claim, wrong in (("project", {"id": "b" * 32}), ("roles", []),
+                             ("methods", ["password"])):
+            claims = {"project": {"id": project}, "roles": [{"name": "cirrus-swift-reader"}],
+                     "methods": ["application_credential"]}
+            claims[claim] = wrong
+            opener = Opener(Response(201, {"X-Subject-Token": "synthetic-token"},
+                                     json.dumps({"token": claims}).encode()))
+            provider = KeystoneApplicationCredentialProvider(
+                {"auth_type": "v3applicationcredential", "auth_url": "https://identity.example.test/v3",
+                 "application_credential_id": "synthetic-id", "application_credential_secret": "synthetic-secret"},
+                storage_url=f"https://swift.example.test/v1/AUTH_{project}", project_id=project,
+                expected_role="cirrus-swift-reader", opener=opener)
+            adapter = SwiftObjectAdapter(provider, container="synthetic-private", actor="recognition-worker",
+                                         max_photo_bytes=1024)
+            worker = self.worker(adapter, lambda image: "completed", make_id=ids())
+            broker, (key, value) = Broker(), self.record()
+            with self.subTest(claim=claim):
+                with self.assertRaises(ServiceAuthenticationRequired):
+                    process_message(worker, broker, Message(key, value))
+                self.assertEqual((broker.published, broker.committed, worker.jobs), ([], [], {}))
+                self.assertEqual(len(opener.requests), 1)
 
     def test_storage_failure_is_retried_with_backoff_then_recognized(self):
         adapter = FlakyAdapter(failures=2)

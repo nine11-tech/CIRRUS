@@ -1,6 +1,6 @@
 {{- /* S03-11 Kafka: one KRaft broker+controller on the general VM with a local persistent volume. */ -}}
 {{- with .Values.kafka }}
-{{- if .enabled }}
+{{- if and .enabled (not (include "cirrus.ha" $)) }}
 {{- $component := "cirrus-kafka" }}
 {{- $ctx := dict "root" $ "component" $component }}
 {{- $advertised := printf "%s-0.%s.%s.svc.cluster.local:9092" $component $component $.Release.Namespace }}
