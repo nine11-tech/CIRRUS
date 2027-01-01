@@ -807,6 +807,12 @@ runbook the API accepted the in-place `cirrus-postgres` patch (same object and c
     the same deadline. The real host is not measured. The Dec 29 k3s install and declare hooks took
     644 s and 613 s in all, which fits about 280 s of topics plus the PostgreSQL Jobs.
   - The writer-change guard needs a live Service (above).
+  - Idle use on the S03 host, with HA off (January 1, 2027, candidate Y, `kubectl top`, read-only,
+    no upload or Job running; [#212](https://github.com/nine11-tech/CIRRUS/pull/212#issuecomment-8288132590)):
+    the General node 1,237 MiB of about 5.9 GiB, one Kafka broker 564 MiB, one PostgreSQL member
+    40 MiB, the seven application pods on General 243 MiB together. So three brokers and two
+    PostgreSQL members would likely fit at idle with the applications up, about 2.5 GiB. This is
+    not measured under load, so the #206 window below stays the rule on this host.
 - **Budget.** `fixtures/values-ha.yaml` is the #206 window: the general-pool applications at 0
   replicas, the finalizer at its one. Data 3,328 MiB, Jobs 768 MiB and the 512 MiB reservation
   plus the finalizer's 128 MiB: 4,736 of the 5,120 MiB the check allows on cirrus-general. These
