@@ -1,0 +1,19 @@
+{
+  "_comment": [
+    "S03-23 (#60) render fixture: the opt-in HA data tier, applied over values-fixture.yaml.",
+    "JSON (valid YAML) so scripts/checks/k8s_render.py reads it without a YAML library.",
+    "The #206 rehearsal window: three brokers and two PostgreSQL members, with the general-pool",
+    "applications at 0 replicas so the data tier fits cirrus-general (4,736 of 5,120 MiB of limits).",
+    "The finalizer keeps its one replica: the render check allows exactly one dispatcher.",
+    "Render only; never deploy these values, and nothing here is measured capacity."
+  ],
+  "ha": {"enabled": true},
+  "services": {
+    "auth": {"replicas": 0},
+    "students": {"replicas": 0},
+    "attendance": {"replicas": 0},
+    "notifications": {"replicas": 0},
+    "recognition-api": {"replicas": 0},
+    "teacher-web": {"replicas": 0}
+  }
+}

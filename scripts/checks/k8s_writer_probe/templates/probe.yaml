@@ -1,0 +1,7 @@
+{{- if .Values.writer }}
+{{- include "cirrus.postgresWriterChange" (dict "live" .Values.live "writer" .Values.writer "confirm" .Values.confirm) }}
+{{- else }}
+{{- /* No declared writer: HA off, as postgres.yaml calls it. */}}
+{{- include "cirrus.postgresWriterKept" (dict "live" .Values.live) }}
+{{- end }}
+# accepted

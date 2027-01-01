@@ -3,6 +3,22 @@
 {{- if $svc.enabled }}
 {{- $component := printf "cirrus-%s" $name }}
 {{- $ctx := dict "root" $ "component" $component }}
+{{- /* S03-23 (#60): with ha.enabled every Kafka client bootstraps from all brokers. */ -}}
+{{- $plainEnv := $svc.env }}
+{{- if and (include "cirrus.ha" $) (hasKey ($svc.env | default dict) "KAFKA_BOOTSTRAP_SERVERS") }}
+{{- $plainEnv = merge (dict "KAFKA_BOOTSTRAP_SERVERS" (include "cirrus.kafkaHaBootstrap" $)) $svc.env }}
+{{- end }}
+{{- /* S03-23 (#60): with ha.enabled every PostgreSQL client (a *_DSN_FILE credential) mounts the
+PostgreSQL CA at /etc/cirrus/postgres-ca/ca.pem, the sslrootcert its DSN names with
+sslmode=verify-full (README "HA data tier"). No setting: the DSN names the file. */ -}}
+{{- $postgresCa := "" }}
+{{- if include "cirrus.ha" $ }}
+{{- range $env, $_ := $svc.credentialFiles }}
+{{- if hasSuffix "_DSN_FILE" $env }}
+{{- $postgresCa = "true" }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- if and $svc.autoscaling $svc.autoscaling.enabled }}
 {{- fail (printf "%s: autoscaling is reserved for S03-13 (KEDA) and has no template yet" $component) }}
 {{- end }}
@@ -127,7 +143,7 @@ spec:
               containerPort: {{ $svc.port }}
           {{- end }}
           env:
-            {{- include "cirrus.env" (dict "component" $component "env" $svc.env "secretEnv" $svc.secretEnv) | trim | nindent 12 }}
+            {{- include "cirrus.env" (dict "component" $component "env" $plainEnv "secretEnv" $svc.secretEnv) | trim | nindent 12 }}
             {{- range $env, $path := $svc.gatewayEnv }}
             - name: {{ $env }}
               value: {{ printf "https://%s%s" $gatewayHost $path | quote }}
@@ -164,6 +180,11 @@ spec:
               mountPath: {{ printf "/etc/cirrus/config/%s" (lower $env) }}
               readOnly: true
             {{- end }}
+            {{- if $postgresCa }}
+            - name: postgres-ca
+              mountPath: /etc/cirrus/postgres-ca
+              readOnly: true
+            {{- end }}
       volumes:
         - name: tmp
           emptyDir:
@@ -198,6 +219,15 @@ spec:
             items:
               - key: {{ required (printf "%s: configFiles %s needs the ConfigMap key" $component $env) $ref.key }}
                 path: value
+        {{- end }}
+        {{- if $postgresCa }}
+        - name: postgres-ca
+          configMap:
+            name: {{ required "ha.postgres: tls.ca.configMap is required" $.Values.ha.postgres.tls.ca.configMap }}
+            defaultMode: 292
+            items:
+              - key: {{ required "ha.postgres: tls.ca.key is required" $.Values.ha.postgres.tls.ca.key }}
+                path: ca.pem
         {{- end }}
 {{- end }}
 {{- end }}
