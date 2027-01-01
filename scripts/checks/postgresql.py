@@ -102,8 +102,9 @@ class PostgresSession:
 
 
 class TemporaryPostgres:
-    def __init__(self):
+    def __init__(self, tempdir=None):
         self.path = None
+        self.tempdir = tempdir
 
     def __enter__(self):
         if os.name != 'posix' or os.geteuid() == 0:
@@ -118,7 +119,7 @@ class TemporaryPostgres:
                 raise RuntimeError(f'BLOCKED: PostgreSQL server/client tool missing: {name}')
             self.bins[name] = found
         # Runtime files only; unique private directory, not a pre-existing cluster.
-        self.path = Path(tempfile.mkdtemp(prefix='cirrus-s01-09-'))
+        self.path = Path(tempfile.mkdtemp(prefix='cirrus-s01-09-', dir=self.tempdir))
         self.data = self.path / 'data'
         self.socket = self.path / 'socket'
         self.socket.mkdir(mode=0o700)

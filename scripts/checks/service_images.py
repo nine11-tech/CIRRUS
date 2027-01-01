@@ -1140,8 +1140,9 @@ def build(root=ROOT, services=tuple(SERVICES), platforms=PLATFORMS, rebuild=Fals
                 manifest, config = manifests[platform]
                 print(f'{service} {platform}: manifest {manifest} config {config} loaded as {tag}, '
                       f'{info["Size"]} bytes')
-                if info['Id'] != config:
-                    problems.append(f'{service} {platform}: loaded image {info["Id"]} is not the indexed one ({config})')
+                if not web_image.loaded_image_matches(info['Id'], manifest, config):
+                    problems.append(f'{service} {platform}: loaded image {info["Id"]} is not the indexed one '
+                                    f'({manifest} or {config})')
                 problems += (check_migrations_image(tag, platform, root, revision=revision) if service in JOBS
                              else check_image(tag, service, platform, root, revision))
             if rebuild:

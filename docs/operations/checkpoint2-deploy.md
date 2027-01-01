@@ -17,6 +17,7 @@ cluster or real values yet.
 | --- | --- | --- |
 | The CIRRUS project ID: every service's project, and the Keystone service project of all four (Auth, Students, Attendance, Recognition API) too, one CIRRUS project in DevStack (decision on #209, to confirm by @khalidfaqir) | @khalidfaqir, privately | step 2 (`ids.json`), step 4 (values) |
 | Keystone user IDs of the Attendance and Recognition service users | @khalidfaqir, privately | step 2 |
+| Keystone user IDs of the Swift upload and read users (the owners of those two application credentials) | @khalidfaqir, privately | step 3 (Swift ACLs) |
 | Application credentials (validation, Swift uploader and reader, Recognition service user) | @khalidfaqir, privately | step 3 |
 | Swift project, storage URL, container; DevStack CA bundle | @khalidfaqir, privately | steps 3 and 4 |
 | Floating IP (#57), and the gateway certificate from it (#200) | @khalidfaqir; certificate by @oubellaismail | steps 3 and 4 |
@@ -47,6 +48,16 @@ else: the publish of #208 pins the digests built from X in `infrastructure/versi
 `infrastructure/kubernetes/values-release.example.yaml` to those same pins. Without that second
 step `make pins` fails on Y: the template would still name placeholders that versions.toml no
 longer lists.
+
+Release images come only from GHCR: `make pins`, and step 4's check through
+`k8s_render.py --release`, refuse any pinned `cirrus-*` image that is not exactly
+`ghcr.io/nine11-tech/cirrus-<name>[:tag]@sha256:<64 hex>`
+([scripts/checks/release_registry.py](../../scripts/checks/release_registry.py)). So a Y pinned
+from the publish dry run's local registry fails. Never set `CIRRUS_LOCAL_RELEASE_REGISTRY`, the
+dry run's opt-in ([infrastructure/kubernetes/README.md](../../infrastructure/kubernetes/README.md#why-it-is-built-this-way)),
+while you build or check X or Y. `make pins` prints a `NOTE:` line whenever it is set. On a tree
+without this check, confirm by hand that every pinned `cirrus-*` image in
+`infrastructure/versions.toml` and in the filled values starts with `ghcr.io/nine11-tech/`.
 
 Before committing Y, run `make pins` in its clone. Once Y is committed, and before any image is
 deployed from it, review the X-to-Y diff. The check refuses Y unless it descends from X and
@@ -162,6 +173,69 @@ KEDA has not yet been installed on the real k3s
 
 The recognition model claim is filled as the chart README describes ("The recognition model").
 
+### Swift container ACLs on `cirrus-photos`
+
+Attendance writes each photo with the uploader credential, and the Recognition worker reads it
+with the reader credential. DevStack's Swift has `operator_roles = admin,member`, so the roles
+`cirrus-swift-uploader` and `cirrus-swift-reader` give no access by themselves. They reach the
+container only through its ACLs (the Identities table in
+[checkpoint1.md](checkpoint1.md#identities)). A new container has both ACLs empty, and the first
+upload then gets `403` on `PUT`. That happened in the January 1 run of candidate Y, where the
+ACLs were then set by hand and @nine11-tech accepted it as a deviation
+([#61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8269769303),
+[fix](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8269897082),
+[decision 3](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8280219312)).
+
+Set them on `cirrus-photos` only, with no other container, user or role changed. The entries use
+the S02-02 form (`infrastructure/terraform/swift-containers/variables.tf`): compact Keystone IDs,
+never names, and never a `.r:` or `.rlistings` entry.
+
+| Header | Value |
+| --- | --- |
+| `X-Container-Write` | `<project>:<upload user>` |
+| `X-Container-Read` | `<project>:<upload user>,<project>:<read user>` |
+
+`<project>` is the CIRRUS project ID. `<upload user>` and `<read user>` are the IDs of the users
+that own the uploader and reader application credentials from step 3. The read ACL names the
+upload user too, because the uploader reads each write back with `HEAD`. A Swift write ACL also
+allows `DELETE`, as checkpoint1.md notes.
+
+Only a Swift account owner (`admin` or `member` on the CIRRUS project) can set ACLs. If the cloud
+admin has no role there, it gets `member` for this step only, and loses it as soon as the check
+passes. The change is audited like every other Keystone change of the run: a `PLANNED` entry for
+`swift.container.set_acl` before the role is added, and a `SUCCESS` (or failure) entry after it
+is removed, in the same audit log as the January 1 fix. The token goes in a header file in
+`$PRIVATE`, never on a command line, and is revoked before the file is removed. No ID is posted:
+
+```bash
+# P, UP and RD: the project, upload user and read user IDs, read from $PRIVATE (inputs table)
+# S: the Swift storage URL from the inputs table (.../v1/AUTH_<project>); CA: the DevStack CA bundle
+# K: the Keystone v3 URL (ends in /v3)
+# audit: write the PLANNED entry for swift.container.set_acl now
+openstack role add --user <cloud admin> --project "$P" member
+H="$PRIVATE/swift-owner.hdr"; (umask 077; printf 'X-Auth-Token: %s\n' \
+    "$(openstack --os-project-id "$P" token issue -f value -c id)" > "$H")
+curl -sS --cacert "$CA" -o /dev/null -w 'POST %{http_code}\n' -X POST -H @"$H" \
+    -H "X-Container-Write: $P:$UP" -H "X-Container-Read: $P:$UP,$P:$RD" "$S/cirrus-photos"
+curl -sS --cacert "$CA" -I -H @"$H" "$S/cirrus-photos" | grep -i '^x-container-\(read\|write\):' \
+    | sed "s/$P/<project>/g; s/$UP/<upload user>/g; s/$RD/<read user>/g"
+curl -sS --cacert "$CA" -o /dev/null -w 'anonymous GET %{http_code}\n' "$S/cirrus-photos"
+# Revoke the owner token: it authenticates itself and names itself as the subject
+(umask 077; sed 's/^X-Auth-Token:/X-Subject-Token:/' "$H" > "$H.subject")
+curl -sS --cacert "$CA" -o /dev/null -w 'token revoke %{http_code}\n' -X DELETE -H @"$H" \
+    -H @"$H.subject" "$K/auth/tokens"
+rm -f -- "$H" "$H.subject"
+openstack role remove --user <cloud admin> --project "$P" member
+openstack role assignment list --user <cloud admin> --project "$P" -f value | wc -l
+# audit: write the SUCCESS entry for swift.container.set_acl now (or the failure, with the output)
+```
+
+Expected: `POST 204`; the `HEAD` shows exactly the two headers of the table, with the IDs masked;
+`anonymous GET 401` (or `403`); `token revoke 204`; and `0` role assignments at the end. Anything
+else stops the deployment: remove the temporary role, and post the output with the IDs masked. A
+failed revoke alone is not a stop: the token then expires at its normal time, and the output says
+so.
+
 ## 4. Release values
 
 ```bash
@@ -255,10 +329,15 @@ Offline, with synthetic inputs and the pinned images:
   `K3S=1`, `--apply` creates and then updates every object on a local, empty, pinned k3s, the
   stored values equal the inputs, and no kubectl argv holds a value.
 - `make release-values-check`: the template refuses every pending input. Filled with
-  synthetic values, it passes the release render.
+  synthetic values, it passes the release render. With a CIRRUS image moved to
+  `localhost/nine11-tech` it fails, and it passes only with the dry run's opt-in.
 - `make test`: every validation rule of `deploy_objects.py` and `service_scopes.py` has a
   failing case (tests/test_deploy_objects.py). The service map is read by the Students,
   Attendance and Recognition validators themselves.
+
+The Swift ACL step has no offline test. On January 1 the ACLs were set by hand with the same
+headers and checks, from the operator's own script, not from this text
+([#61](https://github.com/nine11-tech/CIRRUS/issues/61#issuecomment-8269897082)).
 
 Not proved: the real cluster, the real IDs and credentials, the published digests, the floating
 IP and its certificate, the retention, the public GHCR packages and the uncalibrated threshold.
