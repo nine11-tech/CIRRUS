@@ -1,7 +1,10 @@
 import json
+import os
 from pathlib import Path
 import tempfile
+from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from infrastructure.swift.http_adapter import (
@@ -13,6 +16,7 @@ from infrastructure.swift.http_adapter import (
     TempAuthProvider,
     WireObjectRef,
     provider_from_file,
+    _credential,
 )
 
 
@@ -88,6 +92,17 @@ class SwiftAdapterTests(unittest.TestCase):
             adapter.fetch(ref, actor="attendance-uploader")
         with self.assertRaises(ValueError):
             adapter.resolve({"container": "untrusted-container", "object_id": "x", "etag": etag})
+
+    def test_reader_instance_cannot_write_or_reconcile_uploads(self):
+        provider = FixedProvider([])
+        adapter = SwiftObjectAdapter(provider, container="cirrus-photos",
+                                     actor="recognition-worker", max_photo_bytes=128)
+        with self.assertRaises(PermissionError):
+            adapter.upload(container="cirrus-photos", object_id="synthetic-object",
+                           content=CONTENT, content_type="image/png", retention_seconds=10)
+        with self.assertRaises(PermissionError):
+            adapter.inspect(container="cirrus-photos", object_id="synthetic-object")
+        self.assertEqual(provider.calls, [])
 
     def test_fetch_stops_at_limit_plus_one_and_rejects_oversize_object(self):
         provider = FixedProvider((200, {}, b"x" * 11))
@@ -187,6 +202,29 @@ class SwiftAdapterTests(unittest.TestCase):
                 provider_from_file(path, storage_url=STORAGE, project_id=PROJECT,
                                    actor="attendance-uploader", opener=Opener(), allow_tempauth=True)
 
+    def test_runtime_credential_loader_refuses_unsafe_files(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "credential.json"
+            path.write_text('{"auth_type":"fixture"}')
+            path.chmod(0o600)
+            info = path.stat()
+            fields = {key: getattr(info, key) for key in ("st_mode", "st_uid", "st_nlink", "st_size")}
+            for changes in ({"st_uid": info.st_uid + 1}, {"st_size": 16385}):
+                with self.subTest(changes=changes), patch("infrastructure.swift.http_adapter.os.fstat",
+                                                         return_value=SimpleNamespace(**(fields | changes))):
+                    with self.assertRaises(ValueError):
+                        _credential(path)
+            link = Path(folder) / "link"
+            link.symlink_to(path)
+            with self.assertRaises(ValueError):
+                _credential(link)
+            link.unlink()
+            os.link(path, link)
+            with self.assertRaises(ValueError):
+                _credential(path)
+            with self.assertRaises(ValueError):
+                _credential(Path(folder))
+
     def test_temp_auth_uses_only_its_identity_and_refuses_auth_failure(self):
         opener = Opener(Response(401))
         provider = TempAuthProvider(
@@ -231,6 +269,27 @@ class SwiftAdapterTests(unittest.TestCase):
             KeystoneApplicationCredentialProvider(
                 credential, storage_url=mounted.replace(PROJECT, "b" * 32), project_id=PROJECT,
                 cafile=None, expected_role="cirrus-swift-reader")
+
+    def test_keystone_provider_requires_https_v3_before_authentication(self):
+        opener = Opener()
+        for auth_url in ("https://identity.example.test/v3", AUTH, AUTH + "/"):
+            credential = {"auth_type": "v3applicationcredential", "auth_url": auth_url,
+                          "application_credential_id": "synthetic-id",
+                          "application_credential_secret": "EXAMPLE-SECRET"}
+            with self.subTest(auth_url=auth_url):
+                provider = KeystoneApplicationCredentialProvider(
+                    credential, storage_url=STORAGE, project_id=PROJECT,
+                    expected_role="cirrus-swift-reader", opener=opener)
+                self.assertEqual(provider.auth_url, auth_url.rstrip("/"))
+        for auth_url in ("https://identity.example.test/identity", "https://identity.example.test/",
+                         "https://identity.example.test/v2.0", AUTH + "extra", AUTH + "/auth/tokens",
+                         AUTH.replace("https:", "http:")):
+            credential["auth_url"] = auth_url
+            with self.subTest(auth_url=auth_url), self.assertRaises(ValueError):
+                KeystoneApplicationCredentialProvider(
+                    credential, storage_url=STORAGE, project_id=PROJECT,
+                    expected_role="cirrus-swift-reader", opener=opener)
+        self.assertEqual(opener.requests, [])
 
     def test_keystone_provider_pins_https_independently_of_catalog(self):
         response_document = {

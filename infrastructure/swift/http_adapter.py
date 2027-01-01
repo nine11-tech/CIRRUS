@@ -234,6 +234,8 @@ class KeystoneApplicationCredentialProvider(_Provider):
                   "application_credential_secret"}
         if set(credential) != fields or credential["auth_type"] != "v3applicationcredential":
             raise ValueError("invalid Keystone application-credential fields")
+        if not _endpoint(credential["auth_url"]).path.rstrip("/").endswith("/v3"):
+            raise ValueError("Keystone application credentials require an HTTPS v3 URL")
         if not isinstance(project_id, str) or not re.fullmatch(r"[a-f0-9]{32}", project_id):
             raise ValueError("invalid Swift project scope")
         if not _keystone_account_path(_endpoint(storage_url).path, project_id):
@@ -356,6 +358,8 @@ class SwiftObjectAdapter:
 
     def upload(self, *, container, object_id, content, content_type, retention_seconds,
                delete_at=None):
+        if self.actor != "attendance-uploader":
+            raise PermissionError("Swift write scope denied")
         if (container != self.container or not isinstance(object_id, str) or not _ID.fullmatch(object_id)
                 or not isinstance(content, bytes) or not content):
             raise ValueError("invalid Swift upload")
@@ -396,6 +400,8 @@ class SwiftObjectAdapter:
 
     def inspect(self, *, container, object_id):
         """Read metadata for an ambiguous create response; never fetch photo bytes."""
+        if self.actor != "attendance-uploader":
+            raise PermissionError("Swift reconciliation scope denied")
         if (container != self.container or not isinstance(object_id, str)
                 or not _ID.fullmatch(object_id)):
             raise ValueError("invalid Swift inspection target")
