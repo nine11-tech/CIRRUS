@@ -26,7 +26,9 @@ With --parallel 1 (the default) it sends one at a time: an upload starts no soon
 seconds after the previous 201 arrived, so the acknowledgements are never faster than the rate.
 One client then cannot go faster than one request round trip, whatever --rate allows. With
 --parallel N (at most 4), up to N uploads are in flight at once. Upload 1 goes alone, and upload
-n starts no sooner than the first 201 plus (n - 1) * 60/--rate seconds. Every later 201 arrives
+n starts no sooner than the first 201 plus (n - 1) * 60/--rate seconds, and no sooner than
+60/--rate after the previous start: starts are never faster than one per 60/--rate, even after
+a slow reply. Every later 201 arrives
 after its start, so the acknowledgements from first to last still span at least
 (count - 1) * 60/--rate seconds: the acknowledged rate the collector checks never exceeds --rate.
 After the first error no upload starts; those already in flight finish, and their 201s are kept.
@@ -563,13 +565,15 @@ class Uploader:
 
     def run_parallel(self, interval):
         """Up to --parallel uploads in flight. Upload 1 goes alone; upload n (n >= 2) starts no
-        sooner than the first 201 plus (n - 1) * 60 / --rate. Every later 201 then arrives at or
+        sooner than the first 201 plus (n - 1) * 60 / --rate, and no sooner than 60 / --rate after
+        the previous start, so a slow reply is never followed by a catch-up burst: starts are
+        never faster than one per 60 / --rate. Every later 201 then arrives at or
         after its start, so over the acknowledgements the collector checks, first to last span at
         least (count - 1) * 60 / --rate: the acknowledged rate never exceeds --rate. After an error
         no new upload starts; those already in flight finish and their 201s are recorded."""
         if not self.upload_one(1):
             return
-        first_ack = self.clock.monotonic()
+        first_ack = last_start = self.clock.monotonic()
         stopped = threading.Event()
         slots = threading.Semaphore(self.parallel)
         workers = []
@@ -589,7 +593,10 @@ class Uploader:
             if stopped.is_set():
                 slots.release()
                 break
-            wait = max(0.0, first_ack + (n - 1) * interval - self.clock.monotonic())
+            # Never sooner than one interval after the previous start either, so a slow reply
+            # cannot build a backlog that is then sent as a catch-up burst.
+            wait = max(0.0, max(first_ack + (n - 1) * interval, last_start + interval)
+                       - self.clock.monotonic())
             if self.past_deadline(f'upload {n}/{self.photos}', wait):
                 slots.release()
                 break
@@ -598,6 +605,7 @@ class Uploader:
             if stopped.is_set():
                 slots.release()
                 break
+            last_start = self.clock.monotonic()
             worker = threading.Thread(target=work, args=(n,), daemon=True)
             workers.append(worker)
             worker.start()

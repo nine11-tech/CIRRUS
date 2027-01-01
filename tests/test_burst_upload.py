@@ -326,6 +326,18 @@ class BurstUploadTest(unittest.TestCase):
         span = (times[-1] - times[0]).total_seconds()
         self.assertLessEqual((len(times) - 1) * 60 / span, 30)
 
+    def test_parallel_sends_no_catch_up_burst_after_a_slow_reply(self):
+        # Upload 2 takes 3 s while the gap is 0.1 s, so the plan falls behind. Later starts must
+        # still be at least one gap apart, not sent together to catch up (#224 review).
+        with Stub(self.clock, hold=0.02, fail_keys={'burst-r1-00002': ('slow', 3.0)}) as stub:
+            code, output = self.run_upload(stub, photos=12, rate=600, extra=('--parallel', '3'))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(sorted(self.start_times(stub)), list(range(1, 13)))
+        # Uploads 2-4 start 0.1 s apart (0.3 s), upload 2's reply takes 3 s, upload 5 starts
+        # right after it, and uploads 6-12 still wait one gap each (0.7 s): no catch-up.
+        self.assertGreaterEqual(self.clock.monotonic() - 1000.0, 0.3 + 3.0 + 7 * 0.1 - 1e-9,
+                                self.clock.sleeps)
+
     def test_parallel_stops_new_uploads_after_an_error_and_keeps_the_201s(self):
         with Stub(self.clock, hold=0.1, fail_keys={'burst-r1-00003': 409}) as stub:
             code, output = self.run_upload(stub, photos=8, extra=('--parallel', '2'))

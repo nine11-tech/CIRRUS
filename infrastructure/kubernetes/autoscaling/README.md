@@ -225,8 +225,10 @@ settle before it sees it, and refuses (exit 2) a file without it.
    seconds after the previous 201 arrived, so it can't go faster than one request round
    trip (about 0.86 s each in the #61 rehearsals, about 70/min). With `--parallel N` (at
    most 4) up to N uploads are in flight at once. Upload 1 goes alone, and upload *n* starts
-   no sooner than the first 201 plus (*n* − 1) × 60/`--rate` seconds. So the acknowledged
-   rate the checker computes still never exceeds `--rate`. After the first error no upload
+   no sooner than the first 201 plus (*n* − 1) × 60/`--rate` seconds, and no sooner than
+   60/`--rate` after the previous start. So starts are never faster than one per
+   60/`--rate`, even after a slow reply (no catch-up burst), and the acknowledged rate the
+   checker computes never exceeds `--rate`. After the first error no upload
    starts; those already in flight finish, and their 201s are recorded.
    Upload *n* always has the Idempotency-Key and X-Correlation-ID `burst-<run>-<n>` and the
    same bytes, so a retry after a network error (up to `--retries`, default 2) recovers the
