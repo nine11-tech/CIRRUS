@@ -123,11 +123,11 @@ to show, in pixels: left, bottom, right, top.
 
 To give it to everyone:
 
-1. Download `cirrus-captures.zip` from the pre-release page. Make a new ZIP with all the old pictures and your
-   new one. Give it a new name, for example `cirrus-captures-2.zip`.
+1. Download the newest ZIP from the pre-release page. Make a new ZIP with all the old pictures and your
+   new one. Give it a new name, for example `cirrus-captures-3.zip`.
 2. On the pre-release page, click the pencil button, add your ZIP and click **Update release**. Do not delete or
    replace the old ZIP.
-3. Find the SHA-256 next to your ZIP on the page, or run `sha256sum cirrus-captures-2.zip`.
+3. Find the SHA-256 next to your ZIP on the page, or run `sha256sum cirrus-captures-3.zip`.
 4. Change the link and the SHA-256 in [captures.json](captures.json), and commit.
 
 If the download fails, the build shows grey boxes and a warning. If the SHA-256 is wrong, the build stops.
