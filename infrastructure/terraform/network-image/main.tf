@@ -47,6 +47,7 @@ resource "terraform_data" "verified_image" {
 resource "openstack_images_image_v2" "ubuntu" {
   name             = var.image_name
   local_file_path  = var.image_path
+  image_cache_path = "${path.module}/.terraform/image_cache"
   container_format = "bare"
   disk_format      = "qcow2"
   visibility       = "private"

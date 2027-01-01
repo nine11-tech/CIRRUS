@@ -8,6 +8,9 @@ import sys
 from pathlib import Path
 import tomllib
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import release_registry  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[2]
 MANIFEST = 'infrastructure/versions.toml'
 STATUSES = {'approved', 'candidate', 'tbd'}
@@ -38,6 +41,16 @@ ARG_LINE = re.compile(r'^\s*ARG\s+([A-Za-z_][A-Za-z0-9_]*)=["\']?([^"\'\s]+)', r
 VARIABLE = re.compile(r'\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)')
 # Options that pull in more dependency input than the lock line itself.
 INCLUDE_OPTION = re.compile(r'^(?:-[rce]|--requirement\b|--constraint\b|--editable\b)')
+# S03-11: Kubernetes values and fixtures carry images too. Chart templates are Go templates, not
+# YAML; their rendered output is checked by scripts/checks/k8s_render.py instead.
+KUBERNETES = 'infrastructure/kubernetes'
+# A "tbd" image may name a placeholder: tag with "placeholder" and an all-zero digest, so it can
+# never be pulled by mistake. Only render fixtures may use it.
+PLACEHOLDER_REF = re.compile(r'^[a-z0-9][a-z0-9._/-]*:[A-Za-z0-9._+-]*placeholder[A-Za-z0-9._+-]*'
+                             r'@sha256:0{64}$')
+# The release values template (S03-24) names the placeholders as the images still to fill in;
+# scripts/checks/release_values.py refuses it until each is a pinned digest.
+PLACEHOLDER_DIRS = ('infrastructure/kubernetes/fixtures/', 'infrastructure/kubernetes/values-release.example.yaml')
 
 
 def yaml_values(key, text, rel):
@@ -92,6 +105,13 @@ def check_manifest(manifest):
             errors.append(f'{key}: floating "latest" is not allowed')
         if (target == 'TBD') != (status == 'tbd'):
             errors.append(f'{key}: target "TBD" and status "tbd" go together')
+        if 'placeholder' in entry:
+            if group != 'images' or status != 'tbd':
+                errors.append(f'{key}: only a "tbd" image may have a placeholder')
+            elif not PLACEHOLDER_REF.match(str(entry['placeholder'])):
+                errors.append(f'{key}: placeholder must be name:<tag with "placeholder">@sha256:<64 zeros>')
+        if group == 'images':
+            errors += release_image_errors(key, entry)
         if status == 'tbd':
             continue
         if group == 'images' and not IMAGE_REF.match(target):
@@ -103,9 +123,24 @@ def check_manifest(manifest):
     return errors
 
 
-def check_image_ref(rel, ref, pinned):
+def release_image_errors(key, entry):
+    """A pinned CIRRUS release image (target unless "tbd", current when it is a reference) must
+    come from ghcr.io/nine11-tech (scripts/checks/release_registry.py). Placeholders are not
+    checked here; an images.cirrus-<name> entry must also name its own image."""
+    name = key.removeprefix('images.cirrus-') if key.startswith('images.cirrus-') else None
+    expected = name if name in release_registry.RELEASE_IMAGES else None
+    refs = [entry['target']] if entry.get('status') != 'tbd' else []
+    refs += [entry['current']] if '@' in str(entry.get('current', '')) else []
+    return [f'{key}: {problem}' for ref in refs for problem in release_registry.problems(ref, expected)]
+
+
+def check_image_ref(rel, ref, pinned, placeholders=frozenset()):
     if not IMAGE_REF.match(ref) or FLOATING.search(ref.split('@')[0]):
         return [f'{rel}: image "{ref}" must be name:tag@sha256:<digest>']
+    if ref in placeholders:
+        if str(rel).startswith(PLACEHOLDER_DIRS):
+            return []
+        return [f'{rel}: placeholder image "{ref}" is allowed only in {", ".join(PLACEHOLDER_DIRS)}']
     if ref not in pinned:
         return [f'{rel}: image "{ref}" is not listed in {MANIFEST}']
     return []
@@ -129,12 +164,28 @@ def pinned_images(manifest):
     return {e['target'] for e in manifest.get('images', {}).values() if isinstance(e, dict)}
 
 
+def placeholder_images(manifest):
+    return {e['placeholder'] for e in manifest.get('images', {}).values()
+            if isinstance(e, dict) and e.get('status') == 'tbd' and 'placeholder' in e}
+
+
+def kubernetes_values(root):
+    """Helm values files anywhere, and every YAML file under infrastructure/kubernetes except
+    chart templates."""
+    found = set(files(root, ['values*.yaml', 'values*.yml']))
+    base = root / KUBERNETES
+    if base.is_dir():
+        found |= {p for p in files(base, ['*.yaml', '*.yml']) if 'templates' not in p.relative_to(base).parts}
+    return sorted(found)
+
+
 def check_images(root, manifest):
     errors = []
-    pinned = pinned_images(manifest)
+    pinned, placeholders = pinned_images(manifest), placeholder_images(manifest)
     sources = [(p, FROM_LINE) for p in files(root, ['Dockerfile', 'Dockerfile.*', '*.Dockerfile'])]
     sources += [(p, IMAGE_KEY) for p in files(root, ['compose*.yml', 'compose*.yaml',
                                                     'docker-compose*.yml', 'docker-compose*.yaml'])]
+    sources += [(p, IMAGE_KEY) for p in kubernetes_values(root)]
     for path, pattern in sources:
         stages = set()
         text = path.read_text(encoding='utf-8')
@@ -160,7 +211,7 @@ def check_images(root, manifest):
                 continue
             if ref.lower() in stages or ref.lower() == 'scratch':
                 continue
-            errors += check_image_ref(rel, ref, pinned)
+            errors += check_image_ref(rel.as_posix(), ref, pinned, placeholders)
     return errors
 
 
@@ -244,6 +295,11 @@ def check(root=ROOT):
 
 if __name__ == '__main__':
     problems = check()
+    local, refused = release_registry.local_registry()
+    problems += refused
+    if local:
+        print(f'NOTE: {release_registry.OPT_IN}={local}: CIRRUS release images may also come from this local '
+              'registry (dry run only; never for a real release)')
     print('\n'.join(problems) if problems else
           'PASS: version manifest, digest-pinned images, SHA-pinned actions, hashed locks')
     sys.exit(1 if problems else 0)

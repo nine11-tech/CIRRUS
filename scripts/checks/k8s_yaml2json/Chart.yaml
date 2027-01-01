@@ -1,0 +1,8 @@
+apiVersion: v2
+name: k8s-yaml2json
+description: >-
+  S03-11 helper for make k8s-render. Turns the release chart's rendered YAML (copied in as
+  rendered.yaml) into one JSON object per manifest, so the check parses it with the standard
+  library. It runs only inside the pinned helm container; it is never installed.
+type: application
+version: 0.1.0

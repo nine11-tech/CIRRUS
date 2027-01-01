@@ -8,8 +8,13 @@ The default S01-05 budget predates the S01-16 proposal: its READY result does no
 establish readiness for that architecture. To evaluate the proposed 12-vCPU,
 32,768 MiB visible-RAM plan, use the separate S01-16 budget below. Its 9 GiB
 DevStack and 18 GiB guest reservations leave at least 5 GiB at the minimum;
-the 15% test remains active. The 100 GiB disk threshold is provisional, not a
-validated sizing for images, volumes, model cache, snapshots and backup.
+the 15% test remains active. The 100 GiB disk threshold in both budgets is not a
+validated sizing for images, volumes, model cache, snapshots and backup, and it
+is no longer the capacity gate. On 2026-12-20 R1 replaced it with the
+per-operation check in the
+[S01-18 storage capacity rule](../sprints/S01-18-integration-coordination.md#storage-capacity-rule).
+A `disk_budget` failure from that value alone does not decide whether a heavy
+operation may start. Changing the probe and budgets is a separate change.
 
 On the resized target, measure the current free space on the physical disk backing
 the VM, convert to GiB, and replace the example value before running:

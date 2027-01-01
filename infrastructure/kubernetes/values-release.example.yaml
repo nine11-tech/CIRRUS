@@ -1,0 +1,105 @@
+# S03-24 (#61): the release values template for integration checkpoint 2 (January 3, 2027).
+#
+# Copy it OUTSIDE the repository, replace every PENDING(...) value and every placeholder image,
+# then check the copy before `helm install`:
+#
+#   cp infrastructure/kubernetes/values-release.example.yaml <private folder>/values-release.yaml
+#   make release-values-check VALUES=<private folder>/values-release.yaml
+#
+# The check (scripts/checks/release_values.py) fails while any PENDING( or placeholder image is
+# left, then renders the chart with the copy and runs `k8s_render.py --release` on it. Never
+# commit the filled copy: project IDs and the floating IP are deployment facts, and images must be
+# the published digests pinned in infrastructure/versions.toml.
+#
+# Every other setting keeps the chart default (charts/cirrus/values.yaml). Secrets and ConfigMaps
+# are not values: scripts/kubernetes/deploy_objects.py creates them (docs/operations/checkpoint2-deploy.md).
+#
+# Besides the chart's own render rules, the check refuses a filled copy whose values the services
+# would refuse at start (release_values.py consistency): the Swift account is the CIRRUS project
+# (services/attendance/runtime_factory.py, infrastructure/swift/http_adapter.py), Recognition reads
+# the photos Attendance stores, and the finalizer runs the attendance image.
+
+# Images and the deployed commit (decisions on #61). Seven cirrus-* GHCR packages are public, the
+# five services plus cirrus-migrations and cirrus-teacher-web, with project images only and no
+# credentials or private data in any layer, so no pull secret is needed. The images are built
+# from candidate X, a commit on the temporary branch integration/s03-checkpoint-2027-01-03 that
+# includes the reviewed heads of #153 and #179. Candidate Y is X plus the pin change and docs only
+# (confirmed, decision 4 on #61): Y may change only infrastructure/versions.toml,
+# infrastructure/kubernetes/fixtures/values-fixture.yaml, this file, and evidence and runbook
+# docs; release_values.py --y-diff <X> <Y> refuses any other change. The #208 publish pins the
+# digests in infrastructure/versions.toml and the render fixture, then make release-values-pin rewrites the
+# image lines below to the same pins (make pins refuses a placeholder versions.toml no longer
+# lists). The chart, the runner checkout and the provenance commitSha all use Y. Every image
+# below stays a placeholder until Y exists.
+
+# The gateway as the services inside the cluster reach it (#61, option A). The chart builds every
+# service-to-service URL from it: https://<floatingIp>/api/v1/<service> (gatewayEnv), verified
+# against cirrus-gateway-ca. The gateway certificate is IP-only (S03-17).
+gateway:
+  floatingIp: "PENDING(floating IP of cirrus-general, a literal IPv4 or IPv6 address; from @khalidfaqir)"
+
+services:
+  auth:
+    # Published digest from #208 (@oubellaismail).
+    image: ghcr.io/nine11-tech/cirrus-auth:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    env:
+      # Project of the Keystone validation credential (from @khalidfaqir, private).
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
+  students:
+    # Published digest from #208 (@oubellaismail).
+    image: ghcr.io/nine11-tech/cirrus-students:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    env:
+      # The CIRRUS project the roster belongs to; a module of cirrus-module-scopes must be on it
+      # (from @khalidfaqir, private).
+      CIRRUS_STUDENTS_PROJECT_ID: "PENDING(CIRRUS project ID; from @khalidfaqir)"
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
+  attendance:
+    # Published digest from #208 (@oubellaismail).
+    image: ghcr.io/nine11-tech/cirrus-attendance:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    env:
+      # From @khalidfaqir (Keystone and Swift values, sent privately). The photos live in the
+      # CIRRUS project's own Swift account: Attendance refuses a Swift project other than its own.
+      CIRRUS_ATTENDANCE_PROJECT_ID: "PENDING(CIRRUS project ID; from @khalidfaqir)"
+      CIRRUS_SWIFT_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
+      CIRRUS_SWIFT_STORAGE_URL: "PENDING(Swift storage URL https://.../v1/AUTH_<CIRRUS project ID>; from @khalidfaqir)"
+      CIRRUS_SWIFT_CONTAINER: "PENDING(Swift container for photos; from @khalidfaqir)"
+      # Photo retention in seconds: to be confirmed on #61 by @nine11-tech
+      # (docs/operations/privacy-retention.md).
+      CIRRUS_SWIFT_RETENTION_SECONDS: "PENDING(photo retention in seconds; from @nine11-tech)"
+      # The chart runs runtime_factory:attendance_config, which uses the live Keystone validator
+      # itself (#202), so there is no Attendance factory setting.
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
+  attendance-finalizer:
+    # The attendance image from #208 (@oubellaismail), the same digest as services.attendance.
+    # It has no other input: its settings are fixed by the chart (#205).
+    image: ghcr.io/nine11-tech/cirrus-attendance:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  notifications:
+    # Published digest from #208 (@oubellaismail).
+    image: ghcr.io/nine11-tech/cirrus-notifications:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+  recognition:
+    # Published digest from #208 (@oubellaismail); the read API below runs the same image.
+    image: ghcr.io/nine11-tech/cirrus-recognition:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    env:
+      # Decided by @nine11-tech on #61: 0.5, uncalibrated. It only sets which candidate
+      # similarities Recognition reports; it never determines attendance. The teacher enters P/A.
+      CIRRUS_RECOGNITION_SIMILARITY_THRESHOLD: "0.5"
+      # The same Swift values as attendance: the worker reads the photos Attendance stores.
+      CIRRUS_SWIFT_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
+      CIRRUS_SWIFT_STORAGE_URL: "PENDING(Swift storage URL https://.../v1/AUTH_<CIRRUS project ID>; from @khalidfaqir)"
+      CIRRUS_SWIFT_CONTAINER: "PENDING(Swift container for photos; from @khalidfaqir)"
+  recognition-api:
+    # The recognition image from #208 (@oubellaismail), the same digest as services.recognition.
+    image: ghcr.io/nine11-tech/cirrus-recognition:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+    env:
+      CIRRUS_RECOGNITION_PROJECT_ID: "PENDING(CIRRUS project ID; from @khalidfaqir)"
+      # CIRRUS_ATTENDANCE_BASE_URL is not set here: the chart builds it from gateway.floatingIp.
+      CIRRUS_RECOGNITION_AUTH_FACTORY: services.auth.keystone:recognition_validator
+      CIRRUS_KEYSTONE_SERVICE_PROJECT_ID: "PENDING(CIRRUS project ID, the same as CIRRUS_ATTENDANCE_PROJECT_ID; from @khalidfaqir)"
+  teacher-web:
+    # make web-image-release VITE_KEYSTONE_PROJECT_ID=<CIRRUS project ID>, published digest
+    # (@oubellaismail).
+    image: ghcr.io/nine11-tech/cirrus-teacher-web:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000
+
+migrations:
+  # Built from infrastructure/docker/migrations, published digest (@oubellaismail).
+  image: ghcr.io/nine11-tech/cirrus-migrations:0.0.0-placeholder@sha256:0000000000000000000000000000000000000000000000000000000000000000

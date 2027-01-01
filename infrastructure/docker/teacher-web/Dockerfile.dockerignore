@@ -1,0 +1,19 @@
+# Build context for infrastructure/docker/teacher-web/Dockerfile (context: repository root).
+# Only the apps/web sources the REST build needs, and the server configuration. Not sent:
+# apps/web/public (MSW's mockServiceWorker.js), .env files (Vite would read them), tests,
+# node_modules and earlier build output, and everything else in the repository, including the
+# demo fixtures under tests/ (a REST build that still imports the demo then fails to build).
+*
+!apps/web/package.json
+!apps/web/package-lock.json
+!apps/web/index.html
+!apps/web/vite.config.ts
+!apps/web/tsconfig.json
+!apps/web/tsconfig.node.json
+!apps/web/src/**
+!infrastructure/docker/teacher-web/nginx.conf
+!infrastructure/docker/teacher-web/security-headers.conf
+**/.env
+**/.env.*
+**/node_modules
+**/dist

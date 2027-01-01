@@ -1,0 +1,16 @@
+{
+  "heat_outputs": {
+    "network_id": "fixture-network",
+    "control_id": "fixture-control",
+    "general_worker_id": "fixture-general",
+    "recognition_worker_id": "fixture-recognition",
+    "control_address": "10.20.0.10",
+    "general_worker_address": "10.20.0.11",
+    "recognition_worker_address": "10.20.0.12"
+  },
+  "servers": [
+    {"id":"fixture-control","name":"cirrus-control","status":"ACTIVE","ram_mib":4096,"vcpus":2},
+    {"id":"fixture-general","name":"cirrus-general","status":"ACTIVE","ram_mib":6144,"vcpus":2},
+    {"id":"fixture-recognition","name":"cirrus-recognition","status":"ACTIVE","ram_mib":8192,"vcpus":4}
+  ]
+}

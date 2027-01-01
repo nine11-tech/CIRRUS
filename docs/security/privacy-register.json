@@ -1,5 +1,6 @@
 {
   "issue": "S01-03",
+  "retention_workflow": {"issue":"S03-07","scope":"synthetic private objects and owner-local object metadata only","policy":"Explicit CIRRUS_SYNTHETIC_RETENTION_SECONDS; Swift X-Delete-At or X-Delete-After with verified absolute deadline","cleanup":"After expiry and observed Swift API absence; atomic owner-local metadata cleanup and append-only audit","evidence":"docs/evidence/sprint-3/S03-07.md","live_swift_verified":false,"physical_erasure_verified":false,"backup_erasure_verified":false,"audit_and_tombstone_production_retention":"awaiting_institutional_approval"},
   "real_data_enabled": false,
   "data_types": [
     {"type":"classroom_photo","purpose":"Authorized attendance recognition input","location":"Private Swift object; references only in PostgreSQL","owner":"R2 storage / R4 processing","retention":{"synthetic":"Adapter descriptor expires after 24 hours; discard adapter after test","production_days":null,"status":"awaiting_institutional_approval"}},
