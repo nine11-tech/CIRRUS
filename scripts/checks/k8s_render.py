@@ -26,6 +26,8 @@ The manifests are then checked:
              SETTING_RULES), and none they refuse (FORBIDDEN_SETTINGS); each file the code
              reads as private (owner-only, no symlink) is a credentialFiles copy, never a
              ConfigMap or a plain path (PRIVATE_FILES)
+  postgres   S03-22 single-instance TLS: SCRAM over TLS, an owner-only server key copy,
+             and the same read-only CA on each DSN client and both verify-full Jobs
   probes     auth, students and attendance are ready on GET /healthz with a timeout above
              the services' 5 s database and socket timeouts, and have no liveness probe
              (HEALTH_PROBES)
@@ -738,6 +740,83 @@ def volume_name(prefix, setting):
     return f'{prefix}-{setting.lower().replace("_", "-")}'
 
 
+POSTGRES_TLS_FIXTURE = f'{FIXTURES}/values-postgres-tls.yaml'
+POSTGRES_TLS_CA_DIR = '/etc/cirrus/postgres-ca'
+POSTGRES_HBA_DIR = '/etc/cirrus/postgres-hba'
+
+
+def postgres_hba(docs):
+    """Only the single-instance TLS chart renders this ConfigMap."""
+    return next((doc for doc in docs if doc.get('kind') == 'ConfigMap'
+                 and doc['metadata']['name'] == 'cirrus-postgres-hba'), None)
+
+
+def postgres_ca(spec):
+    """Return the ConfigMap name only for a single read-only ca.crt projection."""
+    volumes = [v for v in spec.get('volumes') or [] if v.get('name') == 'postgres-ca']
+    mounts = [(c, m) for c in containers(spec) for m in c.get('volumeMounts') or []
+              if m.get('name') == 'postgres-ca' or m.get('mountPath') == POSTGRES_TLS_CA_DIR]
+    main = (spec.get('containers') or [None])[0]
+    expected = {'name': 'postgres-ca', 'mountPath': POSTGRES_TLS_CA_DIR, 'readOnly': True}
+    if len(volumes) != 1 or mounts != [(main, expected)]:
+        return None
+    ca = (volumes[0].get('configMap') or {}).get('name')
+    source = {'name': ca, 'items': [{'key': 'ca.crt', 'path': 'ca.crt'}]}
+    return ca if volumes[0] == {'name': 'postgres-ca', 'configMap': source} else None
+
+
+def check_postgres_tls(docs):
+    """Check what the chart controls. Each service's DSN is an external Secret."""
+    hba = postgres_hba(docs)
+    if hba is None:
+        if any(f'hba_file={POSTGRES_HBA_DIR}/pg_hba.conf' in (c.get('args') or [])
+               for _, name, spec in workloads(docs) if name == 'cirrus-postgres'
+               for c in spec.get('containers') or []):
+            return ['cirrus-postgres: missing TLS HBA ConfigMap']
+        return []
+    problems = []
+    rules = [line.split() for line in (hba.get('data') or {}).get('pg_hba.conf', '').splitlines() if line.strip()]
+    if rules != [['local', 'all', 'all', 'scram-sha-256'],
+                 ['hostssl', 'all', 'all', '0.0.0.0/0', 'scram-sha-256'],
+                 ['hostssl', 'all', 'all', '::/0', 'scram-sha-256']]:
+        problems.append('cirrus-postgres: only local SCRAM and hostssl SCRAM on IPv4/IPv6 are allowed')
+    pods = {name: spec for _, name, spec in workloads(docs)}
+    pod = pods.get('cirrus-postgres', {})
+    server = (pod.get('containers') or [{}])[0]
+    args = server.get('args') or []
+    settings = {'ssl=on', 'ssl_min_protocol_version=TLSv1.2', f'hba_file={POSTGRES_HBA_DIR}/pg_hba.conf',
+                f'ssl_key_file={CREDENTIAL_FILE_DIR}/postgres_tls_key',
+                f'ssl_cert_file={CREDENTIAL_FILE_DIR}/postgres_tls_cert'}
+    if args[:1] != ['postgres'] or args[1::2] != ['-c'] * len(settings) or set(args[2::2]) != settings:
+        problems.append('cirrus-postgres: expected TLS 1.2 minimum, server key, certificate and HBA settings')
+    volumes = {v['name']: v for v in pod.get('volumes') or []}
+    mounts = {m['mountPath']: m for m in server.get('volumeMounts') or []}
+    for path, source, field, expected in ((CREDENTIAL_FILE_DIR, 'emptyDir', 'medium', 'Memory'),
+                                          (POSTGRES_HBA_DIR, 'configMap', 'name', 'cirrus-postgres-hba')):
+        mount = mounts.get(path, {})
+        volume = volumes.get(mount.get('name'), {})
+        if mount.get('readOnly') is not True or (volume.get(source) or {}).get(field) != expected:
+            problems.append(f'cirrus-postgres: {path} must be read-only from {expected}')
+    installer = (pod.get('initContainers') or [{}])[0]
+    sources = [mounted_from(pod, installer, f'/run/cirrus/secret-sources/postgres_tls_{part}/value')
+               for part in ('cert', 'key')]
+    if not sources[0] or not sources[0][1] or sources != [('Secret', sources[0][1], key) for key in ('tls.crt', 'tls.key')]:
+        problems.append('cirrus-postgres: the installer needs tls.crt and tls.key from the same Secret')
+    jobs = {ROLES_JOB, 'cirrus-migrations'}
+    ca = postgres_ca(pods.get(ROLES_JOB, {}))
+    for name in sorted(jobs | {service for service, _ in ROLE_LOGINS.values()}):
+        spec = pods.get(name, {})
+        if not ca or postgres_ca(spec) != ca:
+            problems.append(f'{name}: must mount only ca.crt from the shared PostgreSQL CA ConfigMap read-only')
+        if name in jobs:
+            env = {e['name']: e.get('value') for e in (spec.get('containers') or [{}])[0].get('env') or []}
+            for key, value in (('PGHOST', 'cirrus-postgres'), ('PGSSLMODE', 'verify-full'),
+                               ('PGSSLROOTCERT', f'{POSTGRES_TLS_CA_DIR}/ca.crt'), ('PGGSSENCMODE', 'disable')):
+                if env.get(key) != value:
+                    problems.append(f'{name}: {key} must be {value}')
+    return problems
+
+
 def check_split(docs):
     """Least privilege between the Attendance processes (#202): an EXACT_SETTINGS workload gets
     its settings and mounts only; a SINGLE_WORKERS workload runs one replica and serves nothing;
@@ -758,6 +837,8 @@ def check_split(docs):
                     problems.append(f'{where}: takes only {", ".join(sorted(allowed))}, not {", ".join(extra)}')
                 if container.get('envFrom'):
                     problems.append(f'{where}: takes only its own settings, no envFrom')
+            if name == 'cirrus-attendance-finalizer' and postgres_hba(docs) and postgres_ca(spec):
+                volumes.add('postgres-ca')
             for volume in spec.get('volumes') or []:
                 if volume.get('name') not in volumes:
                     problems.append(f'{name}: volume "{volume.get("name")}" is not one of its own settings\' '
@@ -1675,7 +1756,7 @@ def check_manifests(root, docs, release=False):
         return ['render produced no workload']
     return (check_images(docs, pinned, placeholders, release) + check_resources(docs)
             + check_credential_files(docs) + check_private_files(docs) + check_service_settings(docs)
-            + check_health_probes(docs) + check_gateway(docs) + check_split(docs)
+            + check_health_probes(docs) + check_gateway(docs) + check_split(docs) + check_postgres_tls(docs)
             + check_model_cache(docs) + check_keystone_ca(docs) + check_teacher_web(docs)
             + check_topics(root, docs) + check_roles(root, docs) + check_kafka_tls(root, docs)
             + check_stateful_data(docs) + check_ha_kafka(root, docs) + check_ha_postgres(docs)
@@ -1841,6 +1922,14 @@ def render_and_check(root, values=VALUES, override=None, release=False):
 # Each bad copy changes one thing in the fixture. It must be rejected by the given stage, with
 # a problem that contains the given text (so it fails for the intended reason).
 MUTATIONS = (
+    ('PostgreSQL TLS without a server Secret', 'helm', 'postgres.tls.serverSecret is required',
+     {'postgres': {'tls': {'enabled': True, 'caConfigMap': 'cirrus-postgres-ca'}}}),
+    ('PostgreSQL TLS without a CA', 'helm', 'postgres.tls.caConfigMap is required',
+     {'postgres': {'tls': {'enabled': True, 'serverSecret': 'cirrus-postgres-tls'}}}),
+    ('PostgreSQL TLS without the server', 'helm', 'postgres.tls.enabled requires postgres.enabled',
+     {'postgres': {'enabled': False, 'tls': {'enabled': True, 'serverSecret': 'tls', 'caConfigMap': 'ca'}}}),
+    ('single-instance PostgreSQL TLS with HA', 'helm', 'single instance only',
+     {'ha': {'enabled': True}, 'postgres': {'tls': {'enabled': True, 'serverSecret': 'tls', 'caConfigMap': 'ca'}}}),
     ('image without digest', 'helm', 'services/auth/image',
      {'services': {'auth': {'image': 'ghcr.io/nine11-tech/cirrus-auth:0.1.0'}}}),
     ('image not in versions.toml', 'check', 'cirrus-postgres/postgres: image',
@@ -2409,6 +2498,14 @@ def self_test(root):
     stage, found = render_and_check(root)
     if found:
         problems.append(f'baseline fixture fails ({stage}): ' + '; '.join(found))
+    status, out, err = helm(root, override=(Path(root) / POSTGRES_TLS_FIXTURE).read_text(encoding='utf-8'))
+    if status:
+        problems.append(f'PostgreSQL TLS fixture fails (helm): {err[-1000:]}')
+    else:
+        docs = parse_converted(out)
+        if not postgres_hba(docs):
+            problems.append('PostgreSQL TLS fixture did not enable the TLS-only server')
+        problems += check_manifests(root, docs)
     for label, expected, reason, override in MUTATIONS:
         stage, found = render_and_check(root, override=override)
         if not found:

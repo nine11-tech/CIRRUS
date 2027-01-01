@@ -972,3 +972,50 @@ target. See the [runbook](../../docs/operations/release-rollback.md).
 - Validation of the chart against the Kubernetes API schemas. kubeconform is pinned in
   `versions.toml` (S03-13 uses it for the ScaledObject), but the chart check needs a pinned
   Kubernetes schema bundle, because it runs without network access.
+
+### Single-instance PostgreSQL TLS (S03-22)
+
+For a new candidate, provision a PostgreSQL server certificate with a DNS SAN
+matching the host in the client DSNs (the chart Jobs use `cirrus-postgres`).
+In the release namespace, create a TLS Secret containing `tls.crt` and `tls.key`,
+and a ConfigMap with the issuing CA in `ca.crt`. Set
+`postgres.tls.enabled=true`, `postgres.tls.serverSecret` and
+`postgres.tls.caConfigMap` in the release override. Keep the private key and DSNs
+outside Git. Only the init container mounts the two Secret fields. It copies
+them as the PostgreSQL user into a memory-backed volume with mode 0400 per
+file. The server mounts the copies read-only at `/run/cirrus/secrets`. Replace
+the Secret and restart the StatefulSet when rotating the server key or certificate.
+
+This switch requires `postgres.enabled=true`. The chart rejects combining it
+with `ha.enabled=true`. The HA tier in #212 has its own TLS settings. Keep
+the single-instance switch off for HA. Neither setting changes the running
+checkpoint Y. Provision the additional TLS Secret and CA ConfigMap separately
+from the default deployment kit before enabling the single-instance switch.
+
+Before enabling the listener, configure every database service DSN Secret
+with `host=cirrus-postgres sslmode=verify-full gssencmode=disable
+sslrootcert=/etc/cirrus/postgres-ca/ca.crt`, preserving its dedicated database
+role and password. The chart mounts this CA for services with a DSN credential
+file. The migrations and role setup Jobs get the equivalent libpq settings
+from the chart. The server admits TCP only through TLS and SCRAM, for both
+IPv4 and IPv6. The filesystem Unix socket remains local to the server pod.
+Coordinate enabling server and client settings in one maintenance window.
+Check all six service DSNs privately. Helm only sees the references to them.
+
+For an offline rehearsal, run `make k8s-render` to check the baseline and
+the [TLS overlay](fixtures/values-postgres-tls.yaml), then
+`python3 -B scripts/checks/postgres_tls_check.py` with Docker. The latter
+runs the rendered installer and PostgreSQL entrypoint as the pod user on
+empty tmpfs with synthetic credentials and no external network. It checks
+file ownership, TLS negotiation, plaintext refusal and wrong-host and
+wrong-CA failures. It cannot verify Kubernetes mounts or the real host.
+
+From an authorized client with a scoped synthetic login, confirm a connection
+using the CA and DNS name and query
+`SELECT ssl, version FROM pg_stat_ssl WHERE pid = pg_backend_pid();`.
+Then confirm the same endpoint rejects a connection with `sslmode=disable`
+and `gssencmode=disable`, and that `verify-full` rejects an incorrect CA or
+hostname. Check that both database Jobs and all database-backed services are
+healthy. Record the deployed SHA, redacted results and timestamps on #59.
+These checks cover PostgreSQL transport only. Record the gateway and Kafka
+plaintext refusal and Swift at-rest round trip separately for #59.

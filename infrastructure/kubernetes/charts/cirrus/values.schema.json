@@ -238,10 +238,20 @@
     },
     "postgres": {
       "type": "object",
-      "required": ["enabled", "image", "pool", "database", "user", "superuserPasswordRef", "uid", "storage", "resources"],
+      "required": ["enabled", "tls", "image", "pool", "database", "user", "superuserPasswordRef", "uid", "storage", "resources"],
       "properties": {
         "enabled": {"type": "boolean"},
         "image": {"$ref": "#/definitions/image"},
+        "tls": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "serverSecret", "caConfigMap"],
+          "properties": {
+            "enabled": {"type": "boolean"},
+            "serverSecret": {"type": "string"},
+            "caConfigMap": {"type": "string"}
+          }
+        },
         "pool": {"$ref": "#/definitions/pool"},
         "superuserPasswordRef": {"$ref": "#/definitions/keyReference"},
         "uid": {"type": "integer", "minimum": 1},

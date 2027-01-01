@@ -191,6 +191,9 @@ spec:
           command: ["python3", "-B", "database/migrate.py", "apply", "--database", {{ .Values.postgres.database | quote }}]
           env:
             # libpq settings for the psql client that migrate.py runs.
+            {{- if $.Values.postgres.tls.enabled }}
+            {{- include "cirrus.postgresClientTlsEnv" $ | nindent 12 }}
+            {{- end }}
             - name: PGHOST
               value: cirrus-postgres
             - name: PGPORT
@@ -217,6 +220,9 @@ spec:
             {{- toYaml .Values.migrations.resources | nindent 12 }}
           {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
           volumeMounts:
+            {{- if $.Values.postgres.tls.enabled }}
+            {{- include "cirrus.postgresCaMount" $ | nindent 12 }}
+            {{- end }}
             - name: tmp
               mountPath: /tmp
             {{- if include "cirrus.ha" $ }}
@@ -225,6 +231,9 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if $.Values.postgres.tls.enabled }}
+        {{- include "cirrus.postgresCaVolume" $ | nindent 8 }}
+        {{- end }}
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
@@ -302,6 +311,9 @@ spec:
             - {{ printf "%s=%s/%s" $role (include "cirrus.credentialFileDir" $) (lower $role) | quote }}
             {{- end }}
           env:
+            {{- if $.Values.postgres.tls.enabled }}
+            {{- include "cirrus.postgresClientTlsEnv" $ | nindent 12 }}
+            {{- end }}
             - name: PGHOST
               value: cirrus-postgres
             - name: PGPORT
@@ -328,6 +340,9 @@ spec:
             {{- toYaml .Values.migrations.resources | nindent 12 }}
           {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
           volumeMounts:
+            {{- if $.Values.postgres.tls.enabled }}
+            {{- include "cirrus.postgresCaMount" $ | nindent 12 }}
+            {{- end }}
             - name: tmp
               mountPath: /tmp
             {{- if include "cirrus.ha" $ }}
@@ -339,6 +354,9 @@ spec:
               mountPath: {{ include "cirrus.credentialFileDir" $ }}
               readOnly: true
       volumes:
+        {{- if $.Values.postgres.tls.enabled }}
+        {{- include "cirrus.postgresCaVolume" $ | nindent 8 }}
+        {{- end }}
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi

@@ -54,6 +54,13 @@ The address must be a literal IP (the gateway CA is IP-only, S03-17); k8s_render
 {{- fail (printf "%s: gateway.floatingIp %q must be a literal IPv4 or IPv6 address; the gateway certificate names no host" $component $ip) }}
 {{- end }}
 {{- end }}
+{{- $postgresClient := false }}
+{{- range $env, $_ := $svc.credentialFiles }}
+{{- if hasSuffix "_DSN_FILE" $env }}
+{{- $postgresClient = true }}
+{{- end }}
+{{- end }}
+{{- $postgresTls := and $.Values.postgres.tls.enabled $postgresClient }}
 {{- range $env, $path := $svc.gatewayEnv }}
 {{- if or (hasKey ($svc.env | default dict) $env) (hasKey ($svc.secretEnv | default dict) $env) (hasKey ($svc.credentialFiles | default dict) $env) (hasKey ($svc.configFiles | default dict) $env) }}
 {{- fail (printf "%s: %s is set twice" $component $env) }}
@@ -163,6 +170,9 @@ spec:
             {{- toYaml (required (printf "%s: resources are required" $component) $svc.resources) | nindent 12 }}
           {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
           volumeMounts:
+            {{- if $postgresTls }}
+            {{- include "cirrus.postgresCaMount" $ | nindent 12 }}
+            {{- end }}
             - name: tmp
               mountPath: /tmp
             {{- if $svc.modelCache }}
@@ -186,6 +196,9 @@ spec:
               readOnly: true
             {{- end }}
       volumes:
+        {{- if $postgresTls }}
+        {{- include "cirrus.postgresCaVolume" $ | nindent 8 }}
+        {{- end }}
         - name: tmp
           emptyDir:
             sizeLimit: 64Mi
