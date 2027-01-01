@@ -19,6 +19,8 @@ validation](../../docs/operations/k3s-bootstrap.md) installs k3s on the guests; 
 results do not claim an installed cluster. [autoscaling/](autoscaling/) holds the S03-13
 recognition KEDA ScaledObject, checked offline by `make autoscaling-check`. The chart does not
 include it yet (see "Extension points").
+[replica-recovery/](replica-recovery/) holds the S04-02 synthetic sample workload for replica
+recovery and scaling-bound checks (`make replica-recovery-check`), and the single-host limits.
 
 S03-19's [`ha-data`](ha-data/README.md) overlay versions PostgreSQL standby and Kafka
 replication settings with PodDisruptionBudgets. It renders configuration and PDBs only; it
