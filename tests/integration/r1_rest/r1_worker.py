@@ -34,7 +34,10 @@ def build_worker(config):
     # STAND-IN inference only. The worker still retrieves, verifies and decodes the synthetic PNG.
     detections = next(e['value']['detections'] for e in response['examples'].values()
                       if e['value']['outcome'] == 'completed')
-    return RecognitionWorker(reader, lambda frame: RecognitionOutput('completed', detections),
+    # A 64-pixel-wide photo gets what the real worker returns today for two faces (services/recognition/runtime.py).
+    unknown = [{'detection_id': f'face-{i}', 'assessment': 'unknown', 'candidates': []} for i in range(2)]
+    return RecognitionWorker(reader, lambda frame: RecognitionOutput(
+        'completed', unknown if frame.shape[1] == 64 else detections),
                              result_store=PostgresResults(lambda: psycopg.connect(config['worker_dsn'])))
 
 

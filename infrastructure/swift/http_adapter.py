@@ -279,10 +279,11 @@ class KeystoneApplicationCredentialProvider(_Provider):
             roles = [role["name"] for role in response_document["token"]["roles"]]
             valid = (project == self.project_id and methods == ["application_credential"]
                      and roles == [self.expected_role])
-        except (ValueError, KeyError, TypeError, AttributeError):
+        except (ValueError, KeyError, TypeError, AttributeError, RecursionError):
             valid = False
         if not valid:
-            raise SwiftTransportError("Keystone token scope is invalid")
+            self.token = None
+            raise ServiceAuthenticationRequired("Keystone token scope is invalid")
         self.token = headers["X-Subject-Token"]
 
 
