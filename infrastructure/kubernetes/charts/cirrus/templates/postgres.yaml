@@ -1,8 +1,20 @@
 {{- /* S03-11 PostgreSQL: one instance on the general VM with a local persistent volume. */ -}}
+{{- if .Values.postgres.tls.enabled }}
+{{- if not .Values.postgres.enabled }}
+{{- fail "postgres.tls.enabled requires postgres.enabled" }}
+{{- end }}
+{{- if (.Values.ha | default dict).enabled }}
+{{- fail "postgres.tls.enabled is for a single instance only, use ha.postgres.tls with ha.enabled" }}
+{{- end }}
+{{- end }}
 {{- with .Values.postgres }}
-{{- if .enabled }}
+{{- if and .enabled (not (include "cirrus.ha" $)) }}
 {{- $component := "cirrus-postgres" }}
 {{- $ctx := dict "root" $ "component" $component }}
+{{- /* #212 re-review: with HA off this renders cirrus-postgres as the writer. After a failover, an
+upgrade that dropped the ha block would start the former writer on its stale data, so this fails
+closed while the live Service selects another member (_helpers.tpl). */}}
+{{- include "cirrus.postgresWriterKept" (dict "live" (lookup "v1" "Service" $.Release.Namespace "cirrus-postgres")) }}
 ---
 apiVersion: v1
 kind: ServiceAccount
@@ -11,6 +23,20 @@ metadata:
   labels:
     {{- include "cirrus.labels" $ctx | nindent 4 }}
 {{ include "cirrus.noApiCredential" $ }}
+{{- $secretDir := include "cirrus.credentialFileDir" $ }}
+{{- $files := dict "postgres_tls_cert" "tls.crt" "postgres_tls_key" "tls.key" }}
+{{- if .tls.enabled }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cirrus-postgres-hba
+data:
+  pg_hba.conf: |
+    local all all scram-sha-256
+    hostssl all all 0.0.0.0/0 scram-sha-256
+    hostssl all all ::/0 scram-sha-256
+{{- end }}
 ---
 # Headless: the StatefulSet's governing Service; clients connect to cirrus-postgres:5432.
 apiVersion: v1
@@ -50,10 +76,44 @@ spec:
       enableServiceLinks: false
       {{- include "cirrus.podSecurity" (dict "uid" .uid) | nindent 6 }}
       {{- include "cirrus.placement" (dict "root" $ "component" $component "pool" .pool) | nindent 6 }}
+      {{- if .tls.enabled }}
+      initContainers:
+        # The pod's PostgreSQL UID owns the mode-0400 copies. Only the installer
+        # sees the Secret, and it projects just the two server files.
+        - name: install-secret-files
+          image: {{ include "cirrus.image" (dict "component" $component "image" .image) }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          command: ["sh", "-c", {{ include "cirrus.installCredentialFiles" $files | quote }}]
+          resources:
+            {{- toYaml $.Values.credentialFileInstaller.resources | nindent 12 }}
+          {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
+          volumeMounts:
+            - name: secret-files
+              mountPath: {{ $secretDir }}
+            {{- range $file, $_ := $files }}
+            - name: {{ printf "src-%s" ($file | replace "_" "-") }}
+              mountPath: {{ printf "/run/cirrus/secret-sources/%s" $file }}
+              readOnly: true
+            {{- end }}
+      {{- end }}
       containers:
         - name: postgres
           image: {{ include "cirrus.image" (dict "component" $component "image" .image) }}
           imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          {{- if .tls.enabled }}
+          args:
+            - postgres
+            - -c
+            - ssl=on
+            - -c
+            - {{ printf "ssl_cert_file=%s/postgres_tls_cert" $secretDir }}
+            - -c
+            - {{ printf "ssl_key_file=%s/postgres_tls_key" $secretDir }}
+            - -c
+            - hba_file=/etc/cirrus/postgres-hba/pg_hba.conf
+            - -c
+            - ssl_min_protocol_version=TLSv1.2
+          {{- end }}
           ports:
             - name: postgres
               containerPort: 5432
@@ -88,6 +148,14 @@ spec:
             {{- toYaml (required "postgres: resources are required" .resources) | nindent 12 }}
           {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
           volumeMounts:
+            {{- if .tls.enabled }}
+            - name: secret-files
+              mountPath: {{ $secretDir }}
+              readOnly: true
+            - name: postgres-hba
+              mountPath: /etc/cirrus/postgres-hba
+              readOnly: true
+            {{- end }}
             - name: data
               mountPath: /var/lib/postgresql
             - name: run
@@ -95,6 +163,20 @@ spec:
             - name: tmp
               mountPath: /tmp
       volumes:
+        {{- if .tls.enabled }}
+        - name: secret-files
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- range $file, $key := $files }}
+        - name: {{ printf "src-%s" ($file | replace "_" "-") }}
+          secret:
+            {{- dict "secretName" (required "postgres.tls.serverSecret is required with PostgreSQL TLS" $.Values.postgres.tls.serverSecret) "defaultMode" 288 "items" (list (dict "key" $key "path" "value")) | toYaml | nindent 12 }}
+        {{- end }}
+        - name: postgres-hba
+          configMap:
+            name: cirrus-postgres-hba
+        {{- end }}
         - name: run
           emptyDir:
             sizeLimit: 16Mi

@@ -100,6 +100,33 @@ class KafkaCertScript(unittest.TestCase):
         for bad in ('Cirrus', '-x', 'x-', 'a.b', 'a' * 64, 'a b'):
             self.assertEqual(run_script('names', bad).returncode, 2, bad)
 
+    def test_ha_brokers_add_every_pod_name(self):
+        # S03-23 (#60): CIRRUS_KAFKA_BROKERS=3 for the opt-in HA chart; unset or 1 is the x1 list.
+        pods = [f'cirrus-kafka-{i}.cirrus-kafka.cirrus.svc.cluster.local' for i in range(3)]
+        self.assertEqual(run_script('names', env={'CIRRUS_KAFKA_BROKERS': '1'}).stdout.split(), NAMES)
+        self.assertEqual(run_script('names', env={'CIRRUS_KAFKA_BROKERS': '3'}).stdout.split(), NAMES[:2] + pods)
+        for bad in ('0', '4', '03', 'x', '-1', ' 3'):
+            with self.subTest(bad=bad):
+                result = run_script('names', env={'CIRRUS_KAFKA_BROKERS': bad})
+                self.assertEqual((result.returncode, result.stdout), (2, ''), bad)
+                self.assertIn('CIRRUS_KAFKA_BROKERS must be 1, 2 or 3', result.stderr)
+
+    def test_ha_keystore_names_every_broker_and_a_bad_count_writes_nothing(self):
+        ca, out = self.dirs.new(), self.dirs.new()
+        env = {'CIRRUS_KAFKA_BROKERS': '3'}
+        for args in (('ca', ca), ('issue', ca, out)):
+            result = run_script(*args, env=env)
+            self.assertEqual(result.returncode, 0, result.stderr)
+        _, leaf = split_keystore(out / 'keystore.pem', self.dirs.new())
+        for i in range(3):
+            name = f'cirrus-kafka-{i}.cirrus-kafka.cirrus.svc.cluster.local'
+            self.assertEqual(verify(ca / 'ca.pem', leaf, '-verify_hostname', name)[0], 0, name)
+        self.assertNotEqual(verify(ca / 'ca.pem', leaf, '-verify_hostname',
+                                   'cirrus-kafka-3.cirrus-kafka.cirrus.svc.cluster.local')[0], 0)
+        empty = self.dirs.new()
+        self.assertEqual(run_script('issue', ca, empty, env={'CIRRUS_KAFKA_BROKERS': '9'}).returncode, 2)
+        self.assertEqual(os.listdir(empty), [])
+
     def test_output_files_and_modes(self):
         self.assertEqual(sorted(os.listdir(self.ca)), ['ca.key', 'ca.pem'])
         self.assertEqual(sorted(os.listdir(self.out)), ['ca.pem', 'keystore.pem'], 'the CA key must not be in OUT_DIR')

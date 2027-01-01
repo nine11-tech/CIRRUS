@@ -377,6 +377,41 @@ def pod(docs, name):
     return find(docs, name)['spec']['template']['spec']
 
 
+def postgres_tls_release():
+    docs = release()
+    docs.append({'kind': 'ConfigMap', 'metadata': {'name': 'cirrus-postgres-hba'},
+                 'data': {'pg_hba.conf': 'local all all scram-sha-256\n'
+                                         'hostssl all all 0.0.0.0/0 scram-sha-256\n'
+                                         'hostssl all all ::/0 scram-sha-256\n'}})
+    server = find(docs, 'cirrus-postgres')
+    with_secret_files(server, {'postgres_tls_cert': 'server', 'postgres_tls_key': 'server'}, env=False)
+    with_claim(server, '/var/lib/postgresql')
+    spec = pod(docs, 'cirrus-postgres')
+    for volume in spec['volumes']:
+        if 'secret' in volume:
+            volume['secret']['items'][0]['key'] = 'tls.crt' if volume['name'] == 'src-0' else 'tls.key'
+    spec['volumes'].append({'name': 'hba', 'configMap': {'name': 'cirrus-postgres-hba'}})
+    main = spec['containers'][0]
+    main['volumeMounts'].append({'name': 'hba', 'mountPath': '/etc/cirrus/postgres-hba', 'readOnly': True})
+    main['args'] = ['postgres', '-c', 'ssl=on', '-c', 'ssl_min_protocol_version=TLSv1.2',
+                    '-c', 'ssl_cert_file=/run/cirrus/secrets/postgres_tls_cert',
+                    '-c', 'ssl_key_file=/run/cirrus/secrets/postgres_tls_key',
+                    '-c', 'hba_file=/etc/cirrus/postgres-hba/pg_hba.conf']
+    jobs = {'cirrus-migrations', k8s.ROLES_JOB}
+    for name in jobs | {service for service, _ in k8s.ROLE_LOGINS.values()}:
+        pod(docs, name)['volumes'].append({'name': 'postgres-ca', 'configMap': {
+            'name': 'shared-ca', 'items': [{'key': 'ca.crt', 'path': 'ca.crt'}]}})
+        client = container(docs, name)
+        client.setdefault('volumeMounts', []).append(
+            {'name': 'postgres-ca', 'mountPath': '/etc/cirrus/postgres-ca', 'readOnly': True})
+        if name in jobs:
+            client['env'] += [{'name': 'PGHOST', 'value': 'cirrus-postgres'},
+                              {'name': 'PGSSLMODE', 'value': 'verify-full'},
+                              {'name': 'PGSSLROOTCERT', 'value': '/etc/cirrus/postgres-ca/ca.crt'},
+                              {'name': 'PGGSSENCMODE', 'value': 'disable'}]
+    return docs
+
+
 class RenderCheckTests(unittest.TestCase):
     def problems(self, docs, release=False):
         with mock.patch.object(k8s, 'load_manifest', unpublished_manifest):
@@ -1256,6 +1291,56 @@ class RenderCheckTests(unittest.TestCase):
     def test_kafka_without_a_claim_fails(self):
         self.assertRejects(self.mutate(lambda d: find(d, 'cirrus-kafka')['spec'].pop('volumeClaimTemplates')),
                            'KAFKA_LOG_DIRS /var/lib/kafka/kraft is on volume data, not on the PersistentVolumeClaim')
+
+    def test_single_instance_postgres_tls(self):
+        self.assertEqual(self.problems(postgres_tls_release()), [])
+
+    def test_postgres_rejects_plaintext_and_server_key_regressions(self):
+        docs = postgres_tls_release()
+        k8s.postgres_hba(docs)['data']['pg_hba.conf'] += 'host all all 0.0.0.0/0 trust\n'
+        self.assertRejects(docs, 'only local SCRAM and hostssl')
+        docs.remove(k8s.postgres_hba(docs))
+        self.assertRejects(docs, 'missing TLS HBA')
+        docs = postgres_tls_release()
+        spec = pod(docs, 'cirrus-postgres')
+        spec['containers'][0]['args'] += ['-c', 'ssl=off']
+        self.assertRejects(docs, 'expected TLS 1.2')
+        spec['containers'][0]['volumeMounts'][0]['readOnly'] = False
+        self.assertRejects(docs, '/run/cirrus/secrets must be read-only')
+        spec['containers'][0]['volumeMounts'].append(spec['initContainers'][0]['volumeMounts'][-1])
+        self.assertRejects(docs, 'mounts Secret volume')
+        spec['initContainers'] = []
+        self.assertRejects(docs, 'installer needs tls.crt and tls.key')
+
+    def test_finalizer_can_only_mount_the_read_only_postgres_ca_with_tls(self):
+        name = 'cirrus-attendance-finalizer'
+        docs = postgres_tls_release()
+        docs.remove(k8s.postgres_hba(docs))
+        self.assertRejects(docs, 'volume "postgres-ca" is not one of its own settings')
+        for change in ('other-ca', 'extra-key', 'writable', 'extra-mount', 'missing'):
+            with self.subTest(change=change):
+                docs = postgres_tls_release()
+                spec = pod(docs, name)
+                source = spec['volumes'][-1]['configMap']
+                mount = spec['containers'][0]['volumeMounts'][-1]
+                if change == 'other-ca':
+                    source['name'] = 'unrelated'
+                elif change == 'extra-key':
+                    source['items'].append({'key': 'other', 'path': 'other'})
+                elif change == 'writable':
+                    mount['readOnly'] = False
+                elif change == 'extra-mount':
+                    spec['initContainers'][0]['volumeMounts'].append(mount)
+                else:
+                    spec['volumes'].pop()
+                self.assertRejects(docs, f'{name}: must mount only ca.crt')
+
+    def test_both_postgres_jobs_require_verified_tls(self):
+        for name in ('cirrus-migrations', k8s.ROLES_JOB):
+            docs = postgres_tls_release()
+            env = container(docs, name)['env']
+            next(e for e in env if e['name'] == 'PGSSLMODE')['value'] = 'prefer'
+            self.assertRejects(docs, f'{name}: PGSSLMODE must be verify-full')
 
     def test_postgres_default_data_folder_is_on_the_claim(self):
         self.assertEqual(k8s.check_stateful_data(release()), [])

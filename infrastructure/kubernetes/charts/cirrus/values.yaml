@@ -485,6 +485,11 @@ credentialFileInstaller:
 
 postgres:
   enabled: true
+  tls:
+    enabled: false
+    # Existing TLS Secret (tls.crt/tls.key) and CA ConfigMap (ca.crt).
+    serverSecret: ""
+    caConfigMap: ""
   image: postgres:18.7-trixie@sha256:eb63372c1e05c755f55fa30cbd07aecc443676fc6c0fa90b9002d01537841e1a
   pool: general
   database: cirrus
@@ -595,3 +600,81 @@ kafka:
   resources:
     requests: {cpu: 250m, memory: 768Mi}
     limits: {cpu: "1", memory: 1Gi}
+
+# S03-23 (#60): the opt-in HA data tier for the separate failover rehearsal on the designated
+# host. Off by default: with enabled false nothing below is read and every manifest renders
+# exactly as above, the x1 release (#61). It is render- and unit-tested only; no failover has run
+# on a real host. infrastructure/kubernetes/README.md ("HA data tier") has the runbook hooks.
+#
+# With enabled true:
+#   kafka     cirrus-kafka runs `replicas` KRaft brokers (broker and controller in one process,
+#             node ID = the pod's StatefulSet index), each with its own claim (kraft-cirrus-kafka-N,
+#             never the x1 claim data-cirrus-kafka-0) and its log dir at /var/lib/kafka/kraft
+#             (#210). Every listener is TLS, the controller listener too, with the kafka.tls
+#             keystore and CA: issue it with CIRRUS_KAFKA_BROKERS=<replicas>
+#             scripts/tls/kafka-cert.sh so it names every broker pod. Ready only when the broker
+#             answers over TLS and the metadata quorum has a leader. A PodDisruptionBudget of
+#             maxUnavailable, preferred (never required) anti-affinity: the cluster has one
+#             general VM. Topics get replicationFactor and min.insync.replicas; every Kafka
+#             client bootstraps from all brokers. The x1 broker cannot become one of these in
+#             place (README "HA data tier": the transition and the rollback).
+#   postgres  two members, cirrus-postgres (the x1 StatefulSet and claim, kept) and
+#             cirrus-postgres-standby (clones the writer with pg_basebackup and streams from
+#             it), each its own StatefulSet and claim. TLS only on the network (pg_hba hostssl);
+#             the standby, the release Jobs and the PostgreSQL clients verify the writer
+#             (verify-full) against ha.postgres.tls.ca. The Service cirrus-postgres, which every
+#             DSN and Job names, selects the declared writer (ha.postgres.writer) only, and that
+#             member is ready only while out of recovery. Promotion and fencing are manual (the
+#             runbook): nothing here fails over.
+ha:
+  enabled: false
+  kafka:
+    replicas: 3
+    # Must equal infrastructure/kubernetes/ha-data/values.yaml (make k8s-render checks it).
+    replicationFactor: 3
+    minInsyncReplicas: 2
+    # replicas - maxUnavailable must stay at or above minInsyncReplicas.
+    maxUnavailable: 1
+    heapOpts: -Xms256m -Xmx384m
+    # The readiness probe runs kafka-metadata-quorum.sh, a second JVM in the broker container.
+    probeHeapOpts: -Xmx64m
+    # The #206 rehearsal budget (768 MiB per broker). Planning figures, not measurements.
+    resources:
+      requests: {cpu: 250m, memory: 768Mi}
+      limits: {cpu: "1", memory: 768Mi}
+  postgres:
+    # The declared writer: the member the cirrus-postgres Service selects (every DSN and Job
+    # names that Service), the only one allowed to initdb an empty claim, and ready only while
+    # out of recovery. The other member clones it and is ready only while streaming. Nothing
+    # here promotes: a promotion is the runbook's (fence, verify, promote, then declare).
+    writer: cirrus-postgres
+    # Members rendered with replicas 0: the runbook's fencing step, kept across `helm upgrade`.
+    # At most one. While the writer is fenced the PostgreSQL release Jobs are not rendered (no
+    # writer to run them against), so `helm upgrade` cannot wait on them.
+    fenced: []
+    # The declare step only (README "Fence and promote", step 4): "<live writer> to <declared writer>",
+    # for example "cirrus-postgres to cirrus-postgres-standby". On a live cluster the render refuses a
+    # writer change without it (old data would start as the writer after values lose the writer),
+    # and refuses it set when the writer does not change, so remove it after that upgrade.
+    confirmWriterChange: ""
+    # Physical replication login, provisioned by the cirrus-postgres-replication-login Job on
+    # a fresh or an existing cluster. Its password is an existing Secret's key; the chart never
+    # creates it.
+    replicationUser: cirrus_replication
+    replicationPasswordRef:
+      name: cirrus-postgres-replication
+      key: password
+    tls:
+      # Existing Secret: the server's PEM private key and certificate. The certificate names
+      # cirrus-postgres and cirrus-postgres.<namespace>.svc.cluster.local, the writer Service.
+      keyRef: {name: cirrus-postgres-tls, key: tls.key}
+      certRef: {name: cirrus-postgres-tls, key: tls.crt}
+      # ConfigMap: the CA the standby and the Jobs verify the writer against.
+      ca: {configMap: cirrus-postgres-ca, key: ca.pem}
+    # From infrastructure/kubernetes/ha-data/values.yaml.
+    maxWalSenders: 4
+    walKeepSize: 64MB
+    minAvailable: 1
+    resources:
+      requests: {cpu: 100m, memory: 256Mi}
+      limits: {cpu: 500m, memory: 512Mi}

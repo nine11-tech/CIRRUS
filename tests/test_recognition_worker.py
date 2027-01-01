@@ -8,7 +8,8 @@ import zlib
 from scripts.kafka import events
 from infrastructure.swift.local_adapter import (AccessDenied, InvalidObject, ObjectNotFound, RetentionExpired,
                                                 SwiftAdapterError)
-from infrastructure.swift.http_adapter import SwiftObjectMissing, SwiftObjectTooLarge, SwiftTransportError
+from infrastructure.swift.http_adapter import (KeystoneApplicationCredentialProvider, SwiftObjectAdapter,
+                                                SwiftObjectMissing, SwiftObjectTooLarge, SwiftTransportError)
 from infrastructure.swift.errors import ServiceAuthenticationRequired
 from services.recognition.worker import (
     DeliveryNotConfirmed,
@@ -18,6 +19,7 @@ from services.recognition.worker import (
     process_message,
 )
 from tests.integration.storage_kafka_ai import FakeBroker, recognition_worker_factory, replay
+from tests.test_swift_http_adapter import Opener, Response
 
 
 BINDING = {"session_id": "synthetic-session", "module_id": "synthetic-module",
@@ -163,6 +165,30 @@ class RecognitionWorkerTests(unittest.TestCase):
         self.assertEqual(dlq["correlation_id"], "synthetic-correlation")
         self.assertEqual(dlq["payload"]["failure_code"], "dependency_unavailable")
 
+    def test_invalid_keystone_scope_stops_before_publish_or_commit(self):
+        project = "a" * 32
+        for claim, wrong in (("project", {"id": "b" * 32}), ("roles", []),
+                             ("methods", ["password"])):
+            claims = {"project": {"id": project}, "roles": [{"name": "cirrus-swift-reader"}],
+                     "methods": ["application_credential"]}
+            claims[claim] = wrong
+            opener = Opener(Response(201, {"X-Subject-Token": "synthetic-token"},
+                                     json.dumps({"token": claims}).encode()))
+            provider = KeystoneApplicationCredentialProvider(
+                {"auth_type": "v3applicationcredential", "auth_url": "https://identity.example.test/v3",
+                 "application_credential_id": "synthetic-id", "application_credential_secret": "synthetic-secret"},
+                storage_url=f"https://swift.example.test/v1/AUTH_{project}", project_id=project,
+                expected_role="cirrus-swift-reader", opener=opener)
+            adapter = SwiftObjectAdapter(provider, container="synthetic-private", actor="recognition-worker",
+                                         max_photo_bytes=1024)
+            worker = self.worker(adapter, lambda image: "completed", make_id=ids())
+            broker, (key, value) = Broker(), self.record()
+            with self.subTest(claim=claim):
+                with self.assertRaises(ServiceAuthenticationRequired):
+                    process_message(worker, broker, Message(key, value))
+                self.assertEqual((broker.published, broker.committed, worker.jobs), ([], [], {}))
+                self.assertEqual(len(opener.requests), 1)
+
     def test_storage_failure_is_retried_with_backoff_then_recognized(self):
         adapter = FlakyAdapter(failures=2)
         worker = self.worker(adapter, lambda image: "completed", make_id=ids())
@@ -208,6 +234,66 @@ class RecognitionWorkerTests(unittest.TestCase):
         replayed = process_message(self.worker(Adapter(), lambda image: "completed", make_id=ids()),
                                    Broker(), Message(key, value), sleep=waits.append)
         self.assertEqual(replayed.kind, "completed")
+
+    def test_retries_are_logged_and_exhaustion_alerts_with_the_trace(self):
+        worker = RecognitionWorker(FlakyAdapter(failures=None), lambda image: "completed", make_id=ids())
+        key, value = self.record()
+        lines, alerts = [], []
+        process_message(worker, Broker(), Message(key, value), sleep=lambda s: None, rand=lambda: 0.5,
+                        log=lines.append, alert=alerts.append)
+        self.assertEqual([line.split(" retry after ")[1] for line in lines[:3]],
+                         ["attempt 1 (dependency_unavailable) in 1.00 s",
+                          "attempt 2 (dependency_unavailable) in 5.00 s",
+                          "attempt 3 (dependency_unavailable) in 25.00 s"])
+        self.assertEqual(alerts, ["group=recognition partition=2 offset=7: 4 attempts failed (storage not "
+                                  "readable); retries exhausted correlation=synthetic-correlation",
+                                  "group=recognition partition=2 offset=7: sent to the DLQ "
+                                  "code=dependency_unavailable attempt=4 correlation=synthetic-correlation"])
+        self.assertTrue(lines[3].endswith("outcome=rejected code=dependency_unavailable attempt=4 "
+                                          "correlation=synthetic-correlation"))
+        self.assertNotIn(CONTENT.decode("latin-1"), " ".join(lines + alerts))  # Raw bytes as text.
+
+    def test_an_unconfirmed_dlq_publish_never_alerts_a_dlq_send(self):
+        worker = RecognitionWorker(FlakyAdapter(failures=None), lambda image: "completed", make_id=ids())
+        key, value = self.record()
+        alerts, broker = [], Broker(confirmed=False)
+        with self.assertRaises(DeliveryNotConfirmed):
+            process_message(worker, broker, Message(key, value), sleep=lambda s: None, rand=lambda: 0.5,
+                            log=lambda line: None, alert=alerts.append)
+        self.assertEqual(broker.committed, [])
+        self.assertEqual(len(alerts), 1)
+        self.assertIn("retries exhausted", alerts[0])
+        self.assertNotIn("DLQ", alerts[0])
+        # Redelivered with the broker back: the DLQ send is reported once it is confirmed.
+        alerts.clear()
+        process_message(worker, Broker(), Message(key, value), sleep=lambda s: None, rand=lambda: 0.5,
+                        log=lambda line: None, alert=alerts.append)
+        self.assertTrue(alerts[-1].endswith("sent to the DLQ code=dependency_unavailable attempt=4 "
+                                            "correlation=synthetic-correlation"))
+
+    def test_a_recovery_after_retries_alerts_once(self):
+        worker = RecognitionWorker(FlakyAdapter(failures=2), lambda image: "completed", make_id=ids())
+        key, value = self.record()
+        alerts = []
+        decision = process_message(worker, Broker(), Message(key, value), sleep=lambda s: None,
+                                   rand=lambda: 0.5, log=lambda line: None, alert=alerts.append)
+        self.assertEqual(decision.kind, "completed")
+        self.assertEqual(alerts, ["group=recognition partition=2 offset=7: storage recovered after 3 attempts "
+                                  "(2 failed, dependency_unavailable) correlation=synthetic-correlation"])
+        alerts.clear()
+        process_message(RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids()), Broker(),
+                        Message(key, value), alert=alerts.append)
+        self.assertEqual(alerts, [])  # A first-attempt success raises nothing.
+
+    def test_a_slow_broker_hand_off_alerts(self):
+        key, value = self.record()
+        for took, expected in ((4.9, 0), (5.0, 1)):
+            with self.subTest(took=took):
+                ticks, alerts = iter((100.0, 100.0 + took)), []
+                worker = RecognitionWorker(Adapter(), lambda image: "completed", make_id=ids())
+                process_message(worker, Broker(), Message(key, value), clock=lambda: next(ticks),
+                                log=lambda line: None, alert=alerts.append)
+                self.assertEqual(len(alerts), expected)
 
     def test_broken_telemetry_does_not_change_exhaustion_or_commit(self):
         class BrokenTelemetry:

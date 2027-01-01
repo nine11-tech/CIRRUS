@@ -10,6 +10,7 @@ import zlib
 from services.attendance import photos, store
 from services.attendance.http import attendance_server, parse_multipart
 from services.auth.policy import Identity
+from infrastructure.swift.errors import ServiceAuthenticationRequired
 
 
 def _chunk(kind, data):
@@ -286,6 +287,23 @@ class PhotoUploadTests(unittest.TestCase):
         self.assertEqual(error.exception.status, 503)
         reserve.assert_called_once()
         complete.assert_not_called()
+
+    def test_authentication_failure_does_not_reconcile_or_complete_upload(self):
+        writer = Writer(error=ServiceAuthenticationRequired("synthetic invalid scope"))
+        service = photos.PhotoUploadService(
+            connect=lambda: None, writer=writer, project_id="synthetic-project", container="cirrus-photos",
+            max_photo_bytes=1024, retention_seconds=3600, now_epoch=lambda: 1000,
+        )
+        with patch.object(photos.store, "reserve_upload", return_value=reservation()) as reserve, \
+             patch.object(photos.store, "complete_upload") as complete:
+            with self.assertRaises(ServiceAuthenticationRequired):
+                service.upload(
+                    IDENTITY, session_id="synthetic-session", idempotency_key="synthetic-idempotency",
+                    correlation_id="synthetic-correlation", content=IMAGE, declared_type="image/png",
+                )
+        reserve.assert_called_once()
+        complete.assert_not_called()
+        self.assertEqual(writer.inspections, [])
 
     def test_ambiguous_writer_timeout_reconciles_matching_metadata_only(self):
         ref = type("Ref", (), {"container": "cirrus-photos", "object_id": "synthetic-object",

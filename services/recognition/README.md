@@ -15,8 +15,12 @@ counts as transient, because Swift is eventually consistent. Permanent failures 
 the limit, an invalid reference, an expired retention, access refused) go to the DLQ after one
 attempt. The consumer has no inner storage retries, and `consumer_config` sizes
 `max.poll.interval.ms` for the shared policy. A same-photo
-conflict still goes to the DLQ as `schema_invalid`. The job receipts are still in memory, one per worker
-process: durable shared receipts (needed before running several replicas) and final model
+conflict still goes to the DLQ as `schema_invalid`. Since S04-03 it logs each retry and each DLQ
+hand-off with its trace, and raises an `ALERT` when storage recovers after failed reads, when
+storage outlasts every retry, when the broker confirms a DLQ record (never before), or when a
+broker hand-off takes 5 s or more ([evidence](../../docs/evidence/sprint-4/S04-03.md)). The job receipts are still in memory, one per worker
+process (a crash after publishing a result and before the commit recognizes the photo again,
+with the same `result_id` and `job_id`): durable shared receipts (needed before running several replicas) and final model
 selection remain planned; YuNet and SFace are
 provisional CPU baseline candidates.
 
@@ -27,8 +31,10 @@ catalogue `photo.stored` topic, disables automatic offset storage and commits,
 fetches each private object through the injected Swift reader, validates its
 ETag and bounded JPEG/PNG decode, publishes a result or minimized DLQ record,
 and synchronously confirms the source offset only after the output acknowledgement.
-Swift authentication rejection/expiry terminates the process without publishing
-or committing that record.
+One storage HTTP 401 triggers one Keystone re-authentication and one retry; a
+second 401 or any 403 terminates the consumer (exit code 2) without publishing
+or committing that record. The consumer closes on this fatal exception, so the
+same adapter is not reused in-process.
 
 Install the hash-pinned recognition and Kafka dependencies:
 
@@ -61,6 +67,22 @@ images above 4096 × 4096 and the consumer processes one image at a time.
 The process logs `Recognition consumer joined its group and received a partition assignment`
 only after Kafka reports an assignment; the runner can use this line as its
 consumer readiness signal.
+
+## Scoped cloud-reader path
+
+The consumer's default runtime factory builds the shared
+`SwiftObjectAdapter.from_credential_file` with actor `recognition-worker`; this
+maps to the exact `cirrus-swift-reader` role and the configured project. Keep
+that adapter as the single reader implementation: do not introduce a parallel
+client with different failure or retry semantics. A 401 causes one
+re-authentication and retry; a second 401 or any 403 raises the shared
+`ServiceAuthenticationRequired`, which exits the consumer with code 2 and no
+publish or input commit. Transient transport failures use the worker's bounded
+retry delays. See the
+[least-privilege runbook](../../docs/operations/least-privilege-swift.md) for
+credential and response-trace requirements, and the
+[S02-19 handoff](../../docs/operations/swift-worker-handoff.md) for live
+checkpoint boundaries.
 
 S01-08 [OpenAPI v1](../../contracts/http/v1/recognition.openapi.json) describes jobs
 and protected identity proposals. See [event ownership and pending team decisions](../../contracts/README.md).

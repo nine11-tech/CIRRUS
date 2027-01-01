@@ -160,7 +160,8 @@ class IntegratedAttendanceHTTPTests(fixtures.StudentsHTTPFixture):
         repo.result = result
         binding.resolve.return_value = dict(session_id=session['session_id'], photo_id=first['photo_id'],
                                             snapshot_id=roster['snapshot_id'], roster_version=1,
-                                            correlation_id=fixtures.TRACE, module_id=self.modules[0])
+                                            correlation_id=fixtures.TRACE, module_id=self.modules[0],
+                                            owner_id=teacher.subject_id)  # #198: Attendance sends the owner to services.
         reconcile = {'recognition_result_id': result['result_id'], 'expected_revision': 3}
         error(request('POST', path + '/reconciliations', reconcile, key='stale-photo'), 409, 'conflict')
         result['photo_id'] = photo['photo_id']

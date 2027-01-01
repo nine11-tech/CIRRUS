@@ -1,0 +1,377 @@
+{{- /*
+S03-23 (#60), opt-in (ha.enabled): a PostgreSQL writer and one streaming standby for the separate
+failover rehearsal. Off by default; postgres.yaml renders the x1 instance instead.
+
+Two members, each its own StatefulSet and claim: cirrus-postgres (the x1 StatefulSet: its
+serviceName, selector and claim template are the x1 ones, so `helm upgrade` from x1 patches it in
+place and keeps data-cirrus-postgres-0) and cirrus-postgres-standby. The declared writer
+(ha.postgres.writer) is the one member the Service cirrus-postgres selects, the only one that may
+initdb an empty claim, and it is ready only while out of recovery; the other clones the writer
+with pg_basebackup, starts as a standby (standby.signal) and is ready only while streaming. A
+member that is not the writer and holds data without standby.signal (a former writer) refuses to
+start, and the writer refuses to start while it holds standby.signal (not promoted yet). Nothing
+here promotes or fences on its own (no automated failover). Render- and unit-tested, and the
+rendered scripts run against the pinned PostgreSQL image (scripts/checks/ha_postgres_live.py); no
+failover has run on Kubernetes or on a real host.
+*/ -}}
+{{- if and .Values.postgres.enabled (include "cirrus.ha" $) }}
+{{- with .Values.postgres }}
+{{- $ha := $.Values.ha.postgres }}
+{{- $members := list "cirrus-postgres" "cirrus-postgres-standby" }}
+{{- $writer := required "ha.postgres: writer is required" $ha.writer }}
+{{- $group := dict "app.kubernetes.io/instance" $.Release.Name "app.kubernetes.io/component" "postgresql" }}
+{{- $tls := required "ha.postgres: tls is required" $ha.tls }}
+{{- $caDir := "/etc/cirrus/postgres-ca" }}
+{{- $secretDir := include "cirrus.credentialFileDir" $ }}
+{{- $files := dict "POSTGRES_TLS_KEY" $tls.keyRef "POSTGRES_TLS_CERT" $tls.certRef "POSTGRES_REPLICATION_PASSWORD" $ha.replicationPasswordRef }}
+{{- $conninfo := printf "host=cirrus-postgres port=5432 user=%s passfile=%s/pgpass sslmode=verify-full sslrootcert=%s/ca.pem" $ha.replicationUser $secretDir $caDir }}
+{{- if ge (int $ha.minAvailable) (len $members) }}
+{{- fail "ha.postgres: minAvailable prevents every voluntary eviction" }}
+{{- end }}
+{{- if not (has $writer $members) }}
+{{- fail "ha.postgres: writer must be one of the members" }}
+{{- end }}
+{{- /* Before Helm changes anything: a writer change must be confirmed (#212 review; _helpers.tpl). */}}
+{{- include "cirrus.postgresWriterChange" (dict "live" (lookup "v1" "Service" $.Release.Namespace "cirrus-postgres") "writer" $writer "confirm" $ha.confirmWriterChange) }}
+{{- $ctx := dict "root" $ "component" "cirrus-postgres" }}
+---
+# The HA settings: client authentication (TLS only on the network), read by both members, and
+# the replication login's SQL, read by its Job.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cirrus-postgres-ha
+  labels:
+    {{- include "cirrus.labels" $ctx | nindent 4 }}
+data:
+  pg_hba.conf: |
+    # S03-23: no plaintext on the network. The pod's own socket stays trusted, as in the image.
+    local    all          all       trust
+    hostssl  replication  {{ $ha.replicationUser }}  all  scram-sha-256
+    hostssl  all          all       all  scram-sha-256
+  # The cirrus-postgres-replication-login Job runs this on the writer, on fresh or existing (x1)
+  # data, at every install and upgrade: create the login if missing, refuse a superuser or a role
+  # with memberships, then set exactly its attributes. The Job then sets the password with psql's
+  # \password, which sends only a SCRAM verifier computed in the Job.
+  replication-login.sql: |
+    SELECT format('CREATE ROLE %I', :'role')
+      WHERE NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = :'role') \gexec
+    SELECT format('DO $refuse$ BEGIN RAISE EXCEPTION %L; END $refuse$', 'the replication login is a superuser')
+      FROM pg_roles WHERE rolname = :'role' AND rolsuper \gexec
+    SELECT format('DO $refuse$ BEGIN RAISE EXCEPTION %L; END $refuse$', 'the replication login has role memberships')
+      WHERE EXISTS (SELECT 1 FROM pg_auth_members a JOIN pg_roles r ON r.oid IN (a.member, a.roleid)
+                    WHERE r.rolname = :'role') \gexec
+    SELECT format('ALTER ROLE %I WITH LOGIN REPLICATION NOSUPERUSER NOCREATEDB NOCREATEROLE NOINHERIT NOBYPASSRLS CONNECTION LIMIT %s',
+                  :'role', :'limit') \gexec
+---
+# The writer: the declared member only (ha.postgres.writer). Every DSN Secret and the release Jobs
+# name cirrus-postgres; with the x1 writer declared its selector is the x1 Service's. Headless, as
+# in x1 (clusterIP cannot change in place).
+apiVersion: v1
+kind: Service
+metadata:
+  name: cirrus-postgres
+  labels:
+    {{- include "cirrus.labels" $ctx | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    {{- include "cirrus.selector" (dict "root" $ "component" $writer) | nindent 4 }}
+  ports:
+    - name: postgres
+      port: 5432
+      targetPort: postgres
+---
+# Voluntary evictions keep one member. It does not protect the writer in particular, and does
+# nothing against a host, disk or power failure.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: cirrus-postgres
+  labels:
+    {{- include "cirrus.labels" $ctx | nindent 4 }}
+spec:
+  minAvailable: {{ $ha.minAvailable }}
+  selector:
+    matchLabels:
+      {{- toYaml $group | nindent 6 }}
+{{- range $member := $members }}
+{{- $mctx := dict "root" $ "component" $member }}
+{{- $postgres := $.Values.postgres }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $member }}
+  labels:
+    {{- include "cirrus.labels" $mctx | nindent 4 }}
+{{ include "cirrus.noApiCredential" $ }}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $member }}
+  labels:
+    {{- include "cirrus.labels" $mctx | nindent 4 }}
+spec:
+  # x1's governing Service, so the x1 StatefulSet is patched in place (serviceName is immutable).
+  serviceName: cirrus-postgres
+  # 0 while fenced (ha.postgres.fenced): stopped, and kept stopped across helm upgrade.
+  replicas: {{ if has $member $ha.fenced }}0{{ else }}1{{ end }}
+  selector:
+    matchLabels:
+      {{- include "cirrus.selector" $mctx | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "cirrus.labels" $mctx | nindent 8 }}
+        app.kubernetes.io/component: postgresql
+    spec:
+      serviceAccountName: {{ $member }}
+      {{- include "cirrus.noApiCredential" $ | nindent 6 }}
+      enableServiceLinks: false
+      {{- include "cirrus.podSecurity" (dict "uid" $postgres.uid) | nindent 6 }}
+      {{- include "cirrus.placement" (dict "root" $ "component" $member "pool" $postgres.pool) | nindent 6 }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                topologyKey: kubernetes.io/hostname
+                labelSelector:
+                  matchLabels:
+                    {{- toYaml $group | nindent 20 }}
+      initContainers:
+        # Only this container sees the Secrets: it copies the TLS key and certificate and the
+        # replication password (mode 0400, owned by the postgres user) into an in-memory folder,
+        # and writes the replication passfile there.
+        - name: install-secret-files
+          image: {{ include "cirrus.image" (dict "component" $member "image" $postgres.image) }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              {{ include "cirrus.installCredentialFiles" $files }}
+              # The passfile escapes : and \ in the password (libpq's .pgpass format).
+              pw=$(sed -e 's/[\\:]/\\&/g' {{ $secretDir }}/postgres_replication_password)
+              rm -f {{ $secretDir }}/pgpass
+              printf '%s:5432:replication:%s:%s\n' cirrus-postgres {{ $ha.replicationUser }} "$pw" > {{ $secretDir }}/pgpass
+          resources:
+            {{- toYaml $.Values.credentialFileInstaller.resources | nindent 12 }}
+          {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
+          volumeMounts:
+            - name: secret-files
+              mountPath: {{ $secretDir }}
+            {{- range $env, $_ := $files }}
+            - name: {{ printf "src-%s" (lower $env | replace "_" "-") }}
+              mountPath: {{ printf "/run/cirrus/secret-sources/%s" (lower $env) }}
+              readOnly: true
+            {{- end }}
+        {{- if eq $member $writer }}
+        # The declared writer: an empty claim is left to initdb (the image's entrypoint). Data that
+        # holds standby.signal is a standby nobody has promoted: it refuses to start rather than
+        # come up read-only behind the writer Service (runbook: promote, then declare).
+        - name: writer-guard
+          image: {{ include "cirrus.image" (dict "component" $member "image" $postgres.image) }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              if [ -f "$PGDATA/standby.signal" ]; then
+                echo "{{ $member }} is declared the writer but holds standby.signal: promote it first (runbook)" >&2
+                exit 1
+              fi
+              echo "{{ $member }}: the declared writer"
+        {{- else }}
+        # Not the writer: an empty claim is cloned from the writer (cirrus-postgres, verified TLS,
+        # the replication login) and starts as a standby; a standby's data is left as it is. Data
+        # without standby.signal is a former writer's: it would start as a second writer, so the
+        # member refuses to start until an operator has reviewed and rebuilt it (runbook). The
+        # clone is made beside PGDATA and moved in only once complete; it retries while the
+        # writer or its login is not there yet, and never initialises a cluster.
+        - name: clone-standby
+          image: {{ include "cirrus.image" (dict "component" $member "image" $postgres.image) }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          command:
+            - sh
+            - -c
+            - |
+              set -eu
+              if [ -s "$PGDATA/PG_VERSION" ]; then
+                if [ ! -f "$PGDATA/standby.signal" ]; then
+                  echo "{{ $member }} holds a former writer's data (no standby.signal) and would be a second writer: review and rebuild it (runbook)" >&2
+                  exit 1
+                fi
+                echo "{{ $member }}: standby data present; not cloned"
+                exit 0
+              fi
+              clone="$PGDATA.clone"
+              mkdir -p "$(dirname "$PGDATA")"
+              until rm -rf "$clone" && pg_basebackup -D "$clone" -X stream --checkpoint=fast --no-password \
+                  -d "$CONNINFO application_name={{ $member }}"; do
+                echo "the writer cirrus-postgres or its replication login is not there yet; retrying in 10 s" >&2
+                sleep 10
+              done
+              touch "$clone/standby.signal"
+              rm -rf "$PGDATA"
+              mv "$clone" "$PGDATA"
+              echo "cloned the writer into $PGDATA as a standby"
+        {{- end }}
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/18/docker
+            - name: CONNINFO
+              value: {{ $conninfo | quote }}
+            - name: PGCONNECT_TIMEOUT
+              value: "10"
+          resources:
+            {{- toYaml (required "ha.postgres: resources are required" $ha.resources) | nindent 12 }}
+          {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: tmp
+              mountPath: /tmp
+            - name: secret-files
+              mountPath: {{ $secretDir }}
+              readOnly: true
+            - name: postgres-ca
+              mountPath: {{ $caDir }}
+              readOnly: true
+      containers:
+        - name: postgres
+          image: {{ include "cirrus.image" (dict "component" $member "image" $postgres.image) }}
+          imagePullPolicy: {{ $.Values.imagePullPolicy }}
+          args:
+            - postgres
+            - -c
+            - ssl=on
+            - -c
+            - {{ printf "ssl_cert_file=%s/postgres_tls_cert" $secretDir }}
+            - -c
+            - {{ printf "ssl_key_file=%s/postgres_tls_key" $secretDir }}
+            - -c
+            - ssl_min_protocol_version=TLSv1.2
+            - -c
+            - hba_file=/etc/cirrus/postgres/pg_hba.conf
+            - -c
+            - wal_level=replica
+            - -c
+            - {{ printf "max_wal_senders=%d" (int $ha.maxWalSenders) }}
+            - -c
+            - {{ printf "wal_keep_size=%s" $ha.walKeepSize }}
+            - -c
+            - hot_standby=on
+            # Read only while standby.signal exists. Asynchronous: a write the standby has not
+            # replayed is lost if the writer fails (no zero-RPO claim).
+            - -c
+            - {{ printf "primary_conninfo=%s application_name=%s" $conninfo $member | quote }}
+          ports:
+            - name: postgres
+              containerPort: 5432
+          env:
+            - name: PGDATA
+              value: /var/lib/postgresql/18/docker
+            - name: POSTGRES_USER
+              value: {{ $postgres.user | quote }}
+            - name: POSTGRES_DB
+              value: {{ $postgres.database | quote }}
+            - name: POSTGRES_INITDB_ARGS
+              value: --encoding=UTF8 --locale=C.UTF-8
+            - name: TZ
+              value: UTC
+            - name: PGTZ
+              value: UTC
+            - name: POSTGRES_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "postgres: superuserPasswordRef.name is required" $postgres.superuserPasswordRef.name }}
+                  key: {{ required "postgres: superuserPasswordRef.key is required" $postgres.superuserPasswordRef.key }}
+          # By declared role: the writer is ready only while it accepts writes (out of recovery), so
+          # the writer Service never routes to a standby; the other member only while it is in
+          # recovery and streaming from the writer. Readiness never promotes.
+          readinessProbe:
+            exec:
+              command:
+                - sh
+                - -c
+                - |
+                  {{- if eq $member $writer }}
+                  query="SELECT NOT pg_is_in_recovery()"
+                  {{- else }}
+                  query="SELECT pg_is_in_recovery() AND EXISTS (SELECT 1 FROM pg_stat_wal_receiver WHERE status = 'streaming')"
+                  {{- end }}
+                  [ "$(psql -X -At -h /var/run/postgresql -U {{ $postgres.user }} -d {{ $postgres.database }} -c "$query")" = t ]
+            periodSeconds: 10
+            timeoutSeconds: 5
+          livenessProbe:
+            exec:
+              command: [pg_isready, -h, 127.0.0.1, -U, {{ $postgres.user | quote }}, -d, {{ $postgres.database | quote }}]
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 5
+          resources:
+            {{- toYaml (required "ha.postgres: resources are required" $ha.resources) | nindent 12 }}
+          {{- include "cirrus.containerSecurity" (dict) | nindent 10 }}
+          volumeMounts:
+            - name: data
+              mountPath: /var/lib/postgresql
+            - name: run
+              mountPath: /var/run/postgresql
+            - name: tmp
+              mountPath: /tmp
+            - name: secret-files
+              mountPath: {{ $secretDir }}
+              readOnly: true
+            - name: postgres-ca
+              mountPath: {{ $caDir }}
+              readOnly: true
+            - name: ha-config
+              mountPath: /etc/cirrus/postgres
+              readOnly: true
+      volumes:
+        - name: run
+          emptyDir:
+            sizeLimit: 16Mi
+        - name: tmp
+          emptyDir:
+            sizeLimit: 64Mi
+        - name: secret-files
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        {{- range $env, $ref := $files }}
+        - name: {{ printf "src-%s" (lower $env | replace "_" "-") }}
+          # defaultMode 0440 (288): readable by the pod's fsGroup, the postgres user, for the copy.
+          secret:
+            {{- dict "secretName" (required (printf "ha.postgres: %s needs the Secret name" $env) $ref.name) "defaultMode" 288 "items" (list (dict "key" (required (printf "ha.postgres: %s needs the Secret key" $env) $ref.key) "path" "value")) | toYaml | nindent 12 }}
+        {{- end }}
+        - name: postgres-ca
+          configMap:
+            name: {{ required "ha.postgres: tls.ca.configMap is required" $tls.ca.configMap }}
+            items:
+              - key: {{ required "ha.postgres: tls.ca.key is required" $tls.ca.key }}
+                path: ca.pem
+        - name: ha-config
+          configMap:
+            name: cirrus-postgres-ha
+            items:
+              - key: pg_hba.conf
+                path: pg_hba.conf
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+        labels:
+          {{- include "cirrus.selector" $mctx | nindent 10 }}
+      spec:
+        accessModes: [ReadWriteOnce]
+        storageClassName: {{ $postgres.storage.storageClassName }}
+        resources:
+          requests:
+            storage: {{ $postgres.storage.size }}
+{{- end }}
+{{- end }}
+{{- end }}
