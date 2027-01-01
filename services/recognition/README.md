@@ -77,12 +77,14 @@ that adapter as the single reader implementation: do not introduce a parallel
 client with different failure or retry semantics. A 401 causes one
 re-authentication and retry; a second 401 or any 403 raises the shared
 `ServiceAuthenticationRequired`, which exits the consumer with code 2 and no
-publish or input commit. Transient transport failures use the worker's bounded
-retry delays. See the
+publish or input commit. A Keystone token with the wrong project, role or
+method, or an unparseable token body, raises the same error; a Keystone reply
+that is not 200/201 or has no `X-Subject-Token` stays retryable. Transient
+transport failures use the worker's bounded retry delays. See the
 [least-privilege runbook](../../docs/operations/least-privilege-swift.md) for
-credential and response-trace requirements, and the
-[S02-19 handoff](../../docs/operations/swift-worker-handoff.md) for live
-checkpoint boundaries.
+credential and response-trace requirements, and the [S02-19
+handoff](../../docs/operations/swift-worker-handoff.md) for live checkpoint
+boundaries.
 
 S01-08 [OpenAPI v1](../../contracts/http/v1/recognition.openapi.json) describes jobs
 and protected identity proposals. See [event ownership and pending team decisions](../../contracts/README.md).
