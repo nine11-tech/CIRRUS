@@ -111,8 +111,18 @@ class SessionOwnerTests(fixture.AccessRightsFixture):
         service = self.keystone.service_token('synthetic-recognition-service')
         for target in ('', '/photos'):
             self.assertEqual(self.request('GET', 'attendance', path + target, service)[0], 200)
-        # Known limit: recognition reads are per module, so the other teacher gets this one.
-        self.assertEqual(self.request('GET', 'recognition', '/results/' + result, self.other)[0], 200)
+        # #198: the owner goes to services only, never to a teacher.
+        status, seen_by_service = self.request('GET', 'attendance', path, service)
+        self.assertEqual(status, 200)
+        self.assertTrue(seen_by_service['owner_id'])
+        status, seen_by_owner = self.request('GET', 'attendance', path, self.owner)
+        self.assertEqual(status, 200)
+        self.assertNotIn('owner_id', seen_by_owner)
+        # #198: Recognition now applies the same owner rule as Attendance.
+        self.assertEqual(self.request('GET', 'recognition', '/results/' + result, self.owner)[0], 200)
+        status, body = self.request('GET', 'recognition', '/results/' + result, self.other)
+        self.assertEqual((status, body['code']), (403, 'forbidden'))
+        self.assertNotIn('detections', body)
 
     def test_reconcile_checks_the_owner_again_after_the_recognition_call(self):
         session, _photo, result = self.recognized(self.owner, 'recheck')

@@ -68,7 +68,8 @@ class AttendanceBindings:
         row = matches[0]
         if any(resource[k] != row[k] for k in ('session_id', 'snapshot_id', 'roster_version')):
             raise APIError(409)
-        return dict(row, module_id=resource['module_id'])
+        # owner_id is absent if Attendance does not send it; the API then refuses teachers.
+        return dict(row, module_id=resource['module_id'], owner_id=resource.get('owner_id'))
 
 
 def _unique_fields(pairs):

@@ -362,6 +362,9 @@ def execute(db, operation, params, body, identity, project, key, trace, dependen
         raise ServiceError(403)
     if read_only:
         response = read(db, op, s)
+        if op == 'getAttendanceSession' and not identity.human:
+            # Services only (#198): Recognition refuses a teacher who is not the owner.
+            response = (response[0], dict(response[1], owner_id=s['created_by']))
         if op == 'exportAttendance':
             audit(db, s['session_id'], identity.subject_id, trace, 'csv_exported', None,
                   {'export_version': 1}, 'Authorized CSV download')

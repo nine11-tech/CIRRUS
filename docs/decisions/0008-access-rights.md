@@ -77,9 +77,11 @@ this rule is pending on #61.
   They run one after the other. Latency on the real host is not measured yet.
 - Permissions are the contracts' smallest unit. `students.roster.read` also opens a roster by ID,
   `recognition.read` also opens jobs, and `attendance.read` also opens finalization metadata.
-- **Known limit: recognition reads stay at module level.** Recognition does not know who created a session,
-  so every teacher of a module can read that module's recognition results. The owner rule does not
-  cover them.
+- **Recognition reads follow the owner rule (#198).** Attendance returns the session's `owner_id` only to
+  service identities, in `GET /sessions/{session_id}`. Recognition reads it with its service bearer and
+  refuses a caller with the teacher role who is not that owner, with 403, on jobs and results. If the
+  owner is missing, the teacher is refused. Services, such as Attendance for reconciliation, keep
+  module-level reads. An admin who is also a teacher follows the owner rule, as in Attendance.
 - An access check answers for the module. It can say `attendance.read` is allowed although a session of
   another teacher is refused.
 - If the owner is absent, nobody else can finish the session. Another teacher must create a new one.

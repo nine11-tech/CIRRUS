@@ -47,9 +47,12 @@ The factory also uses the other `CIRRUS_KEYSTONE_*` settings and
 `CIRRUS_ATTENDANCE_MODULE_SCOPES_FILE`; see the
 [Auth README](../auth/README.md#keystone-integration). It grants only `recognition.read`.
 
-**Known limit:** reads are authorized per module. Recognition does not know who created
-a session, so every teacher of a module can read that module's recognition results, even
-though Attendance refuses them the session itself.
+**Owner rule (#198):** reads need `recognition.read` on the module, and a caller with the
+teacher role must also be the session's owner. Recognition learns the owner from
+Attendance's `GET /sessions/{session_id}`, which returns `owner_id` only to service
+identities. Another teacher of the same module gets 403, and so does a teacher when the
+owner is missing. Service identities (role `worker`), such as Attendance for
+reconciliation, keep module-level reads.
 
 Run `python -m services.recognition`. `/healthz` checks database connectivity.
 No model cache or image bytes are needed in the API process. The deployment must
