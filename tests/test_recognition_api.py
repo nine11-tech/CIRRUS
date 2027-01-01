@@ -20,11 +20,12 @@ class Validator:
     def __init__(self):
         self.permission = True
         self.revoked = False
+        self.subject, self.roles, self.human = 'teacher', frozenset({'teacher'}), True
 
     def validate(self, credential):
         if self.revoked or credential != 'synthetic-bearer':
             return None
-        return Identity('teacher', 'project', frozenset({'teacher'}), True,
+        return Identity(self.subject, 'project', self.roles, self.human,
                         module_permissions={'module': frozenset({'recognition.read'}) if self.permission else frozenset()})
 
 
@@ -43,7 +44,7 @@ class Repository:
 
 class Binding:
     def __init__(self):
-        self.doc = dict(BASE, module_id='module')
+        self.doc = dict(BASE, module_id='module', owner_id='teacher')
         self.unavailable = False
 
     def resolve(self, session, photo, correlation):
@@ -122,3 +123,40 @@ class RecognitionAPITests(unittest.TestCase):
         del self.repository.result['embedding']
         self.repository.result['detections'] *= 2
         self.assertEqual(self.get(path)[0], 503)
+
+    READS = ('/jobs?session_id=synthetic-session&photo_id=synthetic-photo',
+             '/jobs/' + JOB['job_id'], '/results/' + JOB['result_id'])
+
+    def test_another_teacher_of_the_same_module_is_refused(self):
+        # #198: module rights are not enough; a teacher reads only the sessions they created.
+        self.validator.subject = 'other-teacher'
+        for path in self.READS:
+            status, body, _ = self.get(path)
+            self.assertEqual(status, 403, path)
+            self.assertNotIn('items', body)
+            self.assertNotIn('detections', body)
+
+    def test_a_teacher_is_refused_when_the_owner_is_unknown(self):
+        for owner in (None, ''):
+            self.bindings.doc['owner_id'] = owner
+            for path in self.READS:
+                self.assertEqual(self.get(path)[0], 403, (owner, path))
+
+    def test_the_attendance_service_still_reads_for_reconciliation(self):
+        # A service identity (worker, not human) keeps module-level reads, whoever owns the session.
+        self.validator.subject, self.validator.roles, self.validator.human = (
+            'attendance-service', frozenset({'worker'}), False)
+        self.bindings.doc['owner_id'] = 'some-teacher'
+        for path in self.READS:
+            self.assertEqual(self.get(path)[0], 200, path)
+        self.validator.permission = False
+        self.assertEqual(self.get(self.READS[2])[0], 403)
+
+    def test_an_admin_without_the_teacher_role_keeps_module_reads(self):
+        # Same as Attendance's owns(): only the teacher role is bound to the owner.
+        self.validator.subject, self.validator.roles = 'module-admin', frozenset({'admin'})
+        self.bindings.doc['owner_id'] = 'some-teacher'
+        for path in self.READS:
+            self.assertEqual(self.get(path)[0], 200, path)
+        self.validator.roles = frozenset({'admin', 'teacher'})
+        self.assertEqual(self.get(self.READS[2])[0], 403)

@@ -263,6 +263,10 @@
                     "revision": {
                       "type": "integer",
                       "minimum": 1
+                    },
+                    "owner_id": {
+                      "$ref": "https://cirrus.invalid/contracts/common/v1.json#/$defs/Id",
+                      "description": "Keystone subject that created the session. Returned only to service identities (for example Recognition's owner check, #198), never to human callers."
                     }
                   },
                   "required": [

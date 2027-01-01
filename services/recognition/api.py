@@ -102,6 +102,11 @@ def recognition_server(address, *, token_validator, repository, bindings, projec
                 scope = Scope(project_id, binding['module_id'])
                 if not allows(identity, SPEC['paths'][kind]['get']['x-authorization'], scope):
                     raise APIError(403)
+                # Same owner rule as Attendance (#198): a teacher reads only their own session.
+                # Services (Attendance reconciliation) keep module-level reads. No owner: refuse.
+                if 'teacher' in identity.roles and (
+                        not binding.get('owner_id') or identity.subject_id != binding['owner_id']):
+                    raise APIError(403)
                 if document is None:
                     job = repository.discover(session, photo)
                     document = {'items': [] if job is None else [job]}
