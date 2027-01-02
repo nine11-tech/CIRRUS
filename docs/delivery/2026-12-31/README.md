@@ -82,6 +82,7 @@ the place of the pictures. The build on your PC fills this folder.
 | [latex/report](latex/report) | One file per section of the report |
 | [latex/guide](latex/guide) | One file per part of the teacher guide |
 | [latex/figures](latex/figures) | The diagrams, drawn with TikZ |
+| [latex/architecture.tex](latex/architecture.tex) | Diagram of the installed version Y. Sources: [architecture-sources.md](architecture-sources.md) |
 | [latex/cirrus-style.sty](latex/cirrus-style.sty) | The shared style, with `style-pages.tex` and `style-slides.tex`. Ask R1 before a change |
 | [LISEZ-MOI.txt](LISEZ-MOI.txt) | The first file the teacher opens in the final ZIP. Final file: `README.txt` |
 | [captures.json](captures.json) | The link and the SHA-256 of the screenshots |

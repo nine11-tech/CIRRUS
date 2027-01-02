@@ -3,6 +3,9 @@
 \NeedsTeXFormat{LaTeX2e}
 \ProvidesPackage{cirrus-style}[CIRRUS final delivery]
 
+% No creation date and no file ID in the PDF files (pdfLaTeX only; other engines ignore this).
+\ifdefined\pdfinfoomitdate \pdfinfoomitdate=1 \pdftrailerid{}\fi
+
 \RequirePackage[utf8]{inputenc}
 \RequirePackage[T1]{fontenc}
 \RequirePackage[english]{babel}

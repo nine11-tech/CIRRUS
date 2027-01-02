@@ -29,5 +29,6 @@ jobs:
           path: |
             docs/delivery/2026-12-31/build/*.pdf
             docs/delivery/2026-12-31/build/*.pptx
+            docs/delivery/2026-12-31/build/*.svg
           if-no-files-found: error
           retention-days: 30

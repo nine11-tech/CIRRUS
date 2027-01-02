@@ -1,4 +1,4 @@
-"""Build the report, the guide and the slides from latex/ into build/.
+"""Build the report, the guide, the slides and the architecture diagram from latex/ into build/.
 
 Started by build.sh. Every document is built, even when another one fails, so one build shows all
 the problems. Exit 0 = all good, 1 = something to fix.
@@ -26,7 +26,8 @@ LATEX = HERE / "latex"
 BUILD = HERE / "build"
 NAMES = HERE / "noms-complets.json"  # ignored by Git, only on the computer of R1
 MAX_BYTES = 50 * 1024 * 1024
-DOCUMENTS = {"report": "CIRRUS-report.pdf", "guide": "TEACHER-GUIDE.pdf", "slides": "CIRRUS-slides.pdf"}
+DOCUMENTS = {"report": "CIRRUS-report.pdf", "guide": "TEACHER-GUIDE.pdf", "slides": "CIRRUS-slides.pdf",
+             "architecture": "CIRRUS-architecture.pdf"}
 SLIDE_PAGES = 16  # slides 1 to 14, the outline and the last slide
 SPECIAL = {"\\": r"\textbackslash{}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}",
            **{c: "\\" + c for c in "&%$#_{}"}}
@@ -135,8 +136,11 @@ def make_powerpoint():
     pictures = sorted(folder.glob("page-*.png"))
     deck = Presentation()
     deck.slide_width, deck.slide_height = Mm(320), Mm(180)
-    deck.core_properties.title = "CIRRUS · Group 5"
-    deck.core_properties.author = "CIRRUS, Group 5"
+    properties = deck.core_properties
+    properties.title, properties.author, properties.last_modified_by = "CIRRUS", "Group 5", "Group 5"
+    properties.comments = ""
+    for old in properties._element.findall("{http://purl.org/dc/terms/}*"):  # template dates
+        properties._element.remove(old)
     for number, picture in enumerate(pictures, 1):
         slide = deck.slides.add_slide(deck.slide_layouts[6])
         shape = slide.shapes.add_picture(str(picture), 0, 0, deck.slide_width, deck.slide_height)
@@ -154,7 +158,7 @@ def github(kind, messages):
 
 def main():
     BUILD.mkdir(exist_ok=True)
-    for old in [*BUILD.glob("*.pdf"), *BUILD.glob("*.pptx")]:
+    for old in [*BUILD.glob("*.pdf"), *BUILD.glob("*.pptx"), *BUILD.glob("*.svg")]:
         old.unlink()
     warnings = prepare_screenshots()
     prepare_names()
@@ -162,10 +166,12 @@ def main():
         found = [line for lines in pool.map(compile_document, DOCUMENTS) for line in lines]
     if (BUILD / DOCUMENTS["slides"]).is_file():
         found += make_powerpoint()
+    if (BUILD / DOCUMENTS["architecture"]).is_file():
+        subprocess.run(["pdftocairo", "-svg", BUILD / DOCUMENTS["architecture"], BUILD / "CIRRUS-architecture.svg"], check=True)
     warnings += [line for line in dict.fromkeys(found) if "WARNING" in line]
     problems = [line for line in dict.fromkeys(found) if "WARNING" not in line]
     lines = []
-    for target in [*DOCUMENTS.values(), "CIRRUS-slides.pptx"]:
+    for target in [*DOCUMENTS.values(), "CIRRUS-slides.pptx", "CIRRUS-architecture.svg"]:
         file = BUILD / target
         if not file.is_file():
             lines.append(f"{target}: not built")
