@@ -10,6 +10,7 @@
 \RequirePackage{listings}
 \RequirePackage{needspace}
 \RequirePackage{multicol}
+\RequirePackage{pdflscape}
 \RequirePackage[hidelinks]{hyperref}
 \hypersetup{colorlinks=true,linkcolor=mainblue,urlcolor=mainblue,pdftitle={CIRRUS},pdfauthor={Group 5},pdflang={en-US}}
 
@@ -45,7 +46,8 @@
   \fancyhead[R]{\small\color{mainblue}Synthetic demonstration}%
   \fancyfoot[L]{\small\color{mainblue}#1}%
   \fancyfoot[R]{\small\thepage{} / \pageref*{lastpage}}}
-\AtEndDocument{\label{lastpage}}
+% Number of the last page, written after the last page is finished (also after a landscape page).
+\AtEndDocument{\clearpage\immediate\write\@auxout{\string\newlabel{lastpage}{{}{\number\numexpr\value{page}-1\relax}{}{}{}}}}
 
 % ---- Tables -----------------------------------------------------------------
 % B{0.3} = bold column, T{0.7} = text column. The numbers are parts of the page width: total 1.

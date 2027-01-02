@@ -28,7 +28,7 @@ NAMES = HERE / "noms-complets.json"  # ignored by Git, only on the computer of R
 MAX_BYTES = 50 * 1024 * 1024
 DOCUMENTS = {"report": "CIRRUS-report.pdf", "guide": "TEACHER-GUIDE.pdf", "slides": "CIRRUS-slides.pdf",
              "architecture": "CIRRUS-architecture.pdf"}
-SLIDE_PAGES = 16  # slides 1 to 14, the outline and the last slide
+SLIDE_PAGES = 17  # slides 1 to 14, the outline, the last slide and the backup slide
 SPECIAL = {"\\": r"\textbackslash{}", "~": r"\textasciitilde{}", "^": r"\textasciicircum{}",
            **{c: "\\" + c for c in "&%$#_{}"}}
 

@@ -78,7 +78,7 @@ the place of the pictures. The build on your PC fills this folder.
 
 | File | What it is |
 | --- | --- |
-| [latex/slides](latex/slides) | One file per slide, `slide-01.tex` to `slide-14.tex`, the outline and the last slide |
+| [latex/slides](latex/slides) | One file per slide, `slide-01.tex` to `slide-14.tex`, the outline, the last slide and the backup slide |
 | [latex/report](latex/report) | One file per section of the report |
 | [latex/guide](latex/guide) | One file per part of the teacher guide |
 | [latex/figures](latex/figures) | The diagrams, drawn with TikZ |

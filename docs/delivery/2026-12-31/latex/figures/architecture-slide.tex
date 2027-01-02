@@ -1,0 +1,64 @@
+% Architecture of the installed version Y, simplified for the backup slide: fewer words, larger text.
+% Same facts as figures/architecture-y.tex (full version, last page of the report). Sources: ../architecture-sources.md.
+% Coordinates in mm, y down.
+\begin{tikzpicture}[x=1mm,y=-1mm,font=\scriptsize,
+    tls/.style={draw=mainblue, line width=0.6pt, -{Stealth[length=1.5mm]}},
+    plain/.style={draw=ink, line width=0.6pt, dash pattern=on 2pt off 1.2pt, -{Stealth[length=1.5mm]}},
+    bus/.style={draw=mainblue, line width=0.6pt},
+    plainbus/.style={draw=ink, line width=0.6pt, dash pattern=on 2pt off 1.2pt},
+    frame/.style={draw=mainblue, line width=0.5pt, rounded corners=2pt},
+    lbl/.style={fill=white, inner sep=0.6pt, text=ink, align=center},
+  ]
+  % \sbx{x}{y}{width}{height}{style}{text}: a box by its top-left corner.
+  \newcommand{\sbx}[6]{\node[#5, anchor=north west, minimum width=#3mm, minimum height=#4mm,
+      text width=#3mm-3pt, inner sep=1pt, align=center] at (#1,#2) {#6};}
+
+  \draw[frame, line width=0.8pt] (15,0) rectangle (105,66.5);
+  \node[anchor=south west, text=mainblue, font=\scriptsize\bfseries] at (16,66.1) {k3s v1.35.10 · 3 Nova VMs: control 4, general 6, recognition 8 GiB};
+  \draw[frame, line width=0.8pt] (108,0) rectangle (145,66.5);
+  \node[anchor=south west, text=mainblue, font=\scriptsize\bfseries] at (109,66.1) {DevStack};
+
+  \sbx{0}{21}{13}{11}{human}{\textbf{Teacher}\\browser}
+  \sbx{17}{4}{15}{40}{human}{\textbf{Gateway}\\Traefik\\3.7.15\\[2pt]HTTPS\\TLS 1.3}
+  \sbx{17}{47}{15}{9}{ours}{\textbf{Control}\\k3s server}
+  \sbx{37}{3}{23}{5}{ours}{\textbf{Web} (old UI)}
+  \sbx{37}{9.2}{23}{5}{ours}{\textbf{Auth}}
+  \sbx{37}{15.4}{23}{5}{ours}{\textbf{Students}}
+  \sbx{37}{21.6}{23}{5}{ours}{\textbf{Attendance}}
+  \sbx{37}{27.8}{23}{5}{ours}{\textbf{Recognition API}}
+  \sbx{37}{36}{23}{5}{ours}{\textbf{Finalizer}}
+  \sbx{37}{42.2}{23}{5}{ours}{\textbf{Notifications}}
+  \sbx{37}{52}{23}{9}{store}{\textbf{KEDA}\\scales 1 to 3}
+  \sbx{70}{3}{32}{14}{store}{\textbf{PostgreSQL 18.7}\\\statepart{no TLS}\\at rest: \statepart{not encrypted}}
+  \node[box, fill=lightblue, anchor=north west, minimum width=32mm, minimum height=22mm, text width=32mm-5pt,
+        inner sep=1.5pt, align=left] at (70,24) {\textbf{Kafka} · TLS\\photo.stored\\recognition.completed\\\quad (no reader in Y)\\attendance.generated\\notification.requested};
+  \sbx{70}{52}{32}{9}{ours}{\textbf{Recognition worker}\\recognition node}
+  \sbx{111}{4}{31}{11}{store}{\textbf{Keystone}\\sign-in, token checks\\HTTPS}
+  \sbx{111}{19}{31}{13}{store}{\textbf{Swift}\\private photos · HTTPS\\ACLs set by hand}
+  \sbx{111}{44}{31}{14}{store}{\textbf{Nova}: 3 VMs\\\textbf{Neutron}: network, 443\\\textbf{Glance}: VM image}
+
+  % Browser, gateway, services
+  \draw[tls] (13,26.5) -- (17,26.5);
+  \draw[tls] (24.5,4) -- (24.5,-2) -- (130,-2) -- (130,4);
+  \foreach \y in {5.5,11.7,17.9,23,29.2} \draw[plain] (32,\y) -- (37,\y);
+  \draw[tls] (37,25.6) -- (32,25.6);
+  \draw[tls] (37,31.8) -- (32,31.8);
+  % Token checks
+  \foreach \y in {11.7,16.6,23.3,29.2} \draw[bus] (60,\y) -- (62,\y);
+  \draw[tls] (62,29.2) -- (62,1.5) -- (115,1.5) -- (115,4);
+  % PostgreSQL
+  \foreach \y in {19,24.6,31,37.5,43.7} \draw[plainbus] (60,\y) -- (64.5,\y);
+  \draw[plainbus] (64.5,43.7) -- (64.5,14);
+  \draw[plain] (64.5,14) -- (70,14);
+  \draw[plain] (102,55) -- (104,55) -- (104,10) -- (102,10);
+  % Kafka
+  \foreach \y in {25.9,39.5,45.7} \draw[bus] (60,\y) -- (67,\y);
+  \draw[bus] (67,25.9) -- (67,45.7);
+  \draw[tls] (67,35) -- (70,35);
+  \draw[tls] (80,52) -- (80,46);
+  \draw[tls] (48.5,52) -- (48.5,49.5) -- (75,49.5) -- (75,46);
+  \draw[tls] (60,57) -- (70,57);
+  % Swift
+  \draw[tls] (60,22) -- (111,22);
+  \draw[tls] (102,59) -- (106.5,59) -- (106.5,29) -- (111,29);
+\end{tikzpicture}
