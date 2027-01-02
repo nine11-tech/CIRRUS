@@ -59,13 +59,39 @@ oki start
 oki give me the plan for whats next
 \end{prompt}
 
-\subsection{Terraform prompts of December 6}
+\subsection{Inputs of the December 6 Terraform run}
 
-The original prompts of December 6 were not found in the project archive.
-We asked for them on December 30 and had no answer before this delivery.
-This part of the brief is not complete.
+Khalid answered on January 1. The \href{https://github.com/nine11-tech/CIRRUS/blob/14c3dfc1865a8de39c4a0d2ee3ad1142f0fbac3c/docs/report/ai-prompts-appendix.md}{appendix merged in PR 139} records the inputs and their provenance.
+There was no separate detailed Terraform prompt in the operator's account of the session.
+The assistant followed a standing goal: its plan, adopted by the operator after the December 5 request at 18:57:56 above.
+The goal's wording is the assistant's; the decision to execute it is the operator's.
 
-The commands and the results are kept in the \repo{infrastructure/terraform/swift-containers/main.tf}{Swift module} and the \repo{docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md}{record of December 6}, but they do not replace the requested text.
-We did not reconstruct it.
+\prompttime{December 5, 19:02:20 UTC: goal adopted by the operator}
+
+\begingroup
+\lstset{literate={—}{{\textemdash}}1}
+\begin{prompt}
+Prepare S02-18 — #36: real Terraform execution. Verify the current modules, tool/provider versions, scoped credentials and protected state location. Review plans for private Swift containers, the network/security groups and a checksummed Glance image.
+
+Apply and verify Terraform. Create the approved resources, confirm private storage and denied anonymous access, then run Terraform again to prove there are no unexpected changes. Save sanitized evidence and the actual prompts used.
+\end{prompt}
+\endgroup
+
+These two items quote the goal's text; bold formatting is omitted.
+The goal and the following answers are \textbf{operator-reported}: their source is the operator's private session records, not an independently reviewed public transcript.
+
+\begin{itemize}
+  \item December 6, 00:09:59 UTC: \code{On at <VM IP>} and \code{At least 100 GiB free}. The private address is masked.
+  \item December 6, 02:04:44 UTC: the Windows storage reading and \code{NO i want to complete all my task as soon as possible}.
+\end{itemize}
+
+\textbf{What the committed evidence confirms.}
+The December 5 request at 18:57:56 is in the archived extracts above.
+The \href{https://github.com/nine11-tech/CIRRUS/blob/14c3dfc1865a8de39c4a0d2ee3ad1142f0fbac3c/docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md}{Terraform execution record} confirms 110,555,688,960 bytes free and the apply time, December 6 at 02:39:50 UTC.
+The private records also report that no other prompt on December 5 or 6 mentioned Terraform; this statement is not independently established by the committed archive.
+
+The \repo{infrastructure/terraform/swift-containers/main.tf}{Swift module} created the private containers, not student photo objects.
+The commands and observed results are linked separately from the conversational inputs.
+No prompt was reconstructed to fill the earlier gap. Acceptance of this provenance-limited appendix remains with the reviewers on \href{https://github.com/nine11-tech/CIRRUS/issues/75}{issue 75}.
 
 \note{The links in this report open the project’s GitHub repository, which is public. No account is needed.}
