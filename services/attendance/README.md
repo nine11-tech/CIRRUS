@@ -469,3 +469,34 @@ Read back the current published version and names/order before confirming.
 The server allocates its own snapshot ID; use the returned ID for the
 Attendance session, not the fixture label. The golden reviewed CSV remains
 a separate end-to-end acceptance check.
+
+### Optional recognition event consumer (#188, proposed)
+
+The existing HTTP path remains unchanged. No chart workload is added. To opt in on a
+separate reviewed deployment only, run `python -m services.attendance.recognition_consumer`
+with `CIRRUS_ATTENDANCE_RECOGNITION_CONSUMER=1`. Apply migration 005, and apply the
+updated `attendance_api` role grants first. The process uses that existing DB role,
+its own scoped Keystone worker credential (never a teacher), fixed Recognition HTTPS
+origin, verified dependency CA and required Kafka CA; it needs no Swift credentials.
+The audit actor names the consumer, not the teacher. Do not enable it on Y.
+
+The consumer validates the event and key, looks up the canonical result through REST,
+then obtains the session mutation lock and verifies event/result/selected-photo bindings.
+The event ID and canonical JSON digest are inserted atomically with reconciliation.
+An exact replay is acknowledged without another REST call; a conflicting ID is sent
+to the existing minimized DLQ. New IDs for the same current result do not advance the
+revision. Completed results may create proposals but never final decisions; incomplete
+or failed outcomes are recorded as ignored only after a verified canonical fetch and
+binding. Human-reviewed, finalized and saved-draft sessions are left unchanged; the
+conservative policy also leaves any session with historical human work on the HTTP path.
+A malformed/stale/conflicting record must be confirmed in the DLQ before offset commit.
+Unconfirmed DLQ, database or identity failures and exhausted REST reads stop without
+committing the source offset; restart resumes from the confirmed offset. The caller
+must alert on repeated process failure. The DLQ uses the existing schema and a stable
+coordinate-derived letter ID; at-least-once delivery can duplicate letters.
+
+Offline: `python -m unittest discover -s tests -p test_attendance_recognition_consumer.py`.
+PostgreSQL fixture: `make test-postgresql` (the new tests use the restricted Attendance
+role and scoped REST fixtures). `make attendance-recognition-check` exercises the handler
+against disposable Kafka and PostgreSQL with synthetic Keystone and Recognition fixtures.
+Team acceptance and deployment-specific validation are required before enabling.

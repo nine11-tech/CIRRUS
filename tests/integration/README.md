@@ -19,6 +19,11 @@ checks that nothing is applied twice and that, without crashes, each poison reco
 its DLQ once, with its trace. DLQ delivery is at least once with a stable event ID; the
 crash case is covered by tests/test_notifications.py. See the [evidence](../../docs/evidence/sprint-3/S03-05.md).
 
+Attendance recognition consumer regression: run `make attendance-recognition-check` on
+Linux with PostgreSQL server tools and Docker. It starts its own pinned Kafka broker and
+private PostgreSQL cluster and uses synthetic Keystone and recognition fixtures. It does
+not connect to a deployed environment.
+
 S04-03 failure injection: [failure_injection.py](failure_injection.py), offline tests in
 [test_failure_injection.py](../test_failure_injection.py) and `make failure-injection-check`
 (needs Docker: it pauses and restarts its throwaway broker). Kafka broker down or restarted

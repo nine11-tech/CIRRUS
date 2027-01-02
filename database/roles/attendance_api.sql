@@ -35,3 +35,5 @@ GRANT UPDATE (row_count) ON attendance.roster_snapshots TO attendance_api;
 GRANT UPDATE (photo_id) ON attendance.selected_photos TO attendance_api;
 GRANT UPDATE (state, stored_at) ON attendance.photo_upload_requests TO attendance_api;
 GRANT UPDATE (published_at) ON attendance.outbox TO attendance_api;
+-- Optional #188 consumer uses the existing Attendance DB role. Event receipts are append-only.
+GRANT SELECT, INSERT ON attendance.recognition_event_receipts TO attendance_api;
