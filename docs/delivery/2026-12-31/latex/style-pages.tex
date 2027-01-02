@@ -9,6 +9,7 @@
 \RequirePackage{fancyhdr}
 \RequirePackage{listings}
 \RequirePackage{needspace}
+\RequirePackage{multicol}
 \RequirePackage[hidelinks]{hyperref}
 \hypersetup{colorlinks=true,linkcolor=mainblue,urlcolor=mainblue,pdfauthor={CIRRUS, Group 5},pdflang={en-US}}
 
@@ -61,9 +62,9 @@
 \newcommand{\screenshot}[3][height=56mm]{\begin{center}\pictureonly[#1]{#2}{#3}\end{center}}
 \newcommand{\note}[1]{{\itshape\color{ink}#1\par}}
 \newcommand{\namesnote}{\ifallnames\else Full names of the five members: \gap{list}\fi}
-\lstnewenvironment{prompt}{\lstset{basicstyle=\ttfamily\small,columns=fullflexible,keepspaces=true,
+\lstnewenvironment{prompt}{\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,
   breaklines=true,breakindent=0pt,backgroundcolor=\color{lightblue},frame=single,rulecolor=\color{mainblue},
-  framesep=4pt,xleftmargin=5pt,xrightmargin=5pt,aboveskip=2pt,belowskip=6pt}}{}
+  framesep=2pt,xleftmargin=5pt,xrightmargin=5pt,aboveskip=2pt,belowskip=2pt}}{}
 \newcommand{\prompttime}[1]{\Needspace{6\baselineskip}\textbf{#1}\nopagebreak}
 
 % ---- Cover page of the report: \coverpage{Mini-project report} ---------------

@@ -5,11 +5,11 @@
 
 \begin{enumerate}
   \item \textbf{Identify the students}: add the comparison with the enrolled students, then measure it on authorized data.
-  \item \textbf{Protect PostgreSQL}: enable the TLS option of \href{https://github.com/nine11-tech/CIRRUS/pull/222}{PR 222} (merged on January 1, 2027) on DevStack and prove that plaintext is refused.
+  \item \textbf{Protect PostgreSQL}: enable the TLS option of \href{https://github.com/nine11-tech/CIRRUS/pull/222}{PR 222} on DevStack, prove that plaintext is refused.
   \item \textbf{Publish the new interface} in new images reviewed by the team.
-  \item \textbf{Reinstall on DevStack}: the steps for the Swift access lists and the gateway are written (\href{https://github.com/nine11-tech/CIRRUS/pull/225}{PR 225} and \href{https://github.com/nine11-tech/CIRRUS/pull/226}{PR 226}, merged on January 1, 2027). Remove everything, install again with it, keep the evidence.
-  \item \textbf{Prove the scaling on DevStack}: allow more uploads at the same time, set a measured memory budget, then run a new burst.
-  \item \textbf{Complete the services}: reading of the event by Attendance (issue 188); install the owner-only reading of PR 229 (issue 198).
+  \item \textbf{Reinstall on DevStack}: remove everything, install again with the Swift and gateway steps of \href{https://github.com/nine11-tech/CIRRUS/pull/225}{PR 225} and \href{https://github.com/nine11-tech/CIRRUS/pull/226}{PR 226}, keep the evidence.
+  \item \textbf{Prove the scaling on DevStack}: more uploads at once, a measured memory budget, then a new burst.
+  \item \textbf{Install the merged fixes}: the event consumer of PR 230 (\#188), the owner-only reading of PR 229 (\#198).
   \item \textbf{Test the failures} and the return to a previous version, then set the speed targets on the designated PC.
   \item \textbf{Finish the acceptance}: test by an outside person, rehearsal with five speakers, tested backup copy.
   \item \textbf{Obtain the GDPR agreements} before any real data.

@@ -3,10 +3,8 @@
 
 \section{Use of AI tools}
 
-The brief allows AI and asks for the prompts for the deployment and for the creation of the storage with Terraform.
-The extracts that we have are in the appendix.
-The project records and the answers received name three tools:
-\textbf{Claude}, from Anthropic, and \textbf{OpenAI Codex} and \textbf{ChatGPT}, from OpenAI.
+The brief allows AI and asks for the prompts used for the deployment and for the Terraform image storage: what we have is in the appendix.
+The records and the answers name three tools: \textbf{Claude} (Anthropic), \textbf{OpenAI Codex} and \textbf{ChatGPT} (OpenAI).
 
 \begin{longtable}{B{0.18}T{0.82}}
 \headrow \head{Tool} & \head{Use found in the project records and the answers} \\ \endhead
@@ -18,12 +16,9 @@ ChatGPT
   & R3: technical explanations, review assistance, troubleshooting and documentation. \\
 \end{longtable}
 
-On December 31, R1 used Claude to translate the documents into English.
-Numbers, commit IDs, links and limits were compared with the French version.
-Ismail checked the English text and its LaTeX version, with Claude (\href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6573648730}{first review}, \href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6575761480}{second review}). Ismail \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8287670213}{confirmed slides 12 to 14} on January 1, with one correction on slide 13.
-Hamza \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8266117158}{confirmed slides 8 and 9} in the LaTeX source, before the last change of slide 9.
-Anass \href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6584710357}{confirmed slides 10 and 11} on January 1.
-Khalid \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8287834332}{confirmed slides 4 to 7} on January 1.
+On December 31, R1 translated the documents into English with Claude and compared the numbers, IDs, links and limits with the French text.
+Ismail checked the English and LaTeX text, with Claude (\href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6573648730}{first review}, \href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6575761480}{second review}).
+Slides confirmed: 4 to 7 by \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8287834332}{Khalid}, 10 and 11 by \href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6584710357}{Anass} and 12 to 14 by \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8287670213}{Ismail} (one correction on slide 13) on January 1; 8 and 9 by Hamza \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8266117158}{on December 31} and slide 9 again \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8288607638}{on January 1}, before its last changes.
 
 Two tasks of R3, \repo{docs/evidence/sprint-3/S03-07.md}{data retention} and \repo{docs/evidence/sprint-3/S03-14.md}{observability}, mention “an OpenAI coding assistant”.
 Hamza \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8266107733}{answered on December 31}: this assistant is OpenAI Codex.
@@ -51,9 +46,8 @@ Anass published the images, not the assistant.
 Khalid \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8289230860}{answered on January 1}: an AI coding assistant helped with most of the R2 work (DevStack, Terraform, k3s, least privilege, encryption tests, checkpoint operations), and drafted his comments and first-pass reviews. Khalid read and approved each text before it was posted. Each change was run, and the DevStack outputs were posted with IDs and addresses masked. The assistant is not named in public.
 \textbf{No answer was received} from Anass to the \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8236739421}{question of December 30} (tools used and for what).
 
-\textbf{What the records do not say.} They do not name the assistant that received the prompts of December 5, nor the one used for Terraform on December 6.
-They do not give the exact version of Codex.
+\textbf{What the records do not say.} They do not name the assistant of December 5 and 6, nor the exact version of Codex.
 No trace of AI use was found for R4, which does not prove that no AI was used.
 
-\textbf{What the AI did not do.} The preparation of this report and of the local demonstration deployed nothing and created no Swift resource.
-The versions recorded for the test of December 6 are Terraform 1.17.1 and the OpenStack provider 3.4.0.
+\textbf{What the AI did not do.} Preparing this report and the local demonstration deployed nothing and created no Swift resource.
+Versions recorded on December 6: Terraform 1.17.1 and OpenStack provider 3.4.0.

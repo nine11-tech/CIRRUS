@@ -24,7 +24,7 @@
 
 \begin{itemize}
   \item \textbf{No identification.} The \repo{services/recognition/runtime.py}{recognition service} uses the models \repo{services/recognition/experiments/models.lock.json}{YuNet and SFace}, taken from Hugging Face. Their size and checksum are verified at startup. But the service has no comparison with the enrolled students: it records unknown faces.
-  \item \textbf{No reading by event in Attendance.} Attendance does not consume \code{recognition.completed} yet (\href{https://github.com/nine11-tech/CIRRUS/issues/188}{issue 188}). It reads the result over REST.
+  \item \textbf{Reading by event: in \code{dev}, not installed.} Its consumer, off by default, was merged on January 2, 2027 (\href{https://github.com/nine11-tech/CIRRUS/pull/230}{PR 230}, \href{https://github.com/nine11-tech/CIRRUS/issues/188}{issue 188}), and not tested on DevStack. The installed version reads the result over REST.
   \item \textbf{What the CSV proves.} A correct CSV proves that the review and the export work. It proves nothing about recognition.
 \end{itemize}
 
