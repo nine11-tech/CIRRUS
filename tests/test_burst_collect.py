@@ -1,5 +1,5 @@
 """S03-24: the burst collector against a fake cluster (no kubectl, no Kafka)."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from datetime import datetime, timezone
 import io
 import json
@@ -41,7 +41,8 @@ class FakeCluster:
     """Lag and Ready replicas follow a script; topics hold a burst of `photos` photos."""
 
     def __init__(self, lags, ready, photos=36, drop=(), dlq=(), finalized=False, other_session=True, stray=(),
-                 unpublished=()):
+                 unpublished=(), outcome='completed'):
+        self.outcome = outcome    # what the worker publishes: 'incomplete' for faceless photos
         self.lags, self.readies, self.calls = list(lags), list(ready), 0
         self.photos, self.drop, self.dlq, self.finalized, self.other = photos, set(drop), set(dlq), finalized, other_session
         self.unpublished = set(unpublished)   # acknowledged by Attendance, never published by its outbox
@@ -67,7 +68,7 @@ class FakeCluster:
                 rows.append((base - 99_000, event('ev-old', {'session_id': 'earlier', 'photo_id': 'old-1'})))
             return rows
         if topic == 'recognition.completed':
-            return [(base + 10_000 + i * 3000, event(f'rc-{p}', {'session_id': SESSION, 'outcome': 'completed',
+            return [(base + 10_000 + i * 3000, event(f'rc-{p}', {'session_id': SESSION, 'outcome': self.outcome,
                                                                   'job_id': collector.stable_id('job', p)}))
                     for i, p in enumerate(ids) if p not in self.drop and p not in self.dlq]
         if topic == 'photo.stored.recognition.dlq':
@@ -146,6 +147,33 @@ class BurstCollectTests(unittest.TestCase):
                                                    for s in capture['samples'][-4:]])
         self.assertNotIn('old-1', {a['photo_id'] for a in capture['accepted']})
         self.assertEqual(json.loads((self.folder / 'r.json').read_text())['completed_jobs'], 36)
+
+    def test_a_faceless_burst_passes_only_when_the_plan_expects_incomplete(self):
+        record = self.folder / 'r.json'
+        code, capture = self.collect(FakeCluster(LAGS, READY, outcome='incomplete'),
+                                     **{'--expected-outcome': 'incomplete', '--record': str(record)})
+        self.assertEqual(code, 0)
+        self.assertEqual(capture['plan']['expected_outcome'], 'incomplete')
+        self.assertEqual({o['outcome'] for o in capture['outcomes']}, {'incomplete'})
+        self.assertEqual(json.loads(record.read_text())['completed_jobs'], 36)
+
+    def test_a_faceless_burst_fails_the_default_plan(self):
+        # The #61 rehearsal: faceless photos, collected without --expected-outcome.
+        code, capture = self.collect(FakeCluster(LAGS, READY, outcome='incomplete'))
+        self.assertEqual(code, 1)
+        self.assertEqual(capture['plan']['expected_outcome'], 'completed')
+        self.assertIn('36 photo(s) ended "incomplete"; the plan expects "completed" for every photo, '
+                      'e.g. burst-photo-01', burst_evidence.check(capture)[0])
+
+    def test_a_dead_lettered_photo_fails_a_faceless_plan(self):
+        code, _ = self.collect(FakeCluster(LAGS, READY, outcome='incomplete', dlq={'burst-photo-09'}),
+                               **{'--expected-outcome': 'incomplete'})
+        self.assertEqual(code, 1)
+
+    def test_the_expected_outcome_is_limited_to_terminal_processed_outcomes(self):
+        with redirect_stdout(io.StringIO()), self.assertRaises(SystemExit), \
+                redirect_stderr(io.StringIO()):
+            collector.parse_args(self.argv(**{'--expected-outcome': 'failed'}))
 
     def test_a_rehearsal_is_marked_as_a_fixture(self):
         code, capture = self.collect(FakeCluster(LAGS, READY), **{'--origin': 'fixture'})
@@ -341,7 +369,7 @@ class ReconcileTests(unittest.TestCase):
         self.assertEqual([a['photo_id'] for a in accepted], ['p1', 'p2'])
         self.assertEqual(repeats, 1)
         self.assertEqual([(o['photo_id'], o['outcome']) for o in outcomes],
-                         [('p1', 'completed'), ('p2', 'failed'), ('unknown-job-' + 'f' * 16, 'completed'),
+                         [('p1', 'completed'), ('p2', 'incomplete'), ('unknown-job-' + 'f' * 16, 'completed'),
                           (f'unknown-dlq-{late}', 'dlq'), ('p2', 'dlq')])
         self.assertEqual(finalized, [])
 
