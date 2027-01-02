@@ -1,0 +1,16 @@
+% Slide 12. Owner: R5, Ismail.
+\slideinfo{12}{5}{LOCAL TESTS}
+\begin{frame}[t]{The local tests pass}
+  \vspace{3mm}\bigcards
+  \begin{cards}{4}
+    \statnote{193}{web unit tests}{Interface code}
+    \statnote{56}{browser tests}{Simulated responses}
+    \statnote{56}{acceptance runner tests}{A tool, not the cloud}
+    \statnote{7 / 7}{images rebuilt}{Same digests (web: both platforms)}
+  \end{cards}
+  \vspace{1mm}
+  \begin{cards}{2}
+    \card{7 published images}{The web image contains the old interface, installed on DevStack.}
+    \card{\statepart{Not proven}}{Automatic scaling and recovery after a failure on DevStack.}
+  \end{cards}
+\end{frame}

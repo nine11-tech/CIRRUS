@@ -1,0 +1,44 @@
+% An attendance sheet checked by the teacher
+% Checked by: R1
+
+\plainsection{An attendance sheet checked by the teacher}
+
+CIRRUS helps a teacher prepare the attendance sheet from a photo of the class.
+The teacher chooses a module and a session, sends the photo, checks the results, then exports one decision per student:
+\textbf{P} (present) or \textbf{A} (absent).
+The official roster stays the reference.
+A face that is missing or detected twice decides nothing: the teacher always makes the decision.
+
+\textbf{Status of the installed version (ae45818): one complete run on DevStack, with synthetic data.} The teacher workflow passed from the photo to the CSV (\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269942506}{output}).
+The archive also has two demonstrations of the new interface: a video made on DevStack, and a local gallery with scripted responses.
+Both give six rows in the official order: four present and two absent.
+Three limits must be known from the start:
+
+\begin{itemize}
+  \item \textbf{Recognition does not identify the students yet.} The service finds faces, but it reports them all as “unknown”. On DevStack, it found two faces and matched none. The names suggested in the local gallery are scripted.
+  \item \textbf{The proof on DevStack is partial.} The application was installed once. The first teacher run failed, and the second passed after a manual correction (section 6). The automatic scaling and a clean reinstallation are not proven.
+  \item \textbf{In the installed version, PostgreSQL has no TLS and encryption at rest is not enabled.} Kafka is configured with TLS.
+\end{itemize}
+
+% Final export of the demonstration on DevStack
+\screenshot[height=56mm]{devstack-11-csv-export}{0 0 1440 900}
+
+\note{Demonstration on DevStack with the new interface of PR 218. This is not the acceptance run, which used the old interface. The identifiers are hidden.}
+
+\subsection{The team}
+
+\begin{longtable}{B{0.32}T{0.68}}
+\headrow \head{Member} & \head{Responsibility} \\ \endhead
+R1 · \fullname{1} & Product, teacher interface, coordination and acceptance \\*
+R2 · \fullname{2} & DevStack, OpenStack, Terraform and infrastructure evidence \\*
+R3 · \fullname{3} & Backend, PostgreSQL and attendance records \\*
+R4 · \fullname{4} & Recognition, evaluation and protection of biometric data \\*
+R5 · \fullname{5} & Platform, Kafka, automation and quality checks \\
+\end{longtable}
+
+\namesnote
+
+Details:
+\repo{docs/sprints/S01-01-scope-and-work-packages.md}{work packages}, \repo{docs/sprints/S01-15-registration-and-calendar.md}{registration of group 5}.
+
+\note{The links in this report open the project’s GitHub repository, which is public. No account is needed.}

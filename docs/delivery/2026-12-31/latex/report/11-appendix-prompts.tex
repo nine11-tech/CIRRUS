@@ -1,0 +1,99 @@
+% Appendix: deployment and Terraform prompts
+% Checked by: Khalid
+
+\plainsection{Appendix: deployment and Terraform prompts}
+
+Here are the eight extracts kept in the \repo{docs/evidence/sprint-2/S02-18-prompt-log-2026-12-06.md}{archive of the deployment prompts}.
+The times are in UTC. The texts are copied exactly as they were written, with their mistakes and their cuts.
+They are about the existing OpenStack environment, the check of the services and the start of a temporary machine.
+
+% Two columns, to keep the prompts on one page. The texts are unchanged.
+\begin{multicols}{2}
+\prompttime{14:31:18}
+
+\begin{prompt}
+yes already swift and heat was absent
+\end{prompt}
+
+\prompttime{14:46:05}
+
+\begin{prompt}
+oki prepare the plan first based on deep search of trusted resources ...
+\end{prompt}
+
+\prompttime{14:49:40}
+
+\begin{prompt}
+no we should find an easy method to do this without any frech vm or....
+\end{prompt}
+
+\prompttime{18:23:08}
+
+\begin{prompt}
+i restarted the VM so start every thing now and wait unitil the envirment is ready and give me a to do list next tasks
+\end{prompt}
+
+\prompttime{18:29:54}
+
+\begin{prompt}
+check now before starting if everything is ready if not give me the required command to do it
+\end{prompt}
+
+\prompttime{18:49:47}
+
+\begin{prompt}
+FreeGiB TotalGiB
+------- --------
+105.26   475.82
+
+SO WHATS NEXT
+\end{prompt}
+
+\prompttime{18:50:16}
+
+\begin{prompt}
+oki start
+\end{prompt}
+
+\prompttime{18:57:56}
+
+\begin{prompt}
+oki give me the plan for whats next
+\end{prompt}
+\end{multicols}
+
+\subsection{Terraform prompts: inputs of the run}
+
+Khalid answered the question about these prompts. The \href{https://github.com/nine11-tech/CIRRUS/blob/14c3dfc1865a8de39c4a0d2ee3ad1142f0fbac3c/docs/report/ai-prompts-appendix.md}{appendix merged in PR 139} records the inputs and their provenance.
+There was no separate detailed Terraform prompt in the operator's account of the session.
+The assistant followed a standing goal: its plan, adopted by the operator after the deployment prompt at 18:57:56 above.
+The goal's wording is the assistant's; the decision to execute it is the operator's.
+
+\prompttime{19:02:20 UTC, after the deployment prompts: goal adopted by the operator}
+
+\begingroup
+\lstset{literate={—}{{\textemdash}}1}
+\begin{prompt}
+Prepare S02-18 — #36: real Terraform execution. Verify the current modules, tool/provider versions, scoped credentials and protected state location. Review plans for private Swift containers, the network/security groups and a checksummed Glance image.
+
+Apply and verify Terraform. Create the approved resources, confirm private storage and denied anonymous access, then run Terraform again to prove there are no unexpected changes. Save sanitized evidence and the actual prompts used.
+\end{prompt}
+\endgroup
+
+These two items quote the goal's text; bold formatting is omitted.
+The goal and the following answers are \textbf{operator-reported}: their source is the operator's private session records, not an independently reviewed public transcript.
+
+\begin{itemize}
+  \item Terraform run, 00:09:59 UTC: \code{On at <VM IP>} and \code{At least 100 GiB free}. The private address is masked.
+  \item Terraform run, 02:04:44 UTC: the Windows storage reading and \code{NO i want to complete all my task as soon as possible}.
+\end{itemize}
+
+\textbf{What the committed evidence confirms.}
+The deployment prompt at 18:57:56 is in the archived extracts above.
+The \href{https://github.com/nine11-tech/CIRRUS/blob/14c3dfc1865a8de39c4a0d2ee3ad1142f0fbac3c/docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md}{Terraform execution record} confirms 110,555,688,960 bytes free and the apply time, 02:39:50 UTC.
+The private records also report that no other prompt of the deployment and Terraform sessions mentioned Terraform; this statement is not independently established by the committed archive.
+
+The \repo{infrastructure/terraform/swift-containers/main.tf}{Swift module} created the private containers, not student photo objects.
+The commands and observed results are linked separately from the conversational inputs.
+No prompt was reconstructed to fill the earlier gap. Acceptance of this provenance-limited appendix remains with the reviewers on \href{https://github.com/nine11-tech/CIRRUS/issues/75}{issue 75}.
+

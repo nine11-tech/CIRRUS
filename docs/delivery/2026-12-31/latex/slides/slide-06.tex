@@ -1,0 +1,31 @@
+% Slide 6. Owner: R2, Khalid.
+\slideinfo[statepartly]{6}{2}{ONE RUN PASSED ON DEVSTACK}
+\begin{frame}[t]{The path of a photo}
+  \vspace{2mm}
+  \begin{center}
+  \begin{tikzpicture}[x=38mm,y=-23mm,font=\small]
+    \begin{scope}[every node/.append style={minimum width=30mm,minimum height=14mm}]
+      \node[human] (photo)  at (0,0) {\textbf{Photo}\\\footnotesize web interface};
+      \node[store] (swift)  at (1,0) {\textbf{Swift}\\\footnotesize private storage};
+      \node[event] (kafka)  at (2,0) {\textbf{Kafka}\\\footnotesize photo.stored};
+      \node[ours]  (worker) at (3,0) {\textbf{Worker}\\\footnotesize detection};
+      \node[ours]  (rest)   at (0,1) {\textbf{REST API}\\\footnotesize result};
+      \node[ours]  (recon)  at (1,1) {\textbf{Reconciliation}\\\footnotesize official roster};
+      \node[human] (review) at (2,1) {\textbf{Review}\\\footnotesize by a human};
+      \node[ours]  (export) at (3,1) {\textbf{Export}\\\footnotesize P/A CSV};
+    \end{scope}
+    \draw[flow] (photo) -- (swift);
+    \draw[flow] (swift) -- (kafka);
+    \draw[flow] (kafka) -- (worker);
+    \draw[flow] (worker.south) -- ++(0,0.2) -| (rest.north);
+    \draw[flow] (rest) -- (recon);
+    \draw[flow] (recon) -- (review);
+    \draw[flow] (review) -- (export);
+  \end{tikzpicture}
+  \end{center}
+  \vspace{1mm}
+  \begin{cards}{2}
+    \begin{tcolorbox}[cardbase,blue]{\small\bfseries Kafka carries a reference, never the image}\end{tcolorbox}
+    \begin{tcolorbox}[cardbase,blue]{\small\bfseries Result by event: \statepart{in dev, not installed} (\#188)}\end{tcolorbox}
+  \end{cards}
+\end{frame}

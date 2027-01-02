@@ -1,0 +1,98 @@
+% Part of the shared style for the report and the guide (A4 pages).
+\RequirePackage[a4paper,top=24mm,bottom=21mm,left=19mm,right=19mm,headheight=14pt]{geometry}
+\RequirePackage[table]{xcolor}
+\RequirePackage{longtable}
+\RequirePackage{enumitem}
+\RequirePackage{titlesec}
+\RequirePackage[titles]{tocloft}
+\setlength{\cftsecnumwidth}{7mm}\setlength{\cftsubsecindent}{7mm}
+\RequirePackage{fancyhdr}
+\RequirePackage{listings}
+\RequirePackage{needspace}
+\RequirePackage{multicol}
+\RequirePackage{pdflscape}
+\RequirePackage[hidelinks]{hyperref}
+\hypersetup{colorlinks=true,linkcolor=mainblue,urlcolor=mainblue,pdftitle={CIRRUS},pdfauthor={Group 5},pdflang={en-US}}
+
+\color{ink}
+\AtBeginDocument{\color{ink}}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt plus 1pt}
+\linespread{1.08}
+\emergencystretch=3em
+\tolerance=3000
+\setlist{topsep=2pt,itemsep=2pt,parsep=1pt,leftmargin=6mm}
+\raggedbottom
+\widowpenalty=10000 \clubpenalty=10000
+
+% ---- Headings ---------------------------------------------------------------
+\setcounter{secnumdepth}{1}
+\setcounter{tocdepth}{2}
+\titleformat{\section}{\color{mainblue}\Large\bfseries}{\thesection.}{2mm}{}[{\color{mainblue}\titlerule[0.8pt]}]
+\titlespacing*{\section}{0pt}{14pt plus 3pt}{6pt}
+\titleformat{\subsection}{\color{mainblue}\large\bfseries}{}{0pt}{}
+\titlespacing*{\subsection}{0pt}{10pt plus 2pt}{3pt}
+% A heading never stays alone at the bottom of a page.
+\newcommand{\sectionbreak}{\Needspace{9\baselineskip}}
+\newcommand{\subsectionbreak}{\Needspace{9\baselineskip}}
+% A section without a number that is in the table of contents.
+\newcommand{\plainsection}[1]{\section*{#1}\addcontentsline{toc}{section}{#1}}
+
+% ---- Top and bottom of each page: \documentlabel{Mini-project report} --------
+\newcommand{\documentlabel}[1]{%
+  \pagestyle{fancy}\fancyhf{}%
+  \renewcommand{\headrulewidth}{0.4pt}%
+  \fancyhead[L]{\small\bfseries\color{mainblue}CIRRUS · \groupname}%
+  \fancyhead[R]{\small\color{mainblue}Synthetic demonstration}%
+  \fancyfoot[L]{\small\color{mainblue}#1}%
+  \fancyfoot[R]{\small\thepage{} / \pageref*{lastpage}}}
+% Number of the last page, written after the last page is finished (also after a landscape page).
+\AtEndDocument{\clearpage\immediate\write\@auxout{\string\newlabel{lastpage}{{}{\number\numexpr\value{page}-1\relax}{}{}{}}}}
+
+% ---- Tables -----------------------------------------------------------------
+% B{0.3} = bold column, T{0.7} = text column. The numbers are parts of the page width: total 1.
+\newcolumntype{T}[1]{>{\raggedright\arraybackslash}p{\dimexpr#1\linewidth-2\tabcolsep\relax}}
+\newcolumntype{B}[1]{>{\raggedright\arraybackslash\bfseries}p{\dimexpr#1\linewidth-2\tabcolsep\relax}}
+\newcommand{\headrow}{\rowcolor{mainblue}}
+\newcommand{\head}[1]{\leavevmode{\bfseries\hypersetup{urlcolor=white}\color{white}#1}}
+\renewcommand{\arraystretch}{1.3}
+\setlength{\LTpre}{4pt}\setlength{\LTpost}{6pt}
+\AtBeginEnvironment{longtable}{\small\rowcolors{2}{white}{lightblue}}
+
+% ---- Pictures, notes and prompts --------------------------------------------
+\newcommand{\screenshot}[3][height=56mm]{\begin{center}\pictureonly[#1]{#2}{#3}\end{center}}
+\newcommand{\note}[1]{{\itshape\color{ink}#1\par}}
+\newcommand{\namesnote}{\ifallnames\else Full names of the five members: \gap{list}\fi}
+\lstnewenvironment{prompt}{\lstset{basicstyle=\ttfamily\footnotesize,columns=fullflexible,keepspaces=true,
+  breaklines=true,breakindent=0pt,backgroundcolor=\color{lightblue},frame=single,rulecolor=\color{mainblue},
+  framesep=2pt,xleftmargin=5pt,xrightmargin=5pt,aboveskip=2pt,belowskip=2pt}}{}
+\newcommand{\prompttime}[1]{\Needspace{6\baselineskip}\textbf{#1}\nopagebreak}
+
+% ---- Cover page of the report: \coverpage{Mini-project report} ---------------
+\newcommand{\coverpage}[1]{%
+  \begin{titlepage}\color{darkblue}\centering
+    \begin{minipage}[c][28mm][c]{\linewidth}
+      \banner{80mm}{\universityname\hfill\schoolname}\end{minipage}
+    \par\vspace{20mm}
+    {\Large\color{darkblue}\coursename\par}
+    \vspace{3mm}{\large #1\par}
+    \vspace{14mm}
+    \begin{tcolorbox}[colback=white,colframe=mainblue,boxrule=1.6pt,arc=2mm,width=0.92\linewidth,
+                      halign=center,coltext=darkblue,top=9mm,bottom=9mm]
+      {\fontsize{34}{40}\selectfont\bfseries\color{darkblue}CIRRUS\par}
+      \vspace{3mm}{\color{mainblue}\rule{28mm}{1.4pt}\par}
+      \vspace{4mm}{\large\projectsubtitle\par}
+    \end{tcolorbox}
+    \vspace{14mm}
+    \begin{minipage}[t]{0.56\linewidth}\raggedright
+      {\large\bfseries\color{darkblue}Presented by\par}\vspace{2mm}
+      \fullname{1}\par \fullname{2}\par \fullname{3}\par \fullname{4}\par \fullname{5}\par
+    \end{minipage}\hfill
+    \begin{minipage}[t]{0.38\linewidth}\raggedright
+      {\large\bfseries\color{darkblue}Supervised by\par}\vspace{2mm}
+      \supervisorname\par
+    \end{minipage}
+    \vfill
+    {\bfseries\color{darkblue}\groupname{}\par}
+    \vspace{2mm}Academic year \academicyear\par
+  \end{titlepage}}

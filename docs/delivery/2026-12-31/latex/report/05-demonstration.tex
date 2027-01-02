@@ -1,0 +1,38 @@
+% 5. The demonstration
+% Checked by: R1
+
+\section{The demonstration}
+
+\textbf{On DevStack.} After the acceptance run, the new interface of \href{https://github.com/nine11-tech/CIRRUS/pull/218}{PR 218} worked with the real services of the installed version (\href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8287037496}{output}).
+It was built on the Kali virtual machine and was not installed on DevStack: the installed version contains the old interface.
+The run used a separate synthetic session and a generated photo.
+Recognition found two faces and matched none. A script then entered the decisions of the teacher, prepared in advance.
+The CSV is the same as the expected file, byte for byte.
+The video \textbf{Video/CIRRUS-demo.mp4} shows this run (3 min 22 s, no sound).
+It is demonstration material, not the acceptance evidence of section 6.
+
+% Review screen of the demonstration on DevStack
+\screenshot[height=23mm]{devstack-07-review-in-progress}{278 536 1384 830}
+
+\textbf{Local gallery.} \textbf{UI/index.html} follows a fictional session with six students and scripted responses, without the cloud.
+The scenario deliberately contains a face detected twice, an unknown face, an ambiguous case and a student who is not detected.
+
+\begin{longtable}{B{0.28}T{0.12}T{0.12}T{0.12}T{0.12}T{0.12}T{0.12}}
+\headrow \head{Official order} & \head{1} & \head{2} & \head{3} & \head{4} & \head{5} & \head{6} \\ \endhead
+Fictional student & SYN-003 & SYN-001 & SYN-006 & SYN-002 & SYN-005 & SYN-004 \\*
+Decision & P & P & A & P & P & A \\
+\end{longtable}
+
+The gallery also shows the refusals.
+An invalid file is rejected.
+An incomplete review blocks the finalization, and the export is impossible before the validation.
+The decisions of the scenario are in the \repo{tests/fixtures/attendance/review-decisions.json}{reference file}.
+
+\textbf{Sources of the slides.} The pictures on slides 2 and 3 come from the demonstration on DevStack.
+The pictures on slides 9, 10 and 14 come from the local gallery, at revision \code{3deb333} of PR 218:
+slide 9 shows step 12 with its 21 errors, slide 10 shows step 11 and slide 14 shows step 17.
+The TLS status on slide 9 comes from the Helm configuration of \repo{infrastructure/kubernetes/charts/cirrus/templates/kafka.yaml}{Kafka} and \repo{infrastructure/kubernetes/charts/cirrus/templates/postgres.yaml}{PostgreSQL}.
+The model speed on slide 11 was measured on a local computer, not on the designated PC.
+
+The full instructions are in the document \textbf{TEACHER-GUIDE.pdf}.
+The interface is in English.

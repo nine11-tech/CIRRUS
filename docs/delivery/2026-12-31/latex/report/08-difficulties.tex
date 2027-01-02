@@ -1,0 +1,28 @@
+% 8. Difficulties
+% Checked by: R1
+
+\section{Difficulties}
+
+\begin{longtable}{T{0.42}T{0.58}}
+\headrow \head{Difficulty} & \head{What we did} \\ \endhead
+Swift and Heat were absent from the initial DevStack.
+  & Added in place. The version differs from the one pinned in the repository: clean reinstallation to be done. \\
+A first copy of Terraform created two containers with wrong names.
+  & Check that they were empty, targeted deletion, then the right module applied. \\
+The security group removed the outbound rules: machines without outside access.
+  & Limit documented. An explicit outbound rule is necessary. \\
+Access to Swift with limited rights returned a 500 error.
+  & Two settings added in the authentication component of Swift, then successful test. \\
+A concurrency error in PostgreSQL let a late result pass.
+  & Locking fixed and tests with simultaneous transactions. \\
+The first TLS test of Kafka gave a misleading result.
+  & Test corrected to see the real cause of the refusal, then 11 cases passed. \\
+A password with a line break blocked the migrations.
+  & Cause found during the Helm test and added to the documentation. \\
+First local continuous integration failed: OpenCV absent, file permissions too broad.
+  & Environment corrected, then successful rerun. \\
+The memory and the disk of the PC limit the tests.
+  & A single database instance and a single broker, protected reserve, check before each operation. The analysis of a sudden stop of VMware is still open. \\
+\end{longtable}
+
+Evidence: records of \repo{docs/evidence/sprint-2/S02-17-live-run-2026-12-05.md}{OpenStack services}, \repo{docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md}{Terraform run} and \href{https://github.com/nine11-tech/CIRRUS/issues/148\#issuecomment-7916672354}{photo test}, of the \repo{docs/evidence/sprint-3/S03-21.md}{Helm test} and of the \repo{docs/evidence/sprint-3/S03-22-kafka-tls-k3s-2026-12-23.md}{TLS test}.

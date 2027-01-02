@@ -1,0 +1,30 @@
+% Slide 9. Owner: R3, Hamza.
+\slideinfo{9}{3}{SYNTHETIC DEMO, NEW INTERFACE}
+\begin{frame}[t]{Security: what is tested, what is missing}
+  \begin{minipage}[c]{0.66\linewidth}
+    \screenshot{12-review-error}{286 1287 1376 1534}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.315\linewidth}
+    \stat{21}{errors shown, the next step is blocked}
+  \end{minipage}
+
+  \vspace{1.5mm}
+  \renewcommand{\cardtext}{\small}
+  \begin{cards}{3}
+    \card{\stategood{Tested}}{\begin{itemize}
+      \item Local: incomplete review blocked
+      \item Local: rights per module, with a simulated Keystone
+      \item DevStack: real sign-in over HTTPS
+    \end{itemize}}
+    \card{In the installed version}{\begin{itemize}
+      \item Kafka: TLS configured
+      \item PostgreSQL: no TLS
+      \item Encryption at rest: not enabled
+    \end{itemize}}
+    \card{\statepart{Still to prove}}{\begin{itemize}
+      \item Refusal of plaintext traffic by Kafka
+      \item Deletion of the photos
+      \item Owner-only reading: in \code{dev}, not installed (\#198)
+    \end{itemize}}
+  \end{cards}
+\end{frame}

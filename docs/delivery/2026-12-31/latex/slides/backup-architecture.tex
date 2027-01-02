@@ -1,0 +1,12 @@
+% Backup slide, after the last slide. No number, no speaker and no time.
+% The picture is figures/architecture-slide.tex, a simpler version of the last page of the report.
+\slidewithoutnumber{backup}
+\begin{frame}[t]{Backup: architecture of the installed version}
+  \vspace{-1mm}\centering
+  \resizebox{!}{55mm}{\input{figures/architecture-slide}}\par\vspace{1mm}
+  {\scriptsize\raggedright
+  \tikz[baseline=-0.6ex]\draw[draw=mainblue, line width=0.6pt, -{Stealth[length=1.5mm]}] (0,0) -- (7mm,0); TLS\quad
+  \tikz[baseline=-0.6ex]\draw[draw=ink, line width=0.6pt, dash pattern=on 2pt off 1.2pt, -{Stealth[length=1.5mm]}] (0,0) -- (7mm,0); \statepart{no TLS}\quad
+  Arrows: client to server. Attendance: 1 upload at a time. Notifications: no HTTP port.\par
+  \statepart{Not installed}, in dev only: reader of recognition.completed (\#188), owner-only reading (\#198), PostgreSQL TLS, HA, new interface.\par}
+\end{frame}

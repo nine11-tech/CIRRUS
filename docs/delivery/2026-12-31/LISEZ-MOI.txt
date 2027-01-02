@@ -1,0 +1,46 @@
+CIRRUS | Group 5
+Demonstrations with synthetic data only
+
+WHERE TO START
+1. Extract the whole archive into a folder.
+2. Read CIRRUS-report.pdf.
+3. Open CIRRUS-slides.pptx for the presentation.
+4. Open Video/CIRRUS-demo.mp4 to see the application on DevStack.
+5. Open UI/index.html in a browser to see the application in pictures.
+   TEACHER-GUIDE.pdf explains each step.
+
+USING THE GALLERY
+The arrows change the step. The menus change the theme and the screen size.
+A click on a picture opens the original. The interface is in English.
+The gallery shows a recorded rehearsal of the new interface.
+It does not contact the cloud, and its responses are scripted.
+
+CONTENTS
+CIRRUS-report.pdf               Mini-project report
+CIRRUS-slides.pptx              Presentation, one picture per slide
+CIRRUS-slides.pdf               The same slides, with text and sharp diagrams
+TEACHER-GUIDE.pdf               Teacher guide
+Video/CIRRUS-demo.mp4           Demonstration on DevStack, 3 min 22 s, no sound
+UI/index.html                   Gallery of 122 screenshots
+UI/csv/                         Six synthetic CSV exports, identical
+UI/SHA256SUMS                   Checksums of the screenshots and the CSV files
+Architecture/                   Diagram of the installed version (CIRRUS-architecture)
+                                and diagrams of the design
+LaTeX/                          LaTeX sources of the report, the guide and the slides
+
+GOOD TO KNOW
+The students are fictional.
+Recognition does not identify the students yet.
+The application was installed once on DevStack, on three nodes.
+The teacher workflow passed there, from photo to CSV,
+with synthetic data. The first run failed at the photo upload. The second run
+passed after the storage access lists were set by hand.
+This run used the old interface, which is the installed one.
+The video shows a separate demonstration after this run: the new interface,
+built on another machine, with the real services on DevStack.
+It found 2 faces and matched none. It is not the acceptance evidence.
+In a burst rehearsal, 30 photos gave 30 results and nothing was lost.
+The automatic scaling and a clean reinstallation are not proven.
+Architecture/CIRRUS-architecture shows the installed version.
+The other diagrams show the design, not the deployed system.
+The brief asks for a 10-minute video. This one is shorter.

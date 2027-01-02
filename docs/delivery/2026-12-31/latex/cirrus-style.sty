@@ -1,0 +1,107 @@
+% Shared style of the report, the teacher guide and the slides.
+% Colours, fonts, names, pictures and diagrams are defined here, once.
+\NeedsTeXFormat{LaTeX2e}
+\ProvidesPackage{cirrus-style}[CIRRUS final delivery]
+
+% No creation date and no file ID in the PDF files (pdfLaTeX only; other engines ignore this).
+\ifdefined\pdfinfoomitdate \pdfinfoomitdate=1 \pdftrailerid{}\fi
+
+\RequirePackage[utf8]{inputenc}
+\RequirePackage[T1]{fontenc}
+\RequirePackage[english]{babel}
+\RequirePackage{textcomp}
+\RequirePackage{etoolbox}
+\RequirePackage{tgheros}
+\RequirePackage{lmodern}
+\renewcommand{\sfdefault}{qhv}
+\renewcommand{\familydefault}{\sfdefault}
+\renewcommand{\ttdefault}{lmtt}
+\RequirePackage{microtype}
+\RequirePackage{graphicx}
+\RequirePackage{array}
+\RequirePackage{seqsplit}
+\RequirePackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\RequirePackage[most]{tcolorbox}
+
+% ---- Colours ----------------------------------------------------------------
+% The only place where colours are defined. To change one, change its code here.
+% The first three come from the logo of the school.
+\definecolor{mainblue}{HTML}{003C7A}   % titles, header bar, table headers, borders, diagram lines
+\definecolor{darkblue}{HTML}{002569}   % text of the title pages, footer, current section
+\definecolor{lightblue}{HTML}{E6EEF6}  % boxes, table rows, backgrounds of the diagrams
+\definecolor{ink}{HTML}{222222}        % normal text
+% State colours, only for the words that say a state: \stategood{Met}, \statepart{postponed}, \statebad{missing}.
+\definecolor{statedone}{HTML}{1B6E35}    % done, met, tested
+\definecolor{statepartly}{HTML}{9A5200}  % partly, not observed, still to do
+\definecolor{statemissing}{HTML}{B01E1E} % missed, missing, not proven
+\newcommand{\stategood}[1]{\textcolor{statedone}{#1}}
+\newcommand{\statepart}[1]{\textcolor{statepartly}{#1}}
+\newcommand{\statebad}[1]{\textcolor{statemissing}{#1}}
+
+% ---- Facts shown on the title pages -----------------------------------------
+\newcommand{\coursename}{Cloud services architecture}
+\newcommand{\groupname}{Group 5}
+\newcommand{\academicyear}{2026/2027}
+\newcommand{\projectsubtitle}{From a class photo to attendance validated by the teacher}
+
+% ---- Private data -----------------------------------------------------------
+% Default values. When the files private.tex and private-names.tex are present, they replace these values.
+\newcommand{\gap}[1]{\textcolor{mainblue}{[#1 not in the public version]}}
+\newcommand{\universityname}{\gap{university:}}
+\newcommand{\schoolname}{\gap{school:}}
+\newcommand{\footerschool}{\coursename}
+\newcommand{\supervisorname}{\gap{name}}
+\newcommand{\setname}[2]{\expandafter\def\csname cirrusname#1\endcsname{#2}}
+\newcommand{\fullname}[1]{\csname cirrusname#1\endcsname}
+\setname{1}{Abderrahmane}
+\setname{2}{Khalid}
+\setname{3}{Hamza}
+\setname{4}{Anass}
+\setname{5}{Ismail}
+\newif\ifallnames \allnamesfalse
+\newcommand{\setschool}[1]{\renewcommand{\schoolname}{#1}\renewcommand{\footerschool}{#1}}
+\newcommand{\setuniversity}[1]{\renewcommand{\universityname}{#1}}
+\newcommand{\setsupervisor}[1]{\renewcommand{\supervisorname}{#1}}
+\IfFileExists{private-names.tex}{\input{private-names.tex}}{}
+\IfFileExists{private.tex}{\input{private.tex}}{}
+
+% \banner{width}{other text} shows logos/banner.png, complete and centred.
+% Without the file, as in the public build, it shows the other text.
+\newcommand{\bannerfile}{logos/banner.png}
+\newcommand{\banner}[2]{%
+  \IfFileExists{\bannerfile}{{\centering\includegraphics[width=#1]{\bannerfile}\par}}{#2}}
+
+% ---- Text commands ----------------------------------------------------------
+\newcommand{\code}[1]{{\upshape\ttfamily #1}}
+\newcommand{\sha}[1]{{\upshape\ttfamily\seqsplit{#1}}}
+% The sign "not equal", drawn with the text font.
+\newcommand{\notequal}{\mbox{\makebox[0pt][l]{\kern0.15em/}=}}
+% Link to a file of the project, always at the same commit.
+\newcommand{\repo}[2]{\href{https://github.com/nine11-tech/CIRRUS/tree/9e62226b60dd0e12e006290cf1b05f7e49616ccd/#1}{#2}}
+
+% ---- Pictures ---------------------------------------------------------------
+% \screenshot[size]{file name without .png}{left bottom right top, in pixels}
+% The build puts the pictures in screenshots/. Without them, a grey box is shown.
+\newcommand{\pictureframe}[1]{{\setlength{\fboxsep}{0pt}\setlength{\fboxrule}{0.4pt}\fcolorbox{mainblue}{white}{#1}}}
+\newcommand{\pictureonly}[3][]{%
+  \IfFileExists{screenshots/#2.png}%
+    {\pictureframe{\includegraphics[#1,viewport=#3,clip]{screenshots/#2.png}}}%
+    {\typeout{CIRRUS-MISSING-PICTURE #2.png}%
+     \fcolorbox{mainblue}{lightblue}{\parbox{40mm}{\centering\vspace{3mm}Screenshot to add:\\#2.png\vspace{3mm}}}}}
+\newcommand{\diagram}[1]{\begin{center}\input{figures/#1.tex}\end{center}}
+
+% ---- Boxes and arrows of the diagrams ---------------------------------------
+\tikzset{
+  box/.style={draw=mainblue, fill=lightblue, rounded corners=2pt, align=center, text=ink, inner sep=3pt},
+  ours/.style={box, fill=white},
+  store/.style={box, fill=lightblue},
+  human/.style={box, fill=mainblue, text=white},
+  event/.style={box, fill=lightblue},
+  flow/.style={-{Stealth[length=1.6mm]}, draw=mainblue, line width=0.5pt},
+  flowlabel/.style={fill=white, inner sep=1pt, align=center, text=ink},
+}
+
+% ---- Only for the slides ----------------------------------------------------
+\@ifclassloaded{beamer}{\input{style-slides.tex}}{\input{style-pages.tex}}
+\endinput

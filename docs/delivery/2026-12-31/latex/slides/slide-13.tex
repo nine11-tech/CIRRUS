@@ -1,0 +1,27 @@
+% Slide 13. Owner: R5, Ismail.
+\slideinfo[statepartly]{13}{5}{PARTLY PROVEN}
+\begin{frame}[t]{One complete run passed on DevStack}
+  \vspace{3mm}
+  \begin{minipage}[c]{0.33\linewidth}
+    \begin{tcolorbox}[cardbase,blue,top=10mm,bottom=10mm]
+      \centering{\Huge\bfseries 10 / 10\par}\vspace{2mm}{\small checks passed, from photo to CSV\par}
+    \end{tcolorbox}
+  \end{minipage}\hfill
+  \begin{minipage}[c]{0.64\linewidth}
+    \small\renewcommand{\arraystretch}{1.45}\rowcolors{1}{lightblue}{white}
+    \begin{tabular}{@{\hspace{2mm}}>{\bfseries}p{28mm}p{56mm}}
+      Installation     & Done once on three k3s nodes, accepted (S03-21) \\
+      CSV              & Same as the expected file, byte for byte \\
+      Identification   & 2 faces found, 0 matched \\
+      Images, models   & Match the pins, indirect evidence \\
+      Burst rehearsal  & 30 photos, 30 results, nothing lost \\
+      \statebad{Not proven} & Scaling, reinstallation, rollback \\
+    \end{tabular}
+  \end{minipage}
+
+  \vspace{2.5mm}
+  \strip{\small The first run failed: Swift refused the photo (403). The container access lists (ACLs) were then set by hand.}
+
+  \vspace{2mm}
+  {\small Installed version ae45818: synthetic data, old interface. A separate demo used the new one.\par}
+\end{frame}

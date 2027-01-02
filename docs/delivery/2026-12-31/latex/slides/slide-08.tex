@@ -1,0 +1,24 @@
+% Slide 8. Owner: R3, Hamza.
+\slideinfo{8}{3}{SYNTHETIC DEMO · SCRIPTED RESPONSES}
+\begin{frame}[t]{Only one row per student}
+  \vspace{2mm}
+  \begin{minipage}[t]{0.58\linewidth}\vspace{0pt}
+    \small\renewcommand{\arraystretch}{1.7}\rowcolors{2}{white}{lightblue}
+    \begin{tabular}{@{\hspace{2mm}}c l l >{\bfseries}c@{\hspace{3mm}}}
+      \headrow \head{Order} & \head{Identifier} & \head{Fictional name} & \head{P/A} \\
+      1 & SYN-003 & Synthetic Student Gamma   & P \\
+      2 & SYN-001 & Synthetic Student Alpha   & P \\
+      3 & SYN-006 & Synthetic Student Zeta    & A \\
+      4 & SYN-002 & Synthetic Student Beta    & P \\
+      5 & SYN-005 & Synthetic Student Epsilon & P \\
+      6 & SYN-004 & Synthetic Student Delta   & A \\
+    \end{tabular}
+  \end{minipage}\hfill
+  \begin{minipage}[t]{0.38\linewidth}\vspace{0pt}
+    \bigcards
+    \begin{cards}{1}
+      \card{2 detections {\boldmath$\rightarrow$} 1 row}{Alpha is detected twice. Alpha keeps only one row.}
+      \card{0 detections \notequal{} absent}{Gamma is not detected. The roll call confirms Gamma is present.}
+    \end{cards}
+  \end{minipage}
+\end{frame}

@@ -1,0 +1,43 @@
+% 1. The workflow, from photo to CSV
+% Checked by: R1
+
+\section{The workflow, from photo to CSV}
+
+\subsection{The planned workflow}
+
+\begin{enumerate}
+  \item The teacher signs in and opens an authorized session. The Attendance service attaches a frozen copy of the official roster to this session.
+  \item The teacher sends the photo. Attendance puts it in a private Swift container and records only its reference in PostgreSQL.
+  \item The Kafka event \code{photo.stored} informs the Recognition service. It contains the reference of the photo, never the image.
+  \item Recognition reads the photo from Swift, runs the model, records the result and publishes \code{recognition.completed}.
+  \item Attendance reads this result over REST and reconciles it with the session.
+  \item The teacher handles each flag, then confirms a P or A decision for each student.
+  \item Finalization allows the CSV export and produces the event \code{attendance.generated} for Notifications.
+\end{enumerate}
+
+% Target flow of the five services
+\diagram{service-flow}
+
+\note{Design diagram, not a record of the deployed system: the installed version is drawn in the appendix, page~\pageref{architecture}. The run on DevStack is in section 6. The reading of the result over REST and the event \code{recognition.completed} are not drawn.}
+
+\subsection{Where the implementation stops}
+
+\begin{itemize}
+  \item \textbf{No identification.} The \repo{services/recognition/runtime.py}{recognition service} uses the models \repo{services/recognition/experiments/models.lock.json}{YuNet and SFace}, taken from Hugging Face. Their size and checksum are verified at startup. But the service has no comparison with the enrolled students: it records unknown faces.
+  \item \textbf{Reading by event: in \code{dev}, not installed.} Its consumer, off by default, is merged (\href{https://github.com/nine11-tech/CIRRUS/pull/230}{PR 230}, \href{https://github.com/nine11-tech/CIRRUS/issues/188}{issue 188}), but not tested on DevStack. The installed version reads the result over REST.
+  \item \textbf{What the CSV proves.} A correct CSV proves that the review and the export work. It proves nothing about recognition.
+\end{itemize}
+
+\subsection{The five services}
+
+\begin{longtable}{B{0.2}T{0.8}}
+\headrow \head{Service} & \head{Role} \\ \endhead
+Auth & Checks the identity and the rights with Keystone. There is no second directory. \\*
+Students & Provides the students, the modules and the official roster. \\*
+Attendance & Manages the session, the photo, the human review, the finalization and the export. \\*
+Recognition & Reads the authorized photo, analyzes it and exposes the result through a protected API. \\*
+Notifications & Processes the final event and avoids duplicate sending. \\
+\end{longtable}
+
+Each service writes only to its own data.
+Exchanges go through \repo{contracts/http/v1}{REST contracts} and a \repo{infrastructure/kafka/topics.json}{catalog of Kafka events}.
