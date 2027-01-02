@@ -56,9 +56,9 @@ The run inputs are the tracked files at `docs/demo/ten-minute-script.md` (S04-13
 | Run input | SHA-256 |
 | --- | --- |
 | `docs/demo/ten-minute-script.md` | `403c81c1404edc8188728caf77e478d13b99820b76e6886bcdfba9180d77bcc8` |
-| `docs/guides/enseignant.md` | `3dce33ff8798612bf89c14dca9d750bc869ddecb8b93e6b1ab6a9ff7c258084d` |
+| `docs/guides/enseignant.md` | `4cbae0de40a27d57a11ae010af13e0f140e92ab87d5a3ebff308a3a1a94150ed` |
 
-Y does not contain these two files, so a checkout of Y cannot supply them. Take them from commit `528495ec67f38d4522e2150df037e9845d8ff848` and check them with `sha256sum`.
+Y does not contain these two files, so a checkout of Y cannot supply them. Take the script from commit `528495ec67f38d4522e2150df037e9845d8ff848`. The teacher guide was corrected on `dev` after that commit (wrong link, accepted formats, stale PR note and a way to make the synthetic photo), so take it from `dev`. Check both with `sha256sum`.
 
 Both files are immutable retrievable text artifacts at that commit. The portability gate closes when PR #166 merges, on its own or through #218. Tracking a file does not prove that it was used: the workflow operator and independent tester must demonstrate access to the exact copies they will use and record the commit and both SHA-256 values in the command ledger before the live walkthrough. The local schema and fixture verifier tests below can run independently.
 
