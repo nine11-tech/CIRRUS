@@ -1,4 +1,4 @@
-# Final report and slides, December 31, 2026
+# Final report and slides
 
 **The report, the teacher guide and the slides are in English, and LaTeX is their only source.** The files are in the folder
 [latex](latex).
@@ -137,8 +137,8 @@ If the download fails, the build shows grey boxes and a warning. If the SHA-256 
 1. The public files do not show the full names, the school, the university, the supervisor or the logos. They show
    "not in the public version". R1 adds them in the final files. The script of R1 refuses the final ZIP while one of
    these texts remains, or a mark "TO COMPLETE" or "À COMPLÉTER".
-2. The December 6 Terraform inputs are now recorded in merged PR #139 and the report appendix. The goal and some
-   answers are operator-reported from private session records; the December 5 prompt and the storage/apply values
+2. The Terraform inputs are recorded in merged PR #139 and the report appendix. The goal and some
+   answers are operator-reported from private session records; the deployment prompt and the storage/apply values
    also have committed evidence. Reviewers must accept that provenance limitation on #75. Do not reconstruct prompts.
 
 R1 keeps the private data in files that Git ignores: `noms-complets.json` for the names, `latex/private.tex` for the

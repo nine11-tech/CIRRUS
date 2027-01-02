@@ -8,7 +8,7 @@ A result at one level never proves the next level.
 
 \subsection{Group 1: proven locally}
 
-\note{On our computers or GitHub machines, with synthetic data. The first five rows are about \href{https://github.com/nine11-tech/CIRRUS/pull/218}{PR 218}, which contains the new interface. The tests ran on its commit \sha{7923f8311efc423f0fc795547adf73977abac6d3}; the screenshots and CSV files come from \code{3deb333}, with the same interface code. \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6573994386}{Anass} and \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6569047495}{Ismail} reviewed \code{7923f83} with comments. Its last commit is \sha{ba048583a483e0253b2db83b33223dfdf92a665e}. The three commits after \code{7923f83} change only the acceptance runbook and its test. Anass \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6578575056}{asked for two corrections} on \code{dc99674}, the version before the last. They are in the last commit, which \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6579364207}{Ismail} and \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6584709629}{Anass} approved. The PR was merged on January 1, 2027, after the merge freeze \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8287726716}{was lifted}.}
+\note{On our computers or GitHub machines, with synthetic data. The first five rows are about \href{https://github.com/nine11-tech/CIRRUS/pull/218}{PR 218}, which contains the new interface. The tests ran on its commit \sha{7923f8311efc423f0fc795547adf73977abac6d3}; the screenshots and CSV files come from \code{3deb333}, with the same interface code. \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6573994386}{Anass} and \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6569047495}{Ismail} reviewed \code{7923f83} with comments. Its last commit is \sha{ba048583a483e0253b2db83b33223dfdf92a665e}. The three commits after \code{7923f83} change only the acceptance runbook and its test. Anass \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6578575056}{asked for two corrections} on \code{dc99674}, the version before the last. They are in the last commit, which \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6579364207}{Ismail} and \href{https://github.com/nine11-tech/CIRRUS/pull/218\#pullrequestreview-6584709629}{Anass} approved. The PR was merged into \code{dev} after the merge freeze \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8287726716}{was lifted}.}
 
 \begin{longtable}{B{0.25}T{0.75}}
 \headrow \head{Check} & \head{Result} \\ \endhead
@@ -22,7 +22,7 @@ CSV export
 Three HTTP services together
   & Students, the reading part of Recognition, and Attendance produce the expected CSV with a real isolated PostgreSQL. Access to Swift, to the identity and to the results goes through test adapters (\repo{docs/evidence/sprint-3/S03-10.md}{partial evidence}). \\
 Model speed, 2 faces
-  & 8.20 photos per second, 127.8 ms at the 95th percentile: provisional target met (\href{https://github.com/nine11-tech/CIRRUS/pull/143}{PR 143}, merged on January 1, 2027). \\
+  & 8.20 photos per second, 127.8 ms at the 95th percentile: provisional target met (\href{https://github.com/nine11-tech/CIRRUS/pull/143}{PR 143}, merged into \code{dev}). \\
 Model speed, 32 faces
   & 0.93 photos per second, 1166.5 ms at the 95th percentile: \textbf{target missed}. The image is an artificial mosaic. \\
 Reproducible images
@@ -30,7 +30,7 @@ Reproducible images
 \end{longtable}
 
 The local continuous integration passed after a rerun with Python 3.12, OpenCV and correct file permissions.
-The web checks ran on December 31 with npm 12.2.0, which the project pins: on a GitHub machine at \code{7923f83} (\href{https://github.com/oubellaismail/CIRRUS/actions/runs/52881327364}{run}) and on our computer at \code{e593a89}, with the same results.
+The web checks ran with npm 12.2.0, which the project pins: on a GitHub machine at \code{7923f83} (\href{https://github.com/oubellaismail/CIRRUS/actions/runs/52881327364}{run}) and on our computer at \code{e593a89}, with the same results.
 
 A small \repo{docs/evidence/sprint-3/S03-08.md}{face comparison experiment} gave six correct matches and two rejected unknowns, from a single synthetic image.
 It is a technical test, not an accuracy measurement, and this comparison is not integrated into the service.
@@ -41,13 +41,13 @@ It is a technical test, not an accuracy measurement, and this comparison is not 
 
 \begin{longtable}{B{0.24}T{0.45}T{0.31}}
 \headrow \head{Test} & \head{Result} & \head{Limit} \\ \endhead
-\repo{docs/evidence/sprint-2/S02-17-live-run-2026-12-05.md}{OpenStack services}, DevStack, December 5
+\repo{docs/evidence/sprint-2/S02-17-live-run-2026-12-05.md}{OpenStack services}, DevStack
   & Keystone, Nova, Neutron, Glance, Swift and Heat respond. A small virtual machine started. Anonymous access to Swift refused.
   & Not a clean reinstallation. \\
-\repo{docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md}{Terraform}, DevStack, December 6
+\repo{docs/evidence/sprint-2/S02-18-live-terraform-2026-12-06.md}{Terraform}, DevStack
   & Two private Swift containers created. Second apply: no change. Six network and image resources present.
   & No machine and no application. \\
-\href{https://github.com/nine11-tech/CIRRUS/issues/37\#issuecomment-7916655218}{Photo, Swift, Kafka, recognition}, DevStack, December 21
+\href{https://github.com/nine11-tech/CIRRUS/issues/37\#issuecomment-7916655218}{Photo, Swift, Kafka, recognition}, DevStack
   & A synthetic image went through the real Keystone and Swift, then through Kafka and the recognition service. Only one event of each type and no message in error. Forbidden access correctly refused.
   & Kafka and PostgreSQL were temporary. Image without a face, so an “incomplete” result was expected. No Kubernetes, no review and no CSV. \\
 \repo{docs/evidence/sprint-3/S03-13.md}{Scaling with the load}, temporary k3s
@@ -65,19 +65,19 @@ It is a technical test, not an accuracy measurement, and this comparison is not 
 \repo{docs/evidence/sprint-3/S03-23.md}{Recovery of PostgreSQL and Kafka}
   & PostgreSQL recovered in about 0.3 s, by manual promotion. Kafka, with three brokers: reading resumed in about 20 s in the \repo{docs/evidence/sprint-3/S03-23.md}{first run} and about 34 s in a \href{https://github.com/nine11-tech/CIRRUS/pull/206\#issuecomment-8165175732}{later run}.
   & A few synthetic rows. The planned version has a single instance of each. \\
-\href{https://github.com/nine11-tech/CIRRUS/pull/212}{High availability option of the Helm chart}, disposable k3s, December 29
+\href{https://github.com/nine11-tech/CIRRUS/pull/212}{High availability option of the Helm chart}, disposable k3s
   & Complete sequence 25/25 and change from the simple version to the HA version 13/13. Isolation of an instance in 2 s. Over 429 samples, never more than one instance accepting writes.
-  & Merged on January 1, 2027, option disabled by default. A single node, not on DevStack, memory not measured. \\
+  & Merged into \code{dev}, option disabled by default. A single node, not on DevStack, memory not measured. \\
 \repo{docs/evidence/sprint-3/S03-05.md}{Retries and duplicates}, temporary Kafka
   & Duplicates ignored and invalid messages set aside.
   & Criterion partially met. \\
 \repo{docs/evidence/sprint-3/S03-14.md}{Observability}
   & Logs, metrics, traces and alerts linked by the same identifier.
   & Synthetic adapters. \\
-\repo{docs/evidence/sprint-3/S03-21.md}{Helm installation}, local k3s, December 23
+\repo{docs/evidence/sprint-3/S03-21.md}{Helm installation}, local k3s
   & PostgreSQL, Kafka and the gateway worked.
   & \textbf{None of the five services started} during this test. \\
-\href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8124863284}{Helm installation of the application}, local k3s, December 27
+\href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8124863284}{Helm installation of the application}, local k3s
   & \code{helm install} finished in 5 min 20 s. Auth, Students, Attendance and its finalizer, Notifications, the reading part of Recognition, the interface, PostgreSQL and Kafka ready behind the gateway (TLS 1.3, wrong name refused). The digests of the 9 pods equal the pinned versions. The test found the loss of the Kafka topics at restart, fixed by \href{https://github.com/nine11-tech/CIRRUS/pull/210}{PR 210}.
   & A single node, synthetic Keystone, local registry and images built before the published version \code{4615b4d}. The recognition service did not start (no node and no model). No Swift traffic. \\
 \end{longtable}
@@ -88,24 +88,24 @@ It is a technical test, not an accuracy measurement, and this comparison is not 
 
 \begin{longtable}{B{0.24}T{0.45}T{0.31}}
 \headrow \head{Test} & \head{Result} & \head{Limit} \\ \endhead
-\href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8266503941}{Three-node cluster}, DevStack, December 31
+\href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8266503941}{Three-node cluster}, DevStack
   & The control, general and recognition nodes are \code{Ready}, with the pinned version k3s v1.35.10. The certificates of the gateway and of Kafka are issued, and the Secrets and ConfigMaps \href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8266663867}{are created}.
   & Output posted by Khalid and checked by Ismail on GitHub, not directly on the cluster. \\
-\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8267816440}{Installation}, December 31
+\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8267816440}{Installation}
   & \code{helm install} finished without an error. The 10 pods run, and the 3 preparation jobs are complete.
   & A single installation. The gateway objects were applied separately. \\
-\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8268424473}{Health and versions}, December 31
+\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8268424473}{Health and versions}
   & HTTPS through the gateway verified. The Kafka topics stay after a restart. The running images and the two models match the pinned versions.
   & Indirect evidence, not the bytes in memory. The tool is in PR 215. Two host settings are lost at a reboot. \\
-\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269769303}{Teacher workflow, first run}, January 1, 01:03 UTC
+\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269769303}{Teacher workflow, first run}
   & \textbf{Failed} at the photo upload. Sign-in, roster and session passed, then Swift refused the photo (error 403).
   & Access step missing in the deployment document. Khalid then \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269897082}{set the container ACLs by hand}. \\
-\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269942506}{Teacher workflow, second run}, January 1, 01:17 UTC
+\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8269942506}{Teacher workflow, second run}
   & \textbf{Passed}, from the photo to the CSV: 10 checks out of 10. The CSV is the same as the expected file, byte for byte.
   & Review decisions prepared in advance. 2 faces found, 0 matched. Old interface. \\
 \end{longtable}
 
-\textbf{Accepted result.} On January 1, Anass accepted the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8287577537}{teacher workflow, the exact CSV match} and the \href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8287595195}{Helm deployment} (S03-21) with its documented deviations. \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8287726716}{Issue 61 is closed} as partial: scaling moves to \href{https://github.com/nine11-tech/CIRRUS/issues/63}{issue 63}.
+\textbf{Accepted result.} Anass accepted the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8287577537}{teacher workflow, the exact CSV match} and the \href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8287595195}{Helm deployment} (S03-21) with its documented deviations. \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8287726716}{Issue 61 is closed} as partial: scaling moves to \href{https://github.com/nine11-tech/CIRRUS/issues/63}{issue 63}.
 
 \textbf{Accepted deviations.} Anass \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8280219312}{accepted} two manual changes for this run: the Swift container access lists (ACLs) and the reset of the temporary roster password (\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8285827721}{full record}).
 
@@ -113,12 +113,12 @@ It is a technical test, not an accuracy measurement, and this comparison is not 
 
 \begin{itemize}
   \item \textbf{Identification of the students.} Not done yet, on DevStack or locally. A correct CSV does not prove it.
-  \item \textbf{Automatic scaling.} Three burst rehearsals ran on January 1, with photos without a face. The \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8270431724}{first} stopped, because the test tool did not accept “incomplete” results. In the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8280867049}{second}, 30 photos gave 30 results: nothing lost, failed or duplicated. At most one job waited, so one instance was enough. The \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8286291020}{third} stopped after 2 of 120 photos (error 429), because the installed version accepts one upload at a time. KEDA \href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8269992135}{reads the queue correctly}, but it never had to add an instance. The final burst did not run: S03-24 is partial.
+  \item \textbf{Automatic scaling.} Three burst rehearsals ran, with photos without a face. The \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8270431724}{first} stopped, because the test tool did not accept “incomplete” results. In the \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8280867049}{second}, 30 photos gave 30 results: nothing lost, failed or duplicated. At most one job waited, so one instance was enough. The \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8286291020}{third} stopped after 2 of 120 photos (error 429), because the installed version accepts one upload at a time. KEDA \href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8269992135}{reads the queue correctly}, but it never had to add an instance. The final burst did not run: S03-24 is partial.
   \item \textbf{Memory of recognition.} Known risk: in a \href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8281010229}{local measurement}, a photo of 4096 × 4096 pixels reached the limit of 1536 MiB. The service could then stop and restart in a loop. The runs on DevStack used smaller photos.
   \item \textbf{Clean reinstallation.} Our plan requires two clean installations. The application was installed once, and removal was not tested.
   \item \textbf{New interface.} It worked with the services on DevStack in a demonstration (section 5), but it is not installed there. No published image contains it.
   \item \textbf{Loaded model.} The service does not publish the checksum of the files that are really loaded.
-  \item \textbf{Security in place.} PostgreSQL has no TLS in the installed version. \textbf{Encryption at rest is not enabled on the deployed version}: no Swift encryption middleware and no encrypted PostgreSQL storage (\href{https://github.com/nine11-tech/CIRRUS/issues/53\#issuecomment-8287940994}{checked on January 1}). It is planned for the reinstallation after the defense (\href{https://github.com/nine11-tech/CIRRUS/issues/53\#issuecomment-8288416289}{decision}). Automatic deletion of the photos has not been verified with the application.
+  \item \textbf{Security in place.} PostgreSQL has no TLS in the installed version. \textbf{Encryption at rest is not enabled on the deployed version}: no Swift encryption middleware and no encrypted PostgreSQL storage (\href{https://github.com/nine11-tech/CIRRUS/issues/53\#issuecomment-8287940994}{checked}). It is planned for the reinstallation after the defense (\href{https://github.com/nine11-tech/CIRRUS/issues/53\#issuecomment-8288416289}{decision}). Automatic deletion of the photos has not been verified with the application.
   \item \textbf{Failures and rollback.} Only a restart of Kafka was tested on the designated PC.
   \item \textbf{Final acceptance.} Still missing: the final performance targets, the workflow done by an outside person, the rehearsal with five speakers, a 10-minute video (this one lasts 3 min 22 s) and the test of the backup copy.
 \end{itemize}

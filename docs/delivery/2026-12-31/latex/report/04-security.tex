@@ -9,14 +9,14 @@ Access
   & Rights per module, checked with Keystone on each request. Separate accounts for the teacher, the roster administrator and the services (\repo{docs/decisions/0008-access-rights.md}{decision 0008}). On DevStack, real teacher sign-in and sign-out (\href{https://github.com/nine11-tech/CIRRUS/issues/58\#issuecomment-8268103288}{output}).
   & The refusal between projects and the refusal of a revoked token have not been verified on the deployed application. Decision 0008 is still waiting for a review. \\*
 Recognition results
-  & Reading limited to the teachers of the module. In \code{dev}, to the session owner (\href{https://github.com/nine11-tech/CIRRUS/pull/229}{PR 229}, merged on January 1, 2027).
+  & Reading limited to the teachers of the module. In \code{dev}, to the session owner (\href{https://github.com/nine11-tech/CIRRUS/pull/229}{PR 229}).
   & Not in the installed version: a colleague of the same module can still read them (\href{https://github.com/nine11-tech/CIRRUS/issues/198}{issue 198}). \\*
 Transport
   & Kafka is configured with TLS. On DevStack, verified TLS 1.3 at the gateway, without plain HTTP (\href{https://github.com/nine11-tech/CIRRUS/issues/61\#issuecomment-8268424473}{output}).
   & \textbf{PostgreSQL has no TLS on DevStack.} The refusal of plaintext traffic by Kafka is not proven on DevStack. \\*
 Storage
   & The encryption of Swift and of a PostgreSQL disk was tested separately (\repo{docs/evidence/sprint-3/S03-16.md}{test}).
-  & \textbf{Not enabled on the deployed version:} the Swift proxy has no encryption middleware, and the PostgreSQL data is on an unencrypted disk (\href{https://github.com/nine11-tech/CIRRUS/issues/53\#issuecomment-8287940994}{check of January 1}). Planned for the reinstallation after the defense (\href{https://github.com/nine11-tech/CIRRUS/issues/53\#issuecomment-8288416289}{decision}). \\*
+  & \textbf{Not enabled on the deployed version:} the Swift proxy has no encryption middleware, and the PostgreSQL data is on an unencrypted disk (\href{https://github.com/nine11-tech/CIRRUS/issues/53\#issuecomment-8287940994}{check}). Planned for the reinstallation after the defense (\href{https://github.com/nine11-tech/CIRRUS/issues/53\#issuecomment-8288416289}{decision}). \\*
 Secrets
   & Secrets kept outside Git, with an automatic check of the repository.
   & The backup copy of the lab’s certificate authority has not been verified. \\

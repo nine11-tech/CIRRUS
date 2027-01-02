@@ -9,24 +9,24 @@ The records and the answers name three tools: \textbf{Claude} (Anthropic), \text
 \begin{longtable}{B{0.18}T{0.82}}
 \headrow \head{Tool} & \head{Use found in the project records and the answers} \\ \endhead
 Claude
-  & R5: most of R5’s work, from November 22 to December 30 (details below). R1, with Claude Code: REST mode of the interface, local test environment and related fix (R1, December 21, model Opus 5.5). Help with code reviews (R1). French versions of the PowerPoint presentation, of this report and of the guide (R1, December 30). \\*
+  & R5: most of R5’s work (details below). R1, with Claude Code: REST mode of the interface, local test environment and related fix (R1, model Opus 5.5). Help with code reviews (R1). French versions of the PowerPoint presentation, of this report and of the guide (R1). \\*
 OpenAI Codex
-  & Attendance service: code, tests and documentation (\repo{docs/evidence/sprint-3/S03-01.md}{R3}). Preparation of the recovery after a failure (R3, December 28). Rehearsal of the project installation (R3, December 11). Checks and reviews (R1). Local rehearsal, screenshots and English draft of this report (R1, December 30). R3 also names privacy and retention, observability, the integration and PostgreSQL tests, and the Sprint 4 work on the restore and the handbook. \\*
+  & Attendance service: code, tests and documentation (\repo{docs/evidence/sprint-3/S03-01.md}{R3}). Preparation of the recovery after a failure (R3). Rehearsal of the project installation (R3). Checks and reviews (R1). Local rehearsal, screenshots and English draft of this report (R1). R3 also names privacy and retention, observability, the integration and PostgreSQL tests, and the Sprint 4 work on the restore and the handbook. \\*
 ChatGPT
   & R3: technical explanations, review assistance, troubleshooting and documentation. \\
 \end{longtable}
 
-On December 31, R1 translated the documents into English with Claude and compared the numbers, IDs, links and limits with the French text.
+R1 translated the documents into English with Claude and compared the numbers, IDs, links and limits with the French text.
 Ismail checked the English and LaTeX text, with Claude (\href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6573648730}{first review}, \href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6575761480}{second review}).
-Slides confirmed: 4 to 7 by \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8287834332}{Khalid}, 10 and 11 by \href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6584710357}{Anass} and 12 to 14 by \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8287670213}{Ismail} (one correction on slide 13) on January 1; 8 and 9 by Hamza \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8266117158}{on December 31} and slide 9 again \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8288607638}{on January 1}, before its last changes.
+Slides confirmed: 4 to 7 by \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8287834332}{Khalid}, 10 and 11 by \href{https://github.com/nine11-tech/CIRRUS/pull/219\#pullrequestreview-6584710357}{Anass} and 12 to 14 by \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8287670213}{Ismail} (one correction on slide 13); 8 and 9 by \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8266117158}{Hamza}, and slide 9 again in a \href{https://github.com/nine11-tech/CIRRUS/pull/219\#issuecomment-8288607638}{second check}, before its last changes.
 
 Two tasks of R3, \repo{docs/evidence/sprint-3/S03-07.md}{data retention} and \repo{docs/evidence/sprint-3/S03-14.md}{observability}, mention “an OpenAI coding assistant”.
-Hamza \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8266107733}{answered on December 31}: this assistant is OpenAI Codex.
+Hamza \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8266107733}{answered}: this assistant is OpenAI Codex.
 Hamza used the test outputs and the review comments to check the changes.
 
 \subsection{Answer from R5}
 
-Ismail \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8237546678}{answered on December 30}.
+Ismail \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8237546678}{answered}.
 Ismail used Claude for most of the R5 work:
 
 \begin{itemize}
@@ -39,15 +39,15 @@ Ismail used Claude for most of the R5 work:
 \end{itemize}
 
 How Ismail kept control, according to the answer: each change was tested by commands in Linux containers, with the results in each PR. The assistant received no real credentials and no student data.
-On December 30, it had deployed nothing on the designated PC and created no resource on DevStack.
-On December 30, Ismail wrote: “I decided every merge.” This is about the work up to that date. On January 1, 2027, after the merge freeze was lifted, Anass merged PR 218 and PR 143, and Ismail merged PR 212, PR 193 and PR 130.
+At the time of the answer, it had deployed nothing on the designated PC and created no resource on DevStack.
+Ismail wrote: “I decided every merge.” This is about the work up to that answer. After the merge freeze was lifted, Anass merged PR 218 and PR 143, and Ismail merged PR 212, PR 193 and PR 130.
 Anass published the images, not the assistant.
 
-Khalid \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8289230860}{answered on January 1}: an AI coding assistant helped with most of the R2 work (DevStack, Terraform, k3s, least privilege, encryption tests, checkpoint operations), and drafted his comments and first-pass reviews. Khalid read and approved each text before it was posted. Each change was run, and the DevStack outputs were posted with IDs and addresses masked. The assistant is not named in public.
-\textbf{No answer was received} from Anass to the \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8236739421}{question of December 30} (tools used and for what).
+Khalid \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8289230860}{answered}: an AI coding assistant helped with most of the R2 work (DevStack, Terraform, k3s, least privilege, encryption tests, checkpoint operations), and drafted his comments and first-pass reviews. Khalid read and approved each text before it was posted. Each change was run, and the DevStack outputs were posted with IDs and addresses masked. The assistant is not named in public.
+\textbf{No answer was received} from Anass to the \href{https://github.com/nine11-tech/CIRRUS/issues/75\#issuecomment-8236739421}{question} (tools used and for what).
 
-\textbf{What the records do not say.} They do not name the assistant of December 5 and 6, nor the exact version of Codex.
+\textbf{What the records do not say.} They do not name the assistant of the deployment and Terraform prompts, nor the exact version of Codex.
 No trace of AI use was found for R4, which does not prove that no AI was used.
 
 \textbf{What the AI did not do.} Preparing this report and the local demonstration deployed nothing and created no Swift resource.
-Versions recorded on December 6: Terraform 1.17.1 and OpenStack provider 3.4.0.
+Versions recorded for the Terraform run: Terraform 1.17.1 and OpenStack provider 3.4.0.
