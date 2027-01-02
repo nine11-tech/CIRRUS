@@ -48,9 +48,13 @@ class Stub:
     """Attendance stand-in. script: per request, 201 | an int status | 'drop' (store, then close
     the connection without a response, as a lost reply). Keys map to one stored photo each."""
 
-    def __init__(self, clock, script=(), tls=None):
+    def __init__(self, clock, script=(), tls=None, hold=0.0, fail_keys=None):
         self.clock, self.script, self.tls = clock, list(script), tls
+        # hold: real seconds each request takes, so --parallel uploads overlap. fail_keys:
+        # Idempotency-Key -> status, for a failure that does not depend on arrival order.
+        self.hold, self.fail_keys = hold, dict(fail_keys or {})
         self.requests, self.stored = [], {}
+        self.lock, self.inflight, self.max_inflight = threading.Lock(), 0, 0
         stub = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -59,16 +63,25 @@ class Stub:
 
             def do_POST(self):
                 body = self.rfile.read(int(self.headers['Content-Length']))
-                stub.requests.append({'path': self.path, 'headers': self.headers, 'body': body,
-                                      'at': stub.clock.monotonic()})
-                action = stub.script.pop(0) if stub.script else 201
+                key = self.headers['Idempotency-Key']
+                with stub.lock:
+                    stub.requests.append({'path': self.path, 'headers': self.headers, 'body': body,
+                                          'at': stub.clock.monotonic()})
+                    action = stub.script.pop(0) if stub.script else 201
+                    stub.inflight += 1
+                    stub.max_inflight = max(stub.max_inflight, stub.inflight)
+                if stub.hold:
+                    time.sleep(stub.hold)
+                with stub.lock:
+                    stub.inflight -= 1
+                action = stub.fail_keys.get(key, action)
                 if isinstance(action, tuple):          # ('slow', seconds): a 201 that takes time
                     stub.clock.t += action[1]
                     action = 201
-                key = self.headers['Idempotency-Key']
                 session = self.path.split('/')[-2]
                 if action in (201, 'drop'):
-                    stub.stored.setdefault(key, f'photo-{len(stub.stored) + 1:04d}')
+                    with stub.lock:
+                        stub.stored.setdefault(key, f'photo-{len(stub.stored) + 1:04d}')
                 if action == 'drop':
                     self.close_connection = True
                     return
@@ -279,6 +292,80 @@ class BurstUploadTest(unittest.TestCase):
         times = [datetime.strptime(r['at'], '%Y-%m-%dT%H:%M:%SZ') for r in self.rows()]
         span = (times[-1] - times[0]).total_seconds()
         self.assertLessEqual((len(times) - 1) * 60 / span, 30)
+
+    def start_times(self, stub):
+        return {int(r['headers']['Idempotency-Key'].rsplit('-', 1)[1]): r['at'] for r in stub.requests}
+
+    def test_parallel_sends_every_upload_with_several_in_flight(self):
+        with Stub(self.clock, hold=0.2) as stub:
+            code, output = self.run_upload(stub, photos=7, rate=600, extra=('--parallel', '3'))
+        self.assertEqual(code, 0, output)
+        self.assertIn('at most 600/min, 3 at a time', output)
+        starts = self.start_times(stub)
+        self.assertEqual(sorted(starts), list(range(1, 8)))            # each upload exactly once
+        self.assertEqual(stub.max_inflight, 3)                         # overlapping, never above 3
+        for request in stub.requests:                                  # round-robin by upload number
+            n = int(request['headers']['Idempotency-Key'].rsplit('-', 1)[1])
+            self.assertEqual(request['path'].split('/')[-2], SESSIONS[(n - 1) % 2])
+        # Upload 1 goes alone; upload n starts no sooner than the first 201 + (n - 1) * 60 / rate.
+        for n in range(2, 8):
+            self.assertGreaterEqual(starts[n] - starts[1], (n - 1) * 0.1 - 1e-9, starts)
+        rows = self.rows()
+        self.assertEqual(len({r['photo_id'] for r in rows}), 7)
+        self.assertIs(self.body()['complete'], True)
+        accepted = burst_collect.read_uploads(self.out, set(SESSIONS))
+        self.assertEqual(len(accepted), 7)
+
+    def test_parallel_keeps_the_acknowledged_rate_within_the_plan(self):
+        with Stub(self.clock, hold=0.05) as stub:
+            code, output = self.run_upload(stub, photos=6, rate=30, extra=('--parallel', '2'))
+        self.assertEqual(code, 0, output)
+        starts = self.start_times(stub)
+        self.assertTrue(all(starts[n] - starts[1] >= (n - 1) * 2.0 for n in range(2, 7)), starts)
+        times = sorted(datetime.strptime(r['at'], '%Y-%m-%dT%H:%M:%SZ') for r in self.rows())
+        span = (times[-1] - times[0]).total_seconds()
+        self.assertLessEqual((len(times) - 1) * 60 / span, 30)
+
+    def test_parallel_sends_no_catch_up_burst_after_a_slow_reply(self):
+        # Upload 2 takes 3 s while the gap is 0.1 s, so the plan falls behind. Later starts must
+        # still be at least one gap apart, not sent together to catch up (#224 review).
+        with Stub(self.clock, hold=0.02, fail_keys={'burst-r1-00002': ('slow', 3.0)}) as stub:
+            code, output = self.run_upload(stub, photos=12, rate=600, extra=('--parallel', '3'))
+        self.assertEqual(code, 0, output)
+        self.assertEqual(sorted(self.start_times(stub)), list(range(1, 13)))
+        # Uploads 2-4 start 0.1 s apart (0.3 s), upload 2's reply takes 3 s, upload 5 starts
+        # right after it, and uploads 6-12 still wait one gap each (0.7 s): no catch-up.
+        self.assertGreaterEqual(self.clock.monotonic() - 1000.0, 0.3 + 3.0 + 7 * 0.1 - 1e-9,
+                                self.clock.sleeps)
+
+    def test_parallel_stops_new_uploads_after_an_error_and_keeps_the_201s(self):
+        with Stub(self.clock, hold=0.1, fail_keys={'burst-r1-00003': 409}) as stub:
+            code, output = self.run_upload(stub, photos=8, extra=('--parallel', '2'))
+        self.assertEqual(code, 1, output)
+        self.assertIn('upload 3/8 session burst-session-1: HTTP 409 conflict', output)
+        starts = self.start_times(stub)
+        # 1 alone, then 2 and 3 together; at most one more started before upload 3 failed.
+        self.assertTrue({1, 2, 3} <= set(starts) and len(starts) <= 4, starts)
+        rows = self.rows()
+        self.assertEqual(len(rows), len(starts) - 1)                   # every 201, not the 409
+        self.assertFalse(self.body()['complete'])
+        with self.assertRaisesRegex(ValueError, 'not marked complete'):
+            burst_collect.read_uploads(self.out, set(SESSIONS))
+
+    def test_parallel_a_failed_first_upload_sends_nothing_else(self):
+        with Stub(self.clock, fail_keys={'burst-r1-00001': 409}) as stub:
+            code, output = self.run_upload(stub, photos=5, extra=('--parallel', '3'))
+        self.assertEqual(code, 1, output)
+        self.assertEqual(len(stub.requests), 1)
+        self.assertEqual(self.rows(), [])
+
+    def test_parallel_bounds(self):
+        for value in ('0', '5'):
+            with self.subTest(value), Stub(self.clock) as stub:
+                code, output = self.run_upload(stub, photos=3, extra=('--parallel', value))
+                self.assertEqual(code, 2, output)
+                self.assertIn('--parallel must be 1..4', output)
+                self.assertEqual(stub.requests, [])
 
     def test_non_201_stops_and_keeps_every_201(self):
         with Stub(self.clock, script=[201, 201, 409]) as stub:

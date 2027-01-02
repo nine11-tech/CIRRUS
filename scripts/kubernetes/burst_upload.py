@@ -7,7 +7,7 @@
         --sessions S1,S2 --photos 36 --rate 60 --photo-dir .local/s03-24/photos \
         --auth-file .local/s03-24/teacher.token --uploads .local/s03-24/uploads.json \
         --deadline 2027-01-03T19:10:00Z [--ca-file CA.pem] [--run-id ID] [--retries 2] \
-        [--retry-wait 2] [--request-timeout 30]
+        [--retry-wait 2] [--request-timeout 30] [--parallel 1]
 
 --base-url is the gateway by its floating IP: the gateway CA is IP-only (S03-17), so a host name
 fails verification. Pass that CA as --ca-file.
@@ -17,11 +17,21 @@ fails verification. Pass that CA as --ca-file.
 other image (and no student photograph) can be sent by mistake.
 
 `upload` sends exactly --photos uploads to POST /api/v1/attendance/sessions/{session_id}/photos,
-one at a time, round-robin over --sessions and over the files. Each upload n has a stable
-Idempotency-Key and X-Correlation-ID, burst-<run>-<n>, and the same bytes on every attempt, so a
-retry after a network error recovers the original photo instead of storing a second one
-(contracts/http/v1/attendance.openapi.json). An upload starts no sooner than 60/--rate seconds
-after the previous 201 arrived, so the acknowledgements are never faster than the rate.
+round-robin over --sessions and over the files. Each upload n has a stable Idempotency-Key and
+X-Correlation-ID, burst-<run>-<n>, and the same bytes on every attempt, so a retry after a
+network error recovers the original photo instead of storing a second one
+(contracts/http/v1/attendance.openapi.json).
+
+With --parallel 1 (the default) it sends one at a time: an upload starts no sooner than 60/--rate
+seconds after the previous 201 arrived, so the acknowledgements are never faster than the rate.
+One client then cannot go faster than one request round trip, whatever --rate allows. With
+--parallel N (at most 4), up to N uploads are in flight at once. Upload 1 goes alone, and upload
+n starts no sooner than the first 201 plus (n - 1) * 60/--rate seconds, and no sooner than
+60/--rate after the previous start: starts are never faster than one per 60/--rate, even after
+a slow reply. Every later 201 arrives
+after its start, so the acknowledgements from first to last still span at least
+(count - 1) * 60/--rate seconds: the acknowledged rate the collector checks never exceeds --rate.
+After the first error no upload starts; those already in flight finish, and their 201s are kept.
 
 Nothing is sent at or after --deadline (UTC; the collector prints it with START UPLOADS): no
 upload or retry starts once it is reached, or with less than MIN_REQUEST (0.25 s) left (it
@@ -82,6 +92,8 @@ MAX_AUTHORIZATION = 8192
 API = '/api/v1/attendance/sessions/{}/photos'
 MAX_PHOTOS = 1000
 MAX_RATE = 600
+# Uploads in flight at once with --parallel. Each holds one photo and one connection.
+MAX_PARALLEL = 4
 MAX_PHOTO_BYTES = 10 * 1024 * 1024
 MAX_SIDE = 4096
 PHOTO_NAME = re.compile(r'synthetic-(\d{5})\.png')
@@ -420,17 +432,24 @@ def exchange(scheme, host, port, context, request, limit, monotonic=time.monoton
 class Uploader:
     def __init__(self, *, base_url, sessions, photos, rate, files, credential, out, run_id,
                  deadline, ca_file='', retries=2, retry_wait=2.0, request_timeout=30.0,
-                 clock=Clock, stdout=sys.stdout):
+                 parallel=1, clock=Clock, stdout=sys.stdout):
         self.scheme, self.host, self.port, self.prefix, self.context = target(base_url, ca_file)
         self.sessions, self.photos, self.rate, self.files = sessions, photos, rate, files
-        self.deadline = deadline
+        self.deadline, self.parallel = deadline, parallel
         self.credential, self.out, self.run_id = credential, Path(out), run_id
         self.retries, self.retry_wait, self.request_timeout = retries, retry_wait, request_timeout
         self.clock, self.stdout = clock, stdout
         self.rows, self.errors = [], []
+        # Guards rows, errors and the --uploads file when --parallel sends several at once.
+        self.lock = threading.Lock()
 
     def say(self, message):
         print(message, file=self.stdout, flush=True)
+
+    def fail(self, message, suffix=''):
+        with self.lock:
+            self.errors.append(message)
+        self.say(message + suffix)
 
     def write(self, completed_at=None):
         """Rewrite --uploads atomically. "complete" is true only in the final write of a run that
@@ -450,8 +469,7 @@ class Uploader:
         """True (and an error recorded) when waiting `wait` seconds would pass the deadline."""
         if self.remaining() - wait > 0:
             return False
-        self.errors.append(f'{label}: deadline {utc(self.deadline)} reached; not sent')
-        self.say(self.errors[-1] + '; stopping')
+        self.fail(f'{label}: deadline {utc(self.deadline)} reached; not sent', '; stopping')
         return True
 
     def send(self, session, content_type, body, key, limit):
@@ -500,68 +518,124 @@ class Uploader:
                     # Cut short by the deadline: closed, not recorded, the file stays incomplete.
                     # The server may still have stored it; the collector then sees it published
                     # but not acknowledged, and the check fails.
-                    self.errors.append(f'{label}: deadline {utc(self.deadline)} reached during '
-                                       f'attempt {attempt + 1}; connection closed, not recorded')
-                    self.say(self.errors[-1] + '; stopping')
+                    self.fail(f'{label}: deadline {utc(self.deadline)} reached during '
+                              f'attempt {attempt + 1}; connection closed, not recorded', '; stopping')
                     return False
-                self.errors.append(f'{label}: network error on attempt {attempt + 1} '
-                                   f'({type(error).__name__}: {str(error)[:200]})')
-                self.say(self.errors[-1] + ('; retrying with the same Idempotency-Key'
-                                            if attempt < self.retries else '; giving up'))
+                self.fail(f'{label}: network error on attempt {attempt + 1} '
+                          f'({type(error).__name__}: {str(error)[:200]})',
+                          '; retrying with the same Idempotency-Key' if attempt < self.retries
+                          else '; giving up')
                 continue
             arrived = self.clock.now()
             if status != 201:
                 code = payload.get('code') if isinstance(payload, dict) else None
-                self.errors.append(f'{label}: HTTP {status}' + (f' {code}' if isinstance(code, str)
-                                                                and ID.fullmatch(code) else ''))
-                self.say(self.errors[-1] + '; stopping')
+                self.fail(f'{label}: HTTP {status}' + (f' {code}' if isinstance(code, str)
+                                                       and ID.fullmatch(code) else ''), '; stopping')
                 return False
             photo_id = payload.get('photo_id') if isinstance(payload, dict) else None
             if (not isinstance(photo_id, str) or not ID.fullmatch(photo_id)
                     or payload.get('session_id') != session):
-                self.errors.append(f'{label}: 201 without a valid photo_id for this session')
-                self.say(self.errors[-1] + '; stopping')
+                self.fail(f'{label}: 201 without a valid photo_id for this session', '; stopping')
                 return False
-            if any(row['photo_id'] == photo_id for row in self.rows):
-                self.errors.append(f'{label}: 201 repeats photo {photo_id} of an earlier upload')
-                self.say(self.errors[-1] + '; stopping')
+            # Check, record and rewrite --uploads as one step: with --parallel another upload's
+            # 201 may arrive at the same moment.
+            with self.lock:
+                repeat = any(row['photo_id'] == photo_id for row in self.rows)
+                if not repeat:
+                    self.rows.append({'photo_id': photo_id, 'session_id': session, 'at': utc(arrived)})
+                    try:
+                        self.write()
+                        unwritten = None
+                    except OSError as error:
+                        unwritten = error.strerror
+            if repeat:
+                self.fail(f'{label}: 201 repeats photo {photo_id} of an earlier upload', '; stopping')
                 return False
-            self.rows.append({'photo_id': photo_id, 'session_id': session, 'at': utc(arrived)})
-            try:
-                self.write()
-            except OSError as error:
-                self.errors.append(f'{label}: 201 photo {photo_id} at {utc(arrived)}, but {self.out} '
-                                   f'could not be written ({error.strerror}); stopping')
-                self.say(self.errors[-1])
+            if unwritten is not None:
+                self.fail(f'{label}: 201 photo {photo_id} at {utc(arrived)}, but {self.out} '
+                          f'could not be written ({unwritten}); stopping')
                 return False
             self.say(f'{label}: 201 photo {photo_id} at {utc(arrived)}')
             if arrived > self.deadline:
-                self.errors.append(f'{label}: 201 arrived after the deadline {utc(self.deadline)}')
-                self.say(self.errors[-1] + '; recorded, stopping')
+                self.fail(f'{label}: 201 arrived after the deadline {utc(self.deadline)}',
+                          '; recorded, stopping')
                 return False
             return True
         return False
 
+    def run_parallel(self, interval):
+        """Up to --parallel uploads in flight. Upload 1 goes alone; upload n (n >= 2) starts no
+        sooner than the first 201 plus (n - 1) * 60 / --rate, and no sooner than 60 / --rate after
+        the previous start, so a slow reply is never followed by a catch-up burst: starts are
+        never faster than one per 60 / --rate. Every later 201 then arrives at or
+        after its start, so over the acknowledgements the collector checks, first to last span at
+        least (count - 1) * 60 / --rate: the acknowledged rate never exceeds --rate. After an error
+        no new upload starts; those already in flight finish and their 201s are recorded."""
+        if not self.upload_one(1):
+            return
+        first_ack = last_start = self.clock.monotonic()
+        stopped = threading.Event()
+        slots = threading.Semaphore(self.parallel)
+        workers = []
+
+        def work(n):
+            try:
+                if not stopped.is_set() and not self.upload_one(n):
+                    stopped.set()
+            except BaseException as error:   # a bug must stop the run, not hang it
+                self.fail(f'upload {n}/{self.photos}: {type(error).__name__} in the uploader')
+                stopped.set()
+            finally:
+                slots.release()
+
+        for n in range(2, self.photos + 1):
+            slots.acquire()
+            if stopped.is_set():
+                slots.release()
+                break
+            # Never sooner than one interval after the previous start either, so a slow reply
+            # cannot build a backlog that is then sent as a catch-up burst.
+            wait = max(0.0, max(first_ack + (n - 1) * interval, last_start + interval)
+                       - self.clock.monotonic())
+            if self.past_deadline(f'upload {n}/{self.photos}', wait):
+                slots.release()
+                break
+            if wait:
+                self.clock.sleep(wait)
+            if stopped.is_set():
+                slots.release()
+                break
+            last_start = self.clock.monotonic()
+            worker = threading.Thread(target=work, args=(n,), daemon=True)
+            workers.append(worker)
+            worker.start()
+        for worker in workers:
+            worker.join()
+
     def run(self):
         interval = 60 / self.rate
         self.say(f'run {self.run_id}: {self.photos} upload(s) into {len(self.sessions)} session(s), '
-                 f'at most {self.rate}/min, from {len(self.files)} synthetic photo(s)')
+                 f'at most {self.rate}/min, {self.parallel} at a time, '
+                 f'from {len(self.files)} synthetic photo(s)')
         try:
             self.write()
         except OSError as error:
             self.say(f'FAIL: {self.out} cannot be written ({error.strerror}); nothing sent')
             return 1
-        last_ack = None
-        for n in range(1, self.photos + 1):
-            if last_ack is not None:
-                wait = max(0.0, last_ack + interval - self.clock.monotonic())
-                if self.past_deadline(f'upload {n}/{self.photos}', wait):
+        if self.parallel == 1:
+            last_ack = None
+            for n in range(1, self.photos + 1):
+                if last_ack is not None:
+                    wait = max(0.0, last_ack + interval - self.clock.monotonic())
+                    if self.past_deadline(f'upload {n}/{self.photos}', wait):
+                        break
+                    if wait:
+                        self.clock.sleep(wait)
+                if not self.upload_one(n):
                     break
-                if wait:
-                    self.clock.sleep(wait)
-            if not self.upload_one(n):
-                break
-            last_ack = self.clock.monotonic()
+                last_ack = self.clock.monotonic()
+        else:
+            self.run_parallel(interval)
         self.say(f'{len(self.rows)} of {self.photos} upload(s) acknowledged with 201; '
                  f'{self.out} lists them')
         if self.errors or len(self.rows) != self.photos:
@@ -626,6 +700,8 @@ def parser():
     u.add_argument('--retry-wait', type=float, default=2.0)
     u.add_argument('--request-timeout', type=float, default=30.0,
                    help='total seconds one attempt may take, connect to last body byte')
+    u.add_argument('--parallel', type=int, default=1,
+                   help=f'uploads in flight at once, 1..{MAX_PARALLEL} (the total stays within --rate)')
     u.add_argument('--deadline', required=True,
                    help='UTC time no upload may pass, e.g. 2027-01-03T19:10:00Z (the collector prints it)')
     return p
@@ -646,6 +722,8 @@ def main(argv=None, clock=Clock, stdout=sys.stdout):
             raise InputError('--retries must be 0..5 and --retry-wait 0..60 seconds')
         if not 0 < args.request_timeout <= 300:
             raise InputError('--request-timeout must be 0..300 seconds')
+        if not 1 <= args.parallel <= MAX_PARALLEL:
+            raise InputError(f'--parallel must be 1..{MAX_PARALLEL}')
         deadline = parse_deadline(args.deadline, clock.now(), args.photos, args.rate)
         run_id = args.run_id or secrets.token_hex(8)
         if not RUN_ID.fullmatch(run_id):
@@ -661,7 +739,8 @@ def main(argv=None, clock=Clock, stdout=sys.stdout):
                             rate=args.rate, files=files, credential=credential, out=args.uploads,
                             run_id=run_id, deadline=deadline, ca_file=args.ca_file,
                             retries=args.retries, retry_wait=args.retry_wait,
-                            request_timeout=args.request_timeout, clock=clock, stdout=stdout)
+                            request_timeout=args.request_timeout, parallel=args.parallel,
+                            clock=clock, stdout=stdout)
     except InputError as error:
         print(f'error: {error}', file=sys.stderr)
         return 2

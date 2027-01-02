@@ -180,8 +180,12 @@ settle before it sees it, and refuses (exit 2) a file without it.
    `incomplete` (the #61 rehearsal saw that for all 30), so collect with
    `--expected-outcome incomplete`. Not yet shown on the cluster: that their inference cost
    builds lag above `lagThreshold` at the agreed rate. The face detector runs at the full
-   frame size, so larger photos take longer; check the size and rate in a rehearsal before
-   the evidence run.
+   frame size, so larger photos take longer. Lag only builds if one pod takes longer per
+   photo than the gap between uploads (0.5 s at 120/min). Measured offline with the code
+   and models of Y, at the pod's 1 CPU and 1536 MiB, in #61: 1920×1440 takes about 0.22 s
+   (peak about 0.4 GiB), 3456×2592 about 0.66 s (about 0.9 GiB), 4096×3072 about 1.0 s
+   (about 1.2 GiB). 4096×4096 reached the 1536 MiB limit. Check the size, rate and
+   `--parallel` in a rehearsal before the evidence run.
 
    ```sh
    python3 -B scripts/kubernetes/burst_upload.py synthesize \
@@ -213,11 +217,19 @@ settle before it sees it, and refuses (exit 2) a file without it.
      --sessions <id>[,<id>...] --photos <n> --rate <per-minute> \
      --photo-dir .local/s03-24/photos --auth-file .local/s03-24/teacher.token \
      --uploads .local/s03-24/uploads.json --deadline <YYYY-MM-DDTHH:MM:SSZ> \
-     [--ca-file <ca.pem>]
+     [--ca-file <ca.pem>] [--parallel <1-4>]
    ```
 
-   It sends exactly `--photos` uploads, one at a time, round-robin over the sessions, and
-   starts each one no sooner than 60/`--rate` seconds after the previous 201 arrived.
+   It sends exactly `--photos` uploads, round-robin over the sessions. With `--parallel 1`
+   (the default) it sends one at a time and starts each one no sooner than 60/`--rate`
+   seconds after the previous 201 arrived, so it can't go faster than one request round
+   trip (about 0.86 s each in the #61 rehearsals, about 70/min). With `--parallel N` (at
+   most 4) up to N uploads are in flight at once. Upload 1 goes alone, and upload *n* starts
+   no sooner than the first 201 plus (*n* − 1) × 60/`--rate` seconds, and no sooner than
+   60/`--rate` after the previous start. So starts are never faster than one per
+   60/`--rate`, even after a slow reply (no catch-up burst), and the acknowledged rate the
+   checker computes never exceeds `--rate`. After the first error no upload
+   starts; those already in flight finish, and their 201s are recorded.
    Upload *n* always has the Idempotency-Key and X-Correlation-ID `burst-<run>-<n>` and the
    same bytes, so a retry after a network error (up to `--retries`, default 2) recovers the
    original photo instead of storing a second one. It rewrites `--uploads` after every
