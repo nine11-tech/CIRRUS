@@ -49,6 +49,7 @@ COPY --chmod=u=rwX,go=rX infrastructure/kafka/topics.json infrastructure/kafka/
 COPY --chmod=u=rwX,go=rX infrastructure/swift/ infrastructure/swift/
 COPY --chmod=u=rwX,go=rX scripts/checks/contracts.py scripts/checks/
 COPY --chmod=u=rwX,go=rX scripts/kafka/events.py scripts/kafka/
+COPY --chmod=u=rwX,go=rX scripts/kafka/retry.py scripts/kafka/
 COPY --chmod=u=rwX,go=rX services/startup.py services/libpq_env.py services/kafka_tls.py services/retention.py services/
 COPY --chmod=u=rwX,go=rX services/auth/ services/auth/
 COPY --chmod=u=rwX,go=rX services/observability/ services/observability/

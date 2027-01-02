@@ -66,6 +66,9 @@ storage-kafka-ai-check:
 	python3 tests/integration/storage_kafka_ai.py
 kafka-reliability-check:
 	python3 tests/integration/kafka_reliability.py
+.PHONY: attendance-recognition-check
+attendance-recognition-check:
+	CIRRUS_POSTGRES_TESTS=1 python3 -m tests.integration.attendance_recognition_broker
 failure-injection-check:
 	python3 tests/integration/failure_injection.py
 gateway-check:

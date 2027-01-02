@@ -30,6 +30,7 @@
 !infrastructure/kafka/topics.json
 !scripts/checks/contracts.py
 !scripts/kafka/events.py
+!scripts/kafka/retry.py
 !contracts/common/*.json
 !contracts/http/v1/*.json
 !contracts/kafka/*.json
