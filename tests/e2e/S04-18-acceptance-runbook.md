@@ -51,16 +51,16 @@ S04-12, S04-17 and S04-19 are post-run dependencies for combined qualification. 
 
 ## Portable rehearsal inputs
 
-The run inputs are the tracked files at `docs/demo/ten-minute-script.md` (S04-13 script) and `docs/guides/enseignant.md` (S04-16 teacher guide). They are tracked in PR #166 (commit `528495ec67f38d4522e2150df037e9845d8ff848`), which #218 carries with the same bytes:
+The run inputs are the tracked files at `docs/demo/ten-minute-script.md` (S04-13 script) and `docs/guides/enseignant.md` (S04-16 teacher guide). The script is tracked in PR #166 (commit `528495ec67f38d4522e2150df037e9845d8ff848`), which #218 carries with the same bytes. The guide is the corrected copy on `dev` after the merge of #231:
 
 | Run input | SHA-256 |
 | --- | --- |
 | `docs/demo/ten-minute-script.md` | `403c81c1404edc8188728caf77e478d13b99820b76e6886bcdfba9180d77bcc8` |
 | `docs/guides/enseignant.md` | `4cbae0de40a27d57a11ae010af13e0f140e92ab87d5a3ebff308a3a1a94150ed` |
 
-Y does not contain these two files, so a checkout of Y cannot supply them. Take the script from commit `528495ec67f38d4522e2150df037e9845d8ff848`. The teacher guide was corrected on `dev` after that commit (wrong link, accepted formats, stale PR note and a way to make the synthetic photo), so take it from `dev`. Check both with `sha256sum`.
+Y does not contain these two files, so a checkout of Y cannot supply them. Take the script from commit `528495ec67f38d4522e2150df037e9845d8ff848`. The teacher guide was corrected after that commit (wrong link, accepted formats, stale PR note and a way to make the synthetic photo), so take it from `dev` at or after the merge of #231, and record that exact `dev` commit. Check both with `sha256sum`. If a file does not match its SHA-256 above, stop.
 
-Both files are immutable retrievable text artifacts at that commit. The portability gate closes when PR #166 merges, on its own or through #218. Tracking a file does not prove that it was used: the workflow operator and independent tester must demonstrate access to the exact copies they will use and record the commit and both SHA-256 values in the command ledger before the live walkthrough. The local schema and fixture verifier tests below can run independently.
+Both files are immutable retrievable text artifacts at their recorded commits. The portability gate closes when PR #166 merges, on its own or through #218. Tracking a file does not prove that it was used: the workflow operator and independent tester must demonstrate access to the exact copies they will use and record each file's commit and SHA-256 value in the command ledger before the live walkthrough. The local schema and fixture verifier tests below can run independently.
 
 ## Run window 4–9 January: prerequisites, go/no-go and timings
 
