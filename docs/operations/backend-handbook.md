@@ -4,7 +4,7 @@ This handbook describes the `dev` baseline and its synthetic local checks. The
 authoritative specifications are the [HTTP contracts](../../contracts/http/v1/),
 [event contracts](../../contracts/kafka/v1/) and service source. A contract
 does not by itself prove that a deployment or an endpoint is operational. The
-independent two-deployment walkthrough in S04-18 / #79 remains pending.
+independent walkthrough and the one clean deployment run in S04-18 / [#79](https://github.com/nine11-tech/CIRRUS/issues/79) remain pending.
 
 ## Architecture and trust
 
@@ -95,8 +95,18 @@ operation; a contract is not evidence of a deployed endpoint.
 
 ## Synthetic local workflow
 
-With PostgreSQL 18.7 tools, a non-root Linux user and the hash-locked Python
-dependencies installed, run from a clean checkout:
+Use Python 3.12, PostgreSQL 18.7 server binaries on `PATH`, Terraform 1.17.1
+(required by `make validate`), and a non-root Linux user. From a clean checkout,
+create a virtual environment and install the hash-locked dependencies:
+
+```sh
+python3 -m venv .venv
+. .venv/bin/activate
+python3 -m pip install --require-hashes -r tests/contracts/requirements.lock \
+  -r services/students/requirements.lock -r services/attendance/requirements.lock
+```
+
+Then run:
 
 ```sh
 CIRRUS_POSTGRES_TESTS=1 PYTHONPATH=tests python3 -B -m unittest \
@@ -142,12 +152,13 @@ The test checks 401 for missing/invalid identity, 403 for wrong project/module,
 and 409 for a new mutation key after finalization. It confirms same-key replay,
 six ordered CSV rows and two synthetic photo-outbox records. Generated IDs vary.
 
-The contract assigns `recognition.completed` to Attendance, but the merged
-Attendance runtime has no consumer for that topic. HTTP reconciliation is the
-implemented path; broker forwarding in tests is a test adapter. This gap is
-tracked in [#188](https://github.com/nine11-tech/CIRRUS/issues/188) and
-[#47](https://github.com/nine11-tech/CIRRUS/issues/47), and must not be described
-as a working Kafka-to-Attendance integration. See [S03-10 evidence](../evidence/sprint-3/S03-10.md).
+The contract assigns `recognition.completed` to Attendance. On `dev`, the
+optional [Attendance consumer](../../services/attendance/README.md#optional-recognition-event-consumer-188-proposed)
+was merged in [#230](https://github.com/nine11-tech/CIRRUS/pull/230). It runs
+as a separate process only with `CIRRUS_ATTENDANCE_RECOGNITION_CONSUMER=1`;
+the chart adds no workload for it, and it is absent from installed release Y.
+HTTP reconciliation remains the default path. Broker forwarding in the S03-10
+tests is a test adapter; see [S03-10 evidence](../evidence/sprint-3/S03-10.md).
 
 ## Transactions, events and privacy
 
@@ -187,7 +198,9 @@ service using its applicable readiness and dependency checks. Investigate a
 503 as a dependency or authorization configuration failure without logging
 credentials.
 
-The x1 PostgreSQL release does not enable transport TLS. Encryption at rest
+Installed release Y does not enable PostgreSQL transport TLS. On `dev`, TLS is
+an optional chart setting, `postgres.tls.enabled`, defaulting to `false` (merged
+in [#222](https://github.com/nine11-tech/CIRRUS/pull/222)). Encryption at rest
 on the designated host has not been verified. Both remain explicit acceptance
 items in [#59](https://github.com/nine11-tech/CIRRUS/issues/59). See the
 [encryption-at-rest runbook](encryption-at-rest.md); do not infer these
@@ -207,8 +220,8 @@ fencing, capacity and the real-host prerequisites; the release chart's x1 data
 services and a single physical host do not demonstrate host failure tolerance.
 Do not inject faults in a shared environment. For database recovery use an
 operator-approved backup, isolated restore target and verification plan. The
-synthetic logical restore rehearsal is proposed in [PR #220](https://github.com/nine11-tech/CIRRUS/pull/220)
-and is not part of this `dev` baseline while unmerged. Existing isolated
+synthetic logical restore rehearsal from [PR #220](https://github.com/nine11-tech/CIRRUS/pull/220)
+is on `dev`: run `make postgresql-restore-check`. Existing isolated
 recovery is `make ha-attendance`; it is not an off-host backup or a real-host
 acceptance. Roll back a release only using the applicable reviewed release
 procedure and verified prior image digest; database rollback can be refused once
