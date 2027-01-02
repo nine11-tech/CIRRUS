@@ -2,14 +2,16 @@
 
 Ce guide suit une séance de démonstration, avec six étudiants fictifs et un
 fichier image synthétique. Les libellés en gras reprennent l’interface, qui
-est en anglais. Le parcours illustré est vérifié sur le frontend de la
-[PR #153](https://github.com/nine11-tech/CIRRUS/pull/153), head `8d8ee50` ; il ne sera pas sur `dev` avant la fusion de cette PR. Les captures du
+est en anglais. Les captures viennent du frontend de la
+[PR #153](https://github.com/nine11-tech/CIRRUS/pull/153), head `8d8ee50`.
+Cette PR a été remplacée par la [PR #218](https://github.com/nine11-tech/CIRRUS/pull/218),
+fusionnée dans `dev`, et les libellés de ce guide sont les mêmes sur `dev`. Les captures du
 déploiement et la vérification de ce guide par un testeur indépendant seront
 produites en [S04-18](../../roadmap.html#s04-18).
 [Preuves des vérifications locales](../evidence/sprint-4/S04-13-S04-16-integration.md)
 
 Pour rejouer l’exemple, ouvrir l’application locale en suivant la
-[procédure web](../../apps/web/README.md#run-the-teacher-replay), puis suivre
+[procédure web](../../apps/web/README.md#4-launch-and-walk-through-the-synthetic-session), puis suivre
 les étapes ci-dessous à partir de **Teacher sign-in**. Utiliser uniquement
 les données fictives fournies. Pour une classe réelle, attendre
 l’autorisation institutionnelle et suivre les règles de protection des données
@@ -48,11 +50,18 @@ Liste officielle des six étudiants fictifs dans l’ordre de la séance : `03-l
 ## 4. Envoyer une photo
 
 Cliquer sur **Choose a classroom photo**. Dans **Classroom photo**, sélectionner
-un JPEG, PNG ou WebP non vide de 10 Mio maximum. L’exemple utilise
+un JPEG ou PNG non vide de 10 Mio maximum. L’exemple utilise
 `synthetic-classroom.png`, une image de 1 × 1 pixel. Enregistrer le fichier
 fictif sur le poste, le sélectionner, puis cliquer sur **Upload photo**. **Continue to sample** depuis la liste ouvre le parcours
 distinct des scénarios préenregistrés.
 Télécharger le PNG synthétique : `synthetic-classroom.png` — SHA-256 `1e1c6435864c31e7bd855a9c85fac41179664c65ba40f86a231ae825a00388ed` — asset of draft release s04-13-rehearsal-2026-12-07 (repo members only).
+Sans accès à cette release, créer le même fichier dans un terminal, puis
+vérifier son SHA-256 :
+
+```bash
+echo 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQc8r4DwADMgHQlepH/gAAAABJRU5ErkJggg==' | base64 -d > synthetic-classroom.png
+sha256sum synthetic-classroom.png
+```
 
 Formulaire Classroom photo upload avec le PNG fictif sélectionné : `04-photo.png` — SHA-256 `85f50556109ae3254de97155e2eb47d414f7c866b73517945d35f1b15fe4e54c` — asset of draft release s04-13-rehearsal-2026-12-07 (repo members only).
 

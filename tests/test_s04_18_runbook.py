@@ -163,11 +163,13 @@ class RunbookTests(unittest.TestCase):
         inputs = runbook.split("## Portable rehearsal inputs", 1)[1].split("## Preflight", 1)[0]
         for text in ("tracked in PR #166", "528495ec67f38d4522e2150df037e9845d8ff848",
                      "portability gate closes when PR #166 merges", "immutable retrievable text artifacts",
-                     "SHA-256", "operator and independent tester must demonstrate access"):
+                     "SHA-256", "operator and independent tester must demonstrate access",
+                     "at their recorded commits", "record each file's commit and SHA-256 value",
+                     "at or after the merge of #231"):
             self.assertIn(text, inputs)
         for path, digest in (
             ("docs/demo/ten-minute-script.md", "403c81c1404edc8188728caf77e478d13b99820b76e6886bcdfba9180d77bcc8"),
-            ("docs/guides/enseignant.md", "3dce33ff8798612bf89c14dca9d750bc869ddecb8b93e6b1ab6a9ff7c258084d"),
+            ("docs/guides/enseignant.md", "4cbae0de40a27d57a11ae010af13e0f140e92ab87d5a3ebff308a3a1a94150ed"),
         ):
             with self.subTest(run_input=path):
                 self.assertIn(f"| `{path}` | `{digest}` |", inputs)
